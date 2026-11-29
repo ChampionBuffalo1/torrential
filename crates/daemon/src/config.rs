@@ -2,12 +2,13 @@ use std::borrow::Cow;
 use std::net::IpAddr;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use serde_saphyr::{Localizer, Location, SnippetMode, Spanned, UserMessageFormatter};
 use torrential_core::indexer::{ApiKey, KeyFrom};
-use torrential_core::units::{parse_size, size_text};
+use torrential_core::units::{self, parse_size, size_text};
 use torrential_core::{Error, ErrorCode, Playback, Preferences, Screen};
 use torrential_engine::InterfaceName;
 use torrential_search::catalog::CatalogConfig;
@@ -37,6 +38,8 @@ pub struct Config {
     pub torrent_interface: Option<InterfaceName>,
     /// The port torrents listen on, such as one a VPN forwards. `None` picks one automatically.
     pub torrent_port: Option<NonZeroU16>,
+    /// How long a play waits for a source's file list. `None` waits the default.
+    pub file_list_wait: Option<Duration>,
     pub branding: Branding,
 }
 
@@ -156,11 +159,22 @@ struct File {
     ffmpeg: Ffmpeg,
     plays: Plays,
     server: Option<bool>,
+    torrent: Torrent,
+    /// Moved to `torrent`, named here to say so.
     torrent_interface: Option<Spanned<String>>,
     torrent_port: Option<Spanned<i64>>,
     public_address: Option<Spanned<String>>,
     trusted_proxies: Vec<Spanned<String>>,
     branding: BrandingFile,
+}
+
+/// `torrent`: how torrents reach peers, and how long a play waits for them.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct Torrent {
+    interface: Option<Spanned<String>>,
+    port: Option<Spanned<i64>>,
+    file_list_wait: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -236,6 +250,8 @@ struct Downloads {
 struct Sources {
     disabled: Vec<String>,
     torznab: Vec<Torznab>,
+    /// How many top results have their swarm counted live. 0 turns it off.
+    live_checks: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -308,6 +324,8 @@ impl Key {
 pub struct Indexers {
     pub entries: Vec<IndexerEntry>,
     pub disabled: Vec<String>,
+    /// Kept as config.yaml has it, so writing the indexers keeps it too.
+    pub live_checks: Option<usize>,
 }
 
 type Problem = (Option<u64>, String);
@@ -421,7 +439,8 @@ pub fn save_indexers(paths: &Paths, indexers: &Indexers, writes: &Writes) -> Res
     save(paths, writes, "sources block", |text| {
         let wanted = |edited: &String| read_indexers(edited).ok().as_ref() == Some(indexers);
         edit_torznab(text, &indexers.entries).filter(wanted).or_else(|| {
-            let whole = if indexers.entries.is_empty() && indexers.disabled.is_empty() {
+            let whole = if indexers.entries.is_empty() && indexers.disabled.is_empty() && indexers.live_checks.is_none()
+            {
                 without_block(text, "sources")
             } else {
                 with_block(text, "sources", &sources_block(indexers))
@@ -434,7 +453,7 @@ pub fn save_indexers(paths: &Paths, indexers: &Indexers, writes: &Writes) -> Res
 fn read_indexers(text: &str) -> Result<Indexers, Problem> {
     let file: SourcesOnly = serde_saphyr::from_str(text).map_err(|e| problem(&e))?;
     let entries = file.sources.torznab.into_iter().map(Torznab::entry).collect::<Result<_, _>>()?;
-    Ok(Indexers { entries, disabled: file.sources.disabled })
+    Ok(Indexers { entries, disabled: file.sources.disabled, live_checks: file.sources.live_checks })
 }
 
 /// Whether `text` holds an API key, or may: an unreadable `sources` block counts.
@@ -488,6 +507,9 @@ fn sources_block(indexers: &Indexers) -> String {
     if !indexers.disabled.is_empty() {
         let names: Vec<String> = indexers.disabled.iter().map(|name| scalar(name)).collect();
         block.push_str(&format!("  disabled: [{}]\n", names.join(", ")));
+    }
+    if let Some(checks) = indexers.live_checks {
+        block.push_str(&format!("  live_checks: {checks}\n"));
     }
     if !indexers.entries.is_empty() {
         block.push_str("  torznab:\n");
@@ -752,7 +774,8 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
             Ok(TorznabConfig { name, url, api_key })
         })
         .collect::<Result<_, _>>()?;
-    let search = SearchConfig { torznab, disabled: file.sources.disabled, ..SearchConfig::default() };
+    let live_checks = file.sources.live_checks.unwrap_or(SearchConfig::LIVE_CHECKS);
+    let search = SearchConfig { torznab, disabled: file.sources.disabled, live_checks, ..SearchConfig::default() };
     let preferences = file.preferences.unwrap_or_default().read()?;
     let player = file
         .player
@@ -826,16 +849,33 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         favicon: image("favicon", file.branding.favicon)?,
         icon: image("icon", file.branding.icon)?,
     };
+    let moved = |old: &str, new: &str, line: u64| (Some(line), format!("{old} is now {new}, under torrent"));
+    if let Some(old) = &file.torrent_interface {
+        return Err(moved("torrent_interface", "interface", old.referenced.line()));
+    }
+    if let Some(old) = &file.torrent_port {
+        return Err(moved("torrent_port", "port", old.referenced.line()));
+    }
     let torrent_interface =
-        file.torrent_interface.map(|Spanned { value, referenced, .. }| torrent_interface(&value, referenced.line()));
+        file.torrent.interface.map(|Spanned { value, referenced, .. }| torrent_interface(&value, referenced.line()));
     let torrent_port =
-        file.torrent_port
+        file.torrent
+            .port
             .map(|Spanned { value, referenced, .. }| {
                 u16::try_from(value).ok().and_then(NonZeroU16::new).ok_or_else(|| {
-                    (Some(referenced.line()), format!("torrent_port {value} is not a port from 1 to 65535"))
+                    (Some(referenced.line()), format!("torrent.port {value} is not a port from 1 to 65535"))
                 })
             })
             .transpose()?;
+    let file_list_wait = file
+        .torrent
+        .file_list_wait
+        .map(|Spanned { value, referenced, .. }| {
+            units::parse_duration(&value).filter(|wait| !wait.is_zero()).ok_or_else(|| {
+                (Some(referenced.line()), format!("torrent.file_list_wait {value:?} is not a wait such as 20s"))
+            })
+        })
+        .transpose()?;
     Ok(Config {
         downloads,
         search,
@@ -850,6 +890,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         exposure,
         torrent_interface: torrent_interface.transpose()?,
         torrent_port,
+        file_list_wait,
         branding,
     })
 }
@@ -857,7 +898,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
 #[cfg(unix)]
 fn torrent_interface(name: &str, line: u64) -> Result<InterfaceName, Problem> {
     InterfaceName::new(name).ok_or_else(|| {
-        let message = format!("torrent_interface {name:?} is not a network interface name; use one like wg0");
+        let message = format!("torrent.interface {name:?} is not a network interface name; use one like wg0");
         (Some(line), message)
     })
 }
@@ -866,7 +907,7 @@ fn torrent_interface(name: &str, line: u64) -> Result<InterfaceName, Problem> {
 /// torrent traffic could still leave by another adapter.
 #[cfg(windows)]
 fn torrent_interface(_: &str, line: u64) -> Result<InterfaceName, Problem> {
-    Err((Some(line), "torrent_interface works on Linux and macOS, not on Windows".to_string()))
+    Err((Some(line), "torrent.interface works on Linux and macOS, not on Windows".to_string()))
 }
 
 fn describe(error: &serde_saphyr::Error) -> String {
@@ -1049,16 +1090,16 @@ sources:
         let read = |text: &str| parse(text, &env()).map(|c| c.torrent_interface.map(|name| name.to_string()));
         assert_eq!(read(""), Ok(None));
         if cfg!(windows) {
-            let refused = "torrent_interface works on Linux and macOS, not on Windows".to_string();
-            assert_eq!(read("torrent_interface: wg0\n"), Err((Some(1), refused)));
+            let refused = "torrent.interface works on Linux and macOS, not on Windows".to_string();
+            assert_eq!(read("torrent:\n  interface: wg0\n"), Err((Some(2), refused)));
             return;
         }
-        assert_eq!(read("torrent_interface: wg0\n"), Ok(Some("wg0".to_string())));
+        assert_eq!(read("torrent:\n  interface: wg0\n"), Ok(Some("wg0".to_string())));
         assert_eq!(
-            read("updates: auto\ntorrent_interface: wg0,eth0\n"),
+            read("updates: auto\ntorrent:\n  interface: wg0,eth0\n"),
             Err((
-                Some(2),
-                "torrent_interface \"wg0,eth0\" is not a network interface name; use one like wg0".to_string()
+                Some(3),
+                "torrent.interface \"wg0,eth0\" is not a network interface name; use one like wg0".to_string()
             ))
         );
     }
@@ -1067,12 +1108,41 @@ sources:
     fn torrent_port_is_one_port() {
         let read = |text: &str| parse(text, &env()).map(|c| c.torrent_port.map(NonZeroU16::get));
         assert_eq!(read(""), Ok(None));
-        assert_eq!(read("torrent_port: 25418\n"), Ok(Some(25418)));
+        assert_eq!(read("torrent:\n  port: 25418\n"), Ok(Some(25418)));
         for (text, value) in [("0", "0"), ("65536", "65536"), ("-1", "-1")] {
-            let refused = format!("torrent_port {value} is not a port from 1 to 65535");
-            assert_eq!(read(&format!("updates: auto\ntorrent_port: {text}\n")), Err((Some(2), refused)));
+            let refused = format!("torrent.port {value} is not a port from 1 to 65535");
+            assert_eq!(read(&format!("updates: auto\ntorrent:\n  port: {text}\n")), Err((Some(3), refused)));
         }
-        assert!(read("torrent_port: tun0\n").is_err());
+        assert!(read("torrent:\n  port: tun0\n").is_err());
+    }
+
+    #[test]
+    fn the_file_list_wait_is_a_duration_and_twenty_seconds_by_default() {
+        let read = |text: &str| parse(text, &env()).map(|c| c.file_list_wait);
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(read("torrent:\n  file_list_wait: 45s\n"), Ok(Some(Duration::from_secs(45))));
+        assert_eq!(read("torrent:\n  file_list_wait: 1m\n"), Ok(Some(Duration::from_secs(60))));
+        for bad in ["0s", "soon"] {
+            let refused = format!("torrent.file_list_wait {bad:?} is not a wait such as 20s");
+            assert_eq!(read(&format!("torrent:\n  file_list_wait: {bad}\n")), Err((Some(2), refused)));
+        }
+        assert_eq!(crate::daemon::titles::Timing::default().file_list, Duration::from_secs(20));
+    }
+
+    #[test]
+    fn live_checks_count_five_sources_unless_set() {
+        let read = |text: &str| parse(text, &env()).map(|c| c.search.live_checks);
+        assert_eq!(read(""), Ok(5));
+        assert_eq!(read("sources:\n  live_checks: 0\n"), Ok(0));
+        assert_eq!(read("sources:\n  live_checks: 8\n"), Ok(8));
+    }
+
+    #[test]
+    fn the_old_torrent_keys_say_where_they_went() {
+        let read = |text: &str| parse(text, &env()).map(|_| ());
+        let moved = |old: &str, new: &str| format!("{old} is now {new}, under torrent");
+        assert_eq!(read("torrent_port: 25418\n"), Err((Some(1), moved("torrent_port", "port"))));
+        assert_eq!(read("\ntorrent_interface: wg0\n"), Err((Some(2), moved("torrent_interface", "interface"))));
     }
 
     #[test]
@@ -1411,7 +1481,7 @@ sources:
         let cases = [
             (
                 format!("downloads:\n  dir: {HOME}\nsources:\n  disable: [nyaa]\n"),
-                "line 4: unknown field `disable`, expected one of disabled, torznab",
+                "line 4: unknown field `disable`, expected one of disabled, torznab, live_checks",
             ),
             ("sources:\n  disabled: [nyaa, apibay\n".to_string(), "line 2: unclosed bracket '['"),
             (
@@ -1459,7 +1529,7 @@ sources:
         fn save_indexers(&self, entries: Vec<IndexerEntry>, disabled: &[&str]) {
             let writes = Writes { sandboxed: false, rerun: "torrential indexers add".into() };
             let disabled = disabled.iter().map(|d| d.to_string()).collect();
-            save_indexers(&self.paths, &Indexers { entries, disabled }, &writes).unwrap();
+            save_indexers(&self.paths, &Indexers { entries, disabled, live_checks: None }, &writes).unwrap();
         }
     }
 
