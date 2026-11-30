@@ -142,8 +142,9 @@ export function LinkPanel() {
             </h2>
             <p className="text-sm text-pencil tabular-nums">{shown.facts}</p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="primary" size="large" onClick={play}>
+          {/* On a phone the three do not fit on one row: Play takes a row of its own, the other two share the next. */}
+          <div className="grid grid-cols-2 gap-2 sm:flex">
+            <Button variant="primary" size="large" onClick={play} className="col-span-2">
               <PlayIcon className="size-3.5 fill-current" />
               Play
             </Button>
