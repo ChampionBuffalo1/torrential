@@ -36,3 +36,26 @@ jobs:
       - run: bun run check
       - run: bun run build
       - run: bun test
+
+  # The workspace's tests, built in release.sh's Alpine container through sccache.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: ./.github/actions/toolchain
+        with:
+          target: x86_64-unknown-linux-musl
+          kind: test
+      - run: scripts/release.sh test
+      # The toolchain's cache saves only after a job that passes, so a failing run keeps its compiles too.
+      - if: failure()
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-test-x86_64-unknown-linux-musl-${{ hashFiles('Cargo.lock', 'vendor/libtorrent/CMakeLists.txt', 'crates/engine/build.rs') }}-${{ github.sha }}

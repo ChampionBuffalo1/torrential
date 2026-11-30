@@ -43,7 +43,7 @@ case "$target" in
     ;;
   *-linux-musl)
     if [ "$mode" = test ]; then
-      cargo="cargo test --workspace --locked"
+      cargo="cargo test --workspace --locked --no-fail-fast"
     else
       cargo="cargo build --release --locked -p torrential"
     fi
