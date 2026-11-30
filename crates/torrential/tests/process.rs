@@ -1114,7 +1114,7 @@ fn setup_shows_the_detected_machine_and_saves_and_clears_overrides() {
     let file = config.display().to_string();
     let flags = "torrential setup --screen phone|laptop|tv|tv-4k|auto --max-size 8GB|none --playback \
                  hevc-hdr|hevc|h264|auto --updates notify|auto|off";
-    let mac = "detected: 3024x1964 display with HDR, arm64, English";
+    let mac = "detected:     3024x1964 display with HDR, arm64, English";
 
     let shown = home.run(&["setup"]);
     let saved = home.run(&["setup", "--screen", "tv-4k", "--max-size", "8GB"]);
@@ -1125,17 +1125,17 @@ fn setup_shows_the_detected_machine_and_saves_and_clears_overrides() {
     assert_eq!(
         shown.stdout,
         format!(
-            "{mac}\nupdates:  auto\nfile:     {file}\n\
+            "{mac}\nupdates:      auto\ntorrent port: automatic\nfile:         {file}\n\
              # ranking for this Mac: 1080p screen, HDR, HEVC, arm64, English · overrides: none\n\
-             next:     {flags}\n"
+             next:         {flags}\n"
         )
     );
     assert_eq!(
         saved.stdout,
         format!(
-            "saved\n{mac}\nupdates:  auto\nfile:     {file}\n\
+            "saved\n{mac}\nupdates:      auto\ntorrent port: automatic\nfile:         {file}\n\
              # ranking for this Mac: 2160p screen, up to 8 GB, arm64, English · overrides: screen tv-4k, max_size \
-             8GB\n# get rejects downloads over 8 GB unless --max-size is higher\nnext:     torrential search <words>\n"
+             8GB\n# get rejects downloads over 8 GB unless --max-size is higher\nnext:         torrential search <words>\n"
         )
     );
     assert_eq!(saved_file, "preferences:\n  screen: tv-4k\n  max_size: 8GB\n");
@@ -1155,7 +1155,7 @@ fn setup_shows_the_detected_machine_and_saves_and_clears_overrides() {
     let off = home.json(&["setup", "--updates", "off", "--json"]);
     assert_eq!((&off["result"], &off["updates"]), (&serde_json::json!("saved"), &serde_json::json!("off")));
     assert_eq!(std::fs::read_to_string(&config).unwrap(), "updates: off\n");
-    assert!(home.run(&["setup"]).stdout.contains("\nupdates:  off\n"));
+    assert!(home.run(&["setup"]).stdout.contains("\nupdates:      off\n"));
 }
 
 fn fake_torrent(name: &str, size: u64) -> Vec<u8> {

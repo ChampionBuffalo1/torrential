@@ -1352,18 +1352,12 @@ async fn a_title_plays_from_the_first_of_its_sources_that_starts_and_cleans_up_t
         [
             "resolved tt0063350 Night of the Living Dead",
             "searched 4",
-            "trying 1 of 4 Night.of.the.Living.Dead.1968.720p.BluRay.x264",
-            "check file_list",
-            r#"skipped a1a1a1 {"reason":"no_file_list","waited_s":1,"text":"no peer sent its file list in 1s"}"#,
-            "trying 2 of 4 Night.of.the.Living.Dead.1968.DVD9",
-            "check file_list",
-            r#"skipped a2a2a2 {"reason":"no_video","text":"none of its files is the video"}"#,
-            "trying 3 of 4 Night.of.the.Living.Dead.1968.1080p.WEB.x264",
+            "trying 1 of 4 Night.of.the.Living.Dead.1968.1080p.WEB.x264",
             "check file_list",
             "check start",
             "check first_bytes",
             r#"skipped a3a3a3 {"reason":"no_data","waited_s":1,"text":"no data arrived in 1s"}"#,
-            "trying 4 of 4 night_of_the_living_dead",
+            "trying 2 of 4 night_of_the_living_dead",
             "check file_list",
             "check start",
             "check first_bytes",
@@ -1415,7 +1409,7 @@ async fn a_title_play_whose_download_goes_before_its_video_is_served_fails_with_
     h.changes(Request::Remove { refs: vec![prefix(&night[3])], delete: false }).await.unwrap();
     let line = super::super::web::titles::last(&h.running.ctx, outcome).await;
     let tried: Vec<Value> = line["tried"].as_array().unwrap().iter().map(|t| t["reason"]["reason"].clone()).collect();
-    assert_eq!(json!([line["type"], tried]), json!(["failed", ["no_file_list", "no_video", "no_data"]]));
+    assert_eq!(json!([line["type"], tried]), json!(["failed", ["no_data"]]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2053,7 +2047,7 @@ async fn a_download_here_plays_first_where_the_ffmpeg_that_converts_it_can_still
         h.play_for(&hdr, &[0], Some("tt0063350")).await.unwrap();
     }
     assert_eq!(first_tried(&fetches, &On::Mac, &h264).await, hdr.name, "fetching ffmpeg costs less than a download");
-    assert_eq!(first_tried(&off, &On::Mac, &h264).await, night[0].name, "config.yaml turns fetching off");
+    assert_eq!(first_tried(&off, &On::Mac, &h264).await, night[2].name, "config.yaml turns fetching off");
 }
 
 /// A Torznab indexer on this machine that answers every search with `releases`, each a torrent

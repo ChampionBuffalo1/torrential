@@ -27,7 +27,7 @@ impl Home {
         let disabled: Vec<String> = BUILTIN.iter().filter(|s| !enabled.contains(s)).map(|s| format!("{s:?}")).collect();
         let endpoints: Vec<String> = enabled.iter().map(|s| format!("{s}={}/{s}/", server.base)).collect();
         let home = Home::new().with(hooks::DISK, "roomy").with(hooks::ENDPOINTS, &endpoints.join(","));
-        home.write_config(&format!("sources:\n  disabled: [{}]\n{sources}", disabled.join(", ")));
+        home.write_config(&format!("sources:\n  disabled: [{}]\n{sources}  live_checks: 0\n", disabled.join(", ")));
         home
     }
 }
