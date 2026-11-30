@@ -1463,6 +1463,30 @@ fn a_listing_without_a_hash_is_one_release_across_a_titles_queries() {
     assert_eq!(result.releases.len(), 1);
 }
 
+#[test]
+fn a_listing_without_a_hash_ranks_as_unknown_once_swarms_are_counted() {
+    let verified = video(0x37, "Avengers Endgame 2019 1080p BluRay x264-GRP", Some(30), 3 * GB);
+    let runs = [fresh(&limetorrents(), vec![lime(1, "CfDJ8a", 448)]), fresh(&knaben(), vec![verified])];
+    let query = for_title(&endgame(), Profile::default());
+    let ranked = |checks: &Checks| {
+        let (result, _) =
+            assemble(&query, Profile::default(), &Terms::parse(&query.text), &runs, 0, checks, ArchiveOrg::On).unwrap();
+        result.releases.iter().map(|r| (r.seeders, r.swarm)).collect::<Vec<_>>()
+    };
+
+    let checks = Checks::off();
+    checks.taken(TorrentId::from_bytes([0x37; 20]), Live::Trackers { seeders: 12, leechers: 3 });
+    assert_eq!(ranked(&checks), [(Some(12), Some(Swarm::Fair)), (Some(448), Some(Swarm::Unknown))]);
+
+    let offline = Checks::off();
+    offline.taken(TorrentId::from_bytes([0x37; 20]), Live::Unreachable);
+    assert_eq!(
+        ranked(&offline),
+        [(Some(448), Some(Swarm::Strong)), (Some(30), Some(Swarm::Strong))],
+        "with no swarm counted, the indexers' counts stand"
+    );
+}
+
 fn linked(name: &str, link: &str, page: Option<&str>) -> Observation {
     let mut o = Observation::new(Identity::Locator { torrent_url: link.into() }, name).unwrap();
     o.info_url = page.map(str::to_string);
