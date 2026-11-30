@@ -17,6 +17,7 @@
 //   GET  /api/events                                    server-sent events, each `data:` a JobEvent
 //   GET  /api/jobs                                      { jobs: Job[] }
 //   POST /api/files       { ref }                       FilesReply
+//   POST /api/get         { ref }                       { job: Job }, a download that does not play
 //   POST /api/pause | /api/resume  { refs }               { changes: Change[] }
 //   POST /api/remove      { refs, delete? }              { changes: Change[] }
 //   GET  /{id}/{file index}/{name}                      the file's bytes, with Range support
@@ -392,6 +393,11 @@ export function jobs(signal?: AbortSignal): Promise<Job[]> {
 
 export function files(ref: string, signal?: AbortSignal): Promise<FilesReply> {
   return post("/api/files", { ref }, signal);
+}
+
+/** Adds the download of `ref` without playing it, as `torrential get` does. */
+export function download(ref: string): Promise<Job> {
+  return post<{ job: Job }>("/api/get", { ref }).then((body) => body.job);
 }
 
 export function me(): Promise<Me> {

@@ -1,6 +1,7 @@
 // What the app remembers in this browser: where each video stopped, and how the player was set.
 
 import { FINISHED_SHARE, FINISHED_WITHIN } from "../wire";
+import { isIncognito } from "./incognito";
 
 export interface Position {
   id: string;
@@ -86,6 +87,7 @@ export function isFinished(time: number, duration: number): boolean {
 }
 
 export function savePosition(entry: Omit<Position, "finished" | "at">): void {
+  if (isIncognito()) return;
   const all = read<Record<string, Position>>(POSITIONS, {});
   all[key(entry.id, entry.file)] = { ...entry, finished: isFinished(entry.time, entry.duration), at: Date.now() };
   const newest = Object.entries(all)

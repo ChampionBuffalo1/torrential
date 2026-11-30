@@ -25,7 +25,7 @@ addEventListener("storage", (event) => {
   changed();
 });
 
-/** While on, home plays a magnet link, an infohash or a .torrent instead of searching titles. */
+/** While on, home plays a magnet link, an infohash or a .torrent URL instead of searching titles. */
 export function setLinkMode(value: boolean): void {
   on = value;
   try {
