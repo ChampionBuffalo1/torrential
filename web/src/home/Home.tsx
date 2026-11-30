@@ -1,5 +1,5 @@
 import { EllipsisVerticalIcon } from "@heroicons/react/16/solid";
-import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { type ApiError, artUrl, type Continue, ENGINE_UNREACHABLE, forgetWatched, type Home as HomeData, home, saveWatched } from "../api";
 import { setTitle } from "../lib/brand";
 import { count, minutesLeft, sentence } from "../lib/format";
@@ -99,19 +99,26 @@ function Results({ query, state, onLeaveTop, grid }: { query: string; state: Tit
   );
 }
 
-/** The ⋮ on a card in Continue watching, the same on a phone as with a mouse. */
 /** The videos played from links in this browser that did not play to the end, newest first. */
 function unfinishedLinks(): Position[] {
   return positions().filter((entry) => !entry.finished);
 }
 
-function ContinueMenu({ name, onWatched, onRemove }: { name: string; onWatched: () => void; onRemove: () => void }) {
-  const [open, setOpen] = useState(false);
+interface MenuProps {
+  name: string;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  onWatched: () => void;
+  onRemove: () => void;
+}
+
+/** The ⋮ on a card in Continue watching. It shows while the pointer is over the card, and on a phone once a long press opens it. */
+function ContinueMenu({ name, open, setOpen, onWatched, onRemove }: MenuProps) {
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     menu.current?.querySelector("button")?.focus();
-    const away = (event: PointerEvent) => {
+    const away = (event: globalThis.PointerEvent) => {
       if (!menu.current?.parentElement?.contains(event.target as Node)) setOpen(false);
     };
     const key = (event: globalThis.KeyboardEvent) => event.key === "Escape" && setOpen(false);
@@ -121,7 +128,7 @@ function ContinueMenu({ name, onWatched, onRemove }: { name: string; onWatched: 
       removeEventListener("pointerdown", away);
       removeEventListener("keydown", key);
     };
-  }, [open]);
+  }, [open, setOpen]);
   const choose = (action: () => void) => () => {
     setOpen(false);
     action();
@@ -135,7 +142,7 @@ function ContinueMenu({ name, onWatched, onRemove }: { name: string; onWatched: 
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="relative hit-area grid size-8 cursor-pointer place-items-center rounded-lg text-pencil hover:bg-white/10 hover:text-ink aria-expanded:bg-white/10 aria-expanded:text-ink"
+        className="relative hit-area grid size-8 cursor-pointer place-items-center rounded-lg text-pencil opacity-0 group-hover/item:opacity-100 hover:bg-white/10 hover:text-ink focus-visible:opacity-100 aria-expanded:bg-white/10 aria-expanded:text-ink aria-expanded:opacity-100 pointer-coarse:group-hover/item:opacity-0 pointer-coarse:aria-expanded:opacity-100"
       >
         <EllipsisVerticalIcon aria-hidden="true" className="size-4" />
       </button>
@@ -170,9 +177,49 @@ interface CardProps {
   onRemove: () => void;
 }
 
+/** How long a finger rests on a card before its menu opens. */
+const LONG_PRESS_MS = 500;
+
+/** Opens a card's menu on a long press, or a right click, instead of following its link. */
+function useLongPress(open: () => void) {
+  const timer = useRef<number | undefined>(undefined);
+  const pressed = useRef(false);
+  const cancel = () => clearTimeout(timer.current);
+  useEffect(() => cancel, []);
+  return {
+    onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      pressed.current = false;
+      if (event.pointerType !== "touch") return;
+      timer.current = window.setTimeout(() => {
+        pressed.current = true;
+        open();
+      }, LONG_PRESS_MS);
+    },
+    onPointerUp: cancel,
+    onPointerCancel: cancel,
+    // A finger that moves is scrolling.
+    onPointerMove: (event: PointerEvent<HTMLElement>) => {
+      if (event.movementX || event.movementY) cancel();
+    },
+    onContextMenu: (event: MouseEvent<HTMLElement>) => {
+      event.preventDefault();
+      pressed.current = true;
+      open();
+    },
+    onClickCapture: (event: MouseEvent<HTMLElement>) => {
+      if (!pressed.current) return;
+      pressed.current = false;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+  };
+}
+
 function ContinueCard({ href, name, what, left, picture, watched, onWatched, onRemove }: CardProps) {
+  const [open, setOpen] = useState(false);
+  const press = useLongPress(() => setOpen(true));
   return (
-    <li className="relative">
+    <li className="group/item relative select-none [-webkit-touch-callout:none]" {...press}>
       <Link href={href} aria-label={[name, what, left].filter(Boolean).join(", ")} className="group/card block rounded-lg tv:focus:outline-none">
         {/* On a TV the card grows with its ring when it has focus, and the link keeps the place arrow keys measure. */}
         <div className="flex flex-col gap-2.5 rounded-lg tv:transition-transform tv:group-focus/card:scale-105 tv:group-focus/card:outline-[0.1875rem] tv:group-focus/card:outline-offset-[0.1875rem] tv:group-focus/card:outline-ink motion-reduce:tv:transition-none">
@@ -191,7 +238,7 @@ function ContinueCard({ href, name, what, left, picture, watched, onWatched, onR
           </div>
         </div>
       </Link>
-      <ContinueMenu name={name} onWatched={onWatched} onRemove={onRemove} />
+      <ContinueMenu name={name} open={open} setOpen={setOpen} onWatched={onWatched} onRemove={onRemove} />
     </li>
   );
 }
