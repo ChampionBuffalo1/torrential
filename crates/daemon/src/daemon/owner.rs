@@ -214,7 +214,6 @@ pub enum Command {
     Pause { refs: Vec<String>, reply: Reply<Vec<Change>> },
     Resume { refs: Vec<String>, all: bool, reply: Reply<Vec<Change>> },
     Remove { refs: Vec<String>, delete: bool, reply: Reply<Vec<Change>> },
-    /// Removes and deletes every download the incognito `session` started.
     EndIncognito { session: String, reply: Reply<Vec<Change>> },
     Verify { reference: String, repair: bool, reply: Reply<Vec<Change>> },
     Watch { refs: Vec<String>, reply: Reply<(Vec<Job>, broadcast::Receiver<Update>)> },

@@ -390,7 +390,8 @@ async fn ending_incognito_deletes_only_what_that_session_started() {
     let gone: Vec<&Value> = ended["changes"].as_array().unwrap().iter().map(|change| &change["id"]).collect();
     assert_eq!((status, gone), (200, vec![&mine]), "{ended}");
     let (_, jobs) = get(&h, "/api/jobs").await;
-    let mut left: Vec<&str> = jobs["jobs"].as_array().unwrap().iter().map(|job| job["name"].as_str().unwrap()).collect();
+    let mut left: Vec<&str> =
+        jobs["jobs"].as_array().unwrap().iter().map(|job| job["name"].as_str().unwrap()).collect();
     left.sort();
     assert_eq!(left, ["open", "shared", "theirs"]);
 }
