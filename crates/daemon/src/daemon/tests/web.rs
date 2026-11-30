@@ -170,7 +170,7 @@ async fn fetch_on(
 async fn exchange(mut page: Page, method: &str, path: &str, headers: &[&str], body: &str) -> (u16, String, Vec<u8>) {
     page.send(method, path, headers, body).await;
     let (status, headers) = page.head().await;
-    let body = if method == "HEAD" { Vec::new() } else { page.body(&headers).await };
+    let body = if method == "HEAD" || status == 204 { Vec::new() } else { page.body(&headers).await };
     (status, headers, body)
 }
 
@@ -1696,9 +1696,9 @@ async fn titles_their_pictures_and_their_sources_come_from_the_catalog_and_the_s
         "{headers}"
     );
     assert_eq!(fetch(&h, "GET", "/api/title/art?id=tt9999901&kind=thumbnail&season=1&episode=1", &[], "").await.0, 200);
-    let (status, _, missing) = fetch(&h, "GET", "/api/title/art?id=tt0100258&kind=poster", &[], "").await;
-    let missing: Value = serde_json::from_slice(&missing).unwrap();
-    assert_eq!((status, &missing["error"]["code"]), (404, &json!("not_found")));
+    let (status, headers, missing) = fetch(&h, "GET", "/api/title/art?id=tt0100258&kind=poster", &[], "").await;
+    assert_eq!((status, missing.len()), (204, 0));
+    assert!(!headers.contains("content-length"), "{headers}");
     assert_eq!(error(&get(&h, "/api/title/art?id=tt0063350&kind=banner").await).0, 400);
 
     let listing = "/api/title/sources?video=tt0063350&width=1170&height=2532&scale=3&playback=hevc";
@@ -1900,7 +1900,7 @@ async fn with_title_lookups_off_title_search_says_so_and_torrent_search_still_wo
         error(&get(&h, "/api/title?id=tt0063350").await),
         (400, "usage", "title lookups are off in config.yaml, and tt0063350 is not kept on this machine")
     );
-    assert_eq!(fetch(&h, "GET", "/api/title/art?id=tt0063350&kind=poster", &[], "").await.0, 404);
+    assert_eq!(fetch(&h, "GET", "/api/title/art?id=tt0063350&kind=poster", &[], "").await.0, 204);
     let film = torrent(64, "film", &[("film.mp4", GIB)]);
     h.swarm.publish(film.clone());
     assert_eq!(post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await.0, 200);

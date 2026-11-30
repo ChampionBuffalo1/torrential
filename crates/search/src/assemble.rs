@@ -81,8 +81,8 @@ pub(crate) fn merged(
         rows.iter().map(|row| (&*run.source, row))
     });
     let mut candidates = merge(sightings, terms, checks);
-    live(&mut candidates, checks);
-    let (mut kept, hidden_adult) = filter(candidates, query, archive_org);
+    let counted = live(&mut candidates, checks);
+    let (mut kept, hidden_adult) = filter(candidates, query, archive_org, counted);
     rank::rank(&mut kept, query.sort, &profile);
     for c in kept.iter().filter(|c| !c.lawful && !c.private_trackers).take(checks.top) {
         if let ReleaseId::Torrent(id) = c.release.id {
@@ -201,13 +201,15 @@ fn merge<'a>(sightings: impl Iterator<Item = Sighting<'a>>, terms: &Terms, check
     }
     let mut groups: HashMap<ReleaseId, Vec<Sighting<'a>>> = HashMap::new();
     for sighting in sightings {
-        let id = match &sighting.1.identity {
+        let o = sighting.1;
+        let id = match &o.identity {
             Identity::Hash { hash, .. } => {
                 let id = hash.id();
                 ReleaseId::Torrent(aliases.get(&id).copied().unwrap_or(id))
             }
             Identity::Locator { torrent_url } => {
-                ReleaseId::Locator(LocatorId::from_bytes(Sha1::digest(torrent_url.as_bytes()).into()))
+                let name = o.info_url.as_deref().filter(|_| o.own_page).unwrap_or(torrent_url);
+                ReleaseId::Locator(LocatorId::from_bytes(Sha1::digest(name.as_bytes()).into()))
             }
         };
         groups.entry(id).or_default().push(sighting);
@@ -247,8 +249,8 @@ fn seed_counts(id: ReleaseId, group: &[Sighting<'_>], checks: &Checks) -> Vec<Se
 
 /// Puts each candidate's live count in place of the indexers', once taken. When no swarm in the
 /// search answered, the network is likely down, so the indexers' counts stand. A lawful catalog
-/// serves its files over HTTP, so its swarm is not counted.
-fn live(candidates: &mut [Candidate], checks: &Checks) {
+/// serves its files over HTTP, so its swarm is not counted. Returns whether some swarm answered.
+fn live(candidates: &mut [Candidate], checks: &Checks) -> bool {
     for c in candidates.iter_mut().filter(|c| !c.lawful) {
         if let ReleaseId::Torrent(id) = c.release.id {
             c.release.live = checks.known(id);
@@ -256,6 +258,7 @@ fn live(candidates: &mut [Candidate], checks: &Checks) {
     }
     if !candidates.iter().any(|c| c.release.live.is_some_and(|live| live != Live::Unreachable)) {
         candidates.iter_mut().for_each(|c| c.release.live = None);
+        return false;
     }
     for c in candidates.iter_mut() {
         match c.release.live {
@@ -266,6 +269,7 @@ fn live(candidates: &mut [Candidate], checks: &Checks) {
             Some(Live::Unreachable) | None => {}
         }
     }
+    true
 }
 
 fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, checks: &Checks) -> Candidate {
@@ -373,7 +377,12 @@ fn combined_hash(group: &[Sighting<'_>]) -> Option<InfoHash> {
     }
 }
 
-fn filter(candidates: Vec<Candidate>, q: &SearchQuery, archive_org: ArchiveOrg) -> (Vec<Candidate>, u32) {
+fn filter(
+    candidates: Vec<Candidate>,
+    q: &SearchQuery,
+    archive_org: ArchiveOrg,
+    counted: bool,
+) -> (Vec<Candidate>, u32) {
     let mut hidden_adult = 0;
     let kept = candidates
         .into_iter()
@@ -384,7 +393,7 @@ fn filter(candidates: Vec<Candidate>, q: &SearchQuery, archive_org: ArchiveOrg) 
                 && q.max_size.is_none_or(|max| r.size.is_some_and(|s| s <= max))
         })
         .filter_map(|c| match &q.wanted {
-            Some(wanted) => fitted(c, wanted, archive_org),
+            Some(wanted) => fitted(c, wanted, archive_org, counted),
             None => Some(c),
         })
         .filter(|c| {
@@ -398,8 +407,9 @@ fn filter(candidates: Vec<Candidate>, q: &SearchQuery, archive_org: ArchiveOrg) 
 
 /// The candidate as a release of the wanted title, or `None` when it is another title or an
 /// extra such as its trailer, when its swarm is known to be dead, when its bitrate says it is a
-/// fake, or when it is an archive.org item `archive_org` leaves out.
-fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg) -> Option<Candidate> {
+/// fake, or when it is an archive.org item `archive_org` leaves out. Without a hash it cannot be
+/// counted, so once the search has `counted` swarms it ranks as unknown.
+fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg, counted: bool) -> Option<Candidate> {
     if c.extra {
         return None;
     }
@@ -417,9 +427,11 @@ fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg) -> Option<
             });
     }
     let doubted = !c.release.seeds.is_empty() && c.release.seeds.iter().all(|s| s.doubtful);
+    let uncountable = counted && c.hash.is_none() && !c.lawful;
     let swarm = match c.release.live {
         Some(Live::Unreachable) => rank::swarm(c.release.seeders, c.lawful)?.max(Swarm::Weak),
         Some(_) => rank::swarm(c.release.seeders, c.lawful).unwrap_or(Swarm::Unknown),
+        None if uncountable => rank::swarm(c.release.seeders, c.lawful)?.max(Swarm::Unknown),
         None if doubted => rank::swarm(c.release.seeders, c.lawful)?.max(Swarm::Fair),
         None => rank::swarm(c.release.seeders, c.lawful)?,
     };

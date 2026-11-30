@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -17,6 +17,8 @@ pub(crate) struct Observation {
     pub flags: BTreeSet<Flag>,
     pub trackers: Vec<String>,
     pub info_url: Option<String>,
+    /// No other row in its answer has its `info_url`.
+    pub own_page: bool,
     /// The index a meta-index such as Knaben read this row from, which its seed count is that
     /// index's.
     pub origin: Option<String>,
@@ -85,6 +87,7 @@ impl Observation {
             flags: BTreeSet::new(),
             trackers: Vec::new(),
             info_url: None,
+            own_page: false,
             origin: None,
             videos: Vec::new(),
             item: None,
@@ -107,6 +110,19 @@ impl Observation {
             self.flags.insert(flag);
         }
         self
+    }
+}
+
+/// Sources may issue a new `.torrent` link in each answer, so a row without a hash is named by its
+/// page when no other row shares it.
+pub(crate) fn own_pages(rows: &mut [Observation]) {
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for url in rows.iter().filter_map(|o| o.info_url.as_deref()) {
+        *seen.entry(url).or_default() += 1;
+    }
+    let own: Vec<bool> = rows.iter().map(|o| o.info_url.as_deref().is_some_and(|url| seen[url] == 1)).collect();
+    for (row, own) in rows.iter_mut().zip(own) {
+        row.own_page = own;
     }
 }
 

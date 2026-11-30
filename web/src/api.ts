@@ -441,7 +441,7 @@ export function title(id: string, signal?: AbortSignal): Promise<TitlePage> {
   return request<TitlePage>(`/api/title?${new URLSearchParams({ id })}`, { signal });
 }
 
-/** A same-origin image URL. Answers 404 when the catalog has no such picture. */
+/** A same-origin image URL. Answers 204, which fails to load, when the catalog has no such picture. */
 export function artUrl(id: string, kind: "poster" | "background" | "logo" | { season: number; episode: number }): string {
   const params =
     typeof kind === "string"

@@ -260,6 +260,12 @@ impl Source {
     }
 
     pub async fn search(&self, ctx: &Ctx<'_>) -> Result<Vec<Observation>, Failure> {
+        let mut rows = self.answer(ctx).await?;
+        crate::observation::own_pages(&mut rows);
+        Ok(rows)
+    }
+
+    async fn answer(&self, ctx: &Ctx<'_>) -> Result<Vec<Observation>, Failure> {
         let base = &self.base;
         match &self.adapter {
             Adapter::Archlinux => archlinux::search(ctx, base).await,
