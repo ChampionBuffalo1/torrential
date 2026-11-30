@@ -25,7 +25,7 @@ use super::shelf::Shelf;
 use super::store::{Store, Tombstone};
 use crate::disk::{Disk, Space};
 use crate::log::{log, persist};
-use deleter::Deleter;
+use deleter::{Deleter, Disposal};
 use holds::{Before, Holds, OnDisk, PutBack};
 use plays::{Destination, Plays, Tending};
 use reach::Reach;
