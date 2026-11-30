@@ -23,6 +23,7 @@ use super::files;
 use super::http;
 use super::magnet::{self, Magnet};
 use super::metainfo::{MetaFile, Metainfo};
+use super::owner::deleter::Disposal;
 use super::owner::plays::Destination;
 use super::owner::{
     Command, FileBytes, FilesInfo, Finish, GetCommand, MetaTarget, Origin, PlayCommand, Resolved, Source, Update,
@@ -155,8 +156,8 @@ pub(super) async fn resume(ctx: &Ctx, refs: Vec<String>, all: bool) -> Result<Ve
 }
 
 /// Removes the downloads `refs` names, and with `delete` their files too.
-pub(super) async fn remove(ctx: &Ctx, refs: Vec<String>, delete: bool) -> Result<Vec<Change>, Error> {
-    ctx.owner.ask(|reply| Command::Remove { refs, delete, reply }).await
+pub(super) async fn remove(ctx: &Ctx, refs: Vec<String>, files: Disposal) -> Result<Vec<Change>, Error> {
+    ctx.owner.ask(|reply| Command::Remove { refs, files, reply }).await
 }
 
 pub(super) fn record(ctx: &Ctx, result: &mut SearchResult) {

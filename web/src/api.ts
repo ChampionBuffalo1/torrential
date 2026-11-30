@@ -403,9 +403,9 @@ export function download(ref: string): Promise<Job> {
   return post<{ job: Job }>("/api/get", { ref, ...hidden() }).then((body) => body.job);
 }
 
-/** With `remove`, `deleteFiles` moves the files of a download in a folder the person chose to the Trash too. */
-export function change(action: "pause" | "resume" | "remove", refs: string[], deleteFiles = false): Promise<Change[]> {
-  return post<{ changes: Change[] }>(`/api/${action}`, { refs, delete: deleteFiles }).then((body) => body.changes);
+/** `remove` deletes the files too, wherever they are. */
+export function change(action: "pause" | "resume" | "remove", refs: string[]): Promise<Change[]> {
+  return post<{ changes: Change[] }>(`/api/${action}`, { refs, delete: action === "remove" }).then((body) => body.changes);
 }
 
 /**

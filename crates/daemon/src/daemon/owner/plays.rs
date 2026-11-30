@@ -14,7 +14,7 @@ use torrential_core::{Error, TorrentId};
 use super::super::book::{Home, Identity, Intent, JobEntry, Observed, Play};
 use super::super::files;
 use super::super::store::{Store, Tombstone};
-use super::deleter::{Deleter, Doom, InUse};
+use super::deleter::{Deleter, Disposal, Doom, InUse};
 use super::reach::Reach;
 use super::{Finish, Owner, Removing, Reply, Shelving, now};
 use crate::disk::Space;
@@ -163,17 +163,18 @@ impl Owner {
     }
 
     /// What removing `job` leaves to delete: a play's folder always, and the files of a download
-    /// in a folder the person chose only when they `delete` them.
-    pub(super) fn doom(&self, job: &JobEntry, delete: bool) -> Option<Doom> {
+    /// in a folder the person chose as `files` says.
+    pub(super) fn doom(&self, job: &JobEntry, files: Disposal) -> Option<Doom> {
+        let outright = files == Disposal::Delete;
         match job.record.home {
             Home::Plays(play) => {
                 Some(Doom::Play { dir: job.record.dir.clone(), folder: play.folder, bytes: self.play_bytes(job) })
             }
-            Home::Folder if delete => {
+            Home::Folder if files != Disposal::Keep => {
                 let (metainfo, wanted) = (job.metainfo.as_deref()?, job.wanted()?);
                 let chosen = metainfo.files.iter().zip(wanted).filter(|(_, wanted)| *wanted);
                 let files = chosen.map(|(file, _)| files::relative(metainfo, file)).collect();
-                Some(Doom::Files { dir: files::on_disk(&job.record.dir), files })
+                Some(Doom::Files { dir: files::on_disk(&job.record.dir), files, outright })
             }
             Home::Folder => None,
         }
@@ -248,8 +249,8 @@ impl Owner {
 
     /// `rm`: takes downloads off the list, and answers once what it deletes is deleted, or once
     /// the engine has had as long to let go as a pause has to stop writing.
-    pub(super) fn rm(&mut self, removing: Vec<Removing>, delete: bool, reply: Reply<Vec<Change>>) {
-        let changes = match self.remove(removing, delete) {
+    pub(super) fn rm(&mut self, removing: Vec<Removing>, files: Disposal, reply: Reply<Vec<Change>>) {
+        let changes = match self.remove(removing, files) {
             Ok(changes) => changes,
             Err(error) => {
                 let _ = reply.send(Err(error));
@@ -497,7 +498,7 @@ impl Owner {
                 continue;
             }
             log(&format!("{} left the plays folder", self.named(id)));
-            if let Err(error) = self.remove(vec![Removing::Download(id)], false) {
+            if let Err(error) = self.remove(vec![Removing::Download(id)], Disposal::Keep) {
                 log(&format!("{} stays, for it cannot be removed: {}", self.named(id), error.message));
             }
         }
