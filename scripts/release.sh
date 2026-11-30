@@ -60,9 +60,9 @@ case "$target" in
       apk add --no-cache build-base cmake samurai boost-dev openssl-dev openssl-libs-static linux-headers curl file sccache >/dev/null
       [ -x "$CARGO_HOME/bin/cargo" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path >/dev/null 2>&1
       export PATH="$CARGO_HOME/bin:$PATH"
-      # A fresh checkout gives every file a new time, which rebuilds them all. sccache reuses what
-      # the cached target/ compiled before, by content, for Rust and for libtorrent.
-      export RUSTC_WRAPPER=sccache SCCACHE_DIR=/src/target/linux/sccache SCCACHE_CACHE_SIZE=4G \
+      # sccache reuses what earlier runs compiled, by content, for Rust and for libtorrent. It
+      # cannot cache incremental builds, so they are off.
+      export RUSTC_WRAPPER=sccache SCCACHE_DIR=/src/target/linux/sccache SCCACHE_CACHE_SIZE=2G CARGO_INCREMENTAL=0 \
         CMAKE_C_COMPILER_LAUNCHER=sccache CMAKE_CXX_COMPILER_LAUNCHER=sccache
       status=0
       BOOST_ROOT=/usr OPENSSL_INCLUDE_DIR=/usr/include OPENSSL_LIB_DIR=/usr/lib $CARGO --target-dir target/linux || status=$?

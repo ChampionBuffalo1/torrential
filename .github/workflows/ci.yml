@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
+            target/linux/cargo
+            target/linux/rustup
+            target/linux/sccache
           key: cargo-test-x86_64-unknown-linux-musl-${{ hashFiles('Cargo.lock', 'vendor/libtorrent/CMakeLists.txt', 'crates/engine/build.rs') }}-${{ github.sha }}
