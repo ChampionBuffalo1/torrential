@@ -1,7 +1,7 @@
 import type { Change } from "../api";
 import { count } from "../lib/format";
 
-/** What "Delete files" did with the files of `name`, in a sentence. */
+/** What removing a download in its own folder did with the files of `name`, in a sentence. */
 export function trashed(name: string, change: Change): string {
   const moved = change.trashed?.length ?? 0;
   const kept = change.kept ?? [];

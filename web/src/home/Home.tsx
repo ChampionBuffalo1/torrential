@@ -5,6 +5,7 @@ import { setTitle } from "../lib/brand";
 import { count, minutesLeft, sentence } from "../lib/format";
 import { useIncognito } from "../lib/incognito";
 import { useJobs } from "../lib/jobs";
+import { useLinkMode } from "../lib/linkMode";
 import { useLatest } from "../lib/useLatest";
 import { SearchField, useSearchText } from "../search/SearchField";
 import { homePath, Link, navigate, playPath, titlePath, torrentsPath } from "../router";
@@ -14,6 +15,7 @@ import { type TitlesState, useTitles } from "../titles/useTitles";
 import { episodeCode, episodeName } from "../titles/words";
 import { Header } from "../ui/Header";
 import { Meter } from "../ui/Meter";
+import { LinkPanel } from "./LinkPanel";
 
 function describe(state: TitlesState): string {
   switch (state.kind) {
@@ -212,6 +214,7 @@ function Shelf() {
 
 /** The first page: a search for films and shows, and under it what to watch next. */
 export function Home({ query }: { query: string }) {
+  const linkMode = useLinkMode();
   const input = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLOListElement>(null);
   const state = useTitles(query);
@@ -236,16 +239,22 @@ export function Home({ query }: { query: string }) {
     <div className="mx-auto flex min-h-dvh max-w-4xl flex-col px-page pb-16">
       <Header current="search" />
       <main className="flex flex-col gap-3 pt-[min(8vh,--spacing(16))]">
-        <SearchField
-          input={input}
-          search={search}
-          label="Search films and shows"
-          placeholder="Search for a film or a show"
-          busy={state.kind === "searching"}
-          onKeyDown={keyDown}
-          status={describe(state)}
-        />
-        {query.trim() ? <Results query={query.trim()} state={state} grid={grid} onLeaveTop={() => input.current?.focus()} /> : <Shelf />}
+        {linkMode ? (
+          <LinkPanel />
+        ) : (
+          <>
+            <SearchField
+              input={input}
+              search={search}
+              label="Search films and shows"
+              placeholder="Search for a film or a show"
+              busy={state.kind === "searching"}
+              onKeyDown={keyDown}
+              status={describe(state)}
+            />
+            {query.trim() ? <Results query={query.trim()} state={state} grid={grid} onLeaveTop={() => input.current?.focus()} /> : <Shelf />}
+          </>
+        )}
       </main>
     </div>
   );

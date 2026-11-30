@@ -259,6 +259,7 @@ async fn a_get_starts_no_work_since_a_browser_without_fetch_metadata_sends_one_f
     for route in [
         format!("files?{fetched}"),
         format!("play?{fetched}"),
+        format!("get?{fetched}"),
         "title/play?video=tt0063350".into(),
         "pause?refs=all".into(),
         "resume?refs=all".into(),
@@ -276,6 +277,28 @@ async fn a_get_starts_no_work_since_a_browser_without_fetch_metadata_sends_one_f
     let (status, listing) = post(&h, "/api/files", json!({ "ref": url })).await;
     assert_eq!((status, &listing["files"][0]["path"]), (200, &json!("debian.iso")));
     assert_eq!(get(&h, "/api/jobs").await.1, json!({ "jobs": [] }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_from_the_web_app_takes_only_the_videos_and_their_subtitles() {
+    let h = Harness::new();
+    let files = [("film.mkv", GIB), ("film.srt", MIB), ("film.nfo", MIB), ("setup.exe", MIB), ("cover.jpg", MIB)];
+    let pack = torrent(64, "film", &files);
+    let url = "https://tracker.example/film.torrent";
+    h.search.serve_torrent(url, pack.bytes());
+    let (status, got) = post(&h, "/api/get", json!({ "ref": url })).await;
+    assert_eq!(status, 200, "{got}");
+    let (_, listing) = post(&h, "/api/files", json!({ "ref": got["job"]["id"] })).await;
+    let selected: Vec<(&str, bool)> = listing["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["path"].as_str().unwrap(), f["selected"] == true))
+        .collect();
+    assert_eq!(
+        selected,
+        [("film.mkv", true), ("film.srt", true), ("film.nfo", false), ("setup.exe", false), ("cover.jpg", false)]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

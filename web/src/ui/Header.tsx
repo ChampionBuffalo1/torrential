@@ -1,26 +1,36 @@
+import type { ReactNode } from "react";
 import { useBrand } from "../lib/brand";
 import { useIncognito } from "../lib/incognito";
 import { isActive, useJobs } from "../lib/jobs";
-import { useOnMac } from "../lib/mac";
+import { headerLine, useLinkMode } from "../lib/linkMode";
 import { Link } from "../router";
 import { IncognitoButton } from "./IncognitoButton";
+import { LinkModeButton } from "./LinkModeButton";
 import { UpdateNotice } from "./UpdateNotice";
 
 /** The engine listens on loopback for the Mac it runs on. A phone or TV reaches it by the Mac's address on the home network. */
 const ON_MAC = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 
+function Icon({ children }: { children: ReactNode }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" className="size-4">
+      {children}
+    </svg>
+  );
+}
+
 /** `current` is the page of the main navigation this one is, if any. */
-export function Header({ current }: { current: "search" | "downloads" | "devices" | null }) {
+export function Header({ current }: { current: "search" | "downloads" | null }) {
   const { jobs, link } = useJobs();
-  const onMac = useOnMac();
   const brand = useBrand();
   const incognito = useIncognito();
+  const linkMode = useLinkMode();
   const active = jobs.filter(isActive).length;
   const item =
-    "rounded-lg px-2.5 py-1.5 text-sm font-medium text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:text-ink pointer-coarse:py-3";
+    "relative grid size-9 place-items-center rounded-lg text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink pointer-coarse:size-11";
   return (
     <header
-      className={`flex flex-wrap items-center justify-between gap-x-2 border-b py-4 pointer-coarse:py-2 ${incognito ? "border-incognito" : "border-transparent"}`}
+      className={`flex flex-wrap items-center justify-between gap-x-2 border-b py-4 pointer-coarse:py-2 ${headerLine(incognito, linkMode)}`}
     >
       <Link
         href="/"
@@ -53,19 +63,31 @@ export function Header({ current }: { current: "search" | "downloads" | "devices
         )}
       </div>
       <nav aria-label="Main" className="flex shrink-0 items-center gap-1">
-        <Link href="/" aria-current={current === "search" ? "page" : undefined} className={item}>
-          Search
+        <Link href="/" aria-label="Search" title="Search" aria-current={current === "search" ? "page" : undefined} className={item}>
+          <Icon>
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="M10.5 10.5 14 14" />
+          </Icon>
         </Link>
-        <Link href="/downloads" aria-current={current === "downloads" ? "page" : undefined} className={item}>
-          Downloads
-          {active > 0 && <span className="text-action tabular-nums"> {active}</span>}
+        <Link
+          href="/downloads"
+          aria-label={active > 0 ? `Downloads, ${active} active` : "Downloads"}
+          title="Downloads"
+          aria-current={current === "downloads" ? "page" : undefined}
+          className={item}
+        >
+          <Icon>
+            <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7" />
+            <path d="M2.5 13.5h11" />
+          </Icon>
+          {active > 0 && (
+            <span className="absolute top-0.5 right-0.5 h-3.75 min-w-3.75 rounded-full bg-action px-0.75 text-center text-[0.625rem]/3.75 font-semibold text-paper tabular-nums pointer-coarse:top-1.5 pointer-coarse:right-1.5">
+              {active}
+            </span>
+          )}
         </Link>
-        {onMac && (
-          <Link href="/devices" aria-current={current === "devices" ? "page" : undefined} className={item}>
-            Devices
-          </Link>
-        )}
-        <span aria-hidden="true" className="mx-1 h-5 w-px bg-rule max-sm:hidden" />
+        <span aria-hidden="true" className="mx-1.5 h-5 w-px bg-rule max-sm:hidden" />
+        <LinkModeButton />
         <IncognitoButton />
       </nav>
     </header>

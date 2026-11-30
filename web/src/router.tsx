@@ -9,10 +9,9 @@ export type Route =
   /** A film or an episode, or a series for its next episode. `source` pins one release. */
   | { page: "play"; video: string; source: string | null }
   | { page: "torrents"; query: string; everything: boolean }
-  | { page: "watch"; ref: string; file: number | null }
+  /** `choose` asks which video to play even when the torrent has one. */
+  | { page: "watch"; ref: string; file: number | null; choose: boolean }
   | { page: "downloads" }
-  /** The phones and TVs that watch from this Mac, and the code that adds one. */
-  | { page: "devices" }
   | { page: "missing" };
 
 const CHANGED = "torrential:navigate";
@@ -47,10 +46,9 @@ function parse(href: string): Route {
   }
   if (parts[0] === "watch" && parts.length === 2) {
     const file = query.get("file");
-    return { page: "watch", ref: parts[1]!, file: file === null ? null : Number(file) };
+    return { page: "watch", ref: parts[1]!, file: file === null ? null : Number(file), choose: query.has("choose") };
   }
   if (parts[0] === "downloads" && parts.length === 1) return { page: "downloads" };
-  if (parts[0] === "devices" && parts.length === 1) return { page: "devices" };
   return { page: "missing" };
 }
 
@@ -84,6 +82,10 @@ export function torrentsPath(query: string, everything: boolean): string {
 
 export function watchPath(ref: string, file?: number): string {
   return `/watch/${encodeURIComponent(ref)}${file === undefined ? "" : `?file=${file}`}`;
+}
+
+export function choosePath(ref: string): string {
+  return `${watchPath(ref)}?choose=1`;
 }
 
 /** Pages reached through `navigate` carry this state, so "back" knows the previous entry is ours. */
