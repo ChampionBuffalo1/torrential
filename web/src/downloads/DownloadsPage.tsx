@@ -102,7 +102,7 @@ export function DownloadsPage() {
   return (
     <div className="mx-auto flex min-h-dvh max-w-4xl flex-col px-page pb-16">
       <Header current="downloads" />
-      <main className="flex flex-col gap-2 pt-[min(8vh,--spacing(16))]">
+      <main className="flex flex-col gap-2 pt-[min(3vh,--spacing(6))]">
         <div className="flex items-baseline justify-between gap-4">
           <h1 className="text-lg font-medium text-ink">Downloads</h1>
           <p className="text-sm text-pencil">Removing a download deletes its files. One in your own folder goes to the Trash.</p>

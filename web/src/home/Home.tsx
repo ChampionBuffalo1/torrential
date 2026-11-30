@@ -350,7 +350,7 @@ export function Home({ query }: { query: string }) {
   return (
     <div className="mx-auto flex min-h-dvh max-w-4xl flex-col px-page pb-16">
       <Header current="search" />
-      <main className="flex flex-col gap-3 pt-[min(8vh,--spacing(16))]">
+      <main className="flex flex-col gap-3 pt-[min(3vh,--spacing(6))]">
         {linkMode ? (
           <>
             <LinkPanel />
