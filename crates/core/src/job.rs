@@ -34,6 +34,10 @@ pub struct Job {
     /// down. Nothing arrives until it is back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<String>,
+    /// Started from incognito or link mode in the web app, which leaves it off the Downloads page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub unlisted: bool,
 }
 
 /// Where a download's files live, which says who deletes them.
@@ -312,6 +316,7 @@ mod tests {
             title: None,
             place: Place::Folder,
             waiting_for: None,
+            unlisted: false,
         };
         let json = serde_json::to_value(&job).unwrap();
         let keys: std::collections::BTreeSet<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();

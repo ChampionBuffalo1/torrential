@@ -85,6 +85,8 @@ pub struct JobRecord {
     pub files_verified: Option<Vec<u64>>,
     pub title: Option<Linked>,
     pub home: Home,
+    /// Kept off the web app's Downloads page.
+    pub unlisted: bool,
 }
 
 /// Where a download's files live, which decides who may delete them.
@@ -260,6 +262,7 @@ impl JobEntry {
                 Home::Plays(_) => Place::Plays,
             },
             waiting_for: waiting_for.map(str::to_string),
+            unlisted: self.record.unlisted,
         }
     }
 }
@@ -345,6 +348,7 @@ mod tests {
             files_verified: None,
             title: None,
             home: Home::Folder,
+            unlisted: false,
         };
         JobEntry::new(record, None, observed)
     }

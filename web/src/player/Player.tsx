@@ -4,7 +4,7 @@ import { type ApiError, asApiError, download, type FilesReply, files as listFile
 import { bytes, count, list } from "../lib/format";
 import { useJob } from "../lib/jobs";
 import { parseLink, type TorrentLink } from "../lib/link";
-import { setLinkMode } from "../lib/linkMode";
+import { setLinkMode, UNLISTED_STARTED } from "../lib/linkMode";
 import { fileName, isVideoFile, readable } from "../lib/release";
 import { forgetPosition, position, savePosition } from "../lib/storage";
 import { goBack, homePath, Link, navigate, watchPath } from "../router";
@@ -177,6 +177,7 @@ interface ChooserProps {
 function Chooser({ target, link, reply, videos, onBack }: ChooserProps) {
   const [failure, setFailure] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState(false);
   const name = reply.name ?? (link?.kind === "magnet" ? link.name : null) ?? `Infohash ${reply.id.slice(0, 8)}`;
   const release = readable(name);
   usePlayerPage(release.title, false, onBack);
@@ -188,7 +189,7 @@ function Chooser({ target, link, reply, videos, onBack }: ChooserProps) {
   const getAll = () => {
     setBusy(true);
     download(target).then(
-      () => navigate("/downloads"),
+      (job) => (job.unlisted ? setStarted(true) : navigate("/downloads")),
       (thrown) => {
         setBusy(false);
         setFailure(asApiError(thrown));
@@ -253,6 +254,11 @@ function Chooser({ target, link, reply, videos, onBack }: ChooserProps) {
             {failure && (
               <p role="alert" className="px-5 pb-4 text-sm text-pretty text-error">
                 {failure.message}
+              </p>
+            )}
+            {started && (
+              <p role="status" className="px-5 pb-4 text-sm text-pretty text-pencil">
+                {UNLISTED_STARTED}
               </p>
             )}
           </section>

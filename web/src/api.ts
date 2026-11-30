@@ -5,7 +5,7 @@
 // A failed request answers with a 4xx or 5xx status and `{ "error": ApiError }`.
 //
 //   POST /api/search      { q, category?, limit?, fresh? }   NDJSON stream of SearchMessage
-//   POST /api/play        { ref, file? }                PlayInfo
+//   POST /api/play        { ref, file?, unlisted? }     PlayInfo
 //   GET  /api/media?id=&file=                           MediaInfo
 //   GET  /api/stream?id=&file=&t=&audio=&video=         fragmented MP4, see streamUrl
 //   GET  /api/subtitles?id=&file=[&stream=&t=]          WebVTT, see subtitleUrl
@@ -17,7 +17,7 @@
 //   GET  /api/events                                    server-sent events, each `data:` a JobEvent
 //   GET  /api/jobs                                      { jobs: Job[] }
 //   POST /api/files       { ref }                       FilesReply
-//   POST /api/get         { ref }                       { job: Job }, a download that does not play
+//   POST /api/get         { ref, unlisted? }            { job: Job }, a download that does not play
 //   POST /api/pause | /api/resume  { refs }               { changes: Change[] }
 //   POST /api/remove      { refs, delete? }              { changes: Change[] }
 //   GET  /{id}/{file index}/{name}                      the file's bytes, with Range support
@@ -119,6 +119,8 @@ import type {
   Watched,
 } from "./wire";
 import { THUMBNAIL_EVERY } from "./wire";
+import { isIncognito } from "./lib/incognito";
+import { unlisted } from "./lib/linkMode";
 
 export type {
   AudioTrack,
@@ -314,7 +316,7 @@ export async function* search(
  * list, up to a minute for a magnet.
  */
 export function play(ref: string, file?: number, signal?: AbortSignal): Promise<PlayInfo> {
-  return post("/api/play", { ref, file }, signal);
+  return post("/api/play", { ref, file, unlisted: unlisted() }, signal);
 }
 
 export function media(id: string, file: number, signal?: AbortSignal): Promise<MediaInfo> {
@@ -389,7 +391,7 @@ export function files(ref: string, signal?: AbortSignal): Promise<FilesReply> {
 
 /** Adds the download of `ref` without playing it, as `torrential get` does. */
 export function download(ref: string): Promise<Job> {
-  return post<{ job: Job }>("/api/get", { ref }).then((body) => body.job);
+  return post<{ job: Job }>("/api/get", { ref, unlisted: unlisted() }).then((body) => body.job);
 }
 
 /** With `remove`, `deleteFiles` moves the files of a download in a folder the person chose to the Trash too. */
@@ -447,7 +449,8 @@ export async function* sources(video: string, viewer?: Promise<Viewer>, signal?:
  * does at each step. Throws an EngineError when the engine refuses the request before it starts.
  */
 export async function* playTitle(request: PlayTitle, signal?: AbortSignal): AsyncGenerator<PlayMessage> {
-  const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request), signal };
+  const body = JSON.stringify({ ...request, unlisted: isIncognito() });
+  const init = { method: "POST", headers: { "content-type": "application/json" }, body, signal };
   const response = await answered("/api/title/play", init);
   yield* lines<PlayMessage>(response);
 }

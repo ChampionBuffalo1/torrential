@@ -128,6 +128,8 @@ pub struct GetCommand {
     pub max_size: Option<u64>,
     pub setup_max_size: Option<u64>,
     pub dry_run: bool,
+    /// Kept off the web app's Downloads page. Asking for a download without it lists it again.
+    pub unlisted: bool,
 }
 
 pub struct PlayCommand {
@@ -140,6 +142,8 @@ pub struct PlayCommand {
     /// The title play this is part of. A play by hand has none.
     pub title: Option<TitlePlay>,
     pub finish: Finish,
+    /// As `GetCommand::unlisted`.
+    pub unlisted: bool,
 }
 
 /// A title play's test of one source.
@@ -740,20 +744,27 @@ impl Owner {
 
     /// `title` links a download this creates to the title it is for, and `home` says where its files live.
     fn get(&mut self, get: GetCommand, title: Option<Linked>, home: Home) -> Result<GetReply, Error> {
-        let GetCommand { source, dir, files, max_size, setup_max_size, dry_run } = get;
+        let GetCommand { source, dir, files, max_size, setup_max_size, dry_run, unlisted } = get;
         if !files.is_empty() {
             crate::selection::compile(&files)?;
         }
         let selection = if files.is_empty() { Selection::All } else { Selection::Patterns(files) };
         let info_hash = match &source {
             Source::Download(id) if self.jobs.contains_key(id) => {
-                return self.get_existing(*id, source, selection, max_size, dry_run);
+                let id = *id;
+                if !unlisted && !dry_run {
+                    self.list(id)?;
+                }
+                return self.get_existing(id, source, selection, max_size, dry_run);
             }
             Source::Download(id) => return Err(no_download(&id.to_hex())),
             Source::Magnet(m) => m.info_hash,
             Source::Torrent { metainfo, .. } => metainfo.info_hash,
         };
         if let Some(id) = self.find_job(&info_hash)? {
+            if !unlisted && !dry_run {
+                self.list(id)?;
+            }
             return self.get_existing(id, source, selection, max_size, dry_run);
         }
         let id = info_hash.id();
@@ -802,6 +813,7 @@ impl Owner {
             files_verified: None,
             title,
             home,
+            unlisted,
         };
         if dry_run {
             let job = JobEntry::new(record, metainfo, Observed::Absent).view(None);
@@ -829,6 +841,15 @@ impl Owner {
             plan: plan.map(|p| p.public(cap)),
             previous_selection: None,
         })
+    }
+
+    /// Puts an unlisted download back on the Downloads page.
+    fn list(&mut self, id: TorrentId) -> Result<(), Error> {
+        let Some(job) = self.jobs.get_mut(&id).filter(|job| job.record.unlisted) else { return Ok(()) };
+        self.store.list(id)?;
+        job.record.unlisted = false;
+        self.publish(id);
+        Ok(())
     }
 
     fn get_existing(
@@ -966,7 +987,7 @@ impl Owner {
     }
 
     fn play(&mut self, play: PlayCommand) -> Result<(Job, Arc<Metainfo>), Error> {
-        let PlayCommand { source, to, files, setup_max_size, title, finish } = play;
+        let PlayCommand { source, to, files, setup_max_size, title, finish, unlisted } = play;
         let id = match &source {
             Source::Download(id) if self.jobs.contains_key(id) => *id,
             Source::Download(id) => return Err(no_download(&id.to_hex())),
@@ -1027,8 +1048,15 @@ impl Owner {
             _ => Ok(()),
         };
         let made = title.as_ref().map(|play| Linked { link: play.link.clone(), played: false }).filter(|_| absent);
-        let get =
-            GetCommand { source, dir: dir.clone(), files: patterns, max_size: None, setup_max_size, dry_run: false };
+        let get = GetCommand {
+            source,
+            dir: dir.clone(),
+            files: patterns,
+            max_size: None,
+            setup_max_size,
+            dry_run: false,
+            unlisted,
+        };
         let id = match free.and_then(|()| self.get(get, made, home)) {
             Ok(reply) => reply.job.id,
             Err(error) => {

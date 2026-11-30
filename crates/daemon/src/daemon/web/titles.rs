@@ -215,6 +215,8 @@ pub(super) struct Play {
     source: Option<ReleaseId>,
     /// The download that stalled.
     replace: Option<TorrentId>,
+    /// Keeps a download this starts off the Downloads page.
+    unlisted: Option<bool>,
 }
 
 /// `POST /api/title/play`: a line of JSON for each step of the play, the last being `playing` or
@@ -225,9 +227,10 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
         Ok(open) => open,
         Err(updating) => return fail(conn, request, &updating).await,
     };
-    let ask = super::body::<Play>(request).and_then(|Play { video, viewer, playback, source, replace }| {
+    let ask = super::body::<Play>(request).and_then(|Play { video, viewer, playback, source, replace, unlisted }| {
         let player = player(viewer.map(Measured::viewer).transpose()?, playback, asker);
-        Ok(PlayTitle { video, pin: source, replace, player, plays: Plays::BROWSER, to: Destination::Plays })
+        let unlisted = unlisted.unwrap_or(false);
+        Ok(PlayTitle { video, pin: source, replace, player, plays: Plays::BROWSER, to: Destination::Plays, unlisted })
     });
     let ask = match ask {
         Ok(ask) => ask,

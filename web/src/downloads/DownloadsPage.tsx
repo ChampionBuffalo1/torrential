@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { type ApiError, asApiError, change, files, type Job, type TorrentFile } from "../api";
 import { setTitle } from "../lib/brand";
 import { bytes, count, percent, rate, sentence, span } from "../lib/format";
-import { STATE_WORDS, useJobs, waiting } from "../lib/jobs";
+import { listed, STATE_WORDS, useJobs, waiting } from "../lib/jobs";
 import { fileName, fileUrl, readable, savedVideo } from "../lib/release";
 import { Link, watchPath } from "../router";
 import { Button, buttonClass } from "../ui/Button";
@@ -112,7 +112,8 @@ function Row({ job, onFailed, onTrashed }: { job: Job; onFailed: (error: ApiErro
 }
 
 export function DownloadsPage() {
-  const { jobs, link } = useJobs();
+  const { jobs: all, link } = useJobs();
+  const jobs = listed(all);
   const [problem, setProblem] = useState<ApiError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {

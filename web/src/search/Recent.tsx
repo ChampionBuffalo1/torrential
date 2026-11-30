@@ -2,7 +2,7 @@ import { XMarkIcon } from "@heroicons/react/16/solid";
 import { useState } from "react";
 import type { Job } from "../api";
 import { bytes, clock, percent, rate } from "../lib/format";
-import { STATE_WORDS, useJobs, waiting } from "../lib/jobs";
+import { listed, STATE_WORDS, useJobs, waiting } from "../lib/jobs";
 import { fileName, readable } from "../lib/release";
 import { forgetPosition, type Position, positions } from "../lib/storage";
 import { Link, watchPath } from "../router";
@@ -78,7 +78,7 @@ function Download({ job }: { job: Job }) {
 export function Recent() {
   const [unfinished, setUnfinished] = useState(() => positions().filter((entry) => !entry.finished));
   const { jobs, link } = useJobs();
-  const others = jobs.filter((job) => !unfinished.some((entry) => entry.id === job.id));
+  const others = listed(jobs).filter((job) => !unfinished.some((entry) => entry.id === job.id));
   const forget = (entry: Position) => {
     forgetPosition(entry.id, entry.file);
     setUnfinished(positions().filter((kept) => !kept.finished));

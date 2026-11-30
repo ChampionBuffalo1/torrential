@@ -68,7 +68,7 @@ impl Store {
             .prepare(
                 "SELECT j.id, j.info_hash, j.name, j.dir, j.selection, j.max_size, j.magnet, j.intent, j.finished_at, \
                  j.error, j.added_at, j.verified, j.piece_map, j.files_verified, m.bytes, j.max_size_from_setup, \
-                 t.title, t.span, t.release, t.played, p.watched_at, p.by_hand, p.device, p.inode FROM jobs j \
+                 t.title, t.span, t.release, t.played, p.watched_at, p.by_hand, p.device, p.inode, j.unlisted FROM jobs j \
                  LEFT JOIN metainfo m ON m.id = j.id \
                  LEFT JOIN job_titles t ON t.job = j.id \
                  LEFT JOIN plays p ON p.job = j.id \
@@ -106,6 +106,7 @@ impl Store {
                         r.get::<_, Option<i64>>(22)?,
                         r.get::<_, Option<i64>>(23)?,
                     ),
+                    r.get::<_, bool>(24)?,
                 ))
             })
             .map_err(|e| self.fail(e))?;
@@ -130,6 +131,7 @@ impl Store {
                 from_setup,
                 title,
                 play,
+                unlisted,
             ) = row.map_err(|e| self.fail(e))?;
             let bad = |what: &str| corrupt(&self.path, &format!("job {id} has an unreadable {what}"));
             let intent = match (intent.as_str(), finished_at, error) {
@@ -164,6 +166,7 @@ impl Store {
                     }
                     _ => Home::Folder,
                 },
+                unlisted,
             };
             jobs.push(StoredJob { record, metainfo: bytes });
         }
@@ -175,8 +178,8 @@ impl Store {
         self.write(|tx| {
             tx.execute(
                 "INSERT INTO jobs (id, info_hash, name, dir, selection, max_size, magnet, intent, finished_at, error, added_at, verified, \
-                 piece_map, files_verified, max_size_from_setup) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 piece_map, files_verified, max_size_from_setup, unlisted) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     record.id.to_hex(),
                     json(&record.info_hash),
@@ -193,6 +196,7 @@ impl Store {
                     record.piece_map.map(|m| m.to_string()),
                     record.files_verified.as_ref().map(json),
                     record.cap.from_setup,
+                    record.unlisted,
                 ],
             )?;
             insert_aliases(tx, record.id, &record.info_hash)?;
@@ -443,6 +447,10 @@ impl Store {
     /// Links a download that already existed to the title a play joined it for.
     pub fn link(&mut self, id: TorrentId, link: &TitleLink, now: i64) -> Result<(), Error> {
         self.write(|tx| insert_link(tx, id, link, now))
+    }
+
+    pub fn list(&mut self, id: TorrentId) -> Result<(), Error> {
+        self.write(|tx| tx.execute("UPDATE jobs SET unlisted = 0 WHERE id = ?1", [id.to_hex()]).map(drop))
     }
 
     pub fn played(&mut self, id: TorrentId) -> Result<(), Error> {
@@ -696,6 +704,7 @@ mod tests {
             files_verified: None,
             title: None,
             home: Home::Folder,
+            unlisted: false,
         }
     }
 
@@ -725,6 +734,19 @@ mod tests {
         let saved = JobRecord { verified: 9, piece_map: Some(map), files_verified: Some(vec![4, 5]), ..record(5) };
         assert_eq!(jobs[2].record, saved);
         assert_eq!(store.resume(TorrentId::from_bytes([3; 20])).unwrap().as_deref(), Some(&b"resume"[..]));
+    }
+
+    #[test]
+    fn an_unlisted_job_stays_unlisted_until_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let mut store = open(&path);
+        store.insert(&JobRecord { unlisted: true, ..record(1) }, None, 100).unwrap();
+        store.insert(&JobRecord { unlisted: true, ..record(2) }, None, 100).unwrap();
+        store.list(TorrentId::from_bytes([2; 20])).unwrap();
+        drop(store);
+        let unlisted: Vec<bool> = open(&path).jobs().unwrap().iter().map(|job| job.record.unlisted).collect();
+        assert_eq!(unlisted, [true, false]);
     }
 
     #[test]
@@ -878,13 +900,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let mut old = Store::open(&db::connect_with(&path, &db::MIGRATIONS[..6]).unwrap()).unwrap();
-        old.insert(&record(1), Some(b"torrent"), 100).unwrap();
+        let first = record(1);
+        old.write(|tx| {
+            tx.execute(
+                "INSERT INTO jobs (id, info_hash, name, dir, selection, max_size, magnet, intent, added_at, verified, \
+                 max_size_from_setup) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8, 0, ?9)",
+                params![
+                    first.id.to_hex(),
+                    json(&first.info_hash),
+                    first.name,
+                    path_bytes(&first.dir),
+                    json(&first.selection),
+                    first.cap.bytes as i64,
+                    first.magnet,
+                    first.added_at,
+                    first.cap.from_setup,
+                ],
+            )?;
+            insert_aliases(tx, first.id, &first.info_hash)?;
+            upsert_metainfo(tx, first.id, b"torrent", 100)
+        })
+        .unwrap();
         drop(old);
 
         let db = db::connect(&path).unwrap();
         let mut store = Store::open(&db).unwrap();
         let version: i64 = store.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, db::MIGRATIONS.len() as i64);
         assert!(dir.path().join("state.v6.bak").is_file());
         let jobs = store.jobs().unwrap();
         assert_eq!(jobs[0].record, record(1));

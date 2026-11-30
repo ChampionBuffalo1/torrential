@@ -266,7 +266,12 @@ pub(super) async fn metadata(ctx: &Ctx, target: MetaTarget, deadline: Instant) -
     ctx.owner.ask(|reply| Command::Metadata { target, deadline, reply }).await
 }
 
-pub(super) async fn get(ctx: &Ctx, request: GetRequest) -> Result<torrential_core::protocol::GetReply, Error> {
+/// `unlisted` keeps a download this makes off the web app's Downloads page.
+pub(super) async fn get(
+    ctx: &Ctx,
+    request: GetRequest,
+    unlisted: bool,
+) -> Result<torrential_core::protocol::GetReply, Error> {
     let GetRequest { target, dir, files, max_size, dry_run } = request;
     let setup_max_size = (ctx.preferences)().max_size;
     let mut source = resolve(ctx, target, "get").await?;
@@ -277,7 +282,7 @@ pub(super) async fn get(ctx: &Ctx, request: GetRequest) -> Result<torrential_cor
             None => Source::Torrent { metainfo: (*info.metainfo).clone(), origin: Origin::Peers },
         };
     }
-    let get = GetCommand { source, dir, files, max_size, setup_max_size, dry_run };
+    let get = GetCommand { source, dir, files, max_size, setup_max_size, dry_run, unlisted };
     ctx.owner.ask(|reply| Command::Get { get: Box::new(get), reply }).await
 }
 
@@ -287,7 +292,15 @@ pub(super) async fn play(ctx: &Ctx, request: PlayRequest) -> Result<PlayReply, E
     let setup_max_size = (ctx.preferences)().max_size;
     let source = resolve(ctx, target, "play").await?;
     let to = Destination::Folder(dir);
-    let play = PlayCommand { source, to, files: files.clone(), setup_max_size, title: None, finish: Finish::Stream };
+    let play = PlayCommand {
+        source,
+        to,
+        files: files.clone(),
+        setup_max_size,
+        title: None,
+        finish: Finish::Stream,
+        unlisted: false,
+    };
     let (job, metainfo) = ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await?;
     let streams = streams(ctx, job.id, &metainfo, files);
     Ok(PlayReply { job, streams })
@@ -445,17 +458,18 @@ pub(super) async fn prepare(
 }
 
 /// Starts or joins the download of `playable`'s video and subtitles, which come first and in
-/// playing order.
+/// playing order. `unlisted` keeps a download this makes off the web app's Downloads page.
 pub(super) async fn begin(
     ctx: &Ctx,
     source: Source,
     playable: &Playable,
     deadline: Instant,
+    unlisted: bool,
 ) -> Result<(Job, FilesInfo), Error> {
     let files = [playable.video].into_iter().chain(playable.subtitles.iter().copied()).collect();
     let setup_max_size = (ctx.preferences)().max_size;
     let to = Destination::Plays;
-    let play = PlayCommand { source, to, files, setup_max_size, title: None, finish: Finish::Stream };
+    let play = PlayCommand { source, to, files, setup_max_size, title: None, finish: Finish::Stream, unlisted };
     let (job, _) = ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await?;
     let info = metadata(ctx, MetaTarget::Job(job.id), deadline).await?;
     fetch_end(ctx, job.id, playable.video, info.metainfo.files[playable.video as usize].size);

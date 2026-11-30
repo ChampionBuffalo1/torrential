@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useBrand } from "../lib/brand";
 import { useIncognito } from "../lib/incognito";
-import { isActive, useJobs } from "../lib/jobs";
+import { isActive, listed, useJobs } from "../lib/jobs";
 import { headerLine, useLinkMode } from "../lib/linkMode";
 import { Link } from "../router";
 import { IncognitoButton } from "./IncognitoButton";
@@ -25,7 +25,7 @@ export function Header({ current }: { current: "search" | "downloads" | null }) 
   const brand = useBrand();
   const incognito = useIncognito();
   const linkMode = useLinkMode();
-  const active = jobs.filter(isActive).length;
+  const active = listed(jobs).filter(isActive).length;
   const item =
     "relative grid size-9 place-items-center rounded-lg text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink pointer-coarse:size-11";
   return (
