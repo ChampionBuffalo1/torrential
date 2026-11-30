@@ -201,13 +201,15 @@ fn merge<'a>(sightings: impl Iterator<Item = Sighting<'a>>, terms: &Terms, check
     }
     let mut groups: HashMap<ReleaseId, Vec<Sighting<'a>>> = HashMap::new();
     for sighting in sightings {
-        let id = match &sighting.1.identity {
+        let o = sighting.1;
+        let id = match &o.identity {
             Identity::Hash { hash, .. } => {
                 let id = hash.id();
                 ReleaseId::Torrent(aliases.get(&id).copied().unwrap_or(id))
             }
             Identity::Locator { torrent_url } => {
-                ReleaseId::Locator(LocatorId::from_bytes(Sha1::digest(torrent_url.as_bytes()).into()))
+                let name = o.info_url.as_deref().filter(|_| o.own_page).unwrap_or(torrent_url);
+                ReleaseId::Locator(LocatorId::from_bytes(Sha1::digest(name.as_bytes()).into()))
             }
         };
         groups.entry(id).or_default().push(sighting);

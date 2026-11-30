@@ -1439,6 +1439,72 @@ fn live_counts_rank_in_place_of_the_indexers_unless_no_swarm_answered() {
     assert_eq!(ranked(&offline), [(Some(1105), None), (Some(40), None), (Some(15), None)]);
 }
 
+fn limetorrents() -> Arc<SourceMeta> {
+    source("limetorrents", 100, false, false)
+}
+
+fn lime(page: u8, token: &str, seeders: u32) -> Observation {
+    let torrent_url = format!("http://127.0.0.1:9117/dl/limetorrents/?jackett_apikey=k3y&path={token}");
+    let mut o = Observation::new(Identity::Locator { torrent_url }, "Avengers Endgame 2019 1080p WEBRip x264").unwrap();
+    o.info_url = Some(format!("https://www.limetorrents.lol/torrent-{page}.html"));
+    o.own_page = true;
+    o.peers = Some(Peers { seeders, leechers: None });
+    o.category = Some(Category::Video);
+    o.size = Some(3 * GB);
+    o.origin = Some("limetorrents".into());
+    o
+}
+
+#[test]
+fn a_listing_without_a_hash_is_one_release_across_a_titles_queries() {
+    let runs =
+        [fresh(&limetorrents(), vec![lime(1, "CfDJ8a", 448)]), fresh(&limetorrents(), vec![lime(1, "CfDJ8b", 448)])];
+    let result = search(&for_title(&endgame(), Profile::default()), &runs);
+    assert_eq!(result.releases.len(), 1);
+}
+
+fn linked(name: &str, link: &str, page: Option<&str>) -> Observation {
+    let mut o = Observation::new(Identity::Locator { torrent_url: link.into() }, name).unwrap();
+    o.info_url = page.map(str::to_string);
+    o
+}
+
+#[test]
+fn a_page_names_a_row_without_a_hash_only_when_the_row_is_alone_on_it() {
+    let mut listing = vec![
+        linked("ubuntu-26.04-desktop-amd64.iso", "https://example.org/a.torrent", Some("https://example.org/")),
+        linked("ubuntu-26.04-server-amd64.iso", "https://example.org/b.torrent", Some("https://example.org/")),
+        linked("ubuntu-26.04-netboot.tar.gz", "https://example.org/c.torrent", None),
+        linked("ubuntu-26.04-wsl.tar.gz", "https://example.org/d.torrent", Some("https://example.org/wsl")),
+    ];
+    crate::observation::own_pages(&mut listing);
+    assert_eq!(listing.iter().map(|o| o.own_page).collect::<Vec<_>>(), [false, false, false, true]);
+    let result = search(&SearchQuery::new("ubuntu"), &[fresh(&knaben(), listing)]);
+    assert_eq!(result.releases.len(), 4, "a shared page joins nothing");
+}
+
+#[test]
+fn rows_without_a_hash_on_one_page_are_one_release_whatever_lists_them() {
+    let page = "https://www.limetorrents.fun/The-Avengers-2012-DVDRIP-Jaybob-torrent-2209900.html";
+    let answer = |link: &str| {
+        let mut rows = vec![linked("The Avengers 2012 DVDRIP Jaybob", link, Some(page))];
+        crate::observation::own_pages(&mut rows);
+        rows
+    };
+    let indexer = source("some-indexer", 101, false, false);
+    let result = search(
+        &SearchQuery::new("avengers"),
+        &[
+            fresh(&knaben(), answer("https://knaben.org/live/dl/limetorrents/?path=CfDJ8a")),
+            fresh(&limetorrents(), answer("http://127.0.0.1:9696/4/download?link=RDdrZzBF")),
+            fresh(&indexer, answer("https://indexer.example/get/77?token=x1")),
+            fresh(&indexer, answer("https://indexer.example/get/77?token=x2")),
+        ],
+    );
+    assert_eq!(result.releases.len(), 1);
+    assert_eq!(result.releases[0].sources, ["knaben", "limetorrents", "some-indexer"]);
+}
+
 fn endgame() -> Wanted {
     Wanted {
         name: "Avengers: Endgame".into(),
