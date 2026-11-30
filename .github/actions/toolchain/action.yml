@@ -53,12 +53,14 @@ runs:
     # cl.exe, CMake and Ninja for libtorrent's build.
     - if: runner.os == 'Windows'
       uses: ilammy/msvc-dev-cmd@v1
+    # Only sccache and release.sh's toolchain, not target/: sccache rebuilds target/ from its cache,
+    # and SCCACHE_CACHE_SIZE then bounds what each entry adds to the repository's 10 GB.
     - uses: actions/cache@v6
       with:
         path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          target
+          target/linux/cargo
+          target/linux/rustup
+          target/linux/sccache
         key: cargo-${{ inputs.kind }}-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'vendor/libtorrent/CMakeLists.txt', 'crates/engine/build.rs') }}-${{ github.sha }}
         restore-keys: |
           cargo-${{ inputs.kind }}-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'vendor/libtorrent/CMakeLists.txt', 'crates/engine/build.rs') }}-

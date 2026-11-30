@@ -71,7 +71,7 @@ impl Home {
     fn logged_addrs(&self) -> Vec<SocketAddr> {
         self.log()
             .lines()
-            .filter_map(|l| l.split_once(" listening on ")?.1.strip_suffix(" (tcp)")?.parse().ok())
+            .filter_map(|l| l.split_once(" listening on ")?.1.split_once(" (tcp)")?.0.parse().ok())
             .collect()
     }
 

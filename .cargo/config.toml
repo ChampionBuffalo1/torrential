@@ -2,3 +2,8 @@
 # redistributable.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# A static-pie musl binary has no loader for libstdc++.so, so libstdc++ links statically.
+[env]
+CXXSTDLIB_STATIC_x86_64_unknown_linux_musl = "1"
+CXXSTDLIB_STATIC_aarch64_unknown_linux_musl = "1"

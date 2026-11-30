@@ -235,9 +235,19 @@ impl Install {
     }
 
     fn run(&self, args: &[&str]) -> Run {
-        let mut child = assert_cmd::Command::from_std(self.command(&self.exe(), args));
-        child.timeout(Duration::from_secs(60));
-        let out = child.output().unwrap();
+        // A fork in another test can hold the just-written binary open for writing until it execs.
+        let mut tries = 0;
+        let out = loop {
+            let mut child = assert_cmd::Command::from_std(self.command(&self.exe(), args));
+            child.timeout(Duration::from_secs(60));
+            match child.output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 40 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                out => break out.unwrap(),
+            }
+        };
         Run {
             code: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8(out.stdout).unwrap(),
