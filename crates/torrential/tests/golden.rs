@@ -362,6 +362,7 @@ fn every_api_route_answers_as_it_did() {
         ("resume", "POST", "/api/resume".into(), Some(json!({ "refs": [running] }))),
         ("remove", "POST", "/api/remove".into(), Some(json!({ "refs": [PAUSED] }))),
         ("ffmpeg", "POST", "/api/ffmpeg".into(), Some(json!({}))),
+        ("get", "POST", "/api/get".into(), Some(json!({ "ref": ARCHIVE }))),
         ("unknown", "GET", "/api/nothing".into(), None),
     ];
     snapshots(

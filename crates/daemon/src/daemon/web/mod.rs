@@ -22,7 +22,8 @@ use std::sync::{Arc, Mutex};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use torrential_core::protocol::Change;
+use torrential_core::filetype::{FileType, Kind};
+use torrential_core::protocol::{Change, GetRequest};
 use torrential_core::{
     Category, Error, ErrorCode, Job, Profile, Release, SearchQuery, SearchResult, Target, TorrentId,
 };
@@ -135,6 +136,17 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
             let Ref { reference } = body(request)?;
             value(downloads::files(ctx, target(&reference)?, METADATA_WAIT).await?)
         }
+        (Method::Post, "get") => {
+            let Ref { reference } = body(request)?;
+            // Only what plays: the videos and their subtitles.
+            let files = [Kind::Video, Kind::Subtitle]
+                .into_iter()
+                .flat_map(FileType::extensions)
+                .map(|extension| format!("*.{extension}"))
+                .collect();
+            let get = GetRequest { target: target(&reference)?, dir: None, files, max_size: None, dry_run: false };
+            value(Got { job: downloads::get(ctx, get).await?.job })
+        }
         (Method::Post, "pause" | "resume" | "remove") => {
             let Refs { refs, delete } = body(request)?;
             if refs.is_empty() {
@@ -220,6 +232,12 @@ struct Jobs {
 #[derive(Serialize)]
 struct Changes {
     changes: Vec<Change>,
+}
+
+/// `POST /api/get`.
+#[derive(Serialize)]
+struct Got {
+    job: Job,
 }
 
 /// The body of every failed request.

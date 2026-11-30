@@ -162,7 +162,11 @@ async fn a_phone_reaches_nothing_until_it_pairs_and_nothing_once_it_is_removed()
     }
     let refused = phone.send("POST", "/api/remove", &[], r#"{"refs":["all"]}"#).await;
     assert_eq!(refused.error(), not_paired);
-    for path in ["/", "/downloads", file.as_str(), "/assets/index.js", "/title/tt0063350"] {
+    let hash = film.info_hash.id().to_hex();
+    let get = phone.send("POST", "/api/get", &[], &format!(r#"{{"ref":"{hash}"}}"#)).await;
+    assert_eq!(get.error(), not_paired);
+    let watch = format!("/watch/magnet%3A%3Fxt%3Durn%3Abtih%3A{hash}?choose=1");
+    for path in ["/", "/downloads", file.as_str(), "/assets/index.js", "/title/tt0063350", watch.as_str()] {
         let page = phone.get(path).await;
         assert_eq!((page.status, page.header("location")), (303, Some("/pair")), "{path}");
     }

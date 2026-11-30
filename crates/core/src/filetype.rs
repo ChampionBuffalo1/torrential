@@ -84,6 +84,11 @@ pub fn extension(path: &str) -> String {
 }
 
 impl FileType {
+    /// The extensions of every file a play takes as `kind`.
+    pub fn extensions(kind: Kind) -> impl Iterator<Item = &'static str> {
+        TABLE.iter().filter(move |row| row.kind == Some(kind)).map(|row| row.extension)
+    }
+
     /// The row for the file at `path`, by its extension.
     pub fn of(path: &str) -> Option<&'static FileType> {
         Self::of_extension(&extension(path))
