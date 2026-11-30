@@ -1,6 +1,5 @@
-# On a push to main, build the engine as release.yml does, and push
-# ghcr.io/<owner>/torrential:latest, :main and :sha-<commit> for linux/amd64 and linux/arm64.
-# nexxeln/torrential publishes its image from release.yml instead, so this skips it.
+# The release: on a push to main, build the engine and push ghcr.io/<owner>/torrential:latest,
+# :main and :sha-<commit> for linux/amd64 and linux/arm64. nexxeln/torrential releases by tag instead.
 name: docker
 
 on:
