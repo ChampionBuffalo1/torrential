@@ -4,7 +4,7 @@ import { asApiError, download } from "../api";
 import { ago, bytes, count, minutesLeft, sentence } from "../lib/format";
 import { useIncognito } from "../lib/incognito";
 import { parseLink, type TorrentLink } from "../lib/link";
-import { linkPlays, setLinkMode } from "../lib/linkMode";
+import { linkPlays, setLinkMode, UNLISTED_STARTED } from "../lib/linkMode";
 import { fileName, readable } from "../lib/release";
 import { forgetPosition, type Position } from "../lib/storage";
 import { isTv } from "../lib/tv";
@@ -44,6 +44,7 @@ export function LinkPanel() {
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState(false);
   const [canPaste, setCanPaste] = useState(() => typeof navigator.clipboard?.readText === "function");
   const link = useMemo(() => parseLink(text), [text]);
   const ref = link ? text.trim() : null;
@@ -52,6 +53,8 @@ export function LinkPanel() {
 
   const write = (value: string) => {
     setProblem(null);
+    setStarted(false);
+    setBusy(false);
     setText(value);
   };
   const play = () => ref && navigate(watchPath(ref));
@@ -68,7 +71,7 @@ export function LinkPanel() {
     if (!ref) return;
     setBusy(true);
     download(ref).then(
-      () => navigate("/downloads"),
+      (job) => (job.unlisted ? setStarted(true) : navigate("/downloads")),
       (thrown) => {
         setBusy(false);
         setProblem(sentence(asApiError(thrown).message));
@@ -85,7 +88,7 @@ export function LinkPanel() {
     }
   };
 
-  const status = problem ?? (empty ? "Link mode is on" : ref ? "Press Enter to play" : "This is not a magnet link, an infohash, or a .torrent URL");
+  const status = problem ?? (started ? UNLISTED_STARTED : null) ?? (empty ? "Link mode is on" : ref ? "Press Enter to play" : "This is not a magnet link, an infohash, or a .torrent URL");
 
   return (
     <>

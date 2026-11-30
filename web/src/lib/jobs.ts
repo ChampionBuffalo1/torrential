@@ -86,6 +86,11 @@ export function waiting(job: Job): string | null {
   return job.waiting_for ? `Waiting for ${job.waiting_for}` : null;
 }
 
+/** The downloads the Downloads page shows: not those started from a link or in incognito. */
+export function listed(jobs: Job[]): Job[] {
+  return jobs.filter((job) => !job.unlisted);
+}
+
 export function isActive(job: Job): boolean {
   return job.state === "downloading" || job.state === "metadata" || job.state === "checking" || job.state === "queued";
 }

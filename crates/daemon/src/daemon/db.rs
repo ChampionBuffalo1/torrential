@@ -113,6 +113,7 @@ CREATE TABLE deletions (
 ) STRICT;
 "#,
     "ALTER TABLE devices ADD COLUMN seen_from TEXT;",
+    "ALTER TABLE jobs ADD COLUMN unlisted INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The engine's database file, checked and migrated to this version's schema. The store, the

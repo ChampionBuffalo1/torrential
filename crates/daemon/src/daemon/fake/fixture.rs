@@ -413,6 +413,7 @@ pub fn seed(store: &mut Store, downloads: &Path, now: i64) -> Result<(), Error> 
             files_verified: Some(landing.files),
             title: None,
             home: crate::daemon::book::Home::Folder,
+            unlisted: false,
         };
         store.insert(&record, Some(&seed.torrent.bytes()), added_at)?;
         let resume = arrived.to_string();

@@ -320,6 +320,7 @@ fn job(hex: &str, name: Option<&str>, status: JobStatus, progress: Progress) -> 
         title: None,
         place: torrential_core::Place::Folder,
         waiting_for: None,
+        unlisted: false,
     }
 }
 

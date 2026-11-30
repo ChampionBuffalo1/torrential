@@ -137,7 +137,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
             value(downloads::files(ctx, target(&reference)?, METADATA_WAIT).await?)
         }
         (Method::Post, "get") => {
-            let Ref { reference } = body(request)?;
+            let Get { reference, unlisted } = body(request)?;
             // Only what plays: the videos and their subtitles.
             let files = [Kind::Video, Kind::Subtitle]
                 .into_iter()
@@ -145,7 +145,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
                 .map(|extension| format!("*.{extension}"))
                 .collect();
             let get = GetRequest { target: target(&reference)?, dir: None, files, max_size: None, dry_run: false };
-            value(Got { job: downloads::get(ctx, get).await?.job })
+            value(Got { job: downloads::get(ctx, get, unlisted).await?.job })
         }
         (Method::Post, "pause" | "resume" | "remove") => {
             let Refs { refs, delete } = body(request)?;
@@ -232,6 +232,16 @@ struct Jobs {
 #[derive(Serialize)]
 struct Changes {
     changes: Vec<Change>,
+}
+
+/// The body of `POST /api/get`.
+#[derive(Deserialize)]
+struct Get {
+    #[serde(rename = "ref")]
+    reference: String,
+    /// Keeps a download this starts off the Downloads page.
+    #[serde(default)]
+    unlisted: bool,
 }
 
 /// `POST /api/get`.

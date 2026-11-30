@@ -19,6 +19,9 @@ pub struct Play {
     reference: String,
     /// The index of the file to watch. Without it, the engine picks the main video.
     file: Option<u32>,
+    /// Keeps a download this starts off the Downloads page.
+    #[serde(default)]
+    unlisted: bool,
 }
 
 #[derive(Serialize)]
@@ -37,7 +40,7 @@ pub async fn play(ctx: &Ctx, request: Play) -> Result<Playing, Error> {
     let deadline = Instant::now() + METADATA_WAIT;
     let (source, _, playable) =
         downloads::prepare(ctx, super::target(&request.reference)?, request.file, deadline).await?;
-    let (job, info) = downloads::begin(ctx, source, &playable, deadline).await?;
+    let (job, info) = downloads::begin(ctx, source, &playable, deadline, request.unlisted).await?;
     Ok(playing(ctx, job, &info, &playable).await)
 }
 

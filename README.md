@@ -145,34 +145,30 @@ The skill teaches Claude Code, Codex, Gemini CLI, Cursor, and other agents to us
 
 ```yaml
 downloads:
-  dir: ~/Downloads/torrents   # default: a torrential folder in Downloads
+  dir: ~/Downloads/torrents # default: a torrential folder in Downloads
 plays:
-  max: 50GiB                  # what plays may take up, default 20GiB
-player: mpv                   # for torrential play: iina, mpv, vlc, or a path
+  max: 50GiB # what plays may take up, default 20GiB
+player: mpv # for torrential play: iina, mpv, vlc, or a path
 subtitles:
-  online: false               # do not look for subtitles online
+  online: false # do not look for subtitles online
 catalog:
-  online: false               # do not look up films and shows online
+  online: false # do not look up films and shows online
 ffmpeg:
-  fetch: false                # do not fetch ffmpeg when it is not installed
-updates: notify               # say when a new version is out instead of installing it, or off
+  fetch: false # do not fetch ffmpeg when it is not installed
+updates: notify # say when a new version is out instead of installing it, or off
 sources:
-  live_checks: 5              # top results whose trackers and the DHT are asked how many seed now,
-                              # default 5; 0 ranks by the indexers' counts alone
-  archive_org: last           # where archive.org's uploads of a film not in the public domain rank:
-                              # on (with the torrents), last (the default), or off
+  live_checks: 5 # top results whose trackers and the DHT are asked how many seed now, default 5; 0 ranks by the indexers' counts alone
+  archive_org: last # where archive.org's uploads of a film not in the public domain rank: on (with the torrents), last (the default), or off
 torrent:
-  interface: wg0              # Linux and macOS: peers, trackers and the DHT use only this network
-                              # interface, such as a VPN's, and wait while it is down
-  port: 25418                 # the port peers connect in on, such as one a VPN forwards; no fallback
-                              # to another port if it is taken
-  file_list_wait: 20s         # how long a play waits for a source's file list, default 20s
-public_address: https://tv.example.com  # the address pairing links use, such as a domain in front of a server
-trusted_proxies: [172.17.0.1, 10.0.0.0/8]  # reverse proxies, by address or CIDR range, whose `X-Forwarded-For` counts
+  interface: wg0 # Linux and macOS: peers, trackers and the DHT use only this network interface, such as a VPN's, and wait while it is down
+  port: 25418 # the port peers connect in on, such as one a VPN forwards; no fallback to another port if it is taken
+  file_list_wait: 20s # how long a play waits for a source's file list, default 20s
+public_address: https://tv.example.com # the address pairing links use, such as a domain in front of a server
+trusted_proxies: [172.17.0.1, 10.0.0.0/8] # reverse proxies, by address or CIDR range, whose `X-Forwarded-For` counts
 branding:
-  name: Cinema                # the web app's name in its header and browser tab, default torrential
-  favicon: ~/icon.png         # the browser tab's icon: a file on the engine's machine, or a URL
-  icon: ~/logo.svg            # the icon beside the name in the header, the same way
+  name: Cinema # the web app's name in its header and browser tab, default torrential
+  favicon: ~/icon.png # the browser tab's icon: a file on the engine's machine, or a URL
+  icon: ~/logo.svg # the icon beside the name in the header, the same way
 ```
 
 ## It never seeds

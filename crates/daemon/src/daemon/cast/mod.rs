@@ -966,6 +966,7 @@ async fn find(
                 player: Player::Device(Viewer { screen: Resolution::P1080, playback: tv.tv.decodes, decoders: None }),
                 plays: Plays::tv(&tv.tv),
                 to: Destination::Plays,
+                unlisted: false,
             };
             let outcome = attempt::run(ctx, ask, |step| {
                 if let AttemptEvent::Resolved { title, video, .. } = &step {
@@ -989,7 +990,7 @@ async fn find(
             if !tv.tv.plays.takes(&path) {
                 return Err(refused(&tv.tv, &path));
             }
-            let (job, _) = downloads::begin(ctx, source, &playable, deadline).await?;
+            let (job, _) = downloads::begin(ctx, source, &playable, deadline, false).await?;
             let video = request.video.clone().or_else(|| job.title.as_ref().and_then(video_of));
             let release = job.title.as_ref().and_then(|link| link.release);
             let resume_at = match &video {

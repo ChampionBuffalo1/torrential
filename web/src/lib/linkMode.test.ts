@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { setIncognito } from "./incognito";
-import { headerLine, linkPlays, setLinkMode } from "./linkMode";
+import { headerLine, linkPlays, setLinkMode, unlisted } from "./linkMode";
 import { savePosition } from "./storage";
 
 const kept = new Map<string, string>();
@@ -38,4 +38,13 @@ test("once incognito is off, the list shows only the plays made with it off", ()
   setIncognito(false);
   savePosition(play("tears-of-steel"));
   expect(linkPlays(false)?.map((entry) => entry.id)).toEqual(["tears-of-steel"]);
+});
+
+test("a download started from a link or in incognito stays off the Downloads page", () => {
+  expect(unlisted()).toBe(false);
+  setLinkMode(true);
+  expect(unlisted()).toBe(true);
+  setLinkMode(false);
+  setIncognito(true);
+  expect(unlisted()).toBe(true);
 });

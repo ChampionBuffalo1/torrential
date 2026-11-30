@@ -54,6 +54,8 @@ pub struct PlayTitle {
     /// Where its download goes. A title played into the plays folder downloads in playing order
     /// to be watched; one played into a folder downloads as `get` downloads, to be kept.
     pub to: Destination,
+    /// Keeps a download this starts off the web app's Downloads page.
+    pub unlisted: bool,
 }
 
 pub enum Outcome {
@@ -467,6 +469,7 @@ impl Trial<'_> {
             setup_max_size: (ctx.preferences)().max_size,
             title: Some(TitlePlay { link, hold }),
             finish,
+            unlisted: ask.unlisted,
         };
         let (job, _) =
             ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await.map_err(
@@ -680,6 +683,7 @@ mod tests {
             player: Player::External,
             plays: Plays::BROWSER,
             to: Destination::Plays,
+            unlisted: false,
         };
         let line: Vec<Release> = (1..=12).map(release).collect();
         type Row<'a> = (Option<u8>, Option<u8>, &'a [u8], &'a [u8]);
@@ -707,6 +711,7 @@ mod tests {
             player: Player::External,
             plays: Plays::BROWSER,
             to: Destination::Plays,
+            unlisted: false,
         };
         let demoted = |n: u8, rejected: bool| Release {
             demoted: Some(torrential_core::Demoted { why: "archive.org: 42 min, expected 96".into(), rejected }),

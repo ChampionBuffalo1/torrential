@@ -130,7 +130,11 @@ title?: TitleLink | null, place: Place,
  * The network interface this download reaches peers through, named while it is missing or
  * down. Nothing arrives until it is back.
  */
-waiting_for?: string | null, } & ({ "state": "queued" } | { "state": "metadata" } | { "state": "checking" } | { "state": "downloading" } | { "state": "paused" } | { "state": "done", finished_at: number, } | { "state": "error", error: Error, });
+waiting_for?: string | null,
+/**
+ * Started from incognito or link mode in the web app, which leaves it off the Downloads page.
+ */
+unlisted?: boolean, } & ({ "state": "queued" } | { "state": "metadata" } | { "state": "checking" } | { "state": "downloading" } | { "state": "paused" } | { "state": "done", finished_at: number, } | { "state": "error", error: Error, });
 
 export type Event = { "event": "snapshot", jobs: Array<Job>, } | { "event": "job", job: Job, } | { "event": "removed", id: string, } | { "event": "heartbeat", at: number, } | { "event": "search_update", result: SearchResult, pending: Array<string>, };
 
@@ -492,7 +496,11 @@ source?: string,
 /**
  * The download that stalled.
  */
-replace?: string, };
+replace?: string,
+/**
+ * Keeps a download this starts off the Downloads page.
+ */
+unlisted?: boolean, };
 
 export type PlayingLine = { "type": "playing", video: string, release: Release, play: PlayInfo, resume_at: number | null, };
 

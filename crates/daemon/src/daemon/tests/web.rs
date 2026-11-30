@@ -351,6 +351,23 @@ async fn a_search_takes_a_json_post_so_another_website_cannot_start_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_download_started_unlisted_stays_off_the_list_until_asked_for_in_the_open() {
+    let h = Harness::new();
+    let film = torrent(65, "film", &[("Film.mkv", GIB)]);
+    h.swarm.publish(film.clone());
+    let (status, playing) = post(&h, "/api/play", json!({ "ref": magnet_link(&film), "unlisted": true })).await;
+    assert_eq!((status, &playing["job"]["unlisted"]), (200, &json!(true)), "{playing}");
+    let (_, again) = post(&h, "/api/get", json!({ "ref": prefix(&film), "unlisted": true })).await;
+    assert_eq!(again["job"]["unlisted"], json!(true), "{again}");
+    assert_eq!(get(&h, "/api/jobs").await.1["jobs"][0]["unlisted"], json!(true));
+
+    let (_, listed) = post(&h, "/api/play", json!({ "ref": prefix(&film) })).await;
+    assert_eq!(listed["job"].get("unlisted"), None, "{listed}");
+    let (_, still) = post(&h, "/api/get", json!({ "ref": prefix(&film), "unlisted": true })).await;
+    assert_eq!(still["job"].get("unlisted"), None, "a listed download stays listed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn play_picks_the_video_and_its_subtitles_and_says_where_they_are() {
     let h = Harness::new();
     let film =
@@ -1427,6 +1444,7 @@ async fn a_title_play_whose_download_goes_before_its_video_is_served_fails_with_
         player: Player::External,
         plays: torrential_core::Plays::BROWSER,
         to: Destination::Plays,
+        unlisted: false,
     };
     let outcome = attempt::run(&h.running.ctx, ask, |_| {}).await;
     h.changes(Request::Remove { refs: vec![prefix(&night[3])], delete: false }).await.unwrap();

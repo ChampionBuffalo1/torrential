@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { isIncognito } from "./incognito";
 import { type Position, positions } from "./storage";
 
 const KEY = "torrential:link-mode";
@@ -36,6 +37,18 @@ export function setLinkMode(value: boolean): void {
   }
   changed();
 }
+
+export function isLinkMode(): boolean {
+  return on;
+}
+
+/** Whether a download started now stays off the Downloads page: one from a link, or any in incognito. */
+export function unlisted(): boolean {
+  return on || isIncognito();
+}
+
+/** What a download that stays off the Downloads page says once it starts. */
+export const UNLISTED_STARTED = "Downloading into your downloads folder. It stays off the Downloads page.";
 
 export function useLinkMode(): boolean {
   return useSyncExternalStore(
