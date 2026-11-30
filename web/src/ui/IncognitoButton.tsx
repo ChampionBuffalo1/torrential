@@ -1,4 +1,7 @@
+import { type RefObject, useRef } from "react";
 import { setIncognito, useIncognito } from "../lib/incognito";
+import { isBack } from "../lib/tv";
+import { Button } from "./Button";
 
 function IncognitoIcon({ filled }: { filled: boolean }) {
   return (
@@ -21,18 +24,59 @@ function IncognitoIcon({ filled }: { filled: boolean }) {
   );
 }
 
+/** Asks before incognito ends, since that deletes what it downloaded. */
+function LeaveDialog({ dialog }: { dialog: RefObject<HTMLDialogElement | null> }) {
+  const close = () => dialog.current?.close();
+  const leave = () => {
+    close();
+    setIncognito(false);
+  };
+  return (
+    <dialog
+      ref={dialog}
+      aria-labelledby="leave-incognito-title"
+      onKeyDown={(event) => {
+        if (!isBack(event.nativeEvent)) return;
+        event.preventDefault();
+        close();
+      }}
+      onClick={(event) => event.target === event.currentTarget && close()}
+      className="m-auto w-[calc(100%-2rem)] max-w-xs animate-pop rounded-2xl bg-neutral-900/90 p-0 text-ink inset-ring inset-ring-white/10 backdrop-blur-xl backdrop:bg-black/60 motion-reduce:animate-none"
+    >
+      <h2 id="leave-incognito-title" className="flex items-center gap-2 px-6 pt-5 pb-4 text-base font-medium">
+        <span className="text-incognito">
+          <IncognitoIcon filled />
+        </span>
+        Leave incognito?
+      </h2>
+      <div className="flex justify-end gap-2 px-6 pb-5">
+        <Button autoFocus onClick={close}>
+          No
+        </Button>
+        <Button variant="primary" onClick={leave}>
+          Yes
+        </Button>
+      </div>
+    </dialog>
+  );
+}
+
 export function IncognitoButton() {
   const on = useIncognito();
+  const dialog = useRef<HTMLDialogElement>(null);
   return (
-    <button
-      type="button"
-      aria-pressed={on}
-      aria-label={on ? "Turn off incognito" : "Turn on incognito"}
-      title={on ? "Incognito is on: nothing you watch is kept" : "Incognito: don't keep what you watch"}
-      onClick={() => setIncognito(!on)}
-      className={`grid size-9 cursor-pointer place-items-center rounded-lg pointer-coarse:size-11 ${on ? "bg-incognito/16 text-incognito" : "text-soft hover:bg-white/5 hover:text-ink"}`}
-    >
-      <IncognitoIcon filled={on} />
-    </button>
+    <>
+      <button
+        type="button"
+        aria-pressed={on}
+        aria-label={on ? "Turn off incognito" : "Turn on incognito"}
+        title="Incognito"
+        onClick={() => (on ? dialog.current?.showModal() : setIncognito(true))}
+        className={`grid size-9 cursor-pointer place-items-center rounded-lg pointer-coarse:size-11 ${on ? "bg-incognito/16 text-incognito" : "text-soft hover:bg-white/5 hover:text-ink"}`}
+      >
+        <IncognitoIcon filled={on} />
+      </button>
+      <LeaveDialog dialog={dialog} />
+    </>
   );
 }

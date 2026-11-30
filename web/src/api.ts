@@ -5,7 +5,7 @@
 // A failed request answers with a 4xx or 5xx status and `{ "error": ApiError }`.
 //
 //   POST /api/search      { q, category?, limit?, fresh? }   NDJSON stream of SearchMessage
-//   POST /api/play        { ref, file?, unlisted? }     PlayInfo
+//   POST /api/play        { ref, file?, unlisted?, incognito? }  PlayInfo
 //   GET  /api/media?id=&file=                           MediaInfo
 //   GET  /api/stream?id=&file=&t=&audio=&video=         fragmented MP4, see streamUrl
 //   GET  /api/subtitles?id=&file=[&stream=&t=]          WebVTT, see subtitleUrl
@@ -17,7 +17,8 @@
 //   GET  /api/events                                    server-sent events, each `data:` a JobEvent
 //   GET  /api/jobs                                      { jobs: Job[] }
 //   POST /api/files       { ref }                       FilesReply
-//   POST /api/get         { ref, unlisted? }            { job: Job }, a download that does not play
+//   POST /api/get         { ref, unlisted?, incognito? }  { job: Job }, a play no one watches yet
+//   POST /api/incognito/end  { session }                { changes: Change[] }, deletes what the session downloaded
 //   POST /api/pause | /api/resume  { refs }               { changes: Change[] }
 //   POST /api/remove      { refs, delete? }              { changes: Change[] }
 //   GET  /{id}/{file index}/{name}                      the file's bytes, with Range support
@@ -119,8 +120,8 @@ import type {
   Watched,
 } from "./wire";
 import { THUMBNAIL_EVERY } from "./wire";
-import { isIncognito } from "./lib/incognito";
-import { unlisted } from "./lib/linkMode";
+import { incognitoSession } from "./lib/incognito";
+import { isLinkMode } from "./lib/linkMode";
 
 export type {
   AudioTrack,
@@ -310,13 +311,18 @@ export async function* search(
   yield* searchMessages("/api/search", { method: "POST", headers: { "content-type": "application/json" }, body, signal });
 }
 
+/** What keeps a download started now from the Downloads page: link mode, or this browser's incognito session, whose end deletes it. */
+function hidden(): { unlisted: boolean; incognito?: string } {
+  return { unlisted: isLinkMode(), incognito: incognitoSession() ?? undefined };
+}
+
 /**
  * Starts or joins the download of `ref` (a Release or Job ID, magnet link, infohash, or .torrent URL)
  * and fetches one video first. Without `file`, the engine picks the main video. Waits for the file
  * list, up to a minute for a magnet.
  */
 export function play(ref: string, file?: number, signal?: AbortSignal): Promise<PlayInfo> {
-  return post("/api/play", { ref, file, unlisted: unlisted() }, signal);
+  return post("/api/play", { ref, file, ...hidden() }, signal);
 }
 
 export function media(id: string, file: number, signal?: AbortSignal): Promise<MediaInfo> {
@@ -389,9 +395,12 @@ export function files(ref: string, signal?: AbortSignal): Promise<FilesReply> {
   return post("/api/files", { ref }, signal);
 }
 
-/** Adds the download of `ref` without playing it, as `torrential get` does. */
+/**
+ * Starts the download of every video in `ref` and their subtitles without playing them. It goes into the plays folder
+ * as a play does, so it pauses once no one has watched it for a while and leaves when the folder is full.
+ */
 export function download(ref: string): Promise<Job> {
-  return post<{ job: Job }>("/api/get", { ref, unlisted: unlisted() }).then((body) => body.job);
+  return post<{ job: Job }>("/api/get", { ref, ...hidden() }).then((body) => body.job);
 }
 
 /** With `remove`, `deleteFiles` moves the files of a download in a folder the person chose to the Trash too. */
@@ -449,7 +458,7 @@ export async function* sources(video: string, viewer?: Promise<Viewer>, signal?:
  * does at each step. Throws an EngineError when the engine refuses the request before it starts.
  */
 export async function* playTitle(request: PlayTitle, signal?: AbortSignal): AsyncGenerator<PlayMessage> {
-  const body = JSON.stringify({ ...request, unlisted: isIncognito() });
+  const body = JSON.stringify({ ...request, incognito: incognitoSession() ?? undefined });
   const init = { method: "POST", headers: { "content-type": "application/json" }, body, signal };
   const response = await answered("/api/title/play", init);
   yield* lines<PlayMessage>(response);

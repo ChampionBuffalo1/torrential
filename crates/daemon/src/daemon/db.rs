@@ -114,6 +114,7 @@ CREATE TABLE deletions (
 "#,
     "ALTER TABLE devices ADD COLUMN seen_from TEXT;",
     "ALTER TABLE jobs ADD COLUMN unlisted INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE jobs ADD COLUMN incognito TEXT;",
 ];
 
 /// The engine's database file, checked and migrated to this version's schema. The store, the

@@ -12,8 +12,8 @@ expression: value
         "v1": "4c1e9a5d3b8e2f1c4a5d3b8e2f1c4a5d3b8e2f1c"
       },
       "name": "night_of_the_living_dead",
-      "dir": "[home]/Downloads/torrential",
-      "path": "[home]/Downloads/torrential/night_of_the_living_dead",
+      "dir": "[home]/th/data/plays/4c1e9a5d3b8e2f1c-0",
+      "path": "[home]/th/data/plays/4c1e9a5d3b8e2f1c-0/night_of_the_living_dead",
       "state": "checking",
       "progress": {
         "size": 1432404992,
@@ -27,27 +27,14 @@ expression: value
       "selection": {
         "kind": "patterns",
         "value": [
-          "*.mkv",
-          "*.mp4",
-          "*.m4v",
-          "*.mov",
-          "*.webm",
-          "*.avi",
-          "*.ts",
-          "*.m2ts",
-          "*.wmv",
-          "*.mpg",
-          "*.mpeg",
-          "*.ogv",
-          "*.srt",
-          "*.ass",
-          "*.ssa",
-          "*.vtt",
-          "*.sub"
+          "night_of_the_living_dead.mp4",
+          "night_of_the_living_dead.ogv",
+          "night_of_the_living_dead_512kb.mp4",
+          "night_of_the_living_dead.srt"
         ]
       },
       "added_at": "[redacted]",
-      "place": "folder"
+      "place": "plays"
     }
   }
 }

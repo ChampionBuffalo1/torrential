@@ -1,9 +1,9 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { useBrand } from "../lib/brand";
 import { useIncognito } from "../lib/incognito";
 import { isActive, listed, useJobs } from "../lib/jobs";
-import { headerLine, useLinkMode } from "../lib/linkMode";
-import { Link } from "../router";
+import { headerLine, setLinkMode, useLinkMode } from "../lib/linkMode";
+import { homePath, Link, navigate } from "../router";
 import { IncognitoButton } from "./IncognitoButton";
 import { LinkModeButton } from "./LinkModeButton";
 import { UpdateNotice } from "./UpdateNotice";
@@ -19,8 +19,24 @@ function Icon({ children }: { children: ReactNode }) {
   );
 }
 
+/** `/` from a page without a search field goes to the one on home. A page with one focuses it itself. */
+function useSearchKey() {
+  useEffect(() => {
+    const pressed = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      if ((event.target as Element).closest("input, textarea, select") || document.querySelector("search input")) return;
+      event.preventDefault();
+      setLinkMode(false);
+      navigate(homePath());
+    };
+    addEventListener("keydown", pressed);
+    return () => removeEventListener("keydown", pressed);
+  }, []);
+}
+
 /** `current` is the page of the main navigation this one is, if any. */
 export function Header({ current }: { current: "search" | "downloads" | null }) {
+  useSearchKey();
   const { jobs, link } = useJobs();
   const brand = useBrand();
   const incognito = useIncognito();
@@ -63,7 +79,7 @@ export function Header({ current }: { current: "search" | "downloads" | null }) 
         )}
       </div>
       <nav aria-label="Main" className="flex shrink-0 items-center gap-1">
-        <Link href="/" aria-label="Search" title="Search" aria-current={current === "search" ? "page" : undefined} className={item}>
+        <Link href="/" aria-label="Search" title="Search (/)" aria-current={current === "search" ? "page" : undefined} className={item}>
           <Icon>
             <circle cx="7" cy="7" r="4.5" />
             <path d="M10.5 10.5 14 14" />

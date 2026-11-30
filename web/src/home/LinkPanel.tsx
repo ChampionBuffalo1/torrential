@@ -1,17 +1,14 @@
 import { ClipboardDocumentIcon, PlayIcon, XMarkIcon } from "@heroicons/react/16/solid";
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { asApiError, download } from "../api";
-import { ago, bytes, count, minutesLeft, sentence } from "../lib/format";
-import { useIncognito } from "../lib/incognito";
+import { bytes, count, sentence } from "../lib/format";
 import { parseLink, type TorrentLink } from "../lib/link";
-import { linkPlays, setLinkMode, UNLISTED_STARTED } from "../lib/linkMode";
-import { fileName, readable } from "../lib/release";
-import { forgetPosition, type Position } from "../lib/storage";
+import { setLinkMode, UNLISTED_STARTED } from "../lib/linkMode";
+import { readable } from "../lib/release";
 import { isTv } from "../lib/tv";
-import { choosePath, Link, navigate, watchPath } from "../router";
-import { Button, buttonClass } from "../ui/Button";
+import { choosePath, navigate, watchPath } from "../router";
+import { Button } from "../ui/Button";
 import { MagnetIcon } from "../ui/MagnetIcon";
-import { Meter } from "../ui/Meter";
 
 const FIELD_BUTTON =
   "relative hit-area flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-soft hover:bg-white/10 hover:text-ink";
@@ -160,65 +157,6 @@ export function LinkPanel() {
         </section>
       )}
 
-      <Played />
     </>
-  );
-}
-
-function PlayedRow({ entry, onForget }: { entry: Position; onForget: () => void }) {
-  const name = readable(fileName(entry.path));
-  const facts = [entry.finished ? "Watched" : minutesLeft(entry.time, entry.duration), ago(entry.at / 1000)].join(" · ");
-  return (
-    <li className="relative">
-      <Link
-        href={watchPath(entry.id, entry.file)}
-        className="flex items-center gap-4 rounded-lg py-2.5 pr-12 pl-3 hover:bg-white/5 max-sm:rounded-none max-sm:border-b max-sm:border-white/6 max-sm:py-3 max-sm:pl-0"
-      >
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <p className="truncate text-base font-medium text-ink sm:text-sm">
-            {name.title} <span className="font-normal text-pencil">{name.tags}</span>
-          </p>
-          <div className="max-w-80">
-            <Meter fraction={entry.finished ? 1 : entry.time / entry.duration} label="Watched" />
-          </div>
-          <p className="text-[0.8125rem] text-pencil tabular-nums">{facts}</p>
-        </div>
-        <span className={`${buttonClass({})} shrink-0 max-sm:hidden`}>{entry.finished ? "Play again" : "Resume"}</span>
-      </Link>
-      <button
-        type="button"
-        aria-label={`Forget where ${name.title} stopped`}
-        title="Forget this position"
-        onClick={onForget}
-        className="absolute top-1/2 right-1 hit-area flex size-7 -translate-y-1/2 items-center justify-center rounded-md hover:bg-white/10 max-sm:right-0"
-      >
-        <XMarkIcon className="size-4 fill-pencil" />
-      </button>
-    </li>
-  );
-}
-
-/** This browser's plays, newest first. Hidden while incognito is on. */
-function Played() {
-  const incognito = useIncognito();
-  const [, setForgotten] = useState(0);
-  const plays = linkPlays(incognito);
-  if (plays === null) return <p className="pt-5 text-sm text-pencil">Incognito is on. What you play from links is not kept.</p>;
-  if (plays.length === 0) return null;
-  const forget = (entry: Position) => {
-    forgetPosition(entry.id, entry.file);
-    setForgotten((n) => n + 1);
-  };
-  return (
-    <section aria-labelledby="played" className="flex flex-col gap-1 pt-5">
-      <h2 id="played" className="text-sm font-medium text-pencil">
-        Played from links
-      </h2>
-      <ol role="list" className="-mx-3 mt-1 flex flex-col gap-px max-sm:mx-0">
-        {plays.map((entry) => (
-          <PlayedRow key={`${entry.id}:${entry.file}`} entry={entry} onForget={() => forget(entry)} />
-        ))}
-      </ol>
-    </section>
   );
 }

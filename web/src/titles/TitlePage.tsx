@@ -133,7 +133,7 @@ export function TitlePage({ id, season, sources }: Props) {
           </div>
         )}
         {state.kind === "failed" && (
-          <main className="flex max-w-[60ch] flex-col items-start gap-2 pt-[min(8vh,--spacing(16))]">
+          <main className="flex max-w-[60ch] flex-col items-start gap-2 pt-[min(3vh,--spacing(6))]">
             <h1 className="text-lg font-medium text-ink">This title cannot be shown</h1>
             <p className="text-base text-pretty text-soft sm:text-sm">{sentence(state.error.message)}</p>
             {state.error.hint && <p className="text-base text-pretty text-pencil sm:text-sm">{sentence(state.error.hint)}</p>}

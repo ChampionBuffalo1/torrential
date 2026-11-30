@@ -136,7 +136,7 @@ impl Harness {
             setup_max_size: None,
             title: title.map(|title| TitlePlay { link: link(title), hold }),
             finish: Finish::Stream,
-            unlisted: false,
+            hidden: Default::default(),
         };
         (play, hold)
     }
@@ -195,7 +195,7 @@ impl Harness {
             player: Player::External,
             plays: torrential_core::Plays::BROWSER,
             to: Destination::Plays,
-            unlisted: false,
+            hidden: Default::default(),
         };
         let mut steps = Vec::new();
         attempt::run(&self.running.ctx, ask, |event| steps.push(step(&serde_json::to_value(event).unwrap()))).await;
@@ -212,7 +212,7 @@ impl Harness {
             player: Player::External,
             plays: torrential_core::Plays::BROWSER,
             to: Destination::Folder(None),
-            unlisted: false,
+            hidden: Default::default(),
         };
         let mut steps = Vec::new();
         attempt::run(&self.running.ctx, ask, |event| steps.push(serde_json::to_value(event).unwrap())).await;
@@ -733,7 +733,7 @@ async fn testing(h: &Harness, source: &fake::TorrentFile) -> tokio::task::JoinHa
         player: Player::External,
         plays: torrential_core::Plays::BROWSER,
         to: Destination::Plays,
-        unlisted: false,
+        hidden: Default::default(),
     };
     let (told, mut steps) = tokio::sync::mpsc::unbounded_channel();
     let play = tokio::spawn(async move {

@@ -8,6 +8,7 @@ use crate::playback::stream::{self, Playable};
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc};
 use torrential_core::Plays;
+use torrential_core::filetype::FileType;
 use torrential_core::protocol::{Change, Event, FilesReply, GetRequest, METADATA_WAIT, PlayReply, PlayRequest, Stream};
 use torrential_core::text::sanitize;
 use torrential_core::{
@@ -16,11 +17,12 @@ use torrential_core::{
 };
 
 use super::BoxFuture;
+use super::book::Hidden;
 use super::ctx::Ctx;
 use super::files;
 use super::http;
 use super::magnet::{self, Magnet};
-use super::metainfo::Metainfo;
+use super::metainfo::{MetaFile, Metainfo};
 use super::owner::plays::Destination;
 use super::owner::{
     Command, FileBytes, FilesInfo, Finish, GetCommand, MetaTarget, Origin, PlayCommand, Resolved, Source, Update,
@@ -266,12 +268,7 @@ pub(super) async fn metadata(ctx: &Ctx, target: MetaTarget, deadline: Instant) -
     ctx.owner.ask(|reply| Command::Metadata { target, deadline, reply }).await
 }
 
-/// `unlisted` keeps a download this makes off the web app's Downloads page.
-pub(super) async fn get(
-    ctx: &Ctx,
-    request: GetRequest,
-    unlisted: bool,
-) -> Result<torrential_core::protocol::GetReply, Error> {
+pub(super) async fn get(ctx: &Ctx, request: GetRequest) -> Result<torrential_core::protocol::GetReply, Error> {
     let GetRequest { target, dir, files, max_size, dry_run } = request;
     let setup_max_size = (ctx.preferences)().max_size;
     let mut source = resolve(ctx, target, "get").await?;
@@ -282,7 +279,7 @@ pub(super) async fn get(
             None => Source::Torrent { metainfo: (*info.metainfo).clone(), origin: Origin::Peers },
         };
     }
-    let get = GetCommand { source, dir, files, max_size, setup_max_size, dry_run, unlisted };
+    let get = GetCommand { source, dir, files, max_size, setup_max_size, dry_run, hidden: Hidden::default() };
     ctx.owner.ask(|reply| Command::Get { get: Box::new(get), reply }).await
 }
 
@@ -299,7 +296,7 @@ pub(super) async fn play(ctx: &Ctx, request: PlayRequest) -> Result<PlayReply, E
         setup_max_size,
         title: None,
         finish: Finish::Stream,
-        unlisted: false,
+        hidden: Hidden::default(),
     };
     let (job, metainfo) = ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await?;
     let streams = streams(ctx, job.id, &metainfo, files);
@@ -435,7 +432,14 @@ pub(super) async fn prepare(
     file: Option<u32>,
     deadline: Instant,
 ) -> Result<(Source, Arc<Metainfo>, Playable), Error> {
-    let (source, metainfo) = match resolve(ctx, target, "play").await? {
+    let (source, metainfo) = torrent(ctx, target, deadline).await?;
+    let playable = choose(&metainfo, file)?;
+    Ok((source, metainfo, playable))
+}
+
+/// The torrent `target` names and its files.
+async fn torrent(ctx: &Ctx, target: Target, deadline: Instant) -> Result<(Source, Arc<Metainfo>), Error> {
+    Ok(match resolve(ctx, target, "play").await? {
         Source::Download(id) => {
             let info = metadata(ctx, MetaTarget::Job(id), deadline).await?;
             (Source::Download(id), info.metainfo)
@@ -452,28 +456,46 @@ pub(super) async fn prepare(
             let shared = Arc::new(metainfo.clone());
             (Source::Torrent { metainfo, origin }, shared)
         }
-    };
-    let playable = choose(&metainfo, file)?;
-    Ok((source, metainfo, playable))
+    })
 }
 
 /// Starts or joins the download of `playable`'s video and subtitles, which come first and in
-/// playing order. `unlisted` keeps a download this makes off the web app's Downloads page.
+/// playing order. `hidden` is what the web app keeps a download this makes from.
 pub(super) async fn begin(
     ctx: &Ctx,
     source: Source,
     playable: &Playable,
     deadline: Instant,
-    unlisted: bool,
+    hidden: Hidden,
 ) -> Result<(Job, FilesInfo), Error> {
     let files = [playable.video].into_iter().chain(playable.subtitles.iter().copied()).collect();
-    let setup_max_size = (ctx.preferences)().max_size;
-    let to = Destination::Plays;
-    let play = PlayCommand { source, to, files, setup_max_size, title: None, finish: Finish::Stream, unlisted };
-    let (job, _) = ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await?;
+    let job = start_play(ctx, source, files, hidden).await?;
     let info = metadata(ctx, MetaTarget::Job(job.id), deadline).await?;
     fetch_end(ctx, job.id, playable.video, info.metainfo.files[playable.video as usize].size);
     Ok((job, info))
+}
+
+/// Starts or joins the download of every video in `target` and their subtitles as a play no one
+/// watches yet: into the plays folder, in playing order, pausing once no one has streamed it for
+/// a while and leaving the folder as any play does.
+pub(super) async fn start_unwatched(ctx: &Ctx, target: Target, hidden: Hidden) -> Result<Job, Error> {
+    let (source, metainfo) = torrent(ctx, target, Instant::now() + METADATA_WAIT).await?;
+    let plays = |file: &&MetaFile| FileType::of(&file.path).is_some_and(|kind| kind.kind.is_some());
+    let files: Vec<u32> = (0..).zip(&metainfo.files).filter(|(_, file)| plays(file)).map(|(i, _)| i).collect();
+    if files.is_empty() {
+        let name = sanitize(&metainfo.name);
+        return Err(Error::new(ErrorCode::NoSelection, format!("{name} has no video file")));
+    }
+    start_play(ctx, source, files, hidden).await
+}
+
+/// Starts or joins a play of `files` of `source` into the plays folder.
+async fn start_play(ctx: &Ctx, source: Source, files: Vec<u32>, hidden: Hidden) -> Result<Job, Error> {
+    let setup_max_size = (ctx.preferences)().max_size;
+    let to = Destination::Plays;
+    let play = PlayCommand { source, to, files, setup_max_size, title: None, finish: Finish::Stream, hidden };
+    let (job, _) = ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await?;
+    Ok(job)
 }
 
 /// Asks the engine for the end of file `index` of a download that starts playing. A player, and
