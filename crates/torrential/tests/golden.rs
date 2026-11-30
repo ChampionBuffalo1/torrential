@@ -247,12 +247,33 @@ fn full_id(home: &Home, short: &str) -> String {
 fn snapshots(answers: impl IntoIterator<Item = (String, Value)>) {
     let changed: Vec<String> = answers
         .into_iter()
+        .map(|(name, value)| (name, tried_in_order(value)))
         .filter(|(name, value)| {
             std::panic::catch_unwind(|| insta::assert_json_snapshot!(name.as_str(), value)).is_err()
         })
         .map(|(name, _)| name)
         .collect();
     assert!(changed.is_empty(), "changed: {}", changed.join(", "));
+}
+
+/// A title play tries first whichever raced source's file list arrives first, so the sources it
+/// tried are compared by release, not in the order the race left them.
+fn tried_in_order(mut value: Value) -> Value {
+    match &mut value {
+        Value::Object(map) => {
+            for (key, inner) in map.iter_mut() {
+                *inner = tried_in_order(inner.take());
+                if key == "tried"
+                    && let Value::Array(tried) = inner
+                {
+                    tried.sort_by(|a, b| a["release"].to_string().cmp(&b["release"].to_string()));
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| *item = tried_in_order(item.take())),
+        _ => {}
+    }
+    value
 }
 
 #[test]
