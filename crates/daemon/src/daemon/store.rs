@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use torrential_core::{Error, InfoHash, PieceMap, Release, Selection, TitleLink, TorrentId};
 
 use super::admission::Cap;
-use super::book::{Home, Identity, Intent, JobRecord, Linked, Play, PlayName};
+use super::book::{Hidden, Home, Identity, Intent, JobRecord, Linked, Play, PlayName};
 use super::db::{Db, corrupt, sql_error};
 use super::search_port::SavedLink;
 
@@ -68,7 +68,7 @@ impl Store {
             .prepare(
                 "SELECT j.id, j.info_hash, j.name, j.dir, j.selection, j.max_size, j.magnet, j.intent, j.finished_at, \
                  j.error, j.added_at, j.verified, j.piece_map, j.files_verified, m.bytes, j.max_size_from_setup, \
-                 t.title, t.span, t.release, t.played, p.watched_at, p.by_hand, p.device, p.inode, j.unlisted FROM jobs j \
+                 t.title, t.span, t.release, t.played, p.watched_at, p.by_hand, p.device, p.inode, j.unlisted, j.incognito FROM jobs j \
                  LEFT JOIN metainfo m ON m.id = j.id \
                  LEFT JOIN job_titles t ON t.job = j.id \
                  LEFT JOIN plays p ON p.job = j.id \
@@ -106,7 +106,7 @@ impl Store {
                         r.get::<_, Option<i64>>(22)?,
                         r.get::<_, Option<i64>>(23)?,
                     ),
-                    r.get::<_, bool>(24)?,
+                    (r.get::<_, bool>(24)?, r.get::<_, Option<String>>(25)?),
                 ))
             })
             .map_err(|e| self.fail(e))?;
@@ -131,7 +131,7 @@ impl Store {
                 from_setup,
                 title,
                 play,
-                unlisted,
+                (unlisted, incognito),
             ) = row.map_err(|e| self.fail(e))?;
             let bad = |what: &str| corrupt(&self.path, &format!("job {id} has an unreadable {what}"));
             let intent = match (intent.as_str(), finished_at, error) {
@@ -166,7 +166,7 @@ impl Store {
                     }
                     _ => Home::Folder,
                 },
-                unlisted,
+                hidden: Hidden { unlisted, incognito },
             };
             jobs.push(StoredJob { record, metainfo: bytes });
         }
@@ -178,8 +178,8 @@ impl Store {
         self.write(|tx| {
             tx.execute(
                 "INSERT INTO jobs (id, info_hash, name, dir, selection, max_size, magnet, intent, finished_at, error, added_at, verified, \
-                 piece_map, files_verified, max_size_from_setup, unlisted) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                 piece_map, files_verified, max_size_from_setup, unlisted, incognito) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     record.id.to_hex(),
                     json(&record.info_hash),
@@ -196,7 +196,8 @@ impl Store {
                     record.piece_map.map(|m| m.to_string()),
                     record.files_verified.as_ref().map(json),
                     record.cap.from_setup,
-                    record.unlisted,
+                    record.hidden.unlisted,
+                    record.hidden.incognito,
                 ],
             )?;
             insert_aliases(tx, record.id, &record.info_hash)?;
@@ -449,8 +450,14 @@ impl Store {
         self.write(|tx| insert_link(tx, id, link, now))
     }
 
-    pub fn list(&mut self, id: TorrentId) -> Result<(), Error> {
-        self.write(|tx| tx.execute("UPDATE jobs SET unlisted = 0 WHERE id = ?1", [id.to_hex()]).map(drop))
+    pub fn hide(&mut self, id: TorrentId, hidden: &Hidden) -> Result<(), Error> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE jobs SET unlisted = ?2, incognito = ?3 WHERE id = ?1",
+                params![id.to_hex(), hidden.unlisted, hidden.incognito],
+            )
+            .map(drop)
+        })
     }
 
     pub fn played(&mut self, id: TorrentId) -> Result<(), Error> {
@@ -704,7 +711,7 @@ mod tests {
             files_verified: None,
             title: None,
             home: Home::Folder,
-            unlisted: false,
+            hidden: Hidden::default(),
         }
     }
 
@@ -737,16 +744,17 @@ mod tests {
     }
 
     #[test]
-    fn an_unlisted_job_stays_unlisted_until_listed() {
+    fn a_hidden_job_stays_hidden_until_shown() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let mut store = open(&path);
-        store.insert(&JobRecord { unlisted: true, ..record(1) }, None, 100).unwrap();
-        store.insert(&JobRecord { unlisted: true, ..record(2) }, None, 100).unwrap();
-        store.list(TorrentId::from_bytes([2; 20])).unwrap();
+        let hidden = Hidden { unlisted: true, incognito: Some("a1".into()) };
+        store.insert(&JobRecord { hidden: hidden.clone(), ..record(1) }, None, 100).unwrap();
+        store.insert(&JobRecord { hidden: hidden.clone(), ..record(2) }, None, 100).unwrap();
+        store.hide(TorrentId::from_bytes([2; 20]), &Hidden::default()).unwrap();
         drop(store);
-        let unlisted: Vec<bool> = open(&path).jobs().unwrap().iter().map(|job| job.record.unlisted).collect();
-        assert_eq!(unlisted, [true, false]);
+        let stored: Vec<Hidden> = open(&path).jobs().unwrap().into_iter().map(|job| job.record.hidden).collect();
+        assert_eq!(stored, [hidden, Hidden::default()]);
     }
 
     #[test]

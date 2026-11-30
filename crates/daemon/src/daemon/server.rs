@@ -40,7 +40,7 @@ pub async fn handle(ctx: &Ctx, request: Request) -> Response {
         Request::Files { target, timeout_ms } => {
             files(ctx, target, Duration::from_millis(timeout_ms.into())).await.map(|files| Response::Files { files })
         }
-        Request::Get(request) => get(ctx, request, false).await.map(|reply| Response::Get { reply: Box::new(reply) }),
+        Request::Get(request) => get(ctx, request).await.map(|reply| Response::Get { reply: Box::new(reply) }),
         Request::Play(request) => play(ctx, request).await.map(|reply| Response::Play { reply: Box::new(reply) }),
         Request::Status { refs } => {
             owner.ask(|reply| Command::Status { refs, reply }).await.map(|jobs| Response::Jobs { jobs })
@@ -184,7 +184,7 @@ async fn play_title(
         player: Player::External,
         plays: Plays::ANY,
         to: to.clone(),
-        unlisted: false,
+        hidden: Default::default(),
     };
     let played = match attempt::run(ctx, ask, |step| drop(steps.send(step))).await {
         Outcome::Played(played) => *played,

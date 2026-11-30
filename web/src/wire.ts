@@ -498,9 +498,9 @@ source?: string,
  */
 replace?: string,
 /**
- * Keeps a download this starts off the Downloads page.
+ * The incognito session that plays it, whose end deletes a download this starts.
  */
-unlisted?: boolean, };
+incognito?: string, };
 
 export type PlayingLine = { "type": "playing", video: string, release: Release, play: PlayInfo, resume_at: number | null, };
 

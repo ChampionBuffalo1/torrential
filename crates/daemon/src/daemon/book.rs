@@ -85,8 +85,33 @@ pub struct JobRecord {
     pub files_verified: Option<Vec<u64>>,
     pub title: Option<Linked>,
     pub home: Home,
-    /// Kept off the web app's Downloads page.
+    pub hidden: Hidden,
+}
+
+/// What the web app keeps a download from.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Hidden {
+    /// Kept off the Downloads page.
     pub unlisted: bool,
+    /// The incognito session that started it, whose end deletes it.
+    pub incognito: Option<String>,
+}
+
+impl Hidden {
+    /// What a request from the web app keeps a download from. Incognito keeps it off the
+    /// Downloads page too.
+    pub fn new(unlisted: bool, incognito: Option<String>) -> Self {
+        Hidden { unlisted: unlisted || incognito.is_some(), incognito }
+    }
+
+    /// What a download stays hidden from once `asker` asks for it too: the Downloads page only
+    /// if both keep it off, and an incognito session only if both are that session.
+    pub fn joined(&self, asker: &Hidden) -> Hidden {
+        Hidden {
+            unlisted: self.unlisted && asker.unlisted,
+            incognito: self.incognito.clone().filter(|_| self.incognito == asker.incognito),
+        }
+    }
 }
 
 /// Where a download's files live, which decides who may delete them.
@@ -262,7 +287,7 @@ impl JobEntry {
                 Home::Plays(_) => Place::Plays,
             },
             waiting_for: waiting_for.map(str::to_string),
-            unlisted: self.record.unlisted,
+            unlisted: self.record.hidden.unlisted,
         }
     }
 }
@@ -348,7 +373,7 @@ mod tests {
             files_verified: None,
             title: None,
             home: Home::Folder,
-            unlisted: false,
+            hidden: Hidden::default(),
         };
         JobEntry::new(record, None, observed)
     }

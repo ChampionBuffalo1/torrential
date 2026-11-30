@@ -55,15 +55,19 @@ pub struct Share {
     pub watched_at: SystemTime,
     /// Someone streams it, or a title play is testing it.
     pub busy: bool,
+    /// Started from a link or in incognito, so off the Downloads page.
+    pub hidden: bool,
 }
 
-/// The plays that leave so the rest fit in `max`, those watched longest ago first. A busy play
-/// never leaves, and neither does the one watched last, so a play larger than `max` still plays
-/// and is there to go on with.
+/// The plays that leave so the rest fit in `max`: hidden ones first, then the others, each those
+/// watched longest ago first. A busy play never leaves, and neither does the one watched last, so
+/// a play larger than `max` still plays and is there to go on with.
 pub fn leaving(mut shares: Vec<Share>, max: u64) -> Vec<TorrentId> {
     let mut total: u64 = shares.iter().map(|s| s.bytes).sum();
-    shares.sort_by_key(|s| (s.watched_at, s.id));
-    shares.pop();
+    if let Some(last) = shares.iter().max_by_key(|s| (s.watched_at, s.id)).map(|s| s.id) {
+        shares.retain(|s| s.id != last);
+    }
+    shares.sort_by_key(|s| (!s.hidden, s.watched_at, s.id));
     let mut leaving = Vec::new();
     for share in shares.into_iter().filter(|s| !s.busy) {
         if total <= max {
@@ -365,8 +369,8 @@ impl Owner {
     /// Makes room in the plays folder for a new play of `id` that takes `bytes`, after every check
     /// but the one for room on the disk, so a full plays folder does not stop the play from
     /// starting, and a play refused for another reason sends no play away.
-    pub(super) fn make_room_for(&mut self, id: TorrentId, bytes: u64) {
-        self.make_room(Some(Share { id, bytes, watched_at: SystemTime::now(), busy: true }));
+    pub(super) fn make_room_for(&mut self, id: TorrentId, bytes: u64, hidden: bool) {
+        self.make_room(Some(Share { id, bytes, watched_at: SystemTime::now(), busy: true, hidden }));
     }
 
     pub(super) fn leaving(&self, id: TorrentId) -> bool {
@@ -420,6 +424,7 @@ impl Owner {
                     bytes: self.play_bytes(job),
                     watched_at: play.watched_at,
                     busy: self.playing(id),
+                    hidden: job.record.hidden.unlisted,
                 });
             }
         }
@@ -552,7 +557,8 @@ mod tests {
     }
 
     fn share(n: u8, bytes: u64, watched_at: u64, busy: bool) -> Share {
-        Share { id: id(n), bytes, watched_at: SystemTime::UNIX_EPOCH + Duration::from_secs(watched_at), busy }
+        let watched_at = SystemTime::UNIX_EPOCH + Duration::from_secs(watched_at);
+        Share { id: id(n), bytes, watched_at, busy, hidden: false }
     }
 
     #[test]
@@ -564,5 +570,15 @@ mod tests {
         assert_eq!(leaving(shares.clone(), 12), [id(2), id(1)], "3 is busy");
         assert_eq!(leaving(shares, 0), [id(2), id(1)], "and the play watched last never leaves");
         assert_eq!(leaving(vec![share(9, 50, 1, false)], 20), Vec::<TorrentId>::new(), "one play over the cap stays");
+    }
+
+    #[test]
+    fn hidden_plays_leave_before_the_others() {
+        let hidden = |n, watched_at| Share { hidden: true, ..share(n, 6, watched_at, false) };
+        let shares = vec![share(1, 6, 10, false), hidden(2, 30), hidden(3, 20), share(4, 6, 40, false)];
+        assert_eq!(leaving(shares.clone(), 18), [id(3)]);
+        assert_eq!(leaving(shares.clone(), 6), [id(3), id(2), id(1)]);
+        let watched_last = vec![share(1, 6, 10, false), hidden(2, 50)];
+        assert_eq!(leaving(watched_last, 6), [id(1)], "the play watched last stays, hidden or not");
     }
 }

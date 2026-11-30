@@ -13,7 +13,7 @@ use torrential_core::{
 };
 
 use super::admission::{self, Cap, Plan};
-use super::book::{self, Home, Intent, JobEntry, JobRecord, Linked, Observed, Phase, Verify};
+use super::book::{self, Hidden, Home, Intent, JobEntry, JobRecord, Linked, Observed, Phase, Verify};
 use super::engine_port::{Activity, AddSource, AddTorrent, EngineEvent, EngineHandle};
 use super::files;
 use super::magnet::{self, Magnet};
@@ -128,8 +128,9 @@ pub struct GetCommand {
     pub max_size: Option<u64>,
     pub setup_max_size: Option<u64>,
     pub dry_run: bool,
-    /// Kept off the web app's Downloads page. Asking for a download without it lists it again.
-    pub unlisted: bool,
+    /// What the web app keeps a new download from. Asking for one that exists shows it as
+    /// `Hidden::joined` says.
+    pub hidden: Hidden,
 }
 
 pub struct PlayCommand {
@@ -142,8 +143,8 @@ pub struct PlayCommand {
     /// The title play this is part of. A play by hand has none.
     pub title: Option<TitlePlay>,
     pub finish: Finish,
-    /// As `GetCommand::unlisted`.
-    pub unlisted: bool,
+    /// As `GetCommand::hidden`.
+    pub hidden: Hidden,
 }
 
 /// A title play's test of one source.
@@ -213,6 +214,8 @@ pub enum Command {
     Pause { refs: Vec<String>, reply: Reply<Vec<Change>> },
     Resume { refs: Vec<String>, all: bool, reply: Reply<Vec<Change>> },
     Remove { refs: Vec<String>, delete: bool, reply: Reply<Vec<Change>> },
+    /// Removes and deletes every download the incognito `session` started.
+    EndIncognito { session: String, reply: Reply<Vec<Change>> },
     Verify { reference: String, repair: bool, reply: Reply<Vec<Change>> },
     Watch { refs: Vec<String>, reply: Reply<(Vec<Job>, broadcast::Receiver<Update>)> },
     StreamFile { id: TorrentId, index: u32, reply: Reply<StreamFile> },
@@ -494,6 +497,11 @@ impl Owner {
                     let _ = reply.send(Err(error));
                 }
             },
+            Command::EndIncognito { session, reply } => {
+                let started = self.jobs.values().filter(|job| job.record.hidden.incognito.as_ref() == Some(&session));
+                let removing = started.map(|job| Removing::Download(job.id())).collect();
+                self.rm(removing, true, reply);
+            }
             Command::Verify { reference, repair, reply } => {
                 let verified = self.resolve_job(&reference, "verify").and_then(|id| {
                     self.adopt(&[id]);
@@ -744,7 +752,7 @@ impl Owner {
 
     /// `title` links a download this creates to the title it is for, and `home` says where its files live.
     fn get(&mut self, get: GetCommand, title: Option<Linked>, home: Home) -> Result<GetReply, Error> {
-        let GetCommand { source, dir, files, max_size, setup_max_size, dry_run, unlisted } = get;
+        let GetCommand { source, dir, files, max_size, setup_max_size, dry_run, hidden } = get;
         if !files.is_empty() {
             crate::selection::compile(&files)?;
         }
@@ -752,8 +760,8 @@ impl Owner {
         let info_hash = match &source {
             Source::Download(id) if self.jobs.contains_key(id) => {
                 let id = *id;
-                if !unlisted && !dry_run {
-                    self.list(id)?;
+                if !dry_run {
+                    self.join_hidden(id, &hidden)?;
                 }
                 return self.get_existing(id, source, selection, max_size, dry_run);
             }
@@ -762,8 +770,8 @@ impl Owner {
             Source::Torrent { metainfo, .. } => metainfo.info_hash,
         };
         if let Some(id) = self.find_job(&info_hash)? {
-            if !unlisted && !dry_run {
-                self.list(id)?;
+            if !dry_run {
+                self.join_hidden(id, &hidden)?;
             }
             return self.get_existing(id, source, selection, max_size, dry_run);
         }
@@ -791,7 +799,7 @@ impl Owner {
             // The plays the engine did not hold are gone by then, so the disk is measured again.
             let space = match home {
                 Home::Plays(_) if !dry_run => {
-                    self.make_room_for(id, plan.selected_size);
+                    self.make_room_for(id, plan.selected_size, hidden.unlisted);
                     self.space(&dir).unwrap_or(plan.space)
                 }
                 _ => plan.space,
@@ -813,7 +821,7 @@ impl Owner {
             files_verified: None,
             title,
             home,
-            unlisted,
+            hidden,
         };
         if dry_run {
             let job = JobEntry::new(record, metainfo, Observed::Absent).view(None);
@@ -843,11 +851,15 @@ impl Owner {
         })
     }
 
-    /// Puts an unlisted download back on the Downloads page.
-    fn list(&mut self, id: TorrentId) -> Result<(), Error> {
-        let Some(job) = self.jobs.get_mut(&id).filter(|job| job.record.unlisted) else { return Ok(()) };
-        self.store.list(id)?;
-        job.record.unlisted = false;
+    /// Shows a hidden download as much as `asker`, who asks for it too, sees it.
+    fn join_hidden(&mut self, id: TorrentId, asker: &Hidden) -> Result<(), Error> {
+        let Some(job) = self.jobs.get_mut(&id) else { return Ok(()) };
+        let hidden = job.record.hidden.joined(asker);
+        if hidden == job.record.hidden {
+            return Ok(());
+        }
+        self.store.hide(id, &hidden)?;
+        job.record.hidden = hidden;
         self.publish(id);
         Ok(())
     }
@@ -987,7 +999,7 @@ impl Owner {
     }
 
     fn play(&mut self, play: PlayCommand) -> Result<(Job, Arc<Metainfo>), Error> {
-        let PlayCommand { source, to, files, setup_max_size, title, finish, unlisted } = play;
+        let PlayCommand { source, to, files, setup_max_size, title, finish, hidden } = play;
         let id = match &source {
             Source::Download(id) if self.jobs.contains_key(id) => *id,
             Source::Download(id) => return Err(no_download(&id.to_hex())),
@@ -1055,7 +1067,7 @@ impl Owner {
             max_size: None,
             setup_max_size,
             dry_run: false,
-            unlisted,
+            hidden,
         };
         let id = match free.and_then(|()| self.get(get, made, home)) {
             Ok(reply) => reply.job.id,

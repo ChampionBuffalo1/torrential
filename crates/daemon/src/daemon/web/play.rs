@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use torrential_core::text::sanitize;
 use torrential_core::{Error, ErrorCode, Job, TorrentFile, TorrentId};
 
+use super::super::book::Hidden;
 use super::super::ctx::Ctx;
 use super::super::downloads::{self, Served, served};
 use super::super::owner::{Command, FilesInfo, MetaTarget};
@@ -22,6 +23,8 @@ pub struct Play {
     /// Keeps a download this starts off the Downloads page.
     #[serde(default)]
     unlisted: bool,
+    /// The incognito session that plays it, whose end deletes a download this starts.
+    incognito: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -40,7 +43,8 @@ pub async fn play(ctx: &Ctx, request: Play) -> Result<Playing, Error> {
     let deadline = Instant::now() + METADATA_WAIT;
     let (source, _, playable) =
         downloads::prepare(ctx, super::target(&request.reference)?, request.file, deadline).await?;
-    let (job, info) = downloads::begin(ctx, source, &playable, deadline, request.unlisted).await?;
+    let hidden = Hidden::new(request.unlisted, request.incognito);
+    let (job, info) = downloads::begin(ctx, source, &playable, deadline, hidden).await?;
     Ok(playing(ctx, job, &info, &playable).await)
 }
 

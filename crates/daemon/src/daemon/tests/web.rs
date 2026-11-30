@@ -280,14 +280,14 @@ async fn a_get_starts_no_work_since_a_browser_without_fetch_metadata_sends_one_f
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_download_from_the_web_app_takes_only_the_videos_and_their_subtitles() {
+async fn a_download_from_the_web_app_is_a_play_of_only_the_videos_and_their_subtitles() {
     let h = Harness::new();
     let files = [("film.mkv", GIB), ("film.srt", MIB), ("film.nfo", MIB), ("setup.exe", MIB), ("cover.jpg", MIB)];
     let pack = torrent(64, "film", &files);
     let url = "https://tracker.example/film.torrent";
     h.search.serve_torrent(url, pack.bytes());
     let (status, got) = post(&h, "/api/get", json!({ "ref": url })).await;
-    assert_eq!(status, 200, "{got}");
+    assert_eq!((status, &got["job"]["place"]), (200, &json!("plays")), "{got}");
     let (_, listing) = post(&h, "/api/files", json!({ "ref": got["job"]["id"] })).await;
     let selected: Vec<(&str, bool)> = listing["files"]
         .as_array()
@@ -365,6 +365,34 @@ async fn a_download_started_unlisted_stays_off_the_list_until_asked_for_in_the_o
     assert_eq!(listed["job"].get("unlisted"), None, "{listed}");
     let (_, still) = post(&h, "/api/get", json!({ "ref": prefix(&film), "unlisted": true })).await;
     assert_eq!(still["job"].get("unlisted"), None, "a listed download stays listed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ending_incognito_deletes_only_what_that_session_started() {
+    let h = Harness::new();
+    let films = [(70, "mine"), (71, "theirs"), (72, "shared"), (73, "open")].map(|(n, name)| {
+        let film = torrent(n, name, &[(&format!("{name}.mkv"), GIB)]);
+        h.swarm.publish(film.clone());
+        magnet_link(&film)
+    });
+    let [mine, theirs, shared, open] = &films;
+    let play = |link: &str, session: Option<&str>| post(&h, "/api/play", json!({ "ref": link, "incognito": session }));
+    let (status, playing) = play(mine, Some("a")).await;
+    assert_eq!((status, &playing["job"]["unlisted"]), (200, &json!(true)), "incognito keeps it off the list");
+    let mine = playing["job"]["id"].clone();
+    play(theirs, Some("b")).await;
+    play(shared, Some("a")).await;
+    play(shared, Some("b")).await;
+    play(open, None).await;
+    play(open, Some("a")).await;
+
+    let (status, ended) = post(&h, "/api/incognito/end", json!({ "session": "a" })).await;
+    let gone: Vec<&Value> = ended["changes"].as_array().unwrap().iter().map(|change| &change["id"]).collect();
+    assert_eq!((status, gone), (200, vec![&mine]), "{ended}");
+    let (_, jobs) = get(&h, "/api/jobs").await;
+    let mut left: Vec<&str> = jobs["jobs"].as_array().unwrap().iter().map(|job| job["name"].as_str().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, ["open", "shared", "theirs"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1444,7 +1472,7 @@ async fn a_title_play_whose_download_goes_before_its_video_is_served_fails_with_
         player: Player::External,
         plays: torrential_core::Plays::BROWSER,
         to: Destination::Plays,
-        unlisted: false,
+        hidden: Default::default(),
     };
     let outcome = attempt::run(&h.running.ctx, ask, |_| {}).await;
     h.changes(Request::Remove { refs: vec![prefix(&night[3])], delete: false }).await.unwrap();
