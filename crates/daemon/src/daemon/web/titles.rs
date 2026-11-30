@@ -66,8 +66,9 @@ pub async fn art(conn: &mut Connection<'_>, request: &Request) -> io::Result<boo
     };
     match picture {
         Ok(picture) => conn.send("200 OK", picture.format.mime(), ART_CACHE, &picture.bytes, request).await,
-        // A missing picture, a failed fetch, and lookups turned off all leave the page to draw a plain card.
-        Err(error) => conn.json("404 Not Found", &super::ErrorBody { error: &error }, request).await,
+        // Not a 404, which intrusion detectors such as CrowdSec count as probing. An image with no
+        // body fails to load, so the page still draws its plain card.
+        Err(_) => conn.no_content(request).await,
     }
 }
 

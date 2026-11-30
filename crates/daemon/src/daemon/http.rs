@@ -803,6 +803,13 @@ impl Connection<'_> {
         }
     }
 
+    pub async fn no_content(&mut self, request: &Request) -> io::Result<bool> {
+        let close = if request.keep_alive { "" } else { "Connection: close\r\n" };
+        let head = format!("HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n{NOSNIFF}{close}\r\n");
+        self.wr.write_all(head.as_bytes()).await?;
+        Ok(request.keep_alive)
+    }
+
     pub async fn empty(&mut self, status: &str, extra: &str, keep: bool) -> io::Result<bool> {
         let close = if keep { "" } else { "Connection: close\r\n" };
         let head =
