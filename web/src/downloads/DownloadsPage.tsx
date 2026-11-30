@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { type ApiError, asApiError, change, files, type Job, type TorrentFile } from "../api";
+import { type ApiError, asApiError, change, type Job } from "../api";
 import { setTitle } from "../lib/brand";
 import { bytes, count, percent, rate, sentence, span } from "../lib/format";
 import { listed, STATE_WORDS, useJobs, waiting } from "../lib/jobs";
-import { fileName, fileUrl, readable, savedVideo } from "../lib/release";
+import { readable } from "../lib/release";
 import { Link, watchPath } from "../router";
 import { Button, buttonClass } from "../ui/Button";
 import { Header } from "../ui/Header";
@@ -28,26 +28,6 @@ function facts(job: Job): string {
 }
 
 type Action = "pause" | "resume" | "remove";
-
-/** A plain download of a finished film under its own name, which the browser can resume when the connection drops. */
-function Save({ id }: { id: string }) {
-  const [file, setFile] = useState<TorrentFile | null>(null);
-  useEffect(() => {
-    const abort = new AbortController();
-    files(id, abort.signal).then(
-      (reply) => setFile(savedVideo(reply.files)),
-      () => {},
-    );
-    return () => abort.abort();
-  }, [id]);
-  if (!file) return null;
-  const name = fileName(file.path);
-  return (
-    <a href={fileUrl(id, file)} download={name} title={`Downloads ${name} to this device.`} className={buttonClass({ variant: "quiet" })}>
-      Save to this device
-    </a>
-  );
-}
 
 function Row({ job, onFailed, onTrashed }: { job: Job; onFailed: (error: ApiError) => void; onTrashed: (said: string) => void }) {
   const [busy, setBusy] = useState<Action | null>(null);
@@ -87,7 +67,6 @@ function Row({ job, onFailed, onTrashed }: { job: Job; onFailed: (error: ApiErro
         <Link href={watchPath(job.id)} className={buttonClass({})}>
           Watch
         </Link>
-        {job.state === "done" && <Save id={job.id} />}
         {job.state !== "done" &&
           (stopped ? (
             <Button variant="quiet" disabled={busy !== null} onClick={() => act("resume")}>
