@@ -89,12 +89,6 @@ fn main() {
         // Without C++ exceptions Boost hides the libtorrent calls that throw.
         shim.flag("/EHsc");
     }
-    // Unoptimized, the shim calls Boost.Asio's inline functions out of line, and a static-pie
-    // musl binary jumps to an unrelocated address from its OpenSSL setup before main. Optimized,
-    // as in a release build, those calls are inlined and it starts.
-    if env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "musl") {
-        shim.opt_level(3);
-    }
     shim.compile("torrential-shim");
 
     println!("cargo:rustc-link-search=native={}", install.join("lib").display());
