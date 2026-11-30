@@ -1,9 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { isIncognito } from "./incognito";
-import { type Position, positions } from "./storage";
 
 const KEY = "torrential:link-mode";
-const SHOWN = 6;
 const listeners = new Set<() => void>();
 
 function stored(): boolean {
@@ -42,13 +39,8 @@ export function isLinkMode(): boolean {
   return on;
 }
 
-/** Whether a download started now stays off the Downloads page: one from a link, or any in incognito. */
-export function unlisted(): boolean {
-  return on || isIncognito();
-}
-
 /** What a download that stays off the Downloads page says once it starts. */
-export const UNLISTED_STARTED = "Downloading into your downloads folder. It stays off the Downloads page.";
+export const UNLISTED_STARTED = "Downloading. It stays off the Downloads page and pauses after 10 minutes unless you watch it.";
 
 export function useLinkMode(): boolean {
   return useSyncExternalStore(
@@ -63,9 +55,4 @@ export function useLinkMode(): boolean {
 /** The header's bottom line. Incognito's wins, as the one that matters more to see. */
 export function headerLine(incognito: boolean, linkMode: boolean): string {
   return incognito ? "border-incognito" : linkMode ? "border-action" : "border-transparent";
-}
-
-/** The newest plays "Played from links" lists, or null while incognito hides them. */
-export function linkPlays(incognito: boolean): Position[] | null {
-  return incognito ? null : positions().slice(0, SHOWN);
 }
