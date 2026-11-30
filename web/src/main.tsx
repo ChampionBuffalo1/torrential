@@ -8,7 +8,7 @@ import "./index.css";
 import { loadBrand } from "./lib/brand";
 import { useRemote } from "./lib/remote";
 import { isTv } from "./lib/tv";
-import { Player } from "./player/Player";
+import { Player, playerKey } from "./player/Player";
 import { TitlePlayer } from "./player/TitlePlayer";
 import { Link, useRoute } from "./router";
 import { SearchPage } from "./search/SearchPage";
@@ -27,7 +27,7 @@ function App() {
     case "torrents":
       return <SearchPage query={route.query} everything={route.everything} />;
     case "watch":
-      return <Player key={`${route.ref}:${route.file}`} target={route.ref} file={route.file} />;
+      return <Player key={playerKey(route.ref, route.file)} target={route.ref} file={route.file} choose={route.choose} />;
     case "downloads":
       return <DownloadsPage />;
     case "devices":

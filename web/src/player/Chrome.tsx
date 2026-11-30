@@ -6,6 +6,7 @@ import { useJob, waiting } from "../lib/jobs";
 import { readable } from "../lib/release";
 import { isTv } from "../lib/tv";
 import { Button } from "../ui/Button";
+import { MagnetIcon } from "../ui/MagnetIcon";
 import { Spinner } from "../ui/Spinner";
 import { usePlayer } from "./context";
 import type { Fetching } from "./ffmpeg";
@@ -108,8 +109,8 @@ export interface Step {
   detail: ReactNode;
 }
 
-/** The steps toward the first frame: those done, the one running, and those to come. */
-export function Steps({ steps, step }: { steps: Step[]; step: number }) {
+/** The steps toward the first frame: those done, the one running, and those to come. `waiting` marks a step that waits on the person. */
+export function Steps({ steps, step, waiting = false }: { steps: Step[]; step: number; waiting?: boolean }) {
   return (
     <ol role="list" aria-label="Starting" className="flex flex-col gap-3">
       {steps.map((stage, at) => (
@@ -121,7 +122,7 @@ export function Steps({ steps, step }: { steps: Step[]; step: number }) {
         >
           <div className="flex h-lh w-5 shrink-0 items-center justify-center">
             {at < step && <CheckIcon className="size-4 fill-action" />}
-            {at === step && <Spinner className="size-4 text-ink" />}
+            {at === step && (waiting ? <div className="size-2 rounded-full bg-ink" /> : <Spinner className="size-4 text-ink" />)}
             {at > step && <div className="size-1.5 rounded-full bg-rule" />}
           </div>
           <div className="flex min-w-0 flex-col gap-0.5">
@@ -151,18 +152,31 @@ interface StartingProps {
   name: string | null;
   /** How the download is doing, under the steps. */
   readout: ReactNode;
+  /** Where the torrent came from, such as a magnet link, over its name. */
+  source?: string | null;
+}
+
+/** Where what plays came from, over its name. */
+export function SourceLabel({ source }: { source: string }) {
+  return (
+    <p className="flex items-center gap-1.5 text-[0.8125rem] font-medium text-action">
+      <MagnetIcon className="size-3.5" />
+      {source}
+    </p>
+  );
 }
 
 /** The screen before the first frame of a torrent's video: what is being played, and which step toward playing is running. */
-export function Starting({ step, name, readout }: StartingProps) {
+export function Starting({ step, name, readout, source = null }: StartingProps) {
   const release = name ? readable(name) : null;
   return (
     <div className="absolute inset-0 flex items-end bg-radial-[at_15%_95%] from-raised to-black to-70% pr-[max(--spacing(6),7vw,env(safe-area-inset-right))] pb-[max(--spacing(8),11vh)] pl-[max(--spacing(6),7vw,env(safe-area-inset-left))]">
       <div className="flex max-w-xl animate-appear flex-col gap-8 motion-reduce:animate-none">
-        {release && (
+        {(release || source) && (
           <div className="flex flex-col gap-2">
-            <h1 className="text-3xl font-semibold tracking-tight text-balance text-ink sm:text-4xl">{release.title}</h1>
-            {release.tags && <p className="text-sm text-pencil">{release.tags}</p>}
+            {source && <SourceLabel source={source} />}
+            {release && <h1 className="text-3xl font-semibold tracking-tight text-balance text-ink sm:text-4xl">{release.title}</h1>}
+            {release?.tags && <p className="text-sm text-pencil">{release.tags}</p>}
           </div>
         )}
         <Steps steps={STEPS} step={step} />
@@ -298,6 +312,8 @@ interface ProblemProps {
   fix?: string;
   /** Another way out, under the fix. */
   note?: ReactNode;
+  /** A button between Try again and the way back. */
+  also?: ReactNode;
   onRetry: () => void;
   onBack: () => void;
   /** What the way back says. */
@@ -305,7 +321,7 @@ interface ProblemProps {
 }
 
 /** Playback cannot go on. Says why in the engine's words, and what to do. */
-export function Problem({ title, error, children, fix, note, onRetry, onBack, back = "Back to search" }: ProblemProps) {
+export function Problem({ title, error, children, fix, note, also, onRetry, onBack, back = "Back to search" }: ProblemProps) {
   return (
     <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-5 bg-black/70 p-6 text-center">
       <div className="flex max-w-[52ch] flex-col gap-2">
@@ -320,10 +336,11 @@ export function Problem({ title, error, children, fix, note, onRetry, onBack, ba
         </code>
       )}
       {note && <p className="max-w-[52ch] text-sm text-pretty text-pencil">{note}</p>}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap justify-center gap-2">
         <Button variant="primary" autoFocus={isTv()} onClick={onRetry}>
           Try again
         </Button>
+        {also}
         <Button onClick={onBack}>{back}</Button>
       </div>
     </div>
