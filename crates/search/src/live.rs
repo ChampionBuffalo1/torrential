@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared, join_all};
+use futures_util::StreamExt;
+use futures_util::future::{BoxFuture, Shared};
+use futures_util::stream::FuturesUnordered;
 use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
 use tokio::net::UdpSocket;
 use torrential_core::{Live, TorrentId};
@@ -23,6 +25,8 @@ pub type Dht = Arc<dyn Fn(TorrentId) -> BoxFuture<'static, Option<u32>> + Send +
 
 /// How long a check waits for trackers and the DHT.
 const WITHIN: Duration = Duration::from_secs(4);
+/// How long a check waits for the other trackers once one has answered.
+const MORE_TRACKERS: Duration = Duration::from_millis(500);
 const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
 /// A check nothing answered is tried again sooner, since the network may be back.
 const UNREACHABLE_FOR: Duration = Duration::from_secs(5 * 60);
@@ -115,16 +119,39 @@ fn kept_for(live: Live) -> Duration {
 /// The most seeders any of `trackers` reports for `id`, else what the DHT knows, by [`WITHIN`].
 async fn count(http: Http, dht: Option<Dht>, id: TorrentId, trackers: Vec<String>) -> Live {
     let deadline = tokio::time::Instant::now() + WITHIN;
-    let asked = trackers.iter().take(MOST_TRACKERS).map(|tracker| scrape(&http, tracker, id, deadline));
-    let scrapes = tokio::time::timeout_at(deadline, join_all(asked).map(|answers| answers.into_iter().flatten().max()));
+    let scrapes = trackers.iter().take(MOST_TRACKERS).map(|tracker| scrape(&http, tracker, id, deadline)).collect();
     let peers = async {
         match dht {
-            Some(dht) => tokio::time::timeout_at(deadline, dht(id)).await.ok().flatten(),
+            Some(dht) => dht(id).await,
             None => None,
         }
     };
-    let (scraped, peers) = tokio::join!(scrapes, peers);
-    match (scraped.ok().flatten(), peers) {
+    settled(scrapes, peers, deadline).await
+}
+
+/// The trackers' count, taken [`MORE_TRACKERS`] after the first answers, so the DHT is waited
+/// for only when no tracker answers.
+async fn settled(
+    mut scrapes: FuturesUnordered<impl Future<Output = Option<(u32, u32)>>>,
+    peers: impl Future<Output = Option<u32>>,
+    deadline: tokio::time::Instant,
+) -> Live {
+    let mut peers = std::pin::pin!(peers);
+    let (mut scraped, mut looked_up) = (None, None);
+    let mut until = deadline;
+    while !(scrapes.is_empty() && (scraped.is_some() || looked_up.is_some())) {
+        tokio::select! {
+            Some(answer) = scrapes.next(), if !scrapes.is_empty() => {
+                if answer.is_some() && scraped.is_none() {
+                    until = until.min(tokio::time::Instant::now() + MORE_TRACKERS);
+                }
+                scraped = scraped.max(answer);
+            }
+            found = &mut peers, if looked_up.is_none() => looked_up = Some(found),
+            () = tokio::time::sleep_until(until) => break,
+        }
+    }
+    match (scraped, looked_up.flatten()) {
         (Some((seeders, leechers)), _) => Live::Trackers { seeders, leechers },
         (None, Some(peers)) => Live::Dht { peers },
         (None, None) => Live::Unreachable,
@@ -215,5 +242,42 @@ mod tests {
             Some(format!("https://t.example.org/x/scrape.php?k=1&info_hash={hash}"))
         );
         assert_eq!(scrape("http://t.example.org/a"), None);
+    }
+
+    async fn after<T>(ms: u64, value: T) -> T {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        value
+    }
+
+    async fn timed(
+        scrapes: Vec<(u64, Option<(u32, u32)>)>,
+        peers: impl Future<Output = Option<u32>>,
+    ) -> (Live, Duration) {
+        let started = tokio::time::Instant::now();
+        let scrapes = scrapes.into_iter().map(|(ms, answer)| after(ms, answer)).collect();
+        let live = settled(scrapes, peers, started + WITHIN).await;
+        (live, started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tracker_answer_does_not_wait_for_the_dht() {
+        let never = std::future::pending();
+        let (live, took) = timed(vec![(200, Some((12, 3))), (400, Some((30, 1))), (3000, None)], never).await;
+        assert_eq!(live, Live::Trackers { seeders: 30, leechers: 1 });
+        assert_eq!(took, Duration::from_millis(700));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_dht_counts_when_no_tracker_answers() {
+        let (live, took) = timed(vec![(300, None), (1000, None)], after(2000, Some(9))).await;
+        assert_eq!(live, Live::Dht { peers: 9 });
+        assert_eq!(took, Duration::from_millis(2000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_nothing_answers_ends_at_its_deadline() {
+        let (live, took) = timed(vec![(300, None)], std::future::pending()).await;
+        assert_eq!(live, Live::Unreachable);
+        assert_eq!(took, WITHIN);
     }
 }
