@@ -3,7 +3,6 @@ import { useBrand } from "../lib/brand";
 import { useIncognito } from "../lib/incognito";
 import { isActive, useJobs } from "../lib/jobs";
 import { headerLine, useLinkMode } from "../lib/linkMode";
-import { useOnMac } from "../lib/mac";
 import { Link } from "../router";
 import { IncognitoButton } from "./IncognitoButton";
 import { LinkModeButton } from "./LinkModeButton";
@@ -21,9 +20,8 @@ function Icon({ children }: { children: ReactNode }) {
 }
 
 /** `current` is the page of the main navigation this one is, if any. */
-export function Header({ current }: { current: "search" | "downloads" | "devices" | null }) {
+export function Header({ current }: { current: "search" | "downloads" | null }) {
   const { jobs, link } = useJobs();
-  const onMac = useOnMac();
   const brand = useBrand();
   const incognito = useIncognito();
   const linkMode = useLinkMode();
@@ -88,15 +86,6 @@ export function Header({ current }: { current: "search" | "downloads" | "devices
             </span>
           )}
         </Link>
-        {onMac && (
-          <Link href="/devices" aria-label="Devices" title="Devices" aria-current={current === "devices" ? "page" : undefined} className={item}>
-            <Icon>
-              <rect x="1.5" y="3" width="9" height="6.5" rx="1" />
-              <path d="M4 12.5h4M6 9.5v3" />
-              <rect x="11.5" y="5.5" width="3" height="7" rx="0.75" />
-            </Icon>
-          </Link>
-        )}
         <span aria-hidden="true" className="mx-1.5 h-5 w-px bg-rule max-sm:hidden" />
         <LinkModeButton />
         <IncognitoButton />

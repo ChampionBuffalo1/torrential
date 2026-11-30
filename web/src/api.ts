@@ -70,8 +70,6 @@ import type {
   Container,
   Continue,
   Country,
-  Device,
-  DeviceList,
   EpisodeInfo,
   Error,
   ErrorCode,
@@ -84,13 +82,11 @@ import type {
   Home,
   Job,
   Kind,
-  Me,
   MediaInfo,
   Next,
   OnlineSubtitle,
   OnlineSubtitles,
   OnlineTitle,
-  PairingOffer,
   Decoders,
   Decoding,
   PlayInfo,
@@ -138,8 +134,6 @@ export type {
   Container,
   Continue,
   Country,
-  Device,
-  DeviceList,
   EpisodeInfo,
   ErrorCode,
   FfmpegMessage,
@@ -149,13 +143,11 @@ export type {
   Home,
   Job,
   Kind,
-  Me,
   MediaInfo,
   Next,
   OnlineSubtitle,
   OnlineSubtitles,
   OnlineTitle,
-  PairingOffer,
   Decoders,
   Decoding,
   PlayInfo,
@@ -398,24 +390,6 @@ export function files(ref: string, signal?: AbortSignal): Promise<FilesReply> {
 /** Adds the download of `ref` without playing it, as `torrential get` does. */
 export function download(ref: string): Promise<Job> {
   return post<{ job: Job }>("/api/get", { ref }).then((body) => body.job);
-}
-
-export function me(): Promise<Me> {
-  return request<Me>("/api/me");
-}
-
-export function devices(): Promise<DeviceList> {
-  return request<DeviceList>("/api/devices");
-}
-
-/** Opens a new code in place of any open one. */
-export function addDevice(): Promise<DeviceList> {
-  return post("/api/devices/add", {});
-}
-
-/** Locks a device out at once. */
-export function removeDevice(id: string): Promise<DeviceList> {
-  return post("/api/devices/remove", { id });
 }
 
 /** With `remove`, `deleteFiles` moves the files of a download in a folder the person chose to the Trash too. */
