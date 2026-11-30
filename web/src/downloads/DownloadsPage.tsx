@@ -8,7 +8,7 @@ import { Link, watchPath } from "../router";
 import { Button, buttonClass } from "../ui/Button";
 import { Header } from "../ui/Header";
 import { Meter } from "../ui/Meter";
-import { trashed } from "./trashed";
+import { stayed } from "./stayed";
 import { SHORT_ID } from "../wire";
 
 function facts(job: Job): string {
@@ -29,16 +29,16 @@ function facts(job: Job): string {
 
 type Action = "pause" | "resume" | "remove";
 
-function Row({ job, onFailed, onTrashed }: { job: Job; onFailed: (error: ApiError) => void; onTrashed: (said: string) => void }) {
+function Row({ job, onFailed, onStayed }: { job: Job; onFailed: (error: ApiError) => void; onStayed: (said: string | null) => void }) {
   const [busy, setBusy] = useState<Action | null>(null);
   const name = readable(job.name ?? job.id.slice(0, SHORT_ID));
   const { progress } = job;
   const fraction = job.state === "done" ? 1 : progress.size ? progress.verified / progress.size : 0;
   const stopped = job.state === "paused" || job.state === "error";
-  const act = (action: Action, deleteFiles = false) => {
+  const act = (action: Action) => {
     setBusy(action);
-    change(action, [job.id], deleteFiles)
-      .then(([removed]) => deleteFiles && removed && onTrashed(trashed(name.title, removed)))
+    change(action, [job.id])
+      .then(([removed]) => action === "remove" && removed && onStayed(stayed(name.title, removed)))
       .catch((thrown) => onFailed(asApiError(thrown)))
       .finally(() => setBusy(null));
   };
@@ -80,8 +80,8 @@ function Row({ job, onFailed, onTrashed }: { job: Job; onFailed: (error: ApiErro
         <Button
           variant="quiet"
           disabled={busy !== null}
-          title={job.place === "plays" ? "Takes it off this list and deletes its files." : "Takes it off this list and moves its files to the Trash."}
-          onClick={() => act("remove", job.place !== "plays")}
+          title="Takes it off this list and deletes its files."
+          onClick={() => act("remove")}
         >
           Remove
         </Button>
@@ -103,10 +103,7 @@ export function DownloadsPage() {
     <div className="mx-auto flex min-h-dvh max-w-4xl flex-col px-page pb-16">
       <Header current="downloads" />
       <main className="flex flex-col gap-2 pt-[min(3vh,--spacing(6))]">
-        <div className="flex items-baseline justify-between gap-4">
-          <h1 className="text-lg font-medium text-ink">Downloads</h1>
-          <p className="text-sm text-pencil">Removing a download deletes its files. One in your own folder goes to the Trash.</p>
-        </div>
+        <h1 className="text-lg font-medium text-ink">Downloads</h1>
         {problem && (
           <p role="alert" className="text-sm text-pretty text-error">
             {sentence(problem.message)}
@@ -121,7 +118,7 @@ export function DownloadsPage() {
         {jobs.length > 0 ? (
           <ul role="list" className="divide-y divide-white/8">
             {jobs.map((job) => (
-              <Row key={job.id} job={job} onFailed={setProblem} onTrashed={setNotice} />
+              <Row key={job.id} job={job} onFailed={setProblem} onStayed={setNotice} />
             ))}
           </ul>
         ) : (

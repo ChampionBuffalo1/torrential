@@ -97,7 +97,17 @@ pub enum Doom {
     /// A play's folder, and everything in it, when it is still the folder made for the play.
     Play { dir: PathBuf, folder: Identity, bytes: u64 },
     /// The files a download wrote into a folder the person chose, as paths inside it.
-    Files { dir: PathBuf, files: Vec<PathBuf> },
+    Files { dir: PathBuf, files: Vec<PathBuf>, outright: bool },
+}
+
+/// What removing a download does with the files it wrote into a folder the person chose. A
+/// play's folder is always deleted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Disposal {
+    Keep,
+    Trash,
+    /// Deleted for good, as the web app's Remove does.
+    Delete,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -158,7 +168,7 @@ enum What {
     Play { key: Option<i64>, name: Option<PlayName>, dir: PathBuf, folder: Identity, bytes: u64 },
     /// Files in a folder the person chose, each as it was when they asked, or why it stays. Only
     /// in memory, so a stop before they go leaves them where they are.
-    Files { dir: PathBuf, files: Vec<(PathBuf, Result<Pin, String>)> },
+    Files { dir: PathBuf, files: Vec<(PathBuf, Result<Pin, String>)>, outright: bool },
 }
 
 impl What {
@@ -316,11 +326,11 @@ impl Deleter {
                 let key = store.remove(tombstone, name.as_ref().map(|name| (name, folder, bytes)))?;
                 What::Play { key, name, dir, folder, bytes }
             }
-            Some(Doom::Files { dir, files }) => {
+            Some(Doom::Files { dir, files, outright }) => {
                 let at = dir.clone();
                 let files = reach.ask(&dir, move |disk| pin(disk, &at, files))?;
                 store.remove(tombstone, None)?;
-                What::Files { files, dir }
+                What::Files { files, dir, outright }
             }
         };
         self.pending.push(Pending { job, what, ran: false, failed: None });
@@ -458,12 +468,13 @@ impl Deleter {
                 let why = left.why.unwrap_or("it could not be deleted");
                 Outcome::Again(kept(format!("{why}, so torrential tries again")))
             }
-            What::Files { dir, files } => {
+            What::Files { dir, files, outright } => {
                 let (trash, pause, in_use) = (self.trash.clone(), self.trash_pause.clone(), in_use.clone());
-                let (at, mut asked) = (dir.clone(), files.clone());
+                let (at, mut asked, outright) = (dir.clone(), files.clone(), *outright);
                 let looked = reach.ask(dir, move |disk| {
                     let in_use = in_use.as_deref().map_err(String::as_str);
-                    let outcome = trash_files(disk, &trash, &pause, &at, &mut asked, in_use);
+                    let away = if outright { None } else { Some((&trash, &pause)) };
+                    let outcome = remove_files(disk, away, &at, &mut asked, in_use);
                     (asked, outcome)
                 });
                 match looked {
@@ -481,13 +492,12 @@ impl Deleter {
     }
 }
 
-/// Moves to the Trash each of `files` in `dir` that is still the file it was when the person asked
-/// to delete it, and that no other download uses. Those another program has open stay in `files`,
-/// to be tried again.
-fn trash_files(
+/// Moves to `trash`, or deletes without one, each of `files` in `dir` that is still the file it was
+/// when the person asked to delete it, and that no other download uses. Those another program has
+/// open stay in `files`, to be tried again.
+fn remove_files(
     disk: &dyn Disk,
-    trash: &Trash,
-    pause: &TrashPause,
+    trash: Option<(&Trash, &TrashPause)>,
     dir: &Path,
     files: &mut Vec<(PathBuf, Result<Pin, String>)>,
     in_use: Result<&InUse, &str>,
@@ -544,9 +554,20 @@ fn trash_files(
                 report.kept.push((path, "another download uses it".into()))
             }
             Ok(_) => {
-                (pause.0)(&path);
-                match trash.put(&parent, last, &path, pin.file) {
-                    Ok(trashed) => report.trashed.push((path, trashed)),
+                let moved = match trash {
+                    Some((trash, pause)) => {
+                        (pause.0)(&path);
+                        trash.put(&parent, last, &path, pin.file).map(Some)
+                    }
+                    None => match parent.remove_file(last) {
+                        Ok(()) => Ok(None),
+                        Err(e) if folder::is_locked(&e) => Err(Stays::Busy("another program has it open".into())),
+                        Err(e) => Err(Stays::For(format!("it could not be deleted: {e}"))),
+                    },
+                };
+                match moved {
+                    Ok(Some(trashed)) => report.trashed.push((path, trashed)),
+                    Ok(None) => report.deleted.push(path),
                     Err(Stays::Busy(why)) => {
                         report.kept.push((path, why));
                         busy.push((file.clone(), pinned.clone()));
@@ -762,6 +783,23 @@ mod tests {
     }
 
     #[test]
+    fn files_removed_outright_are_deleted_and_skip_the_trash() {
+        let Place { root, store, .. } = &mut place();
+        let dir = root.join("Downloads");
+        write(&dir.join("Set/a.mkv"), "a");
+        write(&dir.join("Set/notes.txt"), "mine");
+        let mut deleter = Deleter::open(&root.join("plays"), trash(root), TrashPause::default(), store).unwrap();
+        let doom = Doom::Files { dir: dir.clone(), files: files(&["Set/a.mkv"]), outright: true };
+        deleter.remove(store, &tomb(1), Some(doom), &reach(root)).unwrap();
+
+        let deleted = vec![dir.join("Set/a.mkv")];
+        assert_eq!(run(&mut deleter, store, root, InUse::default()), [Report { deleted, ..Report::default() }]);
+        assert!(!dir.join("Set/a.mkv").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("Set/notes.txt")).unwrap(), "mine");
+        assert!(!root.join("trash").exists());
+    }
+
+    #[test]
     fn a_play_folder_name_is_always_one_part_of_a_path() {
         assert!(PlayName::parse("abababababababab-0").is_some());
         for name in
@@ -884,7 +922,12 @@ mod tests {
         write(&dir.join("Set/a.mkv"), "a");
         let mut deleter = Deleter::open(&root.join("plays"), Trash::Finder, TrashPause::default(), store).unwrap();
         deleter
-            .remove(store, &tomb(1), Some(Doom::Files { dir: dir.clone(), files: files(&["Set/a.mkv"]) }), &reach(root))
+            .remove(
+                store,
+                &tomb(1),
+                Some(Doom::Files { outright: false, dir: dir.clone(), files: files(&["Set/a.mkv"]) }),
+                &reach(root),
+            )
             .unwrap();
 
         let trashed = vec![(dir.join("Set/a.mkv"), Trashed::Moved)];
@@ -1012,7 +1055,12 @@ mod tests {
             "../mine.txt",
         ];
         deleter
-            .remove(store, &tomb(1), Some(Doom::Files { dir: dir.clone(), files: files(&all) }), &reach(root))
+            .remove(
+                store,
+                &tomb(1),
+                Some(Doom::Files { outright: false, dir: dir.clone(), files: files(&all) }),
+                &reach(root),
+            )
             .unwrap();
 
         let reports = run(&mut deleter, store, root, in_use);
@@ -1046,7 +1094,7 @@ mod tests {
         let disk = crate::disk::FakeDisk::new(crate::disk::Space { device: 1, total: 1 << 40, free: 1 << 39 });
         let reach = Reach::new(Arc::new(disk.clone()), vec![root.clone()]);
         let mut deleter = Deleter::open(&root.join("plays"), trash(root), TrashPause::default(), store).unwrap();
-        let doom = Doom::Files { dir: dir.clone(), files: files(&["Set/a.mkv"]) };
+        let doom = Doom::Files { outright: false, dir: dir.clone(), files: files(&["Set/a.mkv"]) };
         deleter.remove(store, &tomb(1), Some(doom), &reach).unwrap();
         let run = |deleter: &mut Deleter, store: &mut Store| -> Vec<Report> {
             let ran = deleter.run(&BTreeSet::new(), Ok(Arc::default()), store, &reach);
@@ -1097,7 +1145,7 @@ mod tests {
         write(&dir.join("Set/b.srt"), "b");
         let mut deleter = Deleter::open(&root.join("plays"), trash(root), TrashPause::default(), store).unwrap();
         let held = hold(&dir.join("Set/a.mkv"));
-        let doom = Doom::Files { dir: dir.clone(), files: files(&["Set/a.mkv", "Set/b.srt"]) };
+        let doom = Doom::Files { outright: false, dir: dir.clone(), files: files(&["Set/a.mkv", "Set/b.srt"]) };
         deleter.remove(store, &tomb(1), Some(doom), &reach(root)).unwrap();
 
         let why = "another program has it open, so torrential tries again once it lets go";

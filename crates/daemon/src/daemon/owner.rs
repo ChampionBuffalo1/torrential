@@ -25,7 +25,7 @@ use super::shelf::Shelf;
 use super::store::{Store, Tombstone};
 use crate::disk::{Disk, Space};
 use crate::log::{log, persist};
-use deleter::Deleter;
+use deleter::{Deleter, Disposal};
 use holds::{Before, Holds, OnDisk, PutBack};
 use plays::{Destination, Plays, Tending};
 use reach::Reach;
@@ -213,7 +213,7 @@ pub enum Command {
     WaitingFor { reply: Reply<Option<String>> },
     Pause { refs: Vec<String>, reply: Reply<Vec<Change>> },
     Resume { refs: Vec<String>, all: bool, reply: Reply<Vec<Change>> },
-    Remove { refs: Vec<String>, delete: bool, reply: Reply<Vec<Change>> },
+    Remove { refs: Vec<String>, files: Disposal, reply: Reply<Vec<Change>> },
     EndIncognito { session: String, reply: Reply<Vec<Change>> },
     Verify { reference: String, repair: bool, reply: Reply<Vec<Change>> },
     Watch { refs: Vec<String>, reply: Reply<(Vec<Job>, broadcast::Receiver<Update>)> },
@@ -490,8 +490,8 @@ impl Owner {
                 }
                 let _ = reply.send(resumed);
             }
-            Command::Remove { refs, delete, reply } => match self.removals(&refs) {
-                Ok(removing) => self.rm(removing, delete, reply),
+            Command::Remove { refs, files, reply } => match self.removals(&refs) {
+                Ok(removing) => self.rm(removing, files, reply),
                 Err(error) => {
                     let _ = reply.send(Err(error));
                 }
@@ -499,7 +499,7 @@ impl Owner {
             Command::EndIncognito { session, reply } => {
                 let started = self.jobs.values().filter(|job| job.record.hidden.incognito.as_ref() == Some(&session));
                 let removing = started.map(|job| Removing::Download(job.id())).collect();
-                self.rm(removing, true, reply);
+                self.rm(removing, Disposal::Delete, reply);
             }
             Command::Verify { reference, repair, reply } => {
                 let verified = self.resolve_job(&reference, "verify").and_then(|id| {
@@ -549,7 +549,7 @@ impl Owner {
                 };
                 existing(&play.source).and_then(dir_of).into_iter().chain(to).collect()
             }
-            Command::Remove { refs, delete: true, .. } => {
+            Command::Remove { refs, files: Disposal::Trash | Disposal::Delete, .. } => {
                 refs.iter().filter_map(|r| self.resolve_job(r, "rm").ok()).filter_map(dir_of).collect()
             }
             Command::Verify { reference, .. } => {
@@ -1142,7 +1142,7 @@ impl Owner {
             Some(PutBack::Pause) => self.pause(vec![id], oneshot::channel().0),
             Some(PutBack::Fail(error)) => self.fail(id, error),
             Some(PutBack::Remove) => {
-                if let Err(error) = self.remove(vec![Removing::Download(id)], false) {
+                if let Err(error) = self.remove(vec![Removing::Download(id)], Disposal::Keep) {
                     log(&format!("{id} stays, for it could not be removed: {}", error.message));
                 }
             }
@@ -1358,7 +1358,7 @@ impl Owner {
         Ok(removing)
     }
 
-    fn remove(&mut self, removing: Vec<Removing>, delete: bool) -> Result<Vec<Change>, Error> {
+    fn remove(&mut self, removing: Vec<Removing>, files: Disposal) -> Result<Vec<Change>, Error> {
         let now = now();
         let mut changes = Vec::new();
         for target in removing {
@@ -1373,7 +1373,7 @@ impl Owner {
                     let view = job.view(self.waiting_for.as_deref());
                     let tomb =
                         Tombstone { id, name: job.record.name.clone(), path: view.path.clone(), removed_at: now };
-                    let doom = self.doom(job, delete);
+                    let doom = self.doom(job, files);
                     self.tending.remove(&mut self.store, &tomb, doom, &self.reach)?;
                     let job = self.jobs.remove(&id).expect("resolved above");
                     self.streamed.remove(&id);

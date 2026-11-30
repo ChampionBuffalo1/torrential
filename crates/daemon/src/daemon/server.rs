@@ -21,6 +21,7 @@ use super::downloads::{
 };
 use super::http::{Connection, Request as Http};
 use super::indexers;
+use super::owner::deleter::Disposal;
 use super::owner::plays::Destination;
 use super::owner::{Command, MetaTarget};
 use super::search_port::Progress;
@@ -48,7 +49,8 @@ pub async fn handle(ctx: &Ctx, request: Request) -> Response {
         Request::Pause { refs } => pause(ctx, refs).await.map(|changes| Response::Changed { changes }),
         Request::Resume { refs, all } => resume(ctx, refs, all).await.map(|changes| Response::Changed { changes }),
         Request::Remove { refs, delete } => {
-            remove(ctx, refs, delete).await.map(|changes| Response::Changed { changes })
+            let files = if delete { Disposal::Trash } else { Disposal::Keep };
+            remove(ctx, refs, files).await.map(|changes| Response::Changed { changes })
         }
         Request::Verify { reference, repair } => owner
             .ask(|reply| Command::Verify { reference, repair, reply })

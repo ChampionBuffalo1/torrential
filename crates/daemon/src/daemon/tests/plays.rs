@@ -452,6 +452,21 @@ async fn a_new_play_on_a_full_disk_starts_once_older_plays_make_room() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn remove_in_the_web_app_deletes_the_files_of_a_download_in_the_persons_folder_for_good() {
+    let h = Harness::new();
+    h.swarm.set_rate(100 * GIB);
+    let set = torrent(0xc5, "set", &[("a.mkv", MIB)]);
+    h.get(h.torrent_file(&set), &[]).await.unwrap();
+    let a = h.downloads().join("set").join("a.mkv");
+    written(&a, MIB);
+    h.until("it is done", |jobs| jobs[0].status.name() == "done").await;
+
+    let (status, body) = post(&h, "/api/remove", json!({ "refs": [prefix(&set)], "delete": true })).await;
+    assert_eq!((status, &body["changes"][0]["deleted"]), (200, &json!([a])), "{body}");
+    assert_eq!((a.exists(), h.dir.path().join("trash").exists()), (false, false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rm_delete_moves_the_files_of_a_download_in_the_persons_folder_to_the_trash() {
     let h = Harness::new();
     h.swarm.set_rate(100 * GIB);

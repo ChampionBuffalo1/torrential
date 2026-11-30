@@ -34,6 +34,7 @@ use super::downloads::{self, Answer, Searching};
 use super::http::{Connection, Method, Request};
 use super::media::{self, Kept, Made};
 use super::owner::Command;
+use super::owner::deleter::Disposal;
 use super::search_port::Progress;
 use super::subtitle_port::SubtitlePort;
 use crate::config::{Branding, Image};
@@ -154,7 +155,8 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
             let changes = match route {
                 "pause" => downloads::pause(ctx, refs).await?,
                 "resume" => downloads::resume(ctx, refs, false).await?,
-                _ => downloads::remove(ctx, refs, delete).await?,
+                // The web app's Remove deletes for good, even in a folder the person chose.
+                _ => downloads::remove(ctx, refs, if delete { Disposal::Delete } else { Disposal::Keep }).await?,
             };
             value(Changes { changes })
         }
