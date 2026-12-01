@@ -128,7 +128,7 @@ function ContinueMenu({ name, onWatched, onRemove }: { name: string; onWatched: 
   };
   const item = "w-full cursor-pointer rounded-md px-3 py-2 text-left text-sm text-ink hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-none pointer-coarse:py-3";
   return (
-    <div className="absolute right-0 bottom-0 tv:hidden">
+    <div className="absolute right-0 -bottom-1.5 tv:hidden">
       <button
         type="button"
         aria-label={`More for ${name}`}
@@ -160,6 +160,8 @@ function ContinueMenu({ name, onWatched, onRemove }: { name: string; onWatched: 
 
 interface CardProps {
   href: string;
+  /** The title's page, opened by a click on the words under the picture. */
+  titleHref?: string;
   name: string;
   /** What else tells it apart, such as its year or episode. */
   what: string | number | null;
@@ -170,7 +172,7 @@ interface CardProps {
   onRemove: () => void;
 }
 
-function ContinueCard({ href, name, what, left, picture, watched, onWatched, onRemove }: CardProps) {
+function ContinueCard({ href, titleHref, name, what, left, picture, watched, onWatched, onRemove }: CardProps) {
   return (
     <li className="relative">
       <Link href={href} aria-label={[name, what, left].filter(Boolean).join(", ")} className="group/card block rounded-lg tv:focus:outline-none">
@@ -184,10 +186,20 @@ function ContinueCard({ href, name, what, left, picture, watched, onWatched, onR
               </div>
             )}
           </div>
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 pr-9 pl-0.5 tv:pr-0.5">
+          <div
+            onClick={
+              titleHref
+                ? (event) => {
+                    event.preventDefault();
+                    navigate(titleHref);
+                  }
+                : undefined
+            }
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 pl-0.5"
+          >
             <p className="truncate text-base font-medium text-ink sm:text-sm">{name}</p>
-            <p className="text-sm text-pencil tabular-nums">{left}</p>
-            <p className="col-span-full truncate text-sm text-pencil tabular-nums">{what}</p>
+            <p className="pr-0.5 text-sm text-pencil tabular-nums">{left}</p>
+            <p className="col-span-full min-h-5 truncate pr-9 text-sm text-pencil tabular-nums tv:pr-0.5">{what}</p>
           </div>
         </div>
       </Link>
@@ -205,6 +217,7 @@ function TitleCard({ item, onWatched, onRemove }: { item: Continue; onWatched: (
   return (
     <ContinueCard
       href={playPath(item.video)}
+      titleHref={titlePath(title.id)}
       name={title.name}
       what={episode ? `${episodeCode(episode)} · ${episodeName(episode)}` : title.year}
       left={started ? minutesLeft(item.resume_at!, item.duration!) : episode ? "Next episode" : "Not started"}
