@@ -522,6 +522,29 @@ remember: boolean, };
 
 export type NewPassword = { current: string, new: string, };
 
+export type Person = { id: string, name: string, role: Role, added_at: number,
+/**
+ * The last request from any of their sessions.
+ */
+seen_at: number | null,
+/**
+ * Sessions still open.
+ */
+sessions: number, };
+
+export type People = { users: Array<Person>, };
+
+export type AddPerson = { name: string,
+/**
+ * A temporary password, which the person replaces at their first sign-in, unless this is the
+ * first account.
+ */
+password: string, role: Role, };
+
+export type RemovePerson = { name: string, };
+
+export type ResetPassword = { name: string, password: string, };
+
 export type CastStart = {
 /**
  * A TV's ID. Without it, the only TV on the network.

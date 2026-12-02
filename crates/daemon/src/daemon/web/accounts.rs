@@ -42,6 +42,8 @@ enum Mode {
     Setup,
     /// No one has an account yet, and the page is open elsewhere.
     NotSetUp,
+    /// No one has an account yet on a server, which may have no browser of its own.
+    ServerNotSetUp,
 }
 
 impl Mode {
@@ -56,6 +58,12 @@ impl Mode {
             Self::NotSetUp => {
                 ("closed", "torrential", "This server is not set up yet. Open torrential on the computer running it.")
             }
+            Self::ServerNotSetUp => (
+                "closed",
+                "torrential",
+                "This server is not set up yet. Make the admin account on it with \
+                 <code>torrential users add &lt;name&gt; --admin</code>.",
+            ),
         }
     }
 }
@@ -76,6 +84,7 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
                 Ok(true) if expired => Mode::Expired,
                 Ok(true) => Mode::SignIn,
                 Ok(false) if conn.peer == Peer::Loopback => Mode::Setup,
+                Ok(false) if conn.ctx.gate.addressing().exposure.server => Mode::ServerNotSetUp,
                 Ok(false) => Mode::NotSetUp,
                 Err(error) => return failed(conn, request, &error).await,
             };
@@ -252,7 +261,7 @@ fn no_account() -> Error {
 }
 
 /// The body of an auth request, which is small.
-fn read<T: DeserializeOwned>(request: &Request) -> Result<T, Error> {
+pub(super) fn read<T: DeserializeOwned>(request: &Request) -> Result<T, Error> {
     if request.body.len() > MOST {
         return Err(Error::new(ErrorCode::TooLarge, "the request body is over 8 KiB"));
     }

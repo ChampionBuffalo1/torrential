@@ -11,6 +11,7 @@ use super::cast::Start;
 use super::online::{Listed, Named, Online};
 use super::play::Playing;
 use super::titles::{Forget, Found, Measured, Play, PlayingLine, Position, Saved};
+use super::users::{AddPerson, People, Person, RemovePerson, ResetPassword};
 use super::{BrandingReply, FfmpegLine, Pieces, SearchLine, VersionReply};
 use crate::daemon::accounts::Role;
 use crate::daemon::downloads::{PIECE_RUNS, Served};
@@ -52,6 +53,11 @@ fn declarations(cfg: &Config) -> Vec<String> {
         Me::decl(cfg),
         SignIn::decl(cfg),
         NewPassword::decl(cfg),
+        Person::decl(cfg),
+        People::decl(cfg),
+        AddPerson::decl(cfg),
+        RemovePerson::decl(cfg),
+        ResetPassword::decl(cfg),
         Start::decl(cfg),
         BrandingReply::decl(cfg),
     ]);

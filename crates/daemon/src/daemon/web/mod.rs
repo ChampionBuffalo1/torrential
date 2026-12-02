@@ -11,6 +11,7 @@ mod cast;
 mod online;
 pub mod play;
 pub(super) mod titles;
+mod users;
 pub mod watch;
 #[cfg(test)]
 mod wire;
@@ -113,6 +114,10 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
     let owner = &ctx.owner;
     match (request.method, route) {
         (Method::Get, "me") => accounts::me(asker),
+        (Method::Get, "admin/users") => users::list(ctx),
+        (Method::Post, "admin/users/add") => users::add(ctx, accounts::read(request)?).await,
+        (Method::Post, "admin/users/remove") => users::remove(ctx, body(request)?),
+        (Method::Post, "admin/users/password") => users::password(ctx, accounts::read(request)?).await,
         (Method::Get, "tvs") => value(ctx.casts.list()),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,
         (Method::Post, "cast") => cast::start(ctx, body(request)?).await,

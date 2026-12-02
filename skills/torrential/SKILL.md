@@ -49,3 +49,7 @@ A `# update:` line means a newer torrential is out. Tell the user once and offer
 `torrential play <title id, torrent id, or search words>` opens the user's player on the video while it downloads, and for a title ID first finds a torrent that starts, as `get` does. Run it only when the user asks to watch something. With `--json` it opens nothing and returns `streams[0].url`, a local URL any player can open while the download continues. A title it plays downloads into torrential's plays folder, which drops the plays watched longest ago once they pass 20 GiB. To keep a file, use `get`.
 
 `torrential tv` lists the TVs on the home network (any smart TV with DLNA). When the user asks to watch on the TV, run `torrential tv play <title id or torrent id>`, with `--tv <part of its name>` if more than one answers. It returns once the TV plays, and the cast goes on without you. `torrential tv pause`, `resume`, `seek 1:02:30`, `volume 20`, and `stop` work the remote.
+
+## Accounts
+
+People sign in to the web app with accounts, which `torrential users` lists. Run the rest only when the user asks. `torrential users add <name>` (`--admin` for an admin, which the first account must be) and `torrential users passwd <name>` read the password from a hidden prompt, or as one line on stdin, such as `printf '%s\n' "$password" | torrential users add bo`. Use only a password the user gives you. Everyone but the first admin then chooses their own at the next sign-in. `torrential users remove <name> --yes` removes one, but never the last admin.

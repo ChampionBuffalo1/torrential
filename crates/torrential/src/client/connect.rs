@@ -1,8 +1,9 @@
-use std::io::{BufReader, ErrorKind};
+use std::io::{BufReader, ErrorKind, Read};
 use std::net::TcpStream;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use torrential_core::protocol::{Frame, Reply, Request, Response, WIRE_VERSION, read_frame};
 use torrential_core::{Error, ErrorCode};
@@ -18,6 +19,8 @@ use torrential_daemon::wire::{self, Access, Address, Answer, Client};
 
 /// How long an engine that refuses connections, as one does while it restarts, has to answer again.
 pub const BACK_WITHIN: Duration = Duration::from_secs(30);
+/// How long a web app route has to answer, which may wait its turn to hash a password.
+const API_WITHIN: Duration = Duration::from_secs(30);
 
 /// This machine's engine, whose log says what went wrong.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -105,6 +108,30 @@ impl Conn {
             Ok(Answer::Status(status)) => Err(self.engine.refused(status)),
             Err(e) => Err(self.engine.lost(e)),
         }
+    }
+
+    /// Asks the web app's `/api/{route}` as this user's torrential: a GET, or a JSON POST of `body`.
+    pub fn api<R: DeserializeOwned>(&self, route: &str, body: Option<serde_json::Value>) -> Result<R, Error> {
+        #[derive(Deserialize)]
+        struct Failed {
+            error: Error,
+        }
+        let (method, body) = match body {
+            Some(body) => ("POST", body.to_string().into_bytes()),
+            None => ("GET", Vec::new()),
+        };
+        let bearer = format!("Bearer {}", self.token);
+        let headers = [("Authorization", bearer.as_str()), ("Content-Type", "application/json")];
+        let target = format!("/api/{route}");
+        let answer = wire::exchange(&self.engine.address(), method, &target, &headers, &body, API_WITHIN);
+        let (head, mut reader) = answer.map_err(|e| self.engine.lost(e))?;
+        let mut text = Vec::new();
+        reader.read_to_end(&mut text).map_err(|e| self.engine.lost(e))?;
+        if head.status != 200 {
+            return Err(serde_json::from_slice::<Failed>(&text).map_or(self.engine.refused(head.status), |f| f.error));
+        }
+        serde_json::from_slice(&text)
+            .map_err(|e| Error::internal(format!("cannot read the engine's answer to {target}: {e}")))
     }
 
     /// Sends `request` and hands its reply, and the engine it comes from, to a reader that

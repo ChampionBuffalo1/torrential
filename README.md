@@ -46,19 +46,22 @@ On a Linux server, NAS, or seedbox, install with `--server`:
 curl -fsSL https://raw.githubusercontent.com/nexxeln/torrential/main/install.sh | sh -s -- --server
 ```
 
-The engine then starts when the machine boots, with no one logged in, and listens on the network. The command ends with a QR code and a link that pair your first phone or computer. Paired devices reach the server from any network, and anyone else gets only the pairing page. `torrential server uninstall` turns this off.
+The engine then starts when the machine boots, with no one logged in, and listens on the network. Make your own account, the admin, with `torrential users add <name> --admin`, then sign in from any browser. Anyone without an account gets only the sign-in page. `torrential server uninstall` turns this off.
 
-Or run it in Docker, for amd64 and arm64. It needs the host's network to name its address in the pairing link and to find TVs, and it keeps settings, state and downloads in `/data`:
+Or run it in Docker, for amd64 and arm64. It needs the host's network to find TVs, and it keeps settings, state and downloads in `/data`. Make the admin account once it runs:
 
 ```sh
 mkdir -p ~/torrential
 docker run -d --name torrential --network host --restart unless-stopped \
   --user "$(id -u):$(id -g)" -v ~/torrential:/data ghcr.io/nexxeln/torrential
+docker exec -it torrential torrential users add <name> --admin
 ```
 
-Templates for [Unraid](docker/unraid/torrential.xml) and [TrueNAS](docker/truenas/torrential.yaml) set the same up. A newer image updates it. Its config file is `/data/config/config.yaml`.
+Templates for [Unraid](docker/unraid/torrential.xml) and [TrueNAS](docker/truenas/torrential.yaml) set the same up. Its config file is `/data/config/config.yaml`.
 
-To watch away from home, install [Tailscale](https://tailscale.com) on the server and on your devices. The pairing link and QR code then use the server's tailnet name, which works from any network with no port opened. With a domain of your own, put [Caddy](https://caddyserver.com) in front, which gets the HTTPS certificate, and set `public_address` in the config file so pairing links use it:
+To upgrade, pull the new image and recreate the container on the same `/data`. As it starts, the engine copies its database to `/data/state/state.v<N>.bak`, then migrates it in one step, which leaves the database as it was if it fails. To roll back, stop the container, replace `/data/state/state.db` with that copy, delete `state.db-wal` and `state.db-shm` if they are there, and run the older image.
+
+To watch away from home, install [Tailscale](https://tailscale.com) on the server and on your devices. They then reach it at the server's tailnet name, which works from any network with no port opened. With a domain of your own, put [Caddy](https://caddyserver.com) in front, which gets the HTTPS certificate, and set `public_address` in the config file to that address:
 
 ```
 tv.example.com {
@@ -78,13 +81,11 @@ What you play goes to a folder that only torrential uses, capped at 20 GiB. When
 
 torrential converts MKV files and surround sound for the browser with [ffmpeg](https://ffmpeg.org), and fetches ffmpeg the first time a file needs it.
 
-## Add a phone or a TV
+## Sign in on a phone or a TV
 
-<p align="center">
-  <img src="docs/add-device.webp" alt="The Devices page on the Mac, with a QR code, the address mac-mini.local:47919, a six-digit code, and one paired iPhone" width="800">
-</p>
+Everyone signs in with an account of their own. The first time you open the web app on your computer, it asks you to make the admin account. Add everyone else with `torrential users add <name>`: they choose their own password when they first sign in. `torrential users` lists the accounts, `torrential users passwd <name>` sets a new password, and `torrential users remove <name>` removes one.
 
-On your computer, open **Devices** and choose **Add a device**. On a phone, scan the QR code. On a TV, open the address in its browser and enter the code. The device needs no account and stores nothing. The web app works with a touch screen and with a TV remote. A device you did not add sees the pairing page and nothing else.
+On a phone or a TV, open your computer's address in the browser, such as `http://mac-mini.local:47919`, and sign in. **Keep me signed in on this device** is ticked, so a TV asks only once. The web app works with a touch screen and with a TV remote. Anyone without an account sees the sign-in page and nothing else.
 
 ## Play on TV
 
@@ -92,7 +93,7 @@ On your computer, open **Devices** and choose **Add a device**. On a phone, scan
   <img src="docs/play-on-tv.webp" alt="Night of the Living Dead on a phone, with the Play on TV list showing an LG TV and a Samsung TV" width="280">
 </p>
 
-LG, Samsung, Sony, and most other smart TVs play over DLNA. On a title page, on your computer or a phone you added, choose **Play on TV** and pick the TV. The phone then works as the remote. torrential sends the TV only copies in a format it plays.
+LG, Samsung, Sony, and most other smart TVs play over DLNA. On a title page, on your computer or a phone, choose **Play on TV** and pick the TV. The phone then works as the remote. torrential sends the TV only copies in a format it plays.
 
 ```sh
 torrential tv                    # list the TVs on the home network
@@ -164,7 +165,7 @@ torrent:
   interface: wg0 # Linux and macOS: peers, trackers and the DHT use only this network interface, such as a VPN's, and wait while it is down
   port: 25418 # the port peers connect in on, such as one a VPN forwards; no fallback to another port if it is taken
   file_list_wait: 20s # how long a play waits for a source's file list, default 20s
-public_address: https://tv.example.com # the address pairing links use, such as a domain in front of a server
+public_address: https://tv.example.com # the address people reach a server at, such as a domain in front of it
 trusted_proxies: [172.17.0.1, 10.0.0.0/8] # reverse proxies, by address or CIDR range, whose `X-Forwarded-For` counts
 branding:
   name: Cinema # the web app's name in its header and browser tab, default torrential

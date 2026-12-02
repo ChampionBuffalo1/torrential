@@ -10,9 +10,11 @@ use tokio::net::TcpStream;
 use torrential_core::ErrorCode;
 use torrential_core::protocol::WIRE_VERSION;
 
+use super::super::db;
 use super::super::gate::Reach;
 use super::super::http;
 use super::super::names::Names;
+use super::super::store::Store;
 use super::{GIB, Harness, MIB, Outside, fake, torrent, written};
 use crate::config::{Exposure, PublicAddress};
 
@@ -343,7 +345,10 @@ async fn a_server_tells_the_network_it_is_not_set_up_and_lets_its_phone_in_by_an
     assert_eq!(phone.get("/").await.header("location"), Some("/login"));
     let page = phone.get("/login").await.text();
     assert!(page.contains(r#"<body data-mode="closed">"#), "{page}");
-    assert!(page.contains("This server is not set up yet. Open torrential on the computer running it."));
+    assert!(page.contains(
+        "This server is not set up yet. Make the admin account on it with \
+         <code>torrential users add &lt;name&gt; --admin</code>."
+    ));
     let setup = phone.sign("/api/setup", &[], json!({ "username": "eve", "password": PASSWORD })).await;
     assert_eq!(setup.error().1, "local_only");
 
@@ -352,6 +357,92 @@ async fn a_server_tells_the_network_it_is_not_set_up_and_lets_its_phone_in_by_an
     assert_eq!(phone.get("/api/jobs").await.status, 200, "a name the server cannot know");
     let cross_site = phone.send("POST", "/api/pause", &["Sec-Fetch-Site: cross-site"], r#"{"refs":["x"]}"#).await;
     assert_eq!(cross_site.status, 403);
+}
+
+/// A container upgraded in place from the image before accounts: its engine runs with `--server`
+/// on the old database.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_from_before_accounts_migrates_and_tells_the_network_how_to_set_it_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = db::MIGRATIONS.iter().position(|m| m.contains("CREATE TABLE users")).unwrap();
+    let old = db::connect_with(&dir.path().join("state.db"), &db::MIGRATIONS[..before]).unwrap();
+    fake::fixture::seed(&mut Store::open(&old).unwrap(), &dir.path().join("downloads"), 0).unwrap();
+    let paired =
+        "INSERT INTO devices (id, token_hash, name, added_at, seen_at) VALUES ('tv', zeroblob(32), 'TV', 1, 1)";
+    old.open().unwrap().execute(paired, []).unwrap();
+    let jobs = |conn: &rusqlite::Connection| conn.query_row("SELECT count(*) FROM jobs", [], |r| r.get::<_, i64>(0));
+    let seeded = jobs(&old.open().unwrap()).unwrap();
+    drop(old);
+
+    let ip = lan();
+    let exposure = Exposure { server: true, ..Exposure::default() };
+    let h = Harness::in_dir(dir, fake::Search::new(fake::isos()), Outside { exposure, ..Outside::default() });
+    no_account(&h);
+
+    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
+    let mut tables =
+        conn.prepare("SELECT name FROM sqlite_schema WHERE name IN ('users', 'sessions', 'devices')").unwrap();
+    let mut tables: Vec<String> = tables.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    tables.sort();
+    assert_eq!(tables, ["sessions", "users"]);
+    assert_eq!(jobs(&conn).unwrap(), seeded);
+    assert!(h.dir.path().join(format!("state.v{before}.bak")).exists());
+    listening(&h, ip, true).await;
+    let page = Browser::on(ip, &h).get("/login").await.text();
+    assert!(page.contains(r#"<body data-mode="closed">"#), "{page}");
+    assert!(page.contains("torrential users add &lt;name&gt; --admin"), "{page}");
+}
+
+/// Posts `body` to `/api/admin/users/{route}` as this user's torrential.
+async fn manage(h: &Harness, route: &str, body: Value) -> Answer {
+    let token = format!("Authorization: Bearer {}", h.token());
+    let path = format!("/api/admin/users/{route}");
+    mac_again(h.running.ctx.http_port).send("POST", &path, &[&token], &body.to_string()).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_command_line_adds_resets_and_removes_accounts_and_keeps_an_admin() {
+    let h = Harness::new();
+    no_account(&h);
+    let port = h.running.ctx.http_port;
+    let person = |name: &str, password: &str, role: &str| json!({ "name": name, "password": password, "role": role });
+    let names = |answer: &Answer| {
+        let users = answer.json()["users"].as_array().unwrap().clone();
+        users
+            .iter()
+            .map(|user| format!("{} {}", user["name"].as_str().unwrap(), user["role"].as_str().unwrap()))
+            .collect::<Vec<_>>()
+    };
+
+    let viewer = manage(&h, "add", person("bo", PASSWORD, "viewer")).await;
+    assert_eq!(viewer.error().1, "usage", "the first account is an admin's");
+    let ada = manage(&h, "add", person("ada", PASSWORD, "admin")).await;
+    assert_eq!(names(&ada), ["ada admin"]);
+    assert_eq!(*h.running.ctx.gate.reach().borrow(), Reach::Network, "on the network once an account exists");
+    let mut mac = mac_again(port);
+    assert_eq!(mac.login(PASSWORD, true).await.json()["user"]["must_change"], json!(false), "the admin chose it");
+
+    let bo = manage(&h, "add", person("bo", PASSWORD, "viewer")).await;
+    assert_eq!(names(&bo), ["ada admin", "bo viewer"]);
+    assert_eq!(manage(&h, "add", person("BO", PASSWORD, "viewer")).await.error().1, "usage");
+    let mut phone = mac_again(port);
+    let bo_signs_in = json!({ "username": "Bo", "password": PASSWORD, "remember": true });
+    assert_eq!(phone.sign("/api/login", &[], bo_signs_in).await.json()["user"]["must_change"], json!(true));
+    let listed = mac.get("/api/admin/users").await.json();
+    assert_eq!(listed["users"][1]["sessions"], json!(1));
+
+    let reset = manage(&h, "password", json!({ "name": "BO", "password": "battery staple horse" })).await;
+    assert_eq!(reset.status, 200, "{}", reset.text());
+    assert_eq!(phone.get("/api/me").await.error(), is(NOT_SIGNED_IN), "a reset ends their sessions");
+    let bo_again = json!({ "username": "bo", "password": "battery staple horse", "remember": true });
+    assert_eq!(phone.sign("/api/login", &[], bo_again).await.json()["user"]["must_change"], json!(true));
+
+    let last = manage(&h, "remove", json!({ "name": "ADA" })).await;
+    assert_eq!(last.error(), is((400, "usage", "this is the only admin, so make another person an admin first")));
+    assert_eq!(names(&manage(&h, "remove", json!({ "name": "Bo" })).await), ["ada admin"]);
+    assert_eq!(phone.get("/api/me").await.error(), is(NOT_SIGNED_IN));
+    assert_eq!(manage(&h, "remove", json!({ "name": "bo" })).await.error().1, "not_found");
+    assert_eq!(Browser::on(Ipv4Addr::LOCALHOST, &h).get("/api/admin/users").await.error(), is(NOT_SIGNED_IN));
 }
 
 #[tokio::test(flavor = "multi_thread")]

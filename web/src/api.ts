@@ -44,6 +44,13 @@
 //   POST /api/logout           {}                          {}
 //   POST /api/password         NewPassword                 {}, and ends the person's other sessions
 //
+// The people with an account, for the admin page and `torrential users`. Usernames match in any case:
+//
+//   GET  /api/admin/users                                  People
+//   POST /api/admin/users/add       AddPerson              People, the first an admin's, the rest with a password to change at sign-in
+//   POST /api/admin/users/password  ResetPassword          People, with a password to change at sign-in and their sessions ended
+//   POST /api/admin/users/remove    RemovePerson           People, unless it is the only admin
+//
 // The engine:
 //
 //   GET  /api/version                                      Version

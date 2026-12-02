@@ -607,6 +607,52 @@ fn engine_run_with_server_runs_a_server_and_leaves_config_yaml_alone() {
     assert!(!home.path("th/config/config.yaml").exists(), "the image's engine writes no server line");
 }
 
+#[test]
+fn users_manages_accounts_through_the_engine_with_passwords_piped_in() {
+    let home = Home::new().with(hooks::ENGINE, "fake");
+    let users = |args: &[&str], stdin: &str| {
+        let out = home.command(&[&["users"], args].concat()).write_stdin(stdin).output().unwrap();
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+        (out.status.code().unwrap(), text(out.stdout), text(out.stderr))
+    };
+    let header = "NAME\tROLE\tADDED\tLAST SEEN\tSESSIONS\n";
+
+    let ada = users(&["add", "ada", "--admin"], "correct horse battery\n");
+    assert_eq!(
+        ada,
+        (0, format!("{header}ada\tadmin\tnow\tnever\t0\n# 1 account\n# added ada, the admin\n"), "".into())
+    );
+    let bo = users(&["add", "bo"], "battery staple horse\n");
+    assert!(bo.1.ends_with("bo\tviewer\tnow\tnever\t0\n# 2 accounts\n# added bo, who chooses their own password at their first sign-in\n"), "{bo:?}");
+    let reset = users(&["passwd", "BO"], "horse battery staple\n");
+    assert!(
+        reset.1.ends_with("# set a new password for BO, who chooses their own at their next sign-in\n"),
+        "{reset:?}"
+    );
+    assert_eq!(
+        users(&["passwd", "bo"], "horse\n").2,
+        "error[usage]: A password needs 8 to 256 characters, so choose another.\n"
+    );
+
+    let unasked = users(&["remove", "bo"], "");
+    assert_eq!(
+        (unasked.0, unasked.2.as_str()),
+        (2, "error[confirmation_required]: removing bo needs confirmation\nhint: add --yes to confirm\n")
+    );
+    let last = users(&["remove", "ada", "--yes"], "");
+    assert_eq!(
+        (last.0, last.2.as_str()),
+        (2, "error[usage]: this is the only admin, so make another person an admin first\n")
+    );
+    let removed = users(&["remove", "bo", "--yes"], "");
+    assert!(removed.1.ends_with("# 1 account\n# removed bo\n"), "{removed:?}");
+    let listed: Value = serde_json::from_str(&users(&["list", "--json"], "").1).unwrap();
+    assert_eq!(
+        (&listed["type"], &listed["users"][0]["name"], &listed["users"][0]["role"]),
+        (&json!("users"), &json!("ada"), &json!("admin"))
+    );
+}
+
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn server_install_says_it_runs_only_on_linux() {

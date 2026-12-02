@@ -112,6 +112,14 @@ pub enum Command {
         #[command(subcommand)]
         command: ServerCommand,
     },
+    /// List, add, or remove the accounts people sign in to the web app with, or set a new password
+    #[command(
+        after_help = "Examples:\n  torrential users add ada --admin\n  torrential users add bo\n  torrential users passwd bo\n  torrential users\n  torrential users remove bo --yes\n  docker exec -it torrential torrential users add ada --admin"
+    )]
+    Users {
+        #[command(subcommand)]
+        command: Option<UsersCommand>,
+    },
     /// Print every command, flag, exit code, and error code as JSON
     Schema,
     /// Print shell completion setup
@@ -416,6 +424,36 @@ pub struct TvPlayArgs {
     /// Start at this time, such as 1:02:30 or 90s, instead of where you stopped
     #[arg(long, value_name = "TIME", value_parser = parse_time)]
     pub at: Option<f64>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum UsersCommand {
+    /// List the accounts, when each was added and last seen, and their open sessions, the default
+    List,
+    /// Add an account. Its password is asked for twice, or read as one line from stdin, and the person changes it at their first sign-in, unless it is the first account
+    Add {
+        /// The username, 1 to 64 characters, matched in any case
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// Make it an admin. The first account must be one
+        #[arg(long)]
+        admin: bool,
+    },
+    /// Set a new password, asked for as add asks. The person changes it at their next sign-in, and is signed out everywhere
+    Passwd {
+        /// A username from torrential users
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Remove an account and sign it out everywhere. The last admin stays
+    Remove {
+        /// A username from torrential users
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// Remove it without asking
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

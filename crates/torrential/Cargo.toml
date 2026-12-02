@@ -23,6 +23,7 @@ globset = "0.4"
 httparse = "1.10"
 indicatif = "0.18"
 libc = "0.2"
+rpassword = "7.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1.53", features = ["rt"] }

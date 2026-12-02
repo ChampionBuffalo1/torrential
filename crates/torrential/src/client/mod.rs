@@ -17,6 +17,7 @@ mod titles;
 pub mod tui;
 mod tv;
 pub mod update;
+mod users;
 pub mod wait;
 mod web;
 
@@ -127,6 +128,7 @@ fn dispatch(command: Command, mode: Mode, env: &Env) -> Result<u8, Error> {
         Command::Tui => tui::run(env),
         Command::Daemon { command } => engine::run(command, env, mode),
         Command::Server { command } => server::run(command, env, mode),
+        Command::Users { command } => users::run(&engine()?, command, mode),
         Command::Schema => {
             let schema = crate::schema::build(&<crate::cli::Cli as clap::CommandFactory>::command(), env.version());
             print!("{}", output::json_document(&schema, None));

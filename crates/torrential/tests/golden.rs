@@ -43,6 +43,7 @@ const VOLATILE: &[&str] = &[
     "pid",
     "published",
     "saved_at",
+    "seen_at",
     "started_at",
     "took_ms",
     "updated_at",
@@ -248,6 +249,9 @@ fn http(home: &Home, port: u16, cookie: &str, method: &str, path: &str, body: Op
     if let Some(id) = answer.pointer_mut("/body/user/id") {
         *id = json!("[redacted]");
     }
+    if let Some(Value::Array(users)) = answer.pointer_mut("/body/users") {
+        users.iter_mut().for_each(|user| user["id"] = json!("[redacted]"));
+    }
     home.redact(answer)
 }
 
@@ -356,6 +360,8 @@ fn every_api_route_answers_as_it_did() {
     let signed = set_up(port);
     let login = |password: &str| Some(json!({ "username": "Ada", "password": password, "remember": false }));
     let password = |current: &str, new: &str| Some(json!({ "current": current, "new": new }));
+    let person =
+        |name: &str, role: &str| Some(json!({ "name": name, "password": "battery staple horse", "role": role }));
     let steps: Vec<(&str, &str, String, Option<Value>)> = vec![
         ("version", "GET", "/api/version".into(), None),
         ("me", "GET", "/api/me".into(), None),
@@ -395,6 +401,17 @@ fn every_api_route_answers_as_it_did() {
         ("ffmpeg", "POST", "/api/ffmpeg".into(), Some(json!({}))),
         ("get", "POST", "/api/get".into(), Some(json!({ "ref": ARCHIVE }))),
         ("unknown", "GET", "/api/nothing".into(), None),
+        ("admin_users_add", "POST", "/api/admin/users/add".into(), person("bo", "viewer")),
+        ("admin_users_add_taken", "POST", "/api/admin/users/add".into(), person("BO", "viewer")),
+        ("admin_users", "GET", "/api/admin/users".into(), None),
+        (
+            "admin_users_password",
+            "POST",
+            "/api/admin/users/password".into(),
+            Some(json!({ "name": "Bo", "password": "horse battery staple" })),
+        ),
+        ("admin_users_remove_last_admin", "POST", "/api/admin/users/remove".into(), Some(json!({ "name": "ADA" }))),
+        ("admin_users_remove", "POST", "/api/admin/users/remove".into(), Some(json!({ "name": "bo" }))),
         ("password", "POST", "/api/password".into(), password(PASSWORD, "battery staple horse")),
         ("logout", "POST", "/api/logout".into(), Some(json!({}))),
         ("me_signed_out", "GET", "/api/me".into(), None),

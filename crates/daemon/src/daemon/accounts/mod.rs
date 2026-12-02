@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, named_params, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, watch};
 use torrential_core::{Error, ErrorCode};
 
@@ -43,7 +43,7 @@ const USER: &str = "users.id, users.name, users.role, users.added_at, users.pass
 #[serde(transparent)]
 pub(crate) struct UserId(String);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) enum Role {
@@ -123,7 +123,6 @@ pub(crate) struct Accounts {
     ended: watch::Sender<u64>,
 }
 
-#[cfg_attr(not(test), allow(dead_code, reason = "the users command and the admin page call the rest"))]
 impl Accounts {
     pub(crate) fn open(db: &Db) -> Result<Self, Error> {
         Ok(Self {
@@ -246,6 +245,7 @@ impl Accounts {
     }
 
     /// The admin added first, who owns what was there before accounts.
+    #[cfg_attr(not(test), allow(dead_code, reason = "per-person history calls it"))]
     pub(crate) fn oldest_admin(&self) -> Result<Option<UserId>, Error> {
         self.conn()
             .query_row("SELECT id FROM users WHERE role = 'admin' ORDER BY added_at, rowid LIMIT 1", [], |r| r.get(0))
@@ -311,6 +311,7 @@ impl Accounts {
         Ok(self.end_others(&session.user, &session.id)?)
     }
 
+    #[cfg_attr(not(test), allow(dead_code, reason = "the admin page calls it"))]
     pub(crate) fn set_role(&self, id: &UserId, role: Role) -> Result<(), Error> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(|e| self.fail(e))?;

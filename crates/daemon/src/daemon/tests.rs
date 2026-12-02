@@ -149,7 +149,11 @@ impl Harness {
     }
 
     fn with_outside(search: fake::Search, outside: Outside) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap(), search, outside)
+    }
+
+    /// An engine on the state `dir` holds already.
+    fn in_dir(dir: tempfile::TempDir, search: fake::Search, outside: Outside) -> Self {
         let (swarm, disk) = (Swarm::new(0), FakeDisk::new(ROOMY));
         let engine: Box<dyn Engine> = match &outside.gate {
             Some(gate) => Box::new(Gated { port: fake::Engine::new(swarm.clone()), gate: gate.clone() }),

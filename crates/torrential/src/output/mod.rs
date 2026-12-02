@@ -213,6 +213,7 @@ torrential_core::words! {
         Tvs = "tvs",
         Update = "update",
         UpdateCheck = "update_check",
+        Users = "users",
         Web = "web",
     }
 }

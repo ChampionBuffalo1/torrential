@@ -707,6 +707,73 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
       ]
     },
     {
+      "name": "users",
+      "about": "List, add, or remove the accounts people sign in to the web app with, or set a new password",
+      "arguments": [],
+      "flags": [],
+      "subcommands": [
+        {
+          "name": "list",
+          "about": "List the accounts, when each was added and last seen, and their open sessions, the default",
+          "arguments": [],
+          "flags": []
+        },
+        {
+          "name": "add",
+          "about": "Add an account. Its password is asked for twice, or read as one line from stdin, and the person changes it at their first sign-in, unless it is the first account",
+          "arguments": [
+            {
+              "name": "NAME",
+              "help": "The username, 1 to 64 characters, matched in any case",
+              "required": true,
+              "repeatable": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "--admin",
+              "help": "Make it an admin. The first account must be one",
+              "takes_value": false,
+              "repeatable": false
+            }
+          ]
+        },
+        {
+          "name": "passwd",
+          "about": "Set a new password, asked for as add asks. The person changes it at their next sign-in, and is signed out everywhere",
+          "arguments": [
+            {
+              "name": "NAME",
+              "help": "A username from torrential users",
+              "required": true,
+              "repeatable": false
+            }
+          ],
+          "flags": []
+        },
+        {
+          "name": "remove",
+          "about": "Remove an account and sign it out everywhere. The last admin stays",
+          "arguments": [
+            {
+              "name": "NAME",
+              "help": "A username from torrential users",
+              "required": true,
+              "repeatable": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "--yes",
+              "help": "Remove it without asking",
+              "takes_value": false,
+              "repeatable": false
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "schema",
       "about": "Print every command, flag, exit code, and error code as JSON",
       "arguments": [],
