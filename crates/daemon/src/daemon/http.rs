@@ -644,9 +644,7 @@ impl Connection<'_> {
             }
             Refusal::Elsewhere(address) => (
                 "403 Forbidden",
-                format!(
-                    "torrential answers only at its own address, so open http://{address} on this device instead.\n"
-                ),
+                format!("torrential answers only at its own address, so open {address} on this device instead.\n"),
             ),
             Refusal::CastEnded => ("404 Not Found", "This cast has ended, so press Play on TV again.\n".to_string()),
             Refusal::Moved(location) => {
@@ -932,7 +930,6 @@ fn head(parsed: &httparse::Request) -> Head {
         Some((path, query)) => (path.to_string(), query.to_string()),
         None => (parsed.path.unwrap_or_default().to_string(), String::new()),
     };
-    let from = Sender { host: header("host"), site: header("sec-fetch-site"), origin: header("origin") };
     let cookie = header("cookie").and_then(|cookies| {
         let token = cookies.split(';').find_map(|cookie| cookie.trim().strip_prefix(COOKIE)?.strip_prefix('='));
         token.map(String::from)
@@ -957,6 +954,11 @@ fn head(parsed: &httparse::Request) -> Head {
         Some("POST") => Method::Post,
         _ => return Head::Refused("405 Method Not Allowed"),
     };
+    let page_load = matches!(method, Method::Get | Method::Head)
+        && header("sec-fetch-mode").as_deref() == Some("navigate")
+        && header("sec-fetch-dest").as_deref() == Some("document")
+        && is_page(&path);
+    let from = Sender { host: header("host"), site: header("sec-fetch-site"), origin: header("origin"), page_load };
     let json = header("content-type").is_some_and(|t| t.split(';').next().unwrap_or_default().trim() == JSON);
     if method == Method::Post && !json {
         return Head::Refused("415 Unsupported Media Type");
@@ -994,12 +996,12 @@ fn head(parsed: &httparse::Request) -> Head {
 
 /// Why a request is refused before anything reads it.
 enum Refusal {
-    /// Over loopback, a request another website made, or one that names another host.
+    /// Over loopback, a request another website made, or one that names another host. From the
+    /// network, a request another website made to this Mac's own address.
     Forbidden,
     /// A request for `wire::PATH` without this user's token over loopback or a paired device's.
     Unauthorized,
-    /// From the home network, a request another website made, or one that names another host. It
-    /// holds the address to open instead.
+    /// From the network, a request that names another host. It holds the address to open instead.
     Elsewhere(String),
     /// A cast URL whose grant was dropped, or never made.
     CastEnded,
@@ -1028,8 +1030,15 @@ fn ask(peer: Peer, request: &Request, port: u16, devices: &Devices, now: i64) ->
         Peer::Loopback if !request.from.loopback_allowed(port) => return Err(Refusal::Forbidden),
         Peer::Network { local, .. } => {
             if !request.from.home_allowed(port, local, &addressing) {
-                let host = name.unwrap_or_else(|| local.to_string());
-                return Err(Refusal::Elsewhere(format!("{host}:{port}")));
+                // The right address refused for another reason, such as another website asking.
+                if request.from.home_named(port, local, &addressing) {
+                    return Err(Refusal::Forbidden);
+                }
+                let address = match &addressing.exposure.public_address {
+                    Some(public) => public.origin.clone(),
+                    None => format!("http://{}:{port}", name.unwrap_or_else(|| local.to_string())),
+                };
+                return Err(Refusal::Elsewhere(address));
             }
         }
         Peer::Loopback => {}
@@ -1061,6 +1070,9 @@ struct Sender {
     host: Option<String>,
     site: Option<String>,
     origin: Option<String>,
+    /// A GET or HEAD that opens a page of the web app in a tab, such as a pairing link tapped in a
+    /// chat app. Another website cannot read what it answers, so it may come from one.
+    page_load: bool,
 }
 
 impl Sender {
@@ -1091,21 +1103,37 @@ impl Sender {
     /// cookie.
     fn home_allowed(&self, port: u16, local: IpAddr, addressing: &Addressing) -> bool {
         let Some(host) = self.host.as_deref() else { return false };
+        let public = addressing.exposure.public_address.as_ref().filter(|public| public.host == host);
+        let same_origin = self.origin.as_deref().is_none_or(|origin| {
+            origin.strip_prefix("http://") == Some(host) || public.is_some_and(|public| public.origin == origin)
+        });
+        self.home_named(port, local, addressing) && !self.cross_site() && same_origin
+    }
+
+    /// True when the `Host` names this Mac as `home_allowed` takes it.
+    fn home_named(&self, port: u16, local: IpAddr, addressing: &Addressing) -> bool {
+        let Some(host) = self.host.as_deref() else { return false };
         let (host_name, host_port) = split_host(host);
         let names = [&addressing.local, &addressing.tailnet];
         let ours = host_name.parse::<IpAddr>().is_ok_and(|ip| ip.to_canonical() == local)
             || names.iter().any(|name| name.as_deref() == Some(host_name));
-        let public = addressing.exposure.public_address.as_ref().filter(|public| public.host == host);
-        let named = addressing.exposure.server || public.is_some() || ours && host_port == Some(port);
-        let same_origin = self.origin.as_deref().is_none_or(|origin| {
-            origin.strip_prefix("http://") == Some(host) || public.is_some_and(|public| public.origin == origin)
-        });
-        named && !self.cross_site() && same_origin
+        let public = addressing.exposure.public_address.as_ref().is_some_and(|public| public.host == host);
+        addressing.exposure.server || public || ours && host_port == Some(port)
     }
 
     fn cross_site(&self) -> bool {
-        matches!(self.site.as_deref(), Some("cross-site" | "same-site"))
+        !self.page_load && matches!(self.site.as_deref(), Some("cross-site" | "same-site"))
     }
+}
+
+/// A page of the web app, which answers with HTML: not the API, torrential's own requests, a cast
+/// or a file.
+fn is_page(path: &str) -> bool {
+    !path.starts_with("/api/")
+        && path != wire::PATH
+        && !path.starts_with(CAST)
+        && route(path).is_none()
+        && web::assets::find(path).is_some_and(|asset| asset.content_type.starts_with("text/html"))
 }
 
 /// The name and port of a `Host` header, which brackets an IPv6 address.
@@ -1189,14 +1217,21 @@ mod tests {
     #[test]
     fn requests_other_websites_make_through_the_browser_are_refused() {
         let allowed = |host: &str, site: Option<&str>, origin: Option<&str>| {
-            let from =
-                Sender { host: Some(host.into()), site: site.map(String::from), origin: origin.map(String::from) };
+            let from = Sender {
+                host: Some(host.into()),
+                site: site.map(String::from),
+                origin: origin.map(String::from),
+                page_load: false,
+            };
             from.loopback_allowed(47919)
         };
         // A player, curl, or an agent.
         assert!(allowed("127.0.0.1:47919", None, None));
         assert!(allowed("localhost", None, None));
-        assert!(Sender { host: None, site: None, origin: None }.loopback_allowed(47919), "HTTP/1.0 has no Host");
+        assert!(
+            Sender { host: None, site: None, origin: None, page_load: false }.loopback_allowed(47919),
+            "HTTP/1.0 has no Host"
+        );
         assert!(allowed("[::1]:47919", None, None));
         // Plain HTTP to a .local name carries no Sec-Fetch-Site, so another website's request to
         // this Mac's own name looks like the Mac's.
@@ -1223,8 +1258,12 @@ mod tests {
     fn a_request_from_the_home_network_must_name_this_mac_and_come_from_its_page() {
         let mac: IpAddr = "192.168.1.23".parse().unwrap();
         let allowed = |host: Option<&str>, site: Option<&str>, origin: Option<&str>| {
-            let from =
-                Sender { host: host.map(String::from), site: site.map(String::from), origin: origin.map(String::from) };
+            let from = Sender {
+                host: host.map(String::from),
+                site: site.map(String::from),
+                origin: origin.map(String::from),
+                page_load: false,
+            };
             from.home_allowed(47919, mac, &addressing(Some("studio-mac.local"), false, None))
         };
         // A phone that opened either address, and a TV that plays a cast.
@@ -1248,7 +1287,7 @@ mod tests {
         assert!(!allowed(Some("studio-mac.local:47919"), None, Some("http://192.168.1.23:47919")));
         assert!(!allowed(Some("192.168.1.23:47919"), None, Some("http://192.168.1.23:3000")));
         assert!(!allowed(Some("192.168.1.23:47919"), None, Some("null")));
-        let v6 = Sender { host: Some("[fd00::23]:47919".into()), site: None, origin: None };
+        let v6 = Sender { host: Some("[fd00::23]:47919".into()), site: None, origin: None, page_load: false };
         assert!(v6.home_allowed(47919, "fd00::23".parse().unwrap(), &addressing(None, false, None)));
     }
 
@@ -1256,8 +1295,12 @@ mod tests {
     fn a_server_takes_any_name_but_still_refuses_other_websites() {
         let server: IpAddr = "10.0.0.5".parse().unwrap();
         let allowed = |host: Option<&str>, site: Option<&str>, origin: Option<&str>| {
-            let from =
-                Sender { host: host.map(String::from), site: site.map(String::from), origin: origin.map(String::from) };
+            let from = Sender {
+                host: host.map(String::from),
+                site: site.map(String::from),
+                origin: origin.map(String::from),
+                page_load: false,
+            };
             from.home_allowed(47919, server, &addressing(Some("box.local"), true, None))
         };
         // Its public address behind a router's forwarded port, and a name only DNS knows.
@@ -1275,8 +1318,12 @@ mod tests {
     fn the_public_address_lets_its_own_https_page_in_and_no_other() {
         let proxy: IpAddr = Ipv4Addr::LOCALHOST.into();
         let allowed = |host: Option<&str>, site: Option<&str>, origin: Option<&str>| {
-            let from =
-                Sender { host: host.map(String::from), site: site.map(String::from), origin: origin.map(String::from) };
+            let from = Sender {
+                host: host.map(String::from),
+                site: site.map(String::from),
+                origin: origin.map(String::from),
+                page_load: false,
+            };
             from.home_allowed(47919, proxy, &addressing(None, false, Some("https://tv.example.com")))
         };
         assert!(allowed(Some("tv.example.com"), Some("same-origin"), Some("https://tv.example.com")));
@@ -1284,6 +1331,36 @@ mod tests {
         assert!(!allowed(Some("tv.example.com"), Some("cross-site"), None));
         assert!(!allowed(Some("tv.example.com"), None, Some("https://example.org")));
         assert!(!allowed(Some("other.example.com"), None, None));
+    }
+
+    #[test]
+    fn a_page_load_from_another_website_names_this_mac_but_its_requests_do_not() {
+        let mac: IpAddr = "192.168.1.23".parse().unwrap();
+        let addressing = addressing(Some("studio-mac.local"), false, Some("https://tv.example.com"));
+        let from = |host: &str, page_load: bool| Sender {
+            host: Some(host.into()),
+            site: Some("cross-site".into()),
+            origin: None,
+            page_load,
+        };
+        assert!(from("tv.example.com", true).home_allowed(47919, mac, &addressing));
+        assert!(from("studio-mac.local:47919", true).home_allowed(47919, mac, &addressing));
+        assert!(from("127.0.0.1:47919", true).loopback_allowed(47919));
+        assert!(!from("tv.example.com", false).home_allowed(47919, mac, &addressing));
+        assert!(from("tv.example.com", false).home_named(47919, mac, &addressing));
+        assert!(!from("rebound.example", true).home_allowed(47919, mac, &addressing));
+        assert!(!from("rebound.example", true).home_named(47919, mac, &addressing));
+        assert!(!from("rebound.example:47919", true).loopback_allowed(47919));
+    }
+
+    #[test]
+    fn only_pages_of_the_web_app_are_pages() {
+        assert!(is_page("/"));
+        assert!(is_page("/pair"));
+        assert!(!is_page("/api/jobs"));
+        assert!(!is_page(wire::PATH));
+        assert!(!is_page("/cast/abc"));
+        assert!(!is_page(&format!("/{}/0/x.mp4", "ab".repeat(20))));
     }
 
     #[test]
