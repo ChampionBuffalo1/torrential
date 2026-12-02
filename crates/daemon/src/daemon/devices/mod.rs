@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use torrential_core::{Device, DeviceList, Error, ErrorCode, PairingOffer, TorrentId};
 
+use super::accounts::{SEEN_EVERY, TRIES_PER_MINUTE, Tries};
 use super::db::{Db, sql_error};
 use super::names::{Names, Tailnet};
 use crate::config::Exposure;
@@ -25,16 +26,10 @@ pub(crate) const OFFER: Duration = Duration::from_secs(10 * 60);
 /// Wrong codes after which an offer stops working, so guessing six digits has a 5 in a million
 /// chance.
 const WRONG_CODES: u32 = 5;
-/// Pairing tries one address may make in a minute.
-const TRIES_PER_MINUTE: u32 = 10;
 /// Tokens that open nothing one address may offer in a minute, in cookies or to the command line's
 /// route, before the engine checks none from it until the minute ends. A removed phone's open page
 /// offers its old cookie a few times before it shows the pairing page.
 const MISSES_PER_MINUTE: u32 = 30;
-/// Addresses whose tries are counted at once. Past this, older minutes are forgotten.
-const TRIES_KEPT: usize = 1024;
-/// How often a device's last request is written to the database, in seconds.
-const SEEN_EVERY: i64 = 60;
 /// The cookie that holds a device's token.
 pub const COOKIE: &str = "torrential_device";
 /// Where a cast grant's file is served.
@@ -73,16 +68,16 @@ pub enum Reach {
 }
 
 /// 32 random bytes, which a cookie or a URL carries as 64 hex digits.
-struct Token([u8; 32]);
+pub(crate) struct Token(pub(super) [u8; 32]);
 
 impl Token {
-    fn new() -> Result<Self, Error> {
+    pub(crate) fn new() -> Result<Self, Error> {
         let mut bytes = [0; 32];
         random(&mut bytes)?;
         Ok(Self(bytes))
     }
 
-    fn parse(hex: &str) -> Option<Self> {
+    pub(crate) fn parse(hex: &str) -> Option<Self> {
         let digits = hex.as_bytes();
         if digits.len() != 64 {
             return None;
@@ -94,11 +89,11 @@ impl Token {
         Some(Self(bytes))
     }
 
-    fn hex(&self) -> String {
+    pub(crate) fn hex(&self) -> String {
         hex(&self.0)
     }
 
-    fn key(&self) -> Key {
+    pub(crate) fn key(&self) -> Key {
         Key(Sha256::digest(self.0).into())
     }
 }
@@ -106,13 +101,13 @@ impl Token {
 /// The SHA-256 of a token: all the engine keeps of it. Looking a token up by its hash means the
 /// time a lookup takes says nothing about the tokens the engine holds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct Key([u8; 32]);
+pub(crate) struct Key(pub(super) [u8; 32]);
 
-fn random(bytes: &mut [u8]) -> Result<(), Error> {
+pub(super) fn random(bytes: &mut [u8]) -> Result<(), Error> {
     getrandom::fill(bytes).map_err(|e| Error::internal(format!("cannot read random bytes: {e}")))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -250,31 +245,6 @@ impl State {
             )
         });
         DeviceList { devices, offer: self.offer(port), unreachable }
-    }
-}
-
-/// Tries of one kind by address: the minute, and the tries in it.
-#[derive(Default)]
-struct Tries(HashMap<IpAddr, (i64, u32)>);
-
-impl Tries {
-    /// Counts a try from `from`. False once it has made more than `most` this minute.
-    fn count(&mut self, from: IpAddr, now: i64, most: u32) -> bool {
-        let minute = now.div_euclid(60);
-        if self.0.len() >= TRIES_KEPT {
-            self.0.retain(|_, (counted, _)| *counted == minute);
-        }
-        let tries = self.0.entry(from).or_insert((minute, 0));
-        if tries.0 != minute {
-            *tries = (minute, 0);
-        }
-        tries.1 += 1;
-        tries.1 <= most
-    }
-
-    /// Whether `from` has made more than `most` tries this minute.
-    fn spent(&self, from: IpAddr, now: i64, most: u32) -> bool {
-        self.0.get(&from).is_some_and(|&(minute, tries)| minute == now.div_euclid(60) && tries > most)
     }
 }
 

@@ -115,6 +115,29 @@ CREATE TABLE deletions (
     "ALTER TABLE devices ADD COLUMN seen_from TEXT;",
     "ALTER TABLE jobs ADD COLUMN unlisted INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE jobs ADD COLUMN incognito TEXT;",
+    r#"
+CREATE TABLE users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(name) BETWEEN 1 AND 64),
+    password TEXT NOT NULL,              -- the Argon2id PHC string
+    role TEXT NOT NULL CHECK (role IN ('admin', 'viewer')),
+    added_at INTEGER NOT NULL,
+    password_at INTEGER NOT NULL,
+    must_change INTEGER NOT NULL DEFAULT 0 CHECK (must_change IN (0, 1)),
+    seen_at INTEGER
+) STRICT;
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash BLOB NOT NULL UNIQUE CHECK (length(token_hash) = 32),
+    remember INTEGER NOT NULL CHECK (remember IN (0, 1)),
+    agent TEXT,
+    added_at INTEGER NOT NULL,
+    seen_at INTEGER NOT NULL,
+    seen_from TEXT
+) STRICT;
+CREATE INDEX sessions_by_user ON sessions(user);
+"#,
 ];
 
 /// The engine's database file, checked and migrated to this version's schema. The store, the
@@ -265,6 +288,39 @@ mod tests {
         let rows: i64 = backup.query_row("SELECT count(*) FROM tombstones", [], |r| r.get(0)).unwrap();
         let backup_version: i64 = backup.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!((rows, backup_version), (1, shipped));
+    }
+
+    #[test]
+    fn upgrading_adds_users_and_sessions_and_keeps_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let before = connect_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap().open().unwrap();
+        before
+            .execute(
+                "INSERT INTO devices (id, token_hash, name, added_at, seen_at) VALUES ('d', zeroblob(32), 'TV', 1, 1)",
+                [],
+            )
+            .unwrap();
+        drop(before);
+        let conn = connect(&path).unwrap().open().unwrap();
+        let devices: i64 = conn.query_row("SELECT count(*) FROM devices", [], |r| r.get(0)).unwrap();
+        assert_eq!(devices, 1);
+        let add = |id: &str, name: &str| {
+            conn.execute(
+                "INSERT INTO users (id, name, password, role, added_at, password_at) VALUES (?1, ?2, '', 'admin', 1, 1)",
+                [id, name],
+            )
+        };
+        add("u", "maya").unwrap();
+        assert!(add("v", "MAYA").is_err(), "names are unique without case");
+        conn.execute(
+            "INSERT INTO sessions (id, user, token_hash, remember, added_at, seen_at) VALUES ('s', 'u', zeroblob(32), 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM users WHERE id = 'u'", []).unwrap();
+        let sessions: i64 = conn.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(sessions, 0, "removing a user ends their sessions");
     }
 
     #[test]

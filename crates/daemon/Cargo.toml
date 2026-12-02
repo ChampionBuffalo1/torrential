@@ -9,6 +9,7 @@ license.workspace = true
 torrential-core = { path = "../core" }
 torrential-engine = { path = "../engine" }
 torrential-search = { path = "../search" }
+argon2 = "0.6"
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7"
 flate2 = "1"
@@ -28,6 +29,7 @@ sha2 = "0.10"
 socket2 = "0.6"
 tar = { version = "0.4", default-features = false }
 tokio = { version = "1.53", features = ["rt-multi-thread", "net", "sync", "time", "signal", "macros", "io-util", "fs", "process"] }
+unicode-normalization = "0.1"
 url = "2.5"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
