@@ -121,6 +121,6 @@ expression: value
       },
       "downloads": []
     },
-    "next": "torrential play tt9999901:1:1"
+    "next": "torrential get tt9999901:1:1"
   }
 }

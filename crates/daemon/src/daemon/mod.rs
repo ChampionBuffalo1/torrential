@@ -5,11 +5,11 @@ pub(crate) mod cast;
 pub(crate) mod ctx;
 pub(crate) mod db;
 mod detector;
-pub mod devices;
 pub(crate) mod downloads;
 pub(crate) mod engine_port;
 pub mod fake;
 pub mod files;
+pub(crate) mod gate;
 pub(crate) mod http;
 pub(crate) mod indexers;
 pub(crate) mod libtorrent;
@@ -227,9 +227,10 @@ pub fn start(
     ports.search.restore(store.results(torrential_core::time::now())?);
     let news = switch::Board::default();
     news.post(listen.news);
-    let devices = Arc::new(devices::Devices::open(db, listen.exposure)?);
+    let accounts = accounts::Accounts::open(db)?;
+    let gate = Arc::new(gate::Gate::open(listen.exposure, accounts.any()?)?);
     // Taken before the bind, so a change while the engine starts reaches the accept loop.
-    let mut reach = devices.reach();
+    let mut reach = gate.reach();
     let players = http::bind(listen.ports, *reach.borrow_and_update())
         .and_then(|listener| {
             listener.set_nonblocking(true)?;
@@ -239,7 +240,7 @@ pub fn start(
         .map_err(|e| Error::internal(format!("cannot listen for players and the web app: {e}")))?;
     let http_port =
         players.local_addr().map_err(|e| Error::internal(format!("cannot read the player port: {e}")))?.port();
-    Access { port: http_port, token: devices.local_token() }
+    Access { port: http_port, token: gate.local_token() }
         .write(listen.access)
         .map_err(|e| Error::new(ErrorCode::StateCorrupt, format!("cannot write {}: {e}", listen.access.display())))?;
     let shelf = Arc::new(shelf::Shelf::open(db)?);
@@ -273,7 +274,8 @@ pub fn start(
         titles: titles::Titles::new(ports.catalog, shelf, timing),
         playing,
         news,
-        devices,
+        gate,
+        accounts,
         casts: cast::Casts::new(ctx.clone(), ports.tvs),
         indexers: ports.indexers,
         branding: listen.branding,

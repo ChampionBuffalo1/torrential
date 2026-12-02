@@ -222,7 +222,7 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
     },
     {
       "name": "play",
-      "about": "Play a video in your media player while it downloads",
+      "about": "Say where to watch: playback is in the web app, from torrential web, or on a TV with torrential tv play",
       "arguments": [
         {
           "name": "WORDS",
@@ -688,19 +688,19 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
     },
     {
       "name": "server",
-      "about": "Run the engine as a server on Linux: it starts at boot without a login, and paired devices reach it from anywhere",
+      "about": "Run the engine as a server on Linux: it starts at boot without a login, and anyone with an account signs in from anywhere",
       "arguments": [],
       "flags": [],
       "subcommands": [
         {
           "name": "install",
-          "about": "Start the engine at boot, keep it on the network, and show a code that pairs the first device",
+          "about": "Start the engine at boot and keep it on the network. Make the first account with torrential users add <name> --admin",
           "arguments": [],
           "flags": []
         },
         {
           "name": "uninstall",
-          "about": "Go back to an engine that starts at login and listens on the network only while a device is paired",
+          "about": "Go back to an engine that starts at login and listens on the network only once anyone has an account",
           "arguments": [],
           "flags": []
         }
@@ -1027,7 +1027,12 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
       "retryable": true
     },
     {
-      "code": "not_paired",
+      "code": "not_signed_in",
+      "exit": 6,
+      "retryable": false
+    },
+    {
+      "code": "bad_login",
       "exit": 6,
       "retryable": false
     },

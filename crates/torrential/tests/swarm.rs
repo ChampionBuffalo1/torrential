@@ -757,12 +757,15 @@ fn a_download_to_files_a_queued_download_will_write_is_refused() {
     );
 }
 
-/// The status line and headers, and the body, of one GET with a `Range` header.
-fn get_range(url: &str, range: &str) -> (String, Vec<u8>) {
+/// The status line and headers, and the body, of one GET with a `Range` header from this home's
+/// torrential.
+fn get_range(home: &Home, url: &str, range: &str) -> (String, Vec<u8>) {
     let (host, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
     let mut stream = std::net::TcpStream::connect(host).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-    write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\nRange: {range}\r\nConnection: close\r\n\r\n").unwrap();
+    let bearer = home.bearer();
+    write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n{bearer}\r\nRange: {range}\r\nConnection: close\r\n\r\n")
+        .unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     let end = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
@@ -784,7 +787,7 @@ fn a_player_reads_the_middle_of_a_file_long_before_the_download_finishes() {
     let url = reply["reply"]["streams"][0]["url"].as_str().unwrap_or_else(|| panic!("{reply:#}")).to_string();
     assert!(url.ends_with(&format!("/{}/0/film.mkv", fixture.id())), "{url}");
 
-    let (head, body) = get_range(&url, "bytes=10000000-10099999");
+    let (head, body) = get_range(&home, &url, "bytes=10000000-10099999");
     assert!(head.starts_with("HTTP/1.1 206 Partial Content\r\n"), "{head}");
     assert!(head.contains("\r\nContent-Range: bytes 10000000-10099999/20971520\r\n"), "{head}");
     assert!(body == fixture.files["film.mkv"][10_000_000..10_100_000], "the 100 KB from the middle match the source");
@@ -811,7 +814,7 @@ fn a_file_libtorrent_names_differently_on_disk_plays_and_shows_where_it_is() {
     let reply = home.ask(&Request::Play(play));
     let url = reply["reply"]["streams"][0]["url"].as_str().unwrap_or_else(|| panic!("{reply:#}")).to_string();
 
-    let (head, body) = get_range(&url, "bytes=0-299999");
+    let (head, body) = get_range(&home, &url, "bytes=0-299999");
     assert!(head.starts_with("HTTP/1.1 206 Partial Content\r\n"), "{head}");
     assert!(body == fixture.files["Sintel - Français.mkv"], "{} of 300000 bytes match the source", body.len());
     let written = if cfg!(target_os = "linux") {

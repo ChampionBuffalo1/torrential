@@ -525,9 +525,9 @@ impl Run {
         }
         let tv = &self.tv.tv;
         let host = facing(&tv.address)?;
-        let video = ctx.devices.grant(found.id, found.file, &found.path)?;
+        let video = ctx.gate.grant(found.id, found.file, &found.path)?;
         let caption =
-            found.subtitle.as_ref().map(|(index, path)| ctx.devices.grant(found.id, *index, path)).transpose()?;
+            found.subtitle.as_ref().map(|(index, path)| ctx.gate.grant(found.id, *index, path)).transpose()?;
         reachable(ctx, host).await?;
         let at = |path: &str| format!("http://{}{path}", std::net::SocketAddr::new(host, ctx.http_port));
         let url = at(video.path());
@@ -1086,7 +1086,7 @@ async fn reachable(ctx: &Ctx, host: IpAddr) -> Result<(), Error> {
     let deadline = Instant::now() + REACHABLE_WITHIN;
     while !ours(&ctx.casts, &url).await {
         if Instant::now() >= deadline {
-            let why = ctx.devices.list(ctx.http_port).unreachable;
+            let why = ctx.gate.unreachable(ctx.http_port);
             return Err(Error::new(
                 ErrorCode::NetworkUnavailable,
                 why.unwrap_or_else(|| format!("the TV cannot reach torrential at {host}:{}", ctx.http_port)),

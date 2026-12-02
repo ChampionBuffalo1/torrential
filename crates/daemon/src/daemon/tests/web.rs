@@ -31,59 +31,55 @@ use super::{Harness, MIB, Outside, magnet, prefix, titles, torrent, written};
 use crate::ffmpeg::fetch::{Build, Fetch, Packing};
 use crate::ffmpeg::{INSTALL, Tools};
 
-/// Where a browser in a test runs.
+/// Where a signed-in browser in a test runs.
 enum On {
     /// This Mac, over loopback.
     Mac,
-    /// A phone or TV paired with the engine, which reaches it by this machine's address on the
-    /// home network.
-    Device { ip: Ipv4Addr, cookie: String },
+    /// A phone or TV, which reaches the engine by this machine's address on the home network.
+    Device { ip: Ipv4Addr },
 }
 
 impl On {
-    async fn pair(h: &Harness) -> Self {
-        use torrential_core::protocol::{Request, Response};
-        let ip = super::devices::lan();
-        let Response::Devices { list } = h.ask(Request::AddDevice).await else {
-            panic!("adding a device answers the devices")
-        };
-        let code = list.offer.expect("adding a device opens a code").code;
-        super::devices::listening(h, ip, true).await;
-        let mut page = Page::to(h, ip).await;
-        page.send("POST", "/api/pair", &["Content-Type: application/json"], &json!({ "code": code }).to_string()).await;
-        let (status, headers) = page.head().await;
-        assert_eq!(status, 200, "{headers}");
-        let cookie = headers.lines().find_map(|h| h.strip_prefix("set-cookie: ")).expect("pairing sets a cookie");
-        Self::Device { ip, cookie: cookie.split(';').next().unwrap().to_string() }
+    /// A phone or TV, once the engine listens on the home network.
+    async fn device(h: &Harness) -> Self {
+        let ip = super::accounts::lan();
+        h.running.ctx.gate.set_up();
+        super::accounts::listening(h, ip, true).await;
+        Self::Device { ip }
     }
 
     /// The address the browser reaches the engine by.
     fn ip(&self) -> Ipv4Addr {
         match self {
             Self::Mac => Ipv4Addr::LOCALHOST,
-            Self::Device { ip, .. } => *ip,
+            Self::Device { ip } => *ip,
         }
     }
 }
 
-/// One HTTP/1.1 connection from a browser, or from curl.
-struct Page(BufReader<TcpStream>);
+/// One HTTP/1.1 connection from a browser, or from curl, with the cookie it sends, if any.
+struct Page(BufReader<TcpStream>, Option<String>);
 
 impl Page {
     async fn open(h: &Harness) -> Self {
         Self::to(h, Ipv4Addr::LOCALHOST).await
     }
 
-    /// A connection to the engine at `ip`.
+    /// A connection from a signed-in browser to the engine at `ip`.
     async fn to(h: &Harness, ip: Ipv4Addr) -> Self {
-        Self(BufReader::new(TcpStream::connect((ip, h.running.ctx.http_port)).await.unwrap()))
+        Self(BufReader::new(TcpStream::connect((ip, h.running.ctx.http_port)).await.unwrap()), Some(super::cookie()))
+    }
+
+    /// A connection to the engine at `ip` from a browser that is not signed in.
+    async fn stranger(h: &Harness, ip: Ipv4Addr) -> Self {
+        Self(Page::to(h, ip).await.0, None)
     }
 
     /// Sends a request that names the address the page connected to, as a browser does.
     async fn send(&mut self, method: &str, path: &str, headers: &[&str], body: &str) {
         let host = self.0.get_ref().peer_addr().unwrap();
         let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
-        for header in headers {
+        for header in headers.iter().copied().chain(self.1.as_deref()) {
             request.push_str(&format!("{header}\r\n"));
         }
         if !body.is_empty() {
@@ -150,7 +146,7 @@ async fn fetch(h: &Harness, method: &str, path: &str, headers: &[&str], body: &s
     exchange(Page::open(h).await, method, path, headers, body).await
 }
 
-/// `fetch`, from a browser `on` this Mac or a paired device, which sends its cookie.
+/// `fetch`, from a browser `on` this Mac or another device.
 async fn fetch_on(
     h: &Harness,
     on: &On,
@@ -159,12 +155,7 @@ async fn fetch_on(
     headers: &[&str],
     body: &str,
 ) -> (u16, String, Vec<u8>) {
-    let cookie = match on {
-        On::Mac => None,
-        On::Device { cookie, .. } => Some(format!("Cookie: {cookie}")),
-    };
-    let headers: Vec<&str> = headers.iter().copied().chain(cookie.as_deref()).collect();
-    exchange(Page::to(h, on.ip()).await, method, path, &headers, body).await
+    exchange(Page::to(h, on.ip()).await, method, path, headers, body).await
 }
 
 async fn exchange(mut page: Page, method: &str, path: &str, headers: &[&str], body: &str) -> (u16, String, Vec<u8>) {
@@ -274,8 +265,9 @@ async fn a_get_starts_no_work_since_a_browser_without_fetch_metadata_sends_one_f
         "remove?refs=all".into(),
         "watched?video=tt0063350&position=60&duration=5760".into(),
         "library?title=tt0063350&saved=true".into(),
-        "devices/add".into(),
-        "devices/remove?id=0badf00d".into(),
+        "login?username=ada&password=x".into(),
+        "logout".into(),
+        "password?current=x&new=y".into(),
     ] {
         let name = route.split('?').next().unwrap();
         let refused = get(&h, &format!("/api/{route}")).await;
@@ -572,9 +564,16 @@ impl StandIns {
         Self { dir }
     }
 
+    /// Each call, with the token of the grant it read the file through left out.
     fn calls(&self) -> Vec<String> {
         let calls = std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default();
-        calls.lines().map(String::from).collect()
+        calls
+            .lines()
+            .map(|call| match call.split_once("/cast/") {
+                Some((head, tail)) => format!("{head}/cast/[grant]{}", &tail[tail.find('/').unwrap()..]),
+                None => call.to_string(),
+            })
+            .collect()
     }
 }
 
@@ -601,9 +600,16 @@ async fn playing(h: &Harness, n: u8) -> String {
 async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes() {
     let h = Harness::new();
     let tools = StandIns::install(&h, FILM, "printf 'ftyp'; printf 'moof'");
+    // It asks for the file at the URL it is given, as ffprobe does, and fails when that is refused.
+    let calls = tools.dir.join("calls").display().to_string();
+    let probe = tools.dir.join("probe.json").display().to_string();
+    let reads = format!(
+        "#!/bin/sh\necho \"ffprobe $*\" >> '{calls}'\nfor url; do :; done\ncurl -sfI -o /dev/null \"$url\" || exit 1\ncat '{probe}'\n"
+    );
+    std::fs::write(tools.dir.join("ffprobe"), reads).unwrap();
     let id = playing(&h, 64).await;
     let port = h.running.ctx.http_port;
-    let url = format!("http://127.0.0.1:{port}/{id}/0/Film%20%282024%29.mkv");
+    let url = format!("http://127.0.0.1:{port}/cast/[grant]/Film%20%282024%29.mkv");
     let (status, media) = get(&h, &format!("/api/media?id={id}&file=0")).await;
     assert_eq!(status, 200, "{media}");
     assert_eq!(
@@ -843,7 +849,7 @@ async fn a_title_whose_file_the_browser_cannot_read_starts_the_ffmpeg_fetch_as_i
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_paired_device_may_fetch_ffmpeg_and_a_stranger_may_not() {
+async fn a_signed_in_device_may_fetch_ffmpeg_and_a_stranger_may_not() {
     let calls = tempfile::tempdir().unwrap();
     let archive = archive(&calls.path().join("calls"), FILM, "true");
     let (url, asked) = serve(archive.clone()).await;
@@ -851,10 +857,10 @@ async fn a_paired_device_may_fetch_ffmpeg_and_a_stranger_may_not() {
         fake::Search::new(fake::isos()),
         Outside { fetch: Fetch::Build(build(url, &archive)), ..Outside::default() },
     );
-    let phone = On::pair(&h).await;
-    let (status, _, body) = exchange(Page::to(&h, phone.ip()).await, "POST", "/api/ffmpeg", &FETCH, "{}").await;
+    let phone = On::device(&h).await;
+    let (status, _, body) = exchange(Page::stranger(&h, phone.ip()).await, "POST", "/api/ffmpeg", &FETCH, "{}").await;
     let code = serde_json::from_slice::<Value>(&body).unwrap()["error"]["code"].clone();
-    assert_eq!((status, code), (401, json!("not_paired")));
+    assert_eq!((status, code), (401, json!("not_signed_in")));
     let (status, _, _) = fetch(&h, "POST", "/api/ffmpeg", &["Content-Type: text/plain"], "{}").await;
     assert_eq!(status, 415, "a form another website can send is refused");
     assert_eq!(asked.load(Ordering::SeqCst), 0, "neither starts a download");
@@ -2028,10 +2034,10 @@ async fn this_mac_ranks_for_its_own_panel_and_its_browser_for_what_it_decodes_wh
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_paired_device_ranks_for_the_screen_it_reports_and_config_yaml_only_for_this_mac() {
+async fn another_device_ranks_for_the_screen_it_reports_and_config_yaml_only_for_this_mac() {
     let tv = Preferences { screen: Some(Screen::Tv4k), playback: Some(Playback::H264), ..Preferences::default() };
     let (h, _) = titles::night_with(Outside { display: Some(PANEL), preferences: tv, ..Outside::default() });
-    let phone = On::pair(&h).await;
+    let phone = On::device(&h).await;
     let listing = format!("/api/title/sources?video=tt0063350&{PHONE}");
     let on_phone = (json!({ "value": "720p", "source": "viewer" }), json!({ "value": "hevc", "source": "viewer" }));
     assert_eq!(listed_for(&h, &phone, &listing).await, on_phone);
@@ -2092,7 +2098,7 @@ async fn a_download_here_plays_first_only_where_the_browser_decodes_it_or_ffmpeg
         h.swarm.publish(t.clone());
         h.play_for(t, &[0], Some("tt0063350")).await.unwrap();
     }
-    let (phone, tv) = (On::pair(&h).await, On::pair(&h).await);
+    let (phone, tv) = (On::device(&h).await, On::device(&h).await);
     let phone_screen = json!({ "width": 1170, "height": 2532, "scale": 3, "playback": "h264" });
     let tv_screen = json!({ "width": 3840, "height": 2160, "scale": 1, "playback": "hevc-hdr" });
 
@@ -2193,7 +2199,7 @@ async fn a_phone_and_a_tv_on_the_home_network_each_get_the_copy_for_their_screen
     let outside = Outside { preferences: phone_screen, search: Some(search), ..Outside::default() };
     let h = Harness::with_outside(fake::Search::default(), outside);
     h.play_for(&uhd, &[0], Some("tt0063350")).await.unwrap();
-    let (phone, tv) = (On::pair(&h).await, On::pair(&h).await);
+    let (phone, tv) = (On::device(&h).await, On::device(&h).await);
 
     async fn listed(h: &Harness, on: &On, viewer: &str) -> Vec<String> {
         let path = format!("/api/title/sources?video=tt0063350&{viewer}");
@@ -2214,12 +2220,12 @@ async fn a_phone_and_a_tv_on_the_home_network_each_get_the_copy_for_their_screen
         "phone and h264 in config.yaml are for this Mac"
     );
 
-    let _cast = h.running.ctx.devices.grant(uhd.info_hash.id(), 0, "Night.mp4").unwrap();
+    let _cast = h.running.ctx.gate.grant(uhd.info_hash.id(), 0, "Night.mp4").unwrap();
     let path = "/api/title/sources?video=tt0063350&width=3840&height=2160&scale=1&playback=hevc-hdr";
-    let (status, _, body) = exchange(Page::to(&h, tv.ip()).await, "GET", path, &[], "").await;
+    let (status, _, body) = exchange(Page::stranger(&h, tv.ip()).await, "GET", path, &[], "").await;
     assert_eq!(
         (status, serde_json::from_slice::<Value>(&body).unwrap()["error"]["code"].clone()),
-        (401, json!("not_paired")),
+        (401, json!("not_signed_in")),
         "a TV that holds only a cast grant lists no sources"
     );
 }

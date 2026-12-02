@@ -104,6 +104,8 @@ torrential tv seek 1:02:30       # or pause, resume, volume, and stop
 
 Run `torrential` to open the terminal UI on what you were watching and the titles you saved. Press `/` to find a film or a show, and Enter to open or play it in IINA, mpv, or VLC. Press `d` to see your downloads.
 
+Playback is in the web app only: IINA, mpv, and VLC cannot read a play from the engine, so watch with `torrential web`.
+
 Or run the commands yourself:
 
 ```sh

@@ -6,7 +6,7 @@ use std::net::IpAddr;
 
 use super::Refused;
 
-/// Tries one address may make in a minute, to pair or to sign in.
+/// Tries one address may make in a minute to sign in.
 pub(crate) const TRIES_PER_MINUTE: u32 = 10;
 /// Addresses or usernames counted at once. Past this, older counts are forgotten.
 const KEPT: usize = 1024;

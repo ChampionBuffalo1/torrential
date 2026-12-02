@@ -1,13 +1,12 @@
 //! The people who sign in to the web app: their accounts, the sessions their browsers hold, and
 //! the limits on guessing their passwords.
-#![allow(dead_code)]
 
 mod limits;
 mod password;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use limits::{TRIES_PER_MINUTE, Tries};
+pub(crate) use limits::Tries;
 
 use std::fmt;
 use std::net::IpAddr;
@@ -17,11 +16,12 @@ use std::time::Duration;
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, named_params, params};
-use tokio::sync::Semaphore;
+use serde::Serialize;
+use tokio::sync::{Semaphore, watch};
 use torrential_core::{Error, ErrorCode};
 
 use super::db::{Db, sql_error};
-use super::devices::{Token, hex, random};
+use super::gate::{Token, hex, random};
 use crate::log::log;
 use limits::Limits;
 
@@ -39,10 +39,13 @@ const LIVE: &str =
 const USER: &str = "users.id, users.name, users.role, users.added_at, users.password_at, users.must_change, \
                     users.seen_at, users.password";
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize)]
+#[serde(transparent)]
 pub(crate) struct UserId(String);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) enum Role {
     Admin,
     Viewer,
@@ -73,6 +76,7 @@ pub(crate) struct User {
 pub(crate) struct Session {
     pub id: String,
     pub user: UserId,
+    pub name: String,
     pub role: Role,
     pub remember: bool,
     pub must_change: bool,
@@ -115,8 +119,11 @@ pub(crate) struct Accounts {
     path: PathBuf,
     limits: Mutex<Limits>,
     hashing: Arc<Semaphore>,
+    /// Counts ended sessions, so a connection can end once its session does.
+    ended: watch::Sender<u64>,
 }
 
+#[cfg_attr(not(test), allow(dead_code, reason = "the users command and the admin page call the rest"))]
 impl Accounts {
     pub(crate) fn open(db: &Db) -> Result<Self, Error> {
         Ok(Self {
@@ -124,6 +131,7 @@ impl Accounts {
             path: db.path().to_path_buf(),
             limits: Mutex::default(),
             hashing: Arc::new(Semaphore::new(HASHES)),
+            ended: watch::Sender::new(0),
         })
     }
 
@@ -166,6 +174,23 @@ impl Accounts {
         must_change: bool,
         now: i64,
     ) -> Result<User, Error> {
+        self.add_where(name, password, role, must_change, now, "1").await
+    }
+
+    /// The first account, an admin, made only while there is no other.
+    pub(crate) async fn add_first(&self, name: &str, password: &str, now: i64) -> Result<User, Error> {
+        self.add_where(name, password, Role::Admin, false, now, "NOT EXISTS (SELECT 1 FROM users)").await
+    }
+
+    async fn add_where(
+        &self,
+        name: &str,
+        password: &str,
+        role: Role,
+        must_change: bool,
+        now: i64,
+        only: &str,
+    ) -> Result<User, Error> {
         if name.trim() != name || !(1..=64).contains(&name.chars().count()) {
             return Err(Error::new(ErrorCode::Usage, "a username is 1 to 64 characters, with no space at either end"));
         }
@@ -180,16 +205,23 @@ impl Accounts {
             seen_at: None,
         };
         let added = self.conn().execute(
-            "INSERT INTO users (id, name, password, role, added_at, password_at, must_change) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+            &format!(
+                "INSERT INTO users (id, name, password, role, added_at, password_at, must_change) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?5, ?6 WHERE {only}"
+            ),
             params![user.id, user.name, hash, role, now, must_change],
         );
         match added {
             Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) => {
                 Err(Error::new(ErrorCode::Usage, format!("someone already has the username {name}")))
             }
+            Ok(0) => Err(Error::new(ErrorCode::Usage, "torrential is set up already, so sign in")),
             added => added.map(|_| user).map_err(|e| self.fail(e)),
         }
+    }
+
+    pub(crate) fn any(&self) -> Result<bool, Error> {
+        self.conn().query_row("SELECT EXISTS (SELECT 1 FROM users)", [], |r| r.get(0)).map_err(|e| self.fail(e))
     }
 
     pub(crate) fn find(&self, name: &str) -> Result<Option<User>, Error> {
@@ -244,6 +276,41 @@ impl Accounts {
         if changed == 0 { Err(gone()) } else { Ok(()) }
     }
 
+    /// Keeps the password the admin set for `id`, so they are not asked to choose their own.
+    pub(crate) fn keep_password(&self, id: &UserId) -> Result<(), Error> {
+        let changed =
+            self.conn().execute("UPDATE users SET must_change = 0 WHERE id = ?1", [id]).map_err(|e| self.fail(e))?;
+        if changed == 0 { Err(gone()) } else { Ok(()) }
+    }
+
+    /// Changes the password of `session`'s person when `current` is theirs, and ends their other
+    /// sessions. Guessing `current` is limited as signing in is.
+    pub(crate) async fn change_password(
+        &self,
+        session: &Session,
+        current: &str,
+        new: &str,
+        from: IpAddr,
+        now: i64,
+    ) -> Result<(), Refused> {
+        self.limits().admit(&session.name, from, now)?;
+        let phc: String = self
+            .conn()
+            .query_row("SELECT password FROM users WHERE id = ?1", [&session.user], |r| r.get(0))
+            .optional()
+            .map_err(|e| self.fail(e))?
+            .ok_or_else(gone)?;
+        let typed = current.to_string();
+        if !self.hashing(move || password::verify(&typed, &phc)).await? {
+            log(&format!("refused a password change for {:?} from {from}: wrong password", session.name));
+            self.limits().wrong(&session.name, now);
+            return Err(Refused::BadLogin);
+        }
+        self.limits().right(&session.name);
+        self.set_password(&session.user, new, false, now).await?;
+        Ok(self.end_others(&session.user, &session.id)?)
+    }
+
     pub(crate) fn set_role(&self, id: &UserId, role: Role) -> Result<(), Error> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(|e| self.fail(e))?;
@@ -256,7 +323,9 @@ impl Accounts {
             return Err(gone());
         }
         tx.execute("DELETE FROM sessions WHERE user = ?1", [id]).map_err(|e| self.fail(e))?;
-        tx.commit().map_err(|e| self.fail(e))
+        tx.commit().map_err(|e| self.fail(e))?;
+        self.ended();
+        Ok(())
     }
 
     pub(crate) fn remove(&self, id: &UserId) -> Result<(), Error> {
@@ -264,7 +333,9 @@ impl Accounts {
         let tx = conn.transaction().map_err(|e| self.fail(e))?;
         self.keep_an_admin(&tx, id)?;
         tx.execute("DELETE FROM users WHERE id = ?1", [id]).map_err(|e| self.fail(e))?;
-        tx.commit().map_err(|e| self.fail(e))
+        tx.commit().map_err(|e| self.fail(e))?;
+        self.ended();
+        Ok(())
     }
 
     fn keep_an_admin(&self, tx: &Transaction, id: &UserId) -> Result<(), Error> {
@@ -326,7 +397,7 @@ impl Accounts {
         Ok(self.start(&user, remember, agent, from, now)?)
     }
 
-    fn start(
+    pub(crate) fn start(
         &self,
         user: &User,
         remember: bool,
@@ -345,7 +416,14 @@ impl Accounts {
         )
         .map_err(|e| self.fail(e))?;
         conn.execute("UPDATE users SET seen_at = ?1 WHERE id = ?2", params![now, user.id]).map_err(|e| self.fail(e))?;
-        let session = Session { id, user: user.id.clone(), role: user.role, remember, must_change: user.must_change };
+        let session = Session {
+            id,
+            user: user.id.clone(),
+            name: user.name.clone(),
+            role: user.role,
+            remember,
+            must_change: user.must_change,
+        };
         Ok((session, token))
     }
 
@@ -354,8 +432,8 @@ impl Accounts {
         let Some(key) = Token::parse(token).map(|token| token.key()) else { return Ok(None) };
         let conn = self.conn();
         let sql = format!(
-            "SELECT sessions.id, sessions.user, users.role, sessions.remember, users.must_change, sessions.seen_at, \
-             sessions.seen_from FROM sessions JOIN users ON users.id = sessions.user \
+            "SELECT sessions.id, sessions.user, users.name, users.role, sessions.remember, users.must_change, \
+             sessions.seen_at, sessions.seen_from FROM sessions JOIN users ON users.id = sessions.user \
              WHERE sessions.token_hash = :hash AND {LIVE}"
         );
         let found = conn
@@ -363,11 +441,12 @@ impl Accounts {
                 let session = Session {
                     id: r.get(0)?,
                     user: r.get(1)?,
-                    role: r.get(2)?,
-                    remember: r.get(3)?,
-                    must_change: r.get(4)?,
+                    name: r.get(2)?,
+                    role: r.get(3)?,
+                    remember: r.get(4)?,
+                    must_change: r.get(5)?,
                 };
-                Ok((session, r.get::<_, i64>(5)?, r.get::<_, Option<String>>(6)?))
+                Ok((session, r.get::<_, i64>(6)?, r.get::<_, Option<String>>(7)?))
             })
             .optional()
             .map_err(|e| self.fail(e))?;
@@ -386,18 +465,41 @@ impl Accounts {
     }
 
     pub(crate) fn end(&self, id: &str) -> Result<(), Error> {
-        self.conn().execute("DELETE FROM sessions WHERE id = ?1", [id]).map(drop).map_err(|e| self.fail(e))
+        self.conn().execute("DELETE FROM sessions WHERE id = ?1", [id]).map_err(|e| self.fail(e))?;
+        self.ended();
+        Ok(())
     }
 
     pub(crate) fn end_others(&self, user: &UserId, keep: &str) -> Result<(), Error> {
         self.conn()
             .execute("DELETE FROM sessions WHERE user = ?1 AND id != ?2", params![user, keep])
-            .map(drop)
-            .map_err(|e| self.fail(e))
+            .map_err(|e| self.fail(e))?;
+        self.ended();
+        Ok(())
     }
 
     pub(crate) fn end_all(&self, user: &UserId) -> Result<(), Error> {
-        self.conn().execute("DELETE FROM sessions WHERE user = ?1", [user]).map(drop).map_err(|e| self.fail(e))
+        self.conn().execute("DELETE FROM sessions WHERE user = ?1", [user]).map_err(|e| self.fail(e))?;
+        self.ended();
+        Ok(())
+    }
+
+    fn ended(&self) {
+        self.ended.send_modify(|count| *count += 1);
+    }
+
+    /// Returns once session `id` has ended.
+    pub(crate) async fn closed(&self, id: &str) {
+        let mut ended = self.ended.subscribe();
+        let open = || {
+            let found = self.conn().query_row("SELECT 1 FROM sessions WHERE id = ?1", [id], |_| Ok(())).optional();
+            found.is_ok_and(|found| found.is_some())
+        };
+        while open() {
+            if ended.changed().await.is_err() {
+                return;
+            }
+        }
     }
 }
 

@@ -13,7 +13,7 @@ use crate::completions::complete_download_ids;
     version,
     about = "Search torrent indexes and download torrents",
     disable_help_subcommand = true,
-    after_help = "Examples:\n  torrential search arch linux iso\n  torrential get 9b5212 --dir ~/isos\n  torrential wait 9b5212\n  torrential titles night of the living dead\n  torrential play tt0063350\n\nAgents: run torrential skill install to add the torrential skill."
+    after_help = "Examples:\n  torrential search arch linux iso\n  torrential get 9b5212 --dir ~/isos\n  torrential wait 9b5212\n  torrential titles night of the living dead\n  torrential web\n\nAgents: run torrential skill install to add the torrential skill."
 )]
 pub struct Cli {
     /// Print JSON on stdout instead of text
@@ -54,10 +54,7 @@ pub enum Command {
         after_help = "Examples:\n  torrential get 9b5212\n  torrential get 'magnet:?xt=urn:btih:…' --dir ~/isos\n  torrential get 6bc1af --files '*.mp4' --dry-run\n  torrential get tt0063350"
     )]
     Get(GetArgs),
-    /// Play a video in your media player while it downloads
-    #[command(
-        after_help = "Examples:\n  torrential play tt0063350\n  torrential play tt0903747 s03e05\n  torrential play tt0063350 --source 4c1e9a\n  torrential play night of the living dead\n  torrential play 6bc1af --json"
-    )]
+    /// Say where to watch: playback is in the web app, from torrential web, or on a TV with torrential tv play
     Play(PlayArgs),
     /// Open the web app, to search and watch in your browser
     #[command(after_help = "Examples:\n  torrential web\n  torrential web --no-open")]
@@ -109,7 +106,7 @@ pub enum Command {
         #[command(subcommand)]
         command: DaemonCommand,
     },
-    /// Run the engine as a server on Linux: it starts at boot without a login, and paired devices reach it from anywhere
+    /// Run the engine as a server on Linux: it starts at boot without a login, and anyone with an account signs in from anywhere
     #[command(after_help = "Examples:\n  torrential server install\n  torrential server uninstall --json")]
     Server {
         #[command(subcommand)]
@@ -423,9 +420,9 @@ pub struct TvPlayArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ServerCommand {
-    /// Start the engine at boot, keep it on the network, and show a code that pairs the first device
+    /// Start the engine at boot and keep it on the network. Make the first account with torrential users add <name> --admin
     Install,
-    /// Go back to an engine that starts at login and listens on the network only while a device is paired
+    /// Go back to an engine that starts at login and listens on the network only once anyone has an account
     Uninstall,
 }
 
@@ -450,7 +447,7 @@ pub enum DaemonCommand {
         #[arg(long, value_name = "PORT")]
         http_port: Option<u16>,
         /// Run as a server, as `server: true` in config.yaml does: on the network from the start,
-        /// with nothing paired. The container image runs the engine this way
+        /// before anyone has an account. The container image runs the engine this way
         #[arg(long)]
         server: bool,
     },

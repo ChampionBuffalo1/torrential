@@ -17,7 +17,7 @@ use torrential_core::{Cast, CastAction, CastRequest, CastState, Error, ErrorCode
 
 use super::super::cast::Find;
 use super::super::fake;
-use super::devices::{lan, listening, squatter};
+use super::accounts::{lan, listening, squatter};
 use super::titles::listed;
 use super::web::{magnet_link, post};
 use super::{GIB, Harness, MIB, Outside, prefix, torrent, written};
@@ -606,7 +606,7 @@ async fn a_cast_plays_a_download_on_the_tv_through_its_grant_and_the_grant_ends_
     let host = format!("{ip}:{port}");
     let path = uri.strip_prefix(&format!("http://{host}")).unwrap();
     let after = fetch_one(&host, path, "GET", Some("bytes=0-")).await.0;
-    // With no grant live and no device paired, the engine stops listening on the network too.
+    // With no grant live and no account, the engine stops listening on the network too.
     assert!(
         ["GET refused", "GET bytes=0- no answer", "GET bytes=0- -> 404 text/plain"]
             .iter()

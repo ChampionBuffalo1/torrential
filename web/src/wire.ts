@@ -1,7 +1,7 @@
 // The engine's JSON, as the Rust types that write it describe it. `cargo test` writes this file
 // from crates/core and crates/daemon/src/daemon/web, and fails when it was out of date.
 
-export type ErrorCode = "usage" | "confirmation_required" | "invalid_ref" | "invalid_torrent" | "not_found" | "ambiguous_ref" | "job_conflict" | "path_conflict" | "providers_unavailable" | "metadata_timeout" | "network_unavailable" | "fetch_failed" | "sandbox_network_blocked" | "sandbox_write_blocked" | "daemon_unavailable" | "daemon_version" | "state_corrupt" | "disk_full" | "too_large" | "no_selection" | "storage_error" | "verification_failed" | "no_source" | "interrupted" | "not_paired" | "local_only" | "internal";
+export type ErrorCode = "usage" | "confirmation_required" | "invalid_ref" | "invalid_torrent" | "not_found" | "ambiguous_ref" | "job_conflict" | "path_conflict" | "providers_unavailable" | "metadata_timeout" | "network_unavailable" | "fetch_failed" | "sandbox_network_blocked" | "sandbox_write_blocked" | "daemon_unavailable" | "daemon_version" | "state_corrupt" | "disk_full" | "too_large" | "no_selection" | "storage_error" | "verification_failed" | "no_source" | "interrupted" | "not_signed_in" | "bad_login" | "local_only" | "internal";
 
 export type Details = { "candidates": Array<Candidate> } | { "sources": Array<SourceReport> } | { "space": { required: number, available: number, } } | { "sandbox": { signal: string, harness: string | null, } } | { "versions": { client: string, daemon: string, } } | { "paths": Array<string> } | { "tried": Array<Tried> };
 
@@ -285,29 +285,6 @@ export type Decoding = "hardware" | "software" | "no";
 
 export type Decoders = { h264: Decoding, hevc: Decoding, av1: Decoding, };
 
-export type Device = {
-/**
- * Eight hex digits, which `torrential devices remove` takes.
- */
-id: string,
-/**
- * What the browser said it is, such as "iPhone" or "LG TV".
- */
-name: string,
-/**
- * Unix seconds.
- */
-added_at: number,
-/**
- * Unix seconds of its last request, to within a minute.
- */
-seen_at: number,
-/**
- * The address its last request came from, such as `192.168.1.40` or `100.101.3.4`. `None`
- * for a device paired before torrential 0.7 that has not asked since.
- */
-seen_from: string | null, };
-
 export type Container = "mkv" | "mp4" | "webm" | "avi" | "ts" | "mov" | "mpeg" | "wmv";
 
 export type Tv = {
@@ -526,44 +503,24 @@ kept: boolean, };
 
 export type Forget = { video: string, };
 
-export type PairingOffer = {
-/**
- * Rows of `1` and `0`, without the quiet zone.
- */
-qr: Array<string>,
-/**
- * Six digits.
- */
-code: string,
-/**
- * The page that pairs a phone, with the code in it. The QR code holds this.
- */
-url: string,
-/**
- * What to type into a TV's browser, such as `http://studio-mac.local:47919`: the
- * `public_address` in config.yaml, else this machine's .local name and the port.
- */
-address: string,
-/**
- * This machine's address on the home network and the port, such as
- * `http://192.168.1.23:47919`, for a browser that cannot open .local names. `None` when the
- * machine has no such address.
- */
-lan_address: string | null,
-/**
- * This machine's name on its Tailscale network and the port, such as
- * `http://box.tail1234.ts.net:47919`, which a device on the tailnet opens from anywhere.
- * `None` while Tailscale does not run.
- */
-tailnet_address: string | null,
-/**
- * Unix seconds.
- */
-expires_at: number, };
+export type Role = "admin" | "viewer";
 
-export type DeviceList = { devices: Array<Device>, offer: PairingOffer | null, unreachable: string | null, };
+export type User = { id: string, name: string, role: Role,
+/**
+ * An admin set the password, so the person chooses their own before anything else.
+ */
+must_change: boolean, };
 
-export type Me = { "asker": "device", device: Device | null, } | { "asker": "mac" };
+export type Me = { user: User, };
+
+export type SignIn = { username: string, password: string,
+/**
+ * "Keep me signed in on this device": the cookie lasts 400 days, and the session does not
+ * end after 12 hours idle.
+ */
+remember: boolean, };
+
+export type NewPassword = { current: string, new: string, };
 
 export type CastStart = {
 /**
@@ -596,9 +553,6 @@ export const PIECE_RUNS = 200;
 
 /** Results `POST /api/search` answers when it names no limit. */
 export const SEARCH_LIMIT = 50;
-
-/** How long a pairing code works. */
-export const PAIRING_MINUTES = 10;
 
 /** Seconds of video one thumbnail stands for. */
 export const THUMBNAIL_EVERY = 10;

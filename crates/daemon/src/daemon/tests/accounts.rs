@@ -1,22 +1,25 @@
-//! Phones and TVs reaching the engine over the home network: this Mac's own address on the
-//! network, so each request arrives from a network peer, as a phone's would.
+//! Signing in, and phones and TVs reaching the engine over the home network: this Mac's own
+//! address on the network, so each request arrives from a network peer, as a phone's would.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use torrential_core::protocol::{Request, Response, WIRE_VERSION, read_frame};
-use torrential_core::{DeviceList, ErrorCode};
+use torrential_core::ErrorCode;
+use torrential_core::protocol::WIRE_VERSION;
 
-use super::super::devices::Reach;
+use super::super::gate::Reach;
 use super::super::http;
 use super::super::names::Names;
 use super::{GIB, Harness, MIB, Outside, fake, torrent, written};
 use crate::config::{Exposure, PublicAddress};
 
-const IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
+const PASSWORD: &str = "correct horse battery";
+/// What every refused sign-in says.
+const BAD_LOGIN: (u16, &str, &str) = (401, "bad_login", "Invalid username or password");
+const NOT_SIGNED_IN: (u16, &str, &str) = (401, "not_signed_in", "this browser is not signed in to torrential");
 
 /// The machine's address on the home network, which these tests reach the engine by.
 pub(super) fn lan() -> Ipv4Addr {
@@ -53,8 +56,12 @@ impl Answer {
     }
 }
 
-/// A browser on another machine: it reaches the engine by `ip`, names `host`, and keeps the
-/// cookie the engine gives it.
+fn is(error: (u16, &str, &str)) -> (u16, String, String) {
+    (error.0, error.1.into(), error.2.into())
+}
+
+/// A browser: it reaches the engine by `ip`, names `host`, and keeps the session cookie the engine
+/// gives it.
 struct Browser {
     ip: IpAddr,
     port: u16,
@@ -66,6 +73,11 @@ impl Browser {
     fn on(ip: Ipv4Addr, h: &Harness) -> Self {
         let port = h.running.ctx.http_port;
         Self { ip: IpAddr::V4(ip), port, host: format!("{ip}:{port}"), cookie: None }
+    }
+
+    /// A browser at `ip` signed in to the harness's session.
+    fn signed(ip: Ipv4Addr, h: &Harness) -> Self {
+        Self { cookie: Some(super::cookie().trim_start_matches("Cookie: ").to_string()), ..Self::on(ip, h) }
     }
 
     async fn send(&self, method: &str, path: &str, headers: &[&str], body: &str) -> Answer {
@@ -103,23 +115,55 @@ impl Browser {
         self.send("GET", path, &[], "").await
     }
 
-    /// Pairs with `code`, keeping the cookie the engine sets.
-    async fn pair(&mut self, code: &str) -> Answer {
-        let answer = self
-            .send("POST", "/api/pair", &[&format!("User-Agent: {IPHONE}")], &format!(r#"{{"code":"{code}"}}"#))
-            .await;
-        if let Some(cookie) = answer.header("set-cookie") {
+    /// Posts `body` to `route` and keeps the session cookie the answer sets, if any.
+    async fn sign(&mut self, route: &str, headers: &[&str], body: Value) -> Answer {
+        let answer = self.send("POST", route, headers, &body.to_string()).await;
+        let cookies = answer.headers.lines().filter_map(|line| line.strip_prefix("set-cookie: "));
+        if let Some(cookie) = cookies.into_iter().find(|cookie| cookie.contains("torrential_session=")) {
             self.cookie = Some(cookie.split(';').next().unwrap().to_string());
         }
         answer
     }
+
+    async fn login(&mut self, password: &str, remember: bool) -> Answer {
+        self.sign("/api/login", &[], json!({ "username": "Ada", "password": password, "remember": remember })).await
+    }
+
+    /// The events this browser follows, once their stream has started.
+    async fn events(&self) -> TcpStream {
+        let mut stream = TcpStream::connect((self.ip, self.port)).await.unwrap();
+        let cookie = self.cookie.clone().unwrap();
+        let request = format!("GET /api/events HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\n\r\n", self.host);
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut first = [0; 64];
+        let read = stream.read(&mut first).await.unwrap();
+        assert!(first[..read].starts_with(b"HTTP/1.1 200 OK"), "{}", String::from_utf8_lossy(&first[..read]));
+        stream
+    }
 }
 
-async fn devices(h: &Harness, request: Request) -> DeviceList {
-    match h.ask(request).await {
-        Response::Devices { list } => list,
-        other => panic!("not a device list: {other:?}"),
-    }
+/// Waits until `stream` closes.
+async fn ends(mut stream: TcpStream, what: &str) {
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut rest))
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+        .unwrap();
+}
+
+/// Takes out the account the harness signs its browsers in to, so a test starts before setup.
+fn no_account(h: &Harness) {
+    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
+    conn.execute("DELETE FROM users", []).unwrap();
+}
+
+/// Sets torrential up from this Mac with the admin `ada`, signed in on the browser it answers.
+async fn set_up(h: &Harness) -> Browser {
+    no_account(h);
+    let mut mac = mac_again(h.running.ctx.http_port);
+    let made = mac.sign("/api/setup", &[], json!({ "username": "ada", "password": PASSWORD, "remember": true })).await;
+    assert_eq!(made.status, 200, "{}", made.text());
+    mac
 }
 
 /// Waits until the engine listens on `ip`, or until it stops.
@@ -136,7 +180,44 @@ pub(super) async fn listening(h: &Harness, ip: Ipv4Addr, on: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_phone_reaches_nothing_until_it_pairs_and_nothing_once_it_is_removed() {
+async fn this_mac_makes_the_first_admin_once_and_is_signed_in_as_it() {
+    let h = Harness::new();
+    no_account(&h);
+    let port = h.running.ctx.http_port;
+    let mut mac = mac_again(port);
+    assert_eq!(mac.get("/").await.header("location"), Some("/login"));
+    let page = mac.get("/login").await;
+    assert_eq!((page.status, page.header("cache-control")), (200, Some("no-store")));
+    assert!(page.text().contains(r#"<body data-mode="setup">"#) && page.text().contains("<h1>Set up torrential</h1>"));
+    assert_eq!(mac.get("/api/jobs").await.error(), is(NOT_SIGNED_IN));
+
+    let setup = |password: &str| json!({ "username": "ada", "password": password, "remember": true });
+    let short = mac.sign("/api/setup", &[], setup("horse")).await;
+    assert_eq!(short.error(), is((400, "usage", "A password needs 8 to 256 characters, so choose another.")));
+    let large = mac.send("POST", "/api/setup", &[], &setup(&"a".repeat(9000)).to_string()).await;
+    assert_eq!(large.status, 413, "an auth body over 8 KiB");
+    assert_eq!(*h.running.ctx.gate.reach().borrow(), Reach::Loopback, "on 127.0.0.1 until an account exists");
+
+    let made = mac.sign("/api/setup", &[], setup(PASSWORD)).await;
+    assert_eq!(made.status, 200, "{}", made.text());
+    assert_eq!(made.header("cache-control"), Some("no-store"));
+    let cookie = made.header("set-cookie").unwrap();
+    assert!(cookie.starts_with("torrential_session=") && cookie.len() > 64, "{cookie}");
+    assert!(cookie.ends_with("; Path=/; Max-Age=34560000; HttpOnly; SameSite=Strict"), "{cookie}");
+    let user = made.json()["user"].clone();
+    assert_eq!((&user["name"], &user["role"], &user["must_change"]), (&json!("ada"), &json!("admin"), &json!(false)));
+    assert_eq!(mac.get("/api/me").await.json(), json!({ "user": user }));
+    assert_eq!(mac.get("/login").await.header("location"), Some("/"));
+    assert_eq!(mac.get("/api/jobs").await.status, 200);
+    listening(&h, lan(), true).await;
+
+    let again = mac_again(port).sign("/api/setup", &[], json!({ "username": "eve", "password": PASSWORD })).await;
+    assert_eq!(again.error(), is((400, "usage", "torrential is set up already, so sign in")));
+    assert!(mac_again(port).get("/login").await.text().contains(r#"<body data-mode="sign-in">"#));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_reaches_nothing_until_it_signs_in_and_nothing_once_it_signs_out() {
     let ip = lan();
     let h = Harness::new();
     let film = torrent(70, "film", &[("film.mp4", 2 * MIB)]);
@@ -146,108 +227,146 @@ async fn a_phone_reaches_nothing_until_it_pairs_and_nothing_once_it_is_removed()
     h.until("done", |jobs| jobs[0].status.name() == "done").await;
     let file = format!("/{}/0/film.mp4", film.info_hash.id().to_hex());
     listening(&h, ip, false).await;
-
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
+    set_up(&h).await;
     listening(&h, ip, true).await;
-    let mut phone = Browser::on(ip, &h);
-    let not_paired = (
-        401,
-        "not_paired".to_string(),
-        "this device is not paired with torrential, so open /pair and enter the code that Add a device shows"
-            .to_string(),
-    );
-    for path in ["/api/jobs", "/api/home", "/api/devices", "/api/me", "/api/search?q=sintel", "/api/stream?id=x&file=0"]
-    {
-        assert_eq!(phone.get(path).await.error(), not_paired, "{path}");
+
+    // A phone paired before accounts still holds its device cookie.
+    let mut phone = Browser { cookie: Some(format!("torrential_device={}", "7a".repeat(32))), ..Browser::on(ip, &h) };
+    for path in ["/api/jobs", "/api/home", "/api/me", "/api/search?q=sintel", "/api/stream?id=x&file=0"] {
+        assert_eq!(phone.get(path).await.error(), is(NOT_SIGNED_IN), "{path}");
     }
     let refused = phone.send("POST", "/api/remove", &[], r#"{"refs":["all"]}"#).await;
-    assert_eq!(refused.error(), not_paired);
-    let hash = film.info_hash.id().to_hex();
-    let get = phone.send("POST", "/api/get", &[], &format!(r#"{{"ref":"{hash}"}}"#)).await;
-    assert_eq!(get.error(), not_paired);
-    let watch = format!("/watch/magnet%3A%3Fxt%3Durn%3Abtih%3A{hash}?choose=1");
-    for path in ["/", "/downloads", file.as_str(), "/assets/index.js", "/title/tt0063350", watch.as_str()] {
+    assert_eq!(refused.error(), is(NOT_SIGNED_IN));
+    for (path, next) in [
+        ("/", "/login".to_string()),
+        ("/downloads", "/login?next=%2Fdownloads".to_string()),
+        ("/title/tt0063350?season=2", "/login?next=%2Ftitle%2Ftt0063350%3Fseason%3D2".to_string()),
+        (file.as_str(), format!("/login?next=%2F{}%2F0%2Ffilm.mp4", film.info_hash.id().to_hex())),
+    ] {
         let page = phone.get(path).await;
-        assert_eq!((page.status, page.header("location")), (303, Some("/pair")), "{path}");
+        assert_eq!((page.status, page.header("location")), (303, Some(next.as_str())), "{path}");
     }
-    let mut idle = TcpStream::connect((ip, h.running.ctx.http_port)).await.unwrap();
-    let page = phone.get("/pair").await;
-    assert_eq!(page.status, 200);
-    assert!(page.text().contains("Enter the code that Add a device shows on the computer running torrential."));
+    let page = phone.get("/login").await;
+    assert!(page.text().contains("Pairing is gone. Sign in with the username and password the admin gave you."));
+    let setup = phone.sign("/api/setup", &[], json!({ "username": "eve", "password": PASSWORD })).await;
+    assert_eq!(setup.error().1, "local_only");
 
-    let wrong = format!("{:06}", (offer.code.parse::<u32>().unwrap() + 1) % 1_000_000);
-    assert_eq!(phone.pair(&wrong).await.status, 400);
-    assert_eq!(phone.cookie, None);
-    let paired = phone.pair(&offer.code).await;
-    assert_eq!(paired.status, 200);
-    let cookie = paired.header("set-cookie").unwrap();
-    assert!(cookie.ends_with("; Path=/; Max-Age=34560000; HttpOnly; SameSite=Strict"), "{cookie}");
-    assert_eq!(paired.json()["device"]["name"], "iPhone");
-
+    assert_eq!(phone.login("incorrect horse battery", false).await.error(), is(BAD_LOGIN));
+    let signed = phone.login(PASSWORD, false).await;
+    assert_eq!(signed.status, 200, "{}", signed.text());
+    let cookies: Vec<&str> = signed.headers.lines().filter_map(|line| line.strip_prefix("set-cookie: ")).collect();
+    assert_eq!(cookies.len(), 2, "{cookies:?}");
+    assert!(cookies.contains(&"torrential_device=; Path=/; Max-Age=0"), "the device cookie goes: {cookies:?}");
+    assert!(
+        cookies
+            .iter()
+            .any(|c| c.starts_with("torrential_session=") && c.ends_with("; Path=/; HttpOnly; SameSite=Strict")),
+        "without Keep me signed in, the cookie lasts until the browser closes: {cookies:?}"
+    );
     assert_eq!(phone.get("/api/jobs").await.json()["jobs"][0]["name"], "film");
-    assert_eq!(phone.get("/api/me").await.json()["device"]["name"], "iPhone");
-    let home = phone.get("/").await;
-    assert_eq!((home.status, home.header("set-cookie").is_some()), (200, true), "a visit renews the cookie");
+    assert_eq!(phone.get("/api/me").await.json()["user"]["name"], "ada", "a username matches without case");
     let bytes = phone.send("GET", &file, &["Range: bytes=0-99"], "").await;
     assert_eq!((bytes.status, bytes.body.len()), (206, 100));
-    let mac_only =
-        (403, "local_only".to_string(), "only the computer running torrential can add or remove devices".to_string());
-    assert_eq!(phone.get("/api/devices").await.error(), mac_only);
-    assert_eq!(phone.send("POST", "/api/devices/add", &[], "{}").await.error(), mac_only);
-    assert_eq!(phone.get("/pair").await.header("location"), Some("/"));
 
-    let id = paired.json()["device"]["id"].as_str().unwrap().to_string();
-    let events = {
-        let mut stream = TcpStream::connect((phone.ip, phone.port)).await.unwrap();
-        let cookie = phone.cookie.clone().unwrap();
-        let request = format!("GET /api/events HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\n\r\n", phone.host);
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut first = [0; 64];
-        let read = stream.read(&mut first).await.unwrap();
-        assert!(first[..read].starts_with(b"HTTP/1.1 200 OK"));
-        stream
-    };
-    let left = devices(&h, Request::RemoveDevice { id }).await;
-    assert_eq!(left.devices, []);
-    let mut events = events;
-    let mut rest = Vec::new();
-    tokio::time::timeout(Duration::from_secs(2), events.read_to_end(&mut rest))
-        .await
-        .expect("removing the phone ends the events it was receiving")
-        .unwrap();
-    listening(&h, ip, false).await;
-    let mut nothing = Vec::new();
-    tokio::time::timeout(Duration::from_secs(2), idle.read_to_end(&mut nothing))
-        .await
-        .expect("a connection from the network closes with the network")
-        .unwrap();
+    let events = phone.events().await;
+    let out = phone.send("POST", "/api/logout", &[], "{}").await;
+    assert_eq!(out.header("set-cookie"), Some("torrential_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"));
+    ends(events, "signing out ends the events the phone was receiving").await;
+    assert_eq!(phone.get("/api/jobs").await.error(), is(NOT_SIGNED_IN), "the old cookie opens nothing");
+    assert_eq!(phone.get(&file).await.status, 303);
+}
 
-    devices(&h, Request::AddDevice).await;
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_a_password_ends_the_persons_other_sessions() {
+    let ip = lan();
+    let h = Harness::new();
+    let mut mac = set_up(&h).await;
     listening(&h, ip, true).await;
-    let removed = (
-        401,
-        "not_paired".to_string(),
-        "this device was removed from torrential, so open /pair and enter a new code from Add a device".to_string(),
+    let mut phone = Browser::on(ip, &h);
+    assert_eq!(phone.login(PASSWORD, true).await.status, 200);
+    let events = mac.events().await;
+
+    let change = |current: &str| json!({ "current": current, "new": "battery staple horse" });
+    let wrong = phone.sign("/api/password", &[], change("incorrect horse battery")).await;
+    assert_eq!(wrong.error(), is((400, "usage", "That is not your current password, so try again.")));
+    let common = phone.sign("/api/password", &[], json!({ "current": PASSWORD, "new": "password1" })).await;
+    assert_eq!(common.error(), is((400, "usage", "That password is too common, so choose another.")));
+    let changed = phone.sign("/api/password", &[], change(PASSWORD)).await;
+    assert_eq!((changed.status, changed.json()), (200, json!({})), "{}", changed.text());
+    ends(events, "the change ends the Mac's open requests").await;
+    assert_eq!(mac.get("/api/jobs").await.error(), is(NOT_SIGNED_IN));
+    assert_eq!(phone.get("/api/jobs").await.status, 200, "the phone that changed it stays signed in");
+    assert_eq!(mac.login(PASSWORD, true).await.error(), is(BAD_LOGIN));
+    assert_eq!(mac.login("battery staple horse", true).await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_temporary_password_opens_nothing_but_choosing_a_new_one() {
+    let h = Harness::new();
+    let mut mac = set_up(&h).await;
+    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
+    conn.execute("UPDATE users SET must_change = 1", []).unwrap();
+
+    let first = (400, "usage", "choose your own password first");
+    assert_eq!(mac.get("/api/jobs").await.error(), is(first));
+    assert_eq!(mac.get("/api/me").await.json()["user"]["must_change"], json!(true));
+    let changed = mac.sign("/api/password", &[], json!({ "current": PASSWORD, "new": "battery staple horse" })).await;
+    assert_eq!(changed.status, 200, "{}", changed.text());
+    assert_eq!(mac.get("/api/jobs").await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_temporary_password_can_be_kept() {
+    let h = Harness::new();
+    let mut mac = set_up(&h).await;
+    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
+    conn.execute("UPDATE users SET must_change = 1", []).unwrap();
+
+    let kept = mac.sign("/api/password/keep", &[], json!({})).await;
+    assert_eq!(kept.status, 200, "{}", kept.text());
+    assert_eq!(mac.get("/api/jobs").await.status, 200);
+    let again = mac_again(h.running.ctx.http_port).login(PASSWORD, false).await;
+    assert_eq!(again.status, 200, "the password stays");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_tells_the_network_it_is_not_set_up_and_lets_its_phone_in_by_any_name() {
+    let ip = lan();
+    let h = Harness::with_outside(
+        fake::Search::new(fake::isos()),
+        Outside { exposure: Exposure { server: true, ..Exposure::default() }, ..Outside::default() },
     );
-    assert_eq!(phone.get("/api/jobs").await.error(), removed);
-    assert_eq!(phone.get(&file).await.header("location"), Some("/pair"));
-    assert!(phone.get("/pair").await.text().contains("This device was removed, so enter a new code"));
+    no_account(&h);
+    listening(&h, ip, true).await;
+    let mut phone = Browser { host: "box.example.net:8080".into(), ..Browser::on(ip, &h) };
+    assert_eq!(phone.get("/api/jobs").await.error(), is(NOT_SIGNED_IN));
+    assert_eq!(phone.get("/").await.header("location"), Some("/login"));
+    let page = phone.get("/login").await.text();
+    assert!(page.contains(r#"<body data-mode="closed">"#), "{page}");
+    assert!(page.contains("This server is not set up yet. Open torrential on the computer running it."));
+    let setup = phone.sign("/api/setup", &[], json!({ "username": "eve", "password": PASSWORD })).await;
+    assert_eq!(setup.error().1, "local_only");
+
+    set_up(&h).await;
+    assert_eq!(phone.login(PASSWORD, true).await.status, 200);
+    assert_eq!(phone.get("/api/jobs").await.status, 200, "a name the server cannot know");
+    let cross_site = phone.send("POST", "/api/pause", &["Sec-Fetch-Site: cross-site"], r#"{"refs":["x"]}"#).await;
+    assert_eq!(cross_site.status, 403);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_from_the_network_must_name_this_mac_and_come_from_its_own_page() {
     let ip = lan();
     let h = Harness::new();
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
+    h.running.ctx.gate.set_up();
     listening(&h, ip, true).await;
     let port = h.running.ctx.http_port;
-    let mut phone = Browser::on(ip, &h);
-    phone.pair(&offer.code).await;
+    let phone = Browser::signed(ip, &h);
     assert_eq!(phone.get("/api/jobs").await.status, 200);
 
-    let name = h.running.ctx.devices.local_name().unwrap();
+    let name = h.running.ctx.gate.local_name().unwrap();
     let by_name = Browser { host: format!("{name}:{port}"), ..Browser::on(ip, &h) };
-    assert_eq!(by_name.get("/pair").await.status, 200, "the .local name");
+    assert_eq!(by_name.get("/login").await.status, 200, "the .local name");
     let elsewhere =
         format!("torrential answers only at its own address, so open http://{name}:{port} on this device instead.\n");
     for host in
@@ -269,76 +388,40 @@ async fn a_request_from_the_network_must_name_this_mac_and_come_from_its_own_pag
         let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
         let answer = phone.send("POST", "/api/pause", &headers, r#"{"refs":["x"]}"#).await;
         assert_eq!(answer.status, 403, "{headers:?}");
+        let login = Browser::on(ip, &h).send("POST", "/api/login", &headers, r#"{"username":"ada"}"#).await;
+        assert_eq!(login.status, 403, "signing in from another website: {headers:?}");
     }
-    let form = phone.send("POST", "/api/pair", &["Content-Type: text/plain"], "").await;
+    let form = phone.send("POST", "/api/login", &["Content-Type: text/plain"], "").await;
     assert_eq!(form.status, 415, "a cross-site form cannot send JSON");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_server_listens_with_nothing_paired_and_lets_its_phone_in_by_any_name() {
-    let ip = lan();
-    let h = Harness::with_outside(
-        fake::Search::new(fake::isos()),
-        Outside { exposure: Exposure { server: true, ..Exposure::default() }, ..Outside::default() },
-    );
-    listening(&h, ip, true).await;
-    let mut phone = Browser { host: "box.example.net:8080".into(), ..Browser::on(ip, &h) };
-    let not_paired = (
-        401,
-        "not_paired".to_string(),
-        "this device is not paired with torrential, so open /pair and enter the code that Add a device shows"
-            .to_string(),
-    );
-    assert_eq!(phone.get("/api/jobs").await.error(), not_paired);
-    assert_eq!(phone.get("/").await.header("location"), Some("/pair"));
-    assert_eq!(phone.get("/pair").await.status, 200);
-
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
-    assert_eq!(phone.pair(&offer.code).await.status, 200);
-    assert_eq!(phone.get("/api/jobs").await.status, 200, "a name the server cannot know");
-    let cross_site = phone.send("POST", "/api/pause", &["Sec-Fetch-Site: cross-site"], r#"{"refs":["x"]}"#).await;
-    assert_eq!(cross_site.status, 403);
-
-    let id = phone.get("/api/me").await.json()["device"]["id"].as_str().unwrap().to_string();
-    devices(&h, Request::RemoveDevice { id }).await;
-    assert_eq!(*h.running.ctx.devices.reach().borrow(), Reach::Network, "a server keeps listening");
-    assert_eq!(phone.get("/pair").await.status, 200);
 }
 
 /// Caddy in front of the engine on the same machine, at the public address.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_phone_pairs_through_a_proxy_at_the_public_address_with_a_secure_cookie_and_is_never_this_mac() {
+async fn a_phone_signs_in_through_a_proxy_at_the_public_address_with_a_host_only_secure_cookie() {
     let public_address = PublicAddress::parse("https://tv.example.com");
     let exposure = Exposure { server: false, public_address, ..Exposure::default() };
     let h = Harness::with_outside(fake::Search::new(fake::isos()), Outside { exposure, ..Outside::default() });
     let port = h.running.ctx.http_port;
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
-    assert_eq!(
-        (offer.address.as_str(), offer.url.as_str()),
-        ("https://tv.example.com", format!("https://tv.example.com/pair#{}", offer.code).as_str())
-    );
-    listening(&h, lan(), true).await;
+    set_up(&h).await;
     let mut phone = Browser { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port, host: "tv.example.com".into(), cookie: None };
     let forwarded = "X-Forwarded-For: 198.51.100.4";
-    let not_paired = |answer: Answer| answer.error().1;
-    assert_eq!(not_paired(phone.send("GET", "/api/devices", &[forwarded], "").await), "not_paired");
-    assert_eq!(not_paired(phone.get("/api/jobs").await), "not_paired", "the public address alone");
-    let rewritten = Browser { host: format!("127.0.0.1:{port}"), ..Browser::on(Ipv4Addr::LOCALHOST, &h) };
-    assert_eq!(
-        not_paired(rewritten.send("GET", "/api/jobs", &[forwarded], "").await),
-        "not_paired",
-        "a proxy that rewrites Host"
-    );
+    assert_eq!(phone.send("GET", "/api/jobs", &[forwarded], "").await.error(), is(NOT_SIGNED_IN));
+    let setup = json!({ "username": "eve", "password": PASSWORD });
+    assert_eq!(phone.sign("/api/setup", &[forwarded], setup).await.error().1, "local_only", "never this Mac");
 
-    let body = format!(r#"{{"code":"{}"}}"#, offer.code);
-    let agent = format!("User-Agent: {IPHONE}");
-    let paired = phone.send("POST", "/api/pair", &[forwarded, "Origin: https://tv.example.com", &agent], &body).await;
-    assert_eq!(paired.status, 200);
-    let cookie = paired.header("set-cookie").unwrap();
-    assert!(cookie.ends_with("; HttpOnly; SameSite=Strict; Secure"), "{cookie}");
-    phone.cookie = Some(cookie.split(';').next().unwrap().to_string());
+    let origin = "Origin: https://tv.example.com";
+    let body = json!({ "username": "ada", "password": PASSWORD, "remember": true });
+    let signed = phone.sign("/api/login", &[forwarded, origin], body).await;
+    assert_eq!(signed.status, 200, "{}", signed.text());
+    let cookie = signed.header("set-cookie").unwrap();
+    assert!(cookie.starts_with("__Host-torrential_session="), "{cookie}");
+    assert!(cookie.ends_with("; Path=/; Max-Age=34560000; HttpOnly; SameSite=Strict; Secure"), "{cookie}");
+    assert!(!cookie.to_ascii_lowercase().contains("domain"), "{cookie}");
     assert_eq!(phone.send("GET", "/api/jobs", &[forwarded], "").await.status, 200);
-    assert_eq!(phone.send("GET", "/api/devices", &[forwarded], "").await.error().1, "local_only");
+    let plain = phone.cookie.clone().unwrap().replace("__Host-", "");
+    let planted = Browser { cookie: Some(plain), ..Browser::on(Ipv4Addr::LOCALHOST, &h) };
+    let planted = Browser { host: "tv.example.com".into(), ..planted };
+    assert_eq!(planted.send("GET", "/api/jobs", &[forwarded], "").await.status, 401, "over HTTPS only __Host- counts");
     let other_site =
         phone.send("POST", "/api/pause", &[forwarded, "Origin: https://example.org"], r#"{"refs":["x"]}"#).await;
     assert_eq!(other_site.status, 403);
@@ -346,12 +429,10 @@ async fn a_phone_pairs_through_a_proxy_at_the_public_address_with_a_secure_cooki
     let token = format!("Authorization: Bearer {}", h.token());
     let through = phone.send("POST", &path, &[forwarded, &token], r#"{"op":"hello"}"#).await;
     assert_eq!(through.status, 401, "this user's token counts only from this Mac");
-
-    assert_eq!(mac_again(port).get("/api/devices").await.status, 200, "the web app on this Mac");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pairing_link_tapped_in_another_app_opens_at_the_public_address() {
+async fn a_link_tapped_in_another_app_opens_the_sign_in_page_at_the_public_address() {
     let public_address = PublicAddress::parse("https://tv.example.com");
     let exposure = Exposure { server: true, public_address, ..Exposure::default() };
     let h = Harness::with_outside(fake::Search::new(fake::isos()), Outside { exposure, ..Outside::default() });
@@ -361,9 +442,9 @@ async fn a_pairing_link_tapped_in_another_app_opens_at_the_public_address() {
     let forwarded = "X-Forwarded-For: 198.51.100.4";
     let tapped = [forwarded, "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document"];
     let opened = phone.send("GET", "/", &tapped, "").await;
-    assert_eq!((opened.status, opened.header("location")), (303, Some("/pair")));
-    assert_eq!(phone.send("GET", "/pair", &tapped, "").await.status, 200);
-    assert_eq!(phone.send("HEAD", "/pair", &tapped, "").await.status, 200);
+    assert_eq!((opened.status, opened.header("location")), (303, Some("/login")));
+    assert_eq!(phone.send("GET", "/login", &tapped, "").await.status, 200);
+    assert_eq!(phone.send("HEAD", "/login", &tapped, "").await.status, 200);
 
     for headers in [
         vec![forwarded, "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: cors", "Sec-Fetch-Dest: empty"],
@@ -380,7 +461,7 @@ async fn a_pairing_link_tapped_in_another_app_opens_at_the_public_address() {
     let api = phone.send("GET", "/api/jobs", &tapped, "").await;
     assert_eq!(api.status, 403, "only pages open from another website");
     let post = phone
-        .send("POST", "/api/pair", &[tapped[1], tapped[2], tapped[3], forwarded, "Origin: https://example.org"], "{}")
+        .send("POST", "/api/login", &[tapped[1], tapped[2], tapped[3], forwarded, "Origin: https://example.org"], "{}")
         .await;
     assert_eq!(post.status, 403);
 }
@@ -398,27 +479,24 @@ async fn an_address_that_offers_tokens_that_open_nothing_gets_no_more_checked_th
     let ip = lan();
     let h = Harness::new();
     let port = h.running.ctx.http_port;
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
+    h.running.ctx.gate.set_up();
     listening(&h, ip, true).await;
-    let mut phone = Browser::on(ip, &h);
-    phone.pair(&offer.code).await;
-    let seen_from = || async { devices(&h, Request::Devices).await.devices[0].seen_from.clone() };
-    assert_eq!(seen_from().await, Some(ip.to_string()));
+    let phone = Browser::signed(ip, &h);
+    assert_eq!(phone.get("/api/jobs").await.status, 200);
     early_in_a_minute().await;
 
     for n in 0..31 {
-        let guess = Browser { cookie: Some(format!("torrential_device={:064x}", n + 1)), ..Browser::on(ip, &h) };
-        assert_eq!(guess.get("/api/jobs").await.error().1, "not_paired", "guess {n}");
+        let guess = Browser { cookie: Some(format!("torrential_session={:064x}", n + 1)), ..Browser::on(ip, &h) };
+        assert_eq!(guess.get("/api/jobs").await.error(), is(NOT_SIGNED_IN), "guess {n}");
     }
-    let refused = Browser { cookie: Some(format!("torrential_device={:064x}", 99)), ..Browser::on(ip, &h) };
+    let refused = Browser { cookie: Some(format!("torrential_session={:064x}", 99)), ..Browser::on(ip, &h) };
     let refused = refused.get("/api/jobs").await;
     assert_eq!((refused.status, refused.header("retry-after")), (429, Some("60")));
-    assert_eq!(phone.get("/api/jobs").await.status, 429, "a device at that address waits the minute out too");
-    assert_eq!(Browser::on(ip, &h).get("/pair").await.status, 200, "the pairing page needs no token");
+    assert_eq!(phone.get("/api/jobs").await.status, 429, "a browser at that address waits the minute out too");
+    assert_eq!(Browser::on(ip, &h).get("/login").await.status, 200, "the sign-in page needs no token");
     let elsewhere = Browser { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), host: format!("127.0.0.1:{port}"), ..phone };
     let forwarded = elsewhere.send("GET", "/api/jobs", &["X-Forwarded-For: 198.51.100.9"], "").await;
-    assert_eq!(forwarded.status, 200, "the same device from another address");
-    assert_eq!(seen_from().await, Some("198.51.100.9".to_string()));
+    assert_eq!(forwarded.status, 200, "the same browser from another address");
 
     let path = format!("{}?version=0.1.0&wire={WIRE_VERSION}", crate::wire::PATH);
     let hello = r#"{"op":"hello"}"#;
@@ -428,7 +506,7 @@ async fn an_address_that_offers_tokens_that_open_nothing_gets_no_more_checked_th
     }
     let token = format!("Authorization: Bearer {}", h.token());
     assert_eq!(mac_again(port).send("POST", &path, &[&token], hello).await.status, 429, "even the right token");
-    assert_eq!(mac_again(port).get("/api/me").await.status, 200, "the web app on this Mac sends no token");
+    assert_eq!(mac_again(port).get("/login").await.status, 200, "the sign-in page on this Mac sends no token");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -436,7 +514,8 @@ async fn every_answer_says_nosniff_and_the_app_page_runs_only_its_own_scripts() 
     let ip = lan();
     let h = Harness::new();
     let port = h.running.ctx.http_port;
-    let page = mac_again(port).get("/").await;
+    let mac = || Browser::signed(Ipv4Addr::LOCALHOST, &h);
+    let page = mac().get("/").await;
     assert_eq!(page.status, 200);
     assert_eq!(
         page.header("content-security-policy"),
@@ -446,15 +525,24 @@ async fn every_answer_says_nosniff_and_the_app_page_runs_only_its_own_scripts() 
              form-action 'self'; frame-ancestors 'none'"
         )
     );
-    devices(&h, Request::AddDevice).await;
+    let login = mac_again(port).get("/login").await;
+    assert_eq!(
+        login.header("content-security-policy"),
+        Some(
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; \
+             img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        )
+    );
+    assert_eq!(login.header("referrer-policy"), Some("no-referrer"));
+    h.running.ctx.gate.set_up();
     listening(&h, ip, true).await;
     let answers = [
-        ("the app", mac_again(port).get("/").await),
-        ("JSON", mac_again(port).get("/api/me").await),
-        ("a missing asset", mac_again(port).get("/assets/missing.js").await),
-        ("a missing file", mac_again(port).get(&format!("/{}/0/x.mp4", "ab".repeat(20))).await),
-        ("another website", mac_again(port).send("GET", "/api/me", &["Sec-Fetch-Site: cross-site"], "").await),
-        ("the pairing page", Browser::on(ip, &h).get("/pair").await),
+        ("the app", mac().get("/").await),
+        ("JSON", mac().get("/api/me").await),
+        ("a missing asset", mac().get("/assets/missing.js").await),
+        ("a missing file", mac().get(&format!("/{}/0/x.mp4", "ab".repeat(20))).await),
+        ("another website", mac().send("GET", "/api/me", &["Sec-Fetch-Site: cross-site"], "").await),
+        ("the sign-in page", Browser::on(ip, &h).get("/login").await),
         ("a stranger's API call", Browser::on(ip, &h).get("/api/jobs").await),
     ];
     for (what, answer) in answers {
@@ -466,21 +554,23 @@ async fn every_answer_says_nosniff_and_the_app_page_runs_only_its_own_scripts() 
 async fn only_the_token_over_loopback_reaches_the_command_lines_requests_whatever_the_address() {
     let ip = lan();
     let h = Harness::new();
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
+    h.running.ctx.gate.set_up();
     listening(&h, ip, true).await;
-    let mut phone = Browser::on(ip, &h);
-    phone.pair(&offer.code).await;
+    let phone = Browser::signed(ip, &h);
     assert_eq!(phone.get("/api/jobs").await.status, 200);
     let (port, token, wrong) = (h.running.ctx.http_port, h.token(), "0".repeat(64));
     let path = format!("{}?version=0.1.0&wire={WIRE_VERSION}", crate::wire::PATH);
     let bearer = |token: &str| format!("Authorization: Bearer {token}");
     let hello = r#"{"op":"hello"}"#;
+    let session = phone.cookie.clone().unwrap().strip_prefix("torrential_session=").unwrap().to_string();
 
     for (who, browser, token) in [
         ("another machine", Browser::on(ip, &h), None),
         ("another machine with a wrong token", Browser::on(ip, &h), Some(&wrong)),
         ("another machine with this user's token", Browser::on(ip, &h), Some(&token)),
-        ("a paired phone", phone, None),
+        ("a signed-in phone", phone, None),
+        ("a signed-in phone's session as a token", Browser::on(ip, &h), Some(&session)),
+        ("this Mac signed in", Browser::signed(Ipv4Addr::LOCALHOST, &h), None),
         ("this Mac without a token", mac_again(port), None),
         ("this Mac with a wrong token", mac_again(port), Some(&wrong)),
     ] {
@@ -492,112 +582,8 @@ async fn only_the_token_over_loopback_reaches_the_command_lines_requests_whateve
     let mine = mac_again(port).send("POST", &path, &[&bearer(&token)], hello).await;
     assert_eq!(mine.status, 200);
     assert!(mine.text().contains(r#""type":"hello","engine_version":"0.1.0""#), "{}", mine.text());
-}
-
-/// What the engine at `ip` answers torrential on another machine that sends `token`: the reply, or
-/// the status of an answer without one.
-async fn from_another_machine(ip: Ipv4Addr, port: u16, token: &str, request: Request) -> Result<Response, u16> {
-    let (address, token) = (crate::wire::Address { host: ip.to_string(), port }, token.to_string());
-    tokio::task::spawn_blocking(move || {
-        let client = crate::wire::Client { version: "0.1.0", wire: WIRE_VERSION };
-        match crate::wire::post(&address, &token, client, &request, Duration::from_secs(10)).unwrap() {
-            crate::wire::Answer::Frames(mut frames) => Ok(read_frame(&mut frames).unwrap().unwrap()),
-            crate::wire::Answer::Status(status) => Err(status),
-        }
-    })
-    .await
-    .unwrap()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_paired_machine_reaches_what_a_device_may_ask_and_a_stranger_reaches_nothing() {
-    let ip = lan();
-    let h = Harness::new();
-    let port = h.running.ctx.http_port;
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
-    listening(&h, ip, true).await;
-    let mut laptop = Browser::on(ip, &h);
-    laptop.pair(&offer.code).await;
-    let token = laptop.cookie.unwrap().strip_prefix("torrential_device=").unwrap().to_string();
-    let ask = |request| from_another_machine(ip, port, &token, request);
-
-    assert!(matches!(ask(Request::Hello).await, Ok(Response::Hello { wire: WIRE_VERSION, .. })));
-    assert!(matches!(ask(Request::Status { refs: vec![] }).await, Ok(Response::Jobs { .. })));
-    let refused = [
-        Request::AddDevice,
-        Request::Devices,
-        Request::Shutdown { asked: true },
-        Request::Get(torrential_core::protocol::GetRequest {
-            target: torrential_core::Target::Prefix("9b5212".into()),
-            dir: Some("/tmp".into()),
-            files: vec![],
-            max_size: None,
-            dry_run: false,
-        }),
-        Request::Files { target: torrential_core::Target::TorrentFile("/etc/passwd".into()), timeout_ms: 1000 },
-    ];
-    for request in refused {
-        let answer = ask(request.clone()).await;
-        let Ok(Response::Error { error }) = answer else { panic!("{request:?} answered {answer:?}") };
-        assert_eq!(error.code, ErrorCode::LocalOnly, "{request:?}");
-    }
-    assert!(matches!(ask(Request::Hello).await, Ok(Response::Hello { .. })), "the engine still runs");
-    assert_eq!(devices(&h, Request::Devices).await.devices.len(), 1, "no device was added");
-
-    let local = h.token();
-    for (who, token) in [("a wrong token", "0".repeat(64)), ("this Mac's token from another machine", local)] {
-        assert_eq!(from_another_machine(ip, port, &token, Request::Hello).await.err(), Some(401), "{who}");
-    }
-    let id = devices(&h, Request::Devices).await.devices[0].id.clone();
-    // An open code keeps the engine on the network once the laptop is gone.
-    devices(&h, Request::AddDevice).await;
-    devices(&h, Request::RemoveDevice { id }).await;
-    assert_eq!(ask(Request::Hello).await.err(), Some(401), "a removed machine");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn only_this_machine_and_its_paired_machines_reach_the_indexers() {
-    let ip = lan();
-    let h = Harness::new();
-    let port = h.running.ctx.http_port;
-    let config = Harness::paths(&h.dir).config.join("config.yaml");
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    let text =
-        "# mine\nsources:\n  torznab:\n    - name: filelist\n      url: http://127.0.0.1:9/api\n      api_key: k3y\n";
-    std::fs::write(&config, text).unwrap();
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
-    listening(&h, ip, true).await;
-    let mut laptop = Browser::on(ip, &h);
-    laptop.pair(&offer.code).await;
-    let token = laptop.cookie.unwrap().strip_prefix("torrential_device=").unwrap().to_string();
-    let ask = |request| from_another_machine(ip, port, &token, request);
-
-    let Ok(Response::Indexers { list }) = ask(Request::Indexers).await else { panic!("a paired machine lists them") };
-    let reply = serde_json::to_string(&list).unwrap();
-    assert!(reply.contains(r#""name":"filelist""#) && !reply.contains("k3y"), "{reply}");
-
-    let remove = Request::RemoveIndexer { name: "filelist".into() };
-    let body = serde_json::to_string(&remove).unwrap();
-    let path = format!("{}?version=0.1.0&wire={WIRE_VERSION}", crate::wire::PATH);
-    let stranger = Browser::on(ip, &h).send("POST", &path, &[], &body).await;
-    assert_eq!(stranger.status, 401, "a machine with no token");
-    for (who, token) in
-        [("a token no device holds", "0".repeat(64)), ("this machine's token from another machine", h.token())]
-    {
-        assert_eq!(from_another_machine(ip, port, &token, remove.clone()).await.err(), Some(401), "{who}");
-    }
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), text, "no refused request changed config.yaml");
-
-    let Ok(Response::Indexers { list }) = ask(remove.clone()).await else { panic!("a paired machine removes one") };
-    assert_eq!(list.indexers, vec![]);
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), "# mine\n");
-
-    let id = devices(&h, Request::Devices).await.devices[0].id.clone();
-    // An open code keeps the engine on the network once the laptop is gone.
-    devices(&h, Request::AddDevice).await;
-    devices(&h, Request::RemoveDevice { id }).await;
-    let add = Request::AddIndexer { url: "http://127.0.0.1:9/api".into(), name: None, key: None };
-    assert_eq!(ask(add).await.err(), Some(401), "a removed machine");
+    let api = mac_again(port).send("GET", "/api/jobs", &[&bearer(&token)], "").await;
+    assert_eq!(api.status, 200, "the token opens the web app's routes too");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -611,7 +597,7 @@ async fn a_cast_grant_serves_its_one_file_to_a_tv_until_it_is_dropped() {
     h.until("downloading", |jobs| jobs[0].status.name() == "downloading").await;
     let id = film.info_hash.id();
 
-    let waiting = h.running.ctx.devices.grant(id, 0, "film.mp4").unwrap();
+    let waiting = h.running.ctx.gate.grant(id, 0, "film.mp4").unwrap();
     listening(&h, ip, true).await;
     let tv = Browser::on(ip, &h);
     let mut playing = TcpStream::connect((ip, tv.port)).await.unwrap();
@@ -628,7 +614,7 @@ async fn a_cast_grant_serves_its_one_file_to_a_tv_until_it_is_dropped() {
     listening(&h, ip, false).await;
 
     h.swarm.set_rate(100 * GIB);
-    let grant = h.running.ctx.devices.grant(id, 0, "film.mp4").unwrap();
+    let grant = h.running.ctx.gate.grant(id, 0, "film.mp4").unwrap();
     listening(&h, ip, true).await;
     let range = tv.send("GET", grant.path(), &["Range: bytes=1000-1099"], "").await;
     assert_eq!((range.status, range.body.as_slice()), (206, &bytes[1000..1100]));
@@ -652,31 +638,27 @@ async fn a_cast_grant_serves_its_one_file_to_a_tv_until_it_is_dropped() {
         assert_eq!((answer.status, answer.text().as_str()), (404, ended), "{path}");
     }
     let other = tv.get(&format!("/{}/1/other.mp4", id.to_hex())).await;
-    assert_eq!(other.header("location"), Some("/pair"), "the grant reaches no other file");
+    assert_eq!(other.status, 303, "the grant reaches no other file");
     assert_eq!(tv.get("/api/jobs").await.status, 401);
 
     let path = grant.path().to_string();
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
+    h.running.ctx.gate.set_up();
     drop(grant);
     let after = tv.get(&path).await;
-    assert_eq!((after.status, after.text().as_str()), (404, ended), "while a code keeps the network open");
-    let mut phone = Browser::on(ip, &h);
-    let id = phone.pair(&offer.code).await.json()["device"]["id"].as_str().unwrap().to_string();
-    devices(&h, Request::RemoveDevice { id }).await;
-    listening(&h, ip, false).await;
+    assert_eq!((after.status, after.text().as_str()), (404, ended), "while an account keeps the network open");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_code_opened_while_the_engine_starts_listening_still_opens_it_to_the_network() {
+async fn an_account_made_while_the_engine_starts_listening_still_opens_it_to_the_network() {
     let ip = lan();
     let mut h = Harness::new();
     h.running.http.abort();
     let _ = (&mut h.running.http).await;
     let ctx = h.running.ctx.clone();
-    let reach = ctx.devices.reach();
+    let reach = ctx.gate.reach();
     // Another port than the engine's, which a client socket elsewhere may take once it is free.
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    devices(&h, Request::AddDevice).await;
+    ctx.gate.set_up();
     tokio::spawn(http::accept(ctx, listener, reach));
     listening(&h, ip, true).await;
 }
@@ -685,15 +667,15 @@ async fn a_code_opened_while_the_engine_starts_listening_still_opens_it_to_the_n
 async fn a_connection_from_the_network_that_sends_no_whole_request_closes_within_ten_seconds() {
     let ip = lan();
     let h = Harness::new();
-    devices(&h, Request::AddDevice).await;
+    h.running.ctx.gate.set_up();
     listening(&h, ip, true).await;
     let port = h.running.ctx.http_port;
     let idle = TcpStream::connect((ip, port)).await.unwrap();
     let mut slow = TcpStream::connect((ip, port)).await.unwrap();
-    slow.write_all(format!("GET /pair HTTP/1.1\r\nHost: {ip}:{port}\r\n").as_bytes()).await.unwrap();
+    slow.write_all(format!("GET /login HTTP/1.1\r\nHost: {ip}:{port}\r\n").as_bytes()).await.unwrap();
     let mut body = TcpStream::connect((ip, port)).await.unwrap();
     let head = format!(
-        "POST /api/pair HTTP/1.1\r\nHost: {ip}:{port}\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n"
+        "POST /api/login HTTP/1.1\r\nHost: {ip}:{port}\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n"
     );
     body.write_all(head.as_bytes()).await.unwrap();
     for (mut stream, what) in
@@ -709,41 +691,38 @@ async fn a_connection_from_the_network_that_sends_no_whole_request_closes_within
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_paired_phone_gets_in_while_strangers_hold_every_connection_they_may() {
+async fn a_signed_in_phone_gets_in_while_strangers_hold_every_connection_they_may() {
     let ip = lan();
     let h = Harness::new();
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
+    h.running.ctx.gate.set_up();
     listening(&h, ip, true).await;
     let port = h.running.ctx.http_port;
-    let mut phone = Browser::on(ip, &h);
-    phone.pair(&offer.code).await;
+    let phone = Browser::signed(ip, &h);
     let mut held = Vec::new();
     for _ in 0..16 {
         held.push(TcpStream::connect((ip, port)).await.unwrap());
     }
     let me = phone.get("/api/me").await;
-    assert_eq!((me.status, &me.json()["asker"]), (200, &serde_json::json!("device")));
+    assert_eq!((me.status, &me.json()["user"]["name"]), (200, &json!("ada")));
     let mut rest = Vec::new();
     tokio::time::timeout(Duration::from_secs(2), held[0].read_to_end(&mut rest))
         .await
         .expect("the oldest stranger closes to make room")
         .unwrap();
-    assert_eq!(mac_again(port).get("/api/me").await.json(), serde_json::json!({ "asker": "mac" }), "the Mac gets in");
+    assert_eq!(mac_again(port).get("/login").await.status, 200, "the Mac gets in");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_paired_phone_whose_first_request_is_slow_stays_open_while_strangers_come() {
+async fn a_signed_in_phone_whose_first_request_is_slow_stays_open_while_strangers_come() {
     let ip = lan();
     let h = Harness::new();
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
+    h.running.ctx.gate.set_up();
     listening(&h, ip, true).await;
     let port = h.running.ctx.http_port;
-    let mut phone = Browser::on(ip, &h);
-    phone.pair(&offer.code).await;
-    let body = r#"{"id":"0badf00d"}"#;
+    let body = r#"{"refs":["x"]}"#;
     let head = format!(
-        "POST /api/devices/remove HTTP/1.1\r\nHost: {ip}:{port}\r\nCookie: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        phone.cookie.as_deref().unwrap(),
+        "POST /api/pause HTTP/1.1\r\nHost: {ip}:{port}\r\n{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        super::cookie(),
         body.len()
     );
     let mut slow = TcpStream::connect((ip, port)).await.unwrap();
@@ -752,7 +731,7 @@ async fn a_paired_phone_whose_first_request_is_slow_stays_open_while_strangers_c
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mut strangers = Vec::new();
     for byte in body.bytes() {
-        for _ in 0..4 {
+        for _ in 0..5 {
             strangers.push(TcpStream::connect((ip, port)).await.unwrap());
         }
         let _ = slow.write_all(&[byte]).await;
@@ -761,43 +740,38 @@ async fn a_paired_phone_whose_first_request_is_slow_stays_open_while_strangers_c
     let _ = tokio::time::timeout(Duration::from_secs(5), slow.read_to_end(&mut answer)).await;
     let answer = String::from_utf8_lossy(&answer);
     assert!(
-        answer.starts_with("HTTP/1.1 403 Forbidden\r\n") && answer.contains(r#""code":"local_only""#),
-        "the phone's request is answered as the phone's, not closed for 68 strangers: {answer:?}"
+        answer.starts_with("HTTP/1.1 404 Not Found\r\n") && answer.contains(r#""code":"invalid_ref""#),
+        "the phone's request is answered as the phone's, not closed for 70 strangers: {answer:?}"
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_request_whose_body_arrives_after_its_device_is_removed_is_refused_and_changes_nothing() {
+async fn a_request_whose_body_arrives_after_its_session_ends_is_refused_and_changes_nothing() {
     let ip = lan();
     let h = Harness::new();
     let film = torrent(71, "film", &[("film.mp4", MIB)]);
     h.get(h.torrent_file(&film), &[]).await.unwrap();
-    let offer = devices(&h, Request::AddDevice).await.offer.unwrap();
+    h.running.ctx.gate.set_up();
     listening(&h, ip, true).await;
     let port = h.running.ctx.http_port;
-    let mut phone = Browser::on(ip, &h);
-    let id = phone.pair(&offer.code).await.json()["device"]["id"].as_str().unwrap().to_string();
-    // An open code keeps the engine on the network once the phone is gone.
-    devices(&h, Request::AddDevice).await;
     let body = format!(r#"{{"refs":["{}"]}}"#, film.info_hash.id().to_hex());
     let head = format!(
-        "POST /api/remove HTTP/1.1\r\nHost: {ip}:{port}\r\nCookie: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        phone.cookie.as_deref().unwrap(),
+        "POST /api/remove HTTP/1.1\r\nHost: {ip}:{port}\r\n{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        super::cookie(),
         body.len()
     );
     let mut slow = TcpStream::connect((ip, port)).await.unwrap();
     slow.write_all(head.as_bytes()).await.unwrap();
     // Time for the engine to read the head and trust the phone's connection.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    devices(&h, Request::RemoveDevice { id }).await;
+    h.running.ctx.accounts.end("ada").unwrap();
     slow.write_all(body.as_bytes()).await.unwrap();
     let mut answer = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(5), slow.read_to_end(&mut answer)).await;
     let answer = String::from_utf8_lossy(&answer);
     assert!(
-        answer.starts_with("HTTP/1.1 401 Unauthorized\r\n")
-            && answer.contains("this device was removed from torrential"),
-        "the phone's request is answered as a removed device's: {answer:?}"
+        answer.starts_with("HTTP/1.1 401 Unauthorized\r\n") && answer.contains(r#""code":"not_signed_in""#),
+        "the phone's request is answered as a stranger's: {answer:?}"
     );
     let left: Vec<_> = h.status().await.into_iter().map(|job| job.id).collect();
     assert_eq!(left, [film.info_hash.id()], "the film is not removed");
@@ -816,60 +790,45 @@ async fn the_engine_keeps_trying_the_home_network_while_another_program_holds_it
     let h = Harness::new();
     let port = h.running.ctx.http_port;
     let squatter = squatter(ip, port);
-    devices(&h, Request::AddDevice).await;
+    h.running.ctx.gate.set_up();
     let why = format!(
         "no phone or TV can reach this computer yet, because torrential cannot listen on the home network on port {port} (address in use) and keeps trying"
     );
     unreachable(&h, Some(&why)).await;
-    let me = mac_again(port).get("/api/me").await;
-    assert_eq!(me.json(), serde_json::json!({ "asker": "mac" }), "the Mac keeps 127.0.0.1");
-    assert_eq!(mac_again(port).get("/api/devices").await.json()["unreachable"], why, "the Devices page");
+    let mac = Browser::signed(Ipv4Addr::LOCALHOST, &h);
+    assert_eq!(mac.get("/api/me").await.json()["user"]["name"], "ada", "the Mac keeps 127.0.0.1");
     drop(squatter);
     listening(&h, ip, true).await;
     unreachable(&h, None).await;
 }
 
-/// Waits until the device list gives `why` no phone or TV can reach the engine.
+/// Waits until the engine gives `why` no phone or TV can reach it.
 async fn unreachable(h: &Harness, why: Option<&str>) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let listed = devices(h, Request::Devices).await.unreachable;
-        if listed.as_deref() == why {
+        let said = h.running.ctx.gate.unreachable(h.running.ctx.http_port);
+        if said.as_deref() == why {
             return;
         }
-        assert!(Instant::now() < deadline, "the list says {listed:?}, not {why:?}");
+        assert!(Instant::now() < deadline, "the engine says {said:?}, not {why:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn this_mac_alone_adds_and_removes_devices_and_loopback_keeps_its_checks() {
+async fn loopback_keeps_its_checks() {
     let h = Harness::new();
     let port = h.running.ctx.http_port;
-    let mac = Browser { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port, host: format!("127.0.0.1:{port}"), cookie: None };
-    assert_eq!(mac.get("/api/me").await.json(), serde_json::json!({ "asker": "mac" }));
-    assert_eq!(
-        mac.get("/api/devices").await.json(),
-        serde_json::json!({ "devices": [], "offer": null, "unreachable": null })
-    );
-    let opened = mac.send("POST", "/api/devices/add", &[], "{}").await.json();
-    let rows = opened["offer"]["qr"].as_array().unwrap();
-    assert!(rows.len() >= 21 && rows.iter().all(|row| row.as_str().unwrap().len() == rows.len()));
-    assert_eq!(
-        opened["offer"]["url"],
-        format!("{}/pair#{}", opened["offer"]["address"].as_str().unwrap(), opened["offer"]["code"].as_str().unwrap())
-    );
-    let missing = mac.send("POST", "/api/devices/remove", &[], r#"{"id":"0badf00d"}"#).await;
-    assert_eq!(missing.error(), (404, "not_found".into(), "no device has the ID 0badf00d".into()));
-    assert_eq!(mac.get("/pair").await.header("location"), Some("/"));
-    let rebound = Browser { host: format!("rebound.example:{port}"), ..mac };
-    assert_eq!(rebound.get("/api/devices").await.status, 403);
-    let cross = mac_again(port).send("POST", "/api/devices/add", &["Sec-Fetch-Site: cross-site"], "{}").await;
+    let mac = || Browser::signed(Ipv4Addr::LOCALHOST, &h);
+    assert_eq!(mac().get("/api/jobs").await.status, 200);
+    let rebound = Browser { host: format!("rebound.example:{port}"), ..mac() };
+    assert_eq!(rebound.get("/api/jobs").await.status, 403);
+    let cross = mac().send("POST", "/api/pause", &["Sec-Fetch-Site: cross-site"], r#"{"refs":["x"]}"#).await;
     assert_eq!(cross.status, 403);
-    let form = mac_again(port).send("POST", "/api/devices/add", &["Content-Type: text/plain"], "").await;
+    let form = mac().send("POST", "/api/pause", &["Content-Type: text/plain"], "").await;
     assert_eq!(form.status, 415);
-    if let Some(name) = h.running.ctx.devices.local_name() {
-        let by_name = Browser { host: format!("{name}:{port}"), ..mac_again(port) };
+    if let Some(name) = h.running.ctx.gate.local_name() {
+        let by_name = Browser { host: format!("{name}:{port}"), ..mac() };
         let search = "/api/search?q=sintel%20trailer";
         let moved = by_name.get(search).await;
         let location = format!("http://127.0.0.1:{port}{search}");
@@ -878,7 +837,7 @@ async fn this_mac_alone_adds_and_removes_devices_and_loopback_keeps_its_checks()
             (307, Some(location.as_str()), 0),
             "its own .local name goes to 127.0.0.1, where browsers say which site asked"
         );
-        let followed = mac_again(port).send("GET", search, &["Sec-Fetch-Site: cross-site"], "").await;
+        let followed = mac().send("GET", search, &["Sec-Fetch-Site: cross-site"], "").await;
         assert_eq!(followed.status, 403, "a browser that follows it from another website says so");
         let pause = by_name.send("POST", "/api/pause", &[], r#"{"refs":["all"]}"#).await;
         assert_eq!(

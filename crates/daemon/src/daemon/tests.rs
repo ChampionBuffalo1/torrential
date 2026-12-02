@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
+use sha2::Digest;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use torrential_core::protocol::{
     Change, FilesReply, Frame, GetOutcome, GetReply, GetRequest, PlayReply, PlayRequest, Request, Response, Stream,
@@ -30,6 +31,13 @@ use crate::ffmpeg::fetch::{Fetch, Ffmpeg};
 const ROOMY: Space = Space { device: 1, total: 1000 * GIB, free: 500 * GIB };
 /// Where the engine writes the token of this user's torrential.
 const TOKEN_FILE: &str = "engine-token";
+/// The token of the session every browser in a test holds, unless it is a stranger.
+const SESSION: [u8; 32] = [0x5e; 32];
+
+/// The cookie that holds `SESSION`.
+fn cookie() -> String {
+    format!("Cookie: torrential_session={}", "5e".repeat(32))
+}
 
 /// The frames of the engine's answer to a request from the command line.
 type Frames = tokio::io::BufReader<tokio::net::TcpStream>;
@@ -230,7 +238,30 @@ impl Harness {
             news: None,
             branding: Default::default(),
         };
-        start(&handle, &db, ports, config(dir.path(), outside), outside.timing, "0.1.0".into(), listen).unwrap()
+        let running =
+            start(&handle, &db, ports, config(dir.path(), outside), outside.timing, "0.1.0".into(), listen).unwrap();
+        Self::sign_in(dir);
+        running
+    }
+
+    /// An admin, and the session `cookie()` holds, written to the database after the engine starts,
+    /// since hashing a password takes a second in a debug build. The engine learns of no account, so
+    /// it stays on 127.0.0.1 until a test calls `set_up`.
+    fn sign_in(dir: &tempfile::TempDir) {
+        let conn = rusqlite::Connection::open(dir.path().join("state.db")).unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO users (id, name, password, role, added_at, password_at) \
+             VALUES ('ada', 'ada', '', 'admin', 0, 0)",
+            [],
+        )
+        .unwrap();
+        let hash: [u8; 32] = sha2::Sha256::digest(SESSION).into();
+        conn.execute(
+            "INSERT OR IGNORE INTO sessions (id, user, token_hash, remember, added_at, seen_at) \
+             VALUES ('ada', 'ada', ?1, 1, ?2, ?2)",
+            rusqlite::params![hash.as_slice(), torrential_core::time::now()],
+        )
+        .unwrap();
     }
 
     /// The environment of an engine whose home is in `dir`.
@@ -1628,11 +1659,13 @@ impl Player {
         Self(tokio::io::BufReader::new(stream))
     }
 
+    /// Sends a request from the web app's player, which holds the session cookie.
     async fn send(&mut self, method: &str, path: &str, headers: &[&str]) {
         use tokio::io::AsyncWriteExt;
         let request = format!(
-            "{method} {path} HTTP/1.1\r\n{}\r\n",
-            headers.iter().map(|h| format!("{h}\r\n")).collect::<String>()
+            "{method} {path} HTTP/1.1\r\n{}{}\r\n\r\n",
+            headers.iter().map(|h| format!("{h}\r\n")).collect::<String>(),
+            cookie()
         );
         self.0.get_mut().write_all(request.as_bytes()).await.unwrap();
     }
@@ -1870,8 +1903,8 @@ async fn the_other_downloads_keep_trickling_between_ffprobes_read_of_a_film_and_
     }
 }
 
+mod accounts;
 mod cast;
-mod devices;
 mod plays;
 mod titles;
 mod web;

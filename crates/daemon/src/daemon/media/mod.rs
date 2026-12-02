@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use torrential_core::{Error, ErrorCode, TorrentId};
 
 use super::ctx::Ctx;
+use super::gate::CastGrant;
 use super::http;
 use super::owner::{Command, StreamFile};
 use crate::ffmpeg::fetch::{Ffmpeg, Found};
@@ -32,8 +33,9 @@ const LARGEST_SUBTITLE_FILE: u64 = 16 * 1024 * 1024;
 /// A whole file the engine made and keeps: a converted subtitle, or a thumbnail.
 pub type Made = Arc<Vec<u8>>;
 
-/// A program to run, its arguments, and what to write to its stdin.
-pub type Conversion = (PathBuf, Vec<String>, Option<Vec<u8>>);
+/// A program to run, its arguments, what to write to its stdin, and the grant it reads the file
+/// through while it runs.
+pub type Conversion = (PathBuf, Vec<String>, Option<Vec<u8>>, Option<CastGrant>);
 
 /// ffmpeg, and what the engine remembers of the videos it has read.
 pub struct State {
@@ -122,7 +124,7 @@ pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, E
             return Ok(Arc::new(Media::without_ffprobe(&name, duration, missing.readiness())));
         }
     };
-    let url = http::url(ctx.http_port, id, index, &name);
+    let (url, _grant) = lent(ctx, id, index, &name)?;
     let output = tokio::process::Command::new(&ffprobe)
         .args(ffmpeg::probe(&url))
         .stdin(Stdio::null())
@@ -168,9 +170,9 @@ pub async fn stream(
             format!("{name} has no audio track at stream {}", audio.unwrap_or(0)),
         ));
     }
-    let url = http::url(ctx.http_port, id, index, &name);
+    let (url, grant) = lent(ctx, id, index, &name)?;
     let paced = ctx.media.paces(&program).await;
-    Ok((program, ffmpeg::stream(&url, &media, t, audio, picture, Encoder::of_host(), paced), None))
+    Ok((program, ffmpeg::stream(&url, &media, t, audio, picture, Encoder::of_host(), paced), None, Some(grant)))
 }
 
 /// The command that writes WebVTT of the subtitle track at `stream` inside file `index` of a
@@ -187,7 +189,7 @@ pub async fn subtitles(ctx: &Ctx, id: TorrentId, index: u32, stream: Option<u32>
             .await
             .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot read {name}: {e}")))?;
         let text = crate::playback::subtitle::decode(&bytes).into_bytes();
-        return Ok((program, ffmpeg::subtitle_file(ffmpeg::subtitle_format(&name)), Some(text)));
+        return Ok((program, ffmpeg::subtitle_file(ffmpeg::subtitle_format(&name)), Some(text), None));
     };
     let media = probe(ctx, id, index).await?;
     match media.subtitles.iter().find(|track| track.stream == stream) {
@@ -200,9 +202,15 @@ pub async fn subtitles(ctx: &Ctx, id: TorrentId, index: u32, stream: Option<u32>
         }
         Some(_) => {}
     }
-    let url = http::url(ctx.http_port, id, index, &name);
+    let (url, grant) = lent(ctx, id, index, &name)?;
     let paced = ctx.media.paces(&program).await;
-    Ok((program, ffmpeg::embedded_subtitles(&url, stream, t, paced), None))
+    Ok((program, ffmpeg::embedded_subtitles(&url, stream, t, paced), None, Some(grant)))
+}
+
+/// The URL ffmpeg reads file `index` of a download at, which works while the grant lives.
+fn lent(ctx: &Ctx, id: TorrentId, index: u32, name: &str) -> Result<(String, CastGrant), Error> {
+    let grant = ctx.gate.lend(id, index, name)?;
+    Ok((format!("http://127.0.0.1:{}{}", ctx.http_port, grant.path()), grant))
 }
 
 /// The file's name, which gives ffmpeg its extension.

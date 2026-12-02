@@ -103,7 +103,7 @@ impl Head {
     }
 }
 
-/// What torrential tells an engine it is. A device that pairs is named after its system.
+/// What torrential tells an engine it is.
 const AGENT: &str = concat!("torrential/", env!("CARGO_PKG_VERSION"));
 #[cfg(target_os = "macos")]
 const SYSTEM: &str = "Macintosh";

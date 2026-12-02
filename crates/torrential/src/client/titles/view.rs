@@ -56,8 +56,8 @@ pub fn titles(titles: &[TitleCard], words: &str) -> Doc {
 pub fn title(page: &TitlePage) -> Doc {
     let card = &page.details.card;
     let next = match &page.next {
-        Some(next) => format!("torrential play {}", next.video),
-        None => format!("torrential play {}", card.id),
+        Some(next) => format!("torrential get {}", next.video),
+        None => format!("torrential get {}", card.id),
     };
     let body = match card.kind {
         Kind::Film => film(page),
@@ -140,11 +140,6 @@ fn episodes(page: &TitlePage) -> Body {
         })
         .collect();
     Body::Table { header: vec!["EPISODE", "AIRED", "WATCHED", "NAME"], rows }
-}
-
-/// The line before a player starts partway into a video.
-pub fn resuming(at: Duration) -> String {
-    format!("Resuming at {}", format::clock(at))
 }
 
 /// A stored time as a clock. A value no clock can show reads as unknown.
@@ -237,8 +232,8 @@ pub fn sources(sources: &TitleSources, now: i64) -> Doc {
     let next = if result.releases.is_empty() {
         search_for(&name)
     } else {
-        summary.push(format!("to play only one: torrential play {} --source <ID>", sources.video));
-        format!("torrential play {}", sources.video)
+        summary.push(format!("to download only one: torrential get {} --source <ID>", sources.video));
+        format!("torrential get {}", sources.video)
     };
     Doc { body: Body::Table { header, rows }, summary, next: Some(next) }
 }

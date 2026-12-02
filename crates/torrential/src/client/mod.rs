@@ -83,7 +83,7 @@ fn dispatch(command: Command, mode: Mode, env: &Env) -> Result<u8, Error> {
             Target::Title(_) => get::title(engine, args, mode, env),
             target => get::run(engine()?, target, args, mode, &cwd, env),
         },
-        Command::Play(args) => play::run(args, mode, env, &cwd),
+        Command::Play(_) => play::run(),
         Command::Web(args) => web::run(&engine()?, args, mode, env),
         Command::Indexers { command } => indexers::run(engine()?, command, mode),
         Command::Tv { command } => tv::run(engine()?, command, mode, &cwd),

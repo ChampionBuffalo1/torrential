@@ -1,0 +1,283 @@
+//! Signing in: the page a stranger gets, and the routes that start, change and end a session.
+
+use std::io;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use torrential_core::time::now;
+use torrential_core::{Error, ErrorCode};
+
+use super::super::accounts::{Refused, Role, Session, UserId};
+use super::super::gate::{Asker, Token};
+use super::super::http::{Connection, Method, Peer, Request};
+use super::{ErrorBody, status, value};
+use crate::log::log;
+
+/// The sign-in page.
+pub const LOGIN: &str = "/login";
+/// The cookie that holds a session's token over plain HTTP.
+pub const SESSION: &str = "torrential_session";
+/// The same over HTTPS. Browsers take a `__Host-` cookie only from this host over HTTPS, so no
+/// other site under the same domain can plant one.
+pub const SECURE_SESSION: &str = "__Host-torrential_session";
+/// The cookie a phone or TV paired before accounts still holds.
+pub const PAIRED: &str = "torrential_device";
+const PAGE: &str = include_str!("login.html");
+/// Browsers keep a cookie at most 400 days.
+const REMEMBER_SECS: u32 = 400 * 86_400;
+const MOST: usize = 8 * 1024;
+const PAGE_HEADERS: &str = "Cache-Control: no-store\r\n\
+    Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+    connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n\
+    Referrer-Policy: no-referrer\r\n";
+
+/// How the sign-in page opens.
+#[derive(Clone, Copy)]
+enum Mode {
+    SignIn,
+    /// It holds the cookie of a phone or TV paired before accounts.
+    Expired,
+    /// No one has an account yet, and the page is open on the computer running torrential.
+    Setup,
+    /// No one has an account yet, and the page is open elsewhere.
+    NotSetUp,
+}
+
+impl Mode {
+    /// The page's `data-mode`, title, and lead.
+    fn words(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::SignIn => ("sign-in", "torrential", "Sign in to watch on this device."),
+            Self::Expired => {
+                ("sign-in", "torrential", "Pairing is gone. Sign in with the username and password the admin gave you.")
+            }
+            Self::Setup => ("setup", "Set up torrential", "Choose the username and password of the admin account."),
+            Self::NotSetUp => {
+                ("closed", "torrential", "This server is not set up yet. Open torrential on the computer running it.")
+            }
+        }
+    }
+}
+
+/// What a browser that is not signed in may reach: the sign-in page, and the requests that sign
+/// in and set torrential up.
+pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: bool) -> io::Result<bool> {
+    match (request.method, request.path.as_str()) {
+        (Method::Post, "/api/login") => login(conn, request).await,
+        (Method::Post, "/api/setup") => setup(conn, request).await,
+        (_, path) if path.starts_with("/api/") => {
+            let error = Error::new(ErrorCode::NotSignedIn, "this browser is not signed in to torrential")
+                .with_hint(format!("open {LOGIN} and sign in"));
+            conn.json("401 Unauthorized", &ErrorBody { error: &error }, request).await
+        }
+        (Method::Get | Method::Head, LOGIN) => {
+            let mode = match conn.ctx.accounts.any() {
+                Ok(true) if expired => Mode::Expired,
+                Ok(true) => Mode::SignIn,
+                Ok(false) if conn.peer == Peer::Loopback => Mode::Setup,
+                Ok(false) => Mode::NotSetUp,
+                Err(error) => return failed(conn, request, &error).await,
+            };
+            let (mode, title, lead) = mode.words();
+            let page = PAGE.replace("{{mode}}", mode).replace("{{title}}", title).replace("{{lead}}", lead);
+            conn.send("200 OK", "text/html; charset=utf-8", PAGE_HEADERS, page.as_bytes(), request).await
+        }
+        (Method::Get | Method::Head, path) => {
+            let asked = if request.query.is_empty() { path.to_string() } else { format!("{path}?{}", request.query) };
+            let location = match asked.as_str() {
+                "/" => LOGIN.to_string(),
+                asked => format!(
+                    "{LOGIN}?next={}",
+                    url::form_urlencoded::byte_serialize(asked.as_bytes()).collect::<String>()
+                ),
+            };
+            let headers = format!("Location: {location}\r\nCache-Control: no-store\r\n");
+            conn.send("303 See Other", "text/plain; charset=utf-8", &headers, b"", request).await
+        }
+        (Method::Post, _) => conn.send("405 Method Not Allowed", "text/plain; charset=utf-8", "", b"", request).await,
+    }
+}
+
+/// The body of `POST /api/login` and `POST /api/setup`.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct SignIn {
+    username: String,
+    password: String,
+    /// "Keep me signed in on this device": the cookie lasts 400 days, and the session does not
+    /// end after 12 hours idle.
+    #[serde(default)]
+    remember: bool,
+}
+
+/// `GET /api/me`, and what signing in answers.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct Me<'a> {
+    user: User<'a>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct User<'a> {
+    #[cfg_attr(test, ts(type = "string"))]
+    id: &'a UserId,
+    name: &'a str,
+    role: Role,
+    /// An admin set the password, so the person chooses their own before anything else.
+    must_change: bool,
+}
+
+impl<'a> Me<'a> {
+    fn of(session: &'a Session) -> Self {
+        Self {
+            user: User { id: &session.user, name: &session.name, role: session.role, must_change: session.must_change },
+        }
+    }
+}
+
+/// The body of `POST /api/password`.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct NewPassword {
+    current: String,
+    new: String,
+}
+
+async fn login(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool> {
+    let SignIn { username, password, remember } = match read(request) {
+        Ok(body) => body,
+        Err(error) => return failed(conn, request, &error).await,
+    };
+    let (agent, from) = (request.agent.as_deref(), conn.peer.ip());
+    match conn.ctx.accounts.sign_in(&username, &password, remember, agent, from, now()).await {
+        Ok((session, token)) => signed_in(conn, request, &session, &token).await,
+        Err(refused) => {
+            let (code, error) = refusal(refused);
+            conn.json(code, &ErrorBody { error: &error }, request).await
+        }
+    }
+}
+
+/// Makes the first account, an admin, from the computer running torrential, and signs it in.
+async fn setup(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool> {
+    if conn.peer != Peer::Loopback {
+        let error = Error::new(ErrorCode::LocalOnly, "only the computer running torrential can set it up")
+            .with_hint("open torrential on that computer");
+        return failed(conn, request, &error).await;
+    }
+    let SignIn { username, password, remember } = match read(request) {
+        Ok(body) => body,
+        Err(error) => return failed(conn, request, &error).await,
+    };
+    let ctx = conn.ctx;
+    let user = match ctx.accounts.add_first(&username, &password, now()).await {
+        Ok(user) => user,
+        Err(error) => return failed(conn, request, &error).await,
+    };
+    log(&format!("{username:?} set up torrential as its admin"));
+    ctx.gate.set_up();
+    match ctx.accounts.start(&user, remember, request.agent.as_deref(), conn.peer.ip(), now()) {
+        Ok((session, token)) => signed_in(conn, request, &session, &token).await,
+        Err(error) => failed(conn, request, &error).await,
+    }
+}
+
+/// Answers a new session with its person and its cookie, and drops the cookie of the device this
+/// browser was before accounts.
+async fn signed_in(conn: &mut Connection<'_>, request: &Request, session: &Session, token: &Token) -> io::Result<bool> {
+    let body = serde_json::to_vec(&Me::of(session)).map_err(io::Error::other)?;
+    let age = session.remember.then_some(REMEMBER_SECS);
+    let mut headers = format!("Cache-Control: no-store\r\n{}", cookie(conn, request, &token.hex(), age));
+    if request.paired {
+        headers.push_str(&format!("Set-Cookie: {PAIRED}=; Path=/; Max-Age=0\r\n"));
+    }
+    conn.send("200 OK", "application/json", &headers, &body, request).await
+}
+
+/// `POST /api/logout`: ends this session and clears its cookie.
+pub async fn logout(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -> io::Result<bool> {
+    if let Asker::Signed(session) = asker
+        && let Err(error) = conn.ctx.accounts.end(&session.id)
+    {
+        return failed(conn, request, &error).await;
+    }
+    let headers = format!("Cache-Control: no-store\r\n{}", cookie(conn, request, "", Some(0)));
+    conn.send("200 OK", "application/json", &headers, b"{}", request).await
+}
+
+/// `POST /api/password`: changes the password of the person signed in, and ends their other
+/// sessions.
+pub async fn password(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -> io::Result<bool> {
+    let Asker::Signed(session) = asker else {
+        return failed(conn, request, &no_account()).await;
+    };
+    let NewPassword { current, new } = match read(request) {
+        Ok(body) => body,
+        Err(error) => return failed(conn, request, &error).await,
+    };
+    let (code, error) = match conn.ctx.accounts.change_password(session, &current, &new, conn.peer.ip(), now()).await {
+        Ok(()) => return conn.json("200 OK", &serde_json::json!({}), request).await,
+        Err(Refused::BadLogin) => {
+            ("400 Bad Request", Error::new(ErrorCode::Usage, "That is not your current password, so try again."))
+        }
+        Err(refused) => refusal(refused),
+    };
+    conn.json(code, &ErrorBody { error: &error }, request).await
+}
+
+/// `POST /api/password/keep`: keeps the password the admin set, so the web app stops asking for a
+/// new one.
+pub async fn keep_password(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -> io::Result<bool> {
+    let Asker::Signed(session) = asker else {
+        return failed(conn, request, &no_account()).await;
+    };
+    match conn.ctx.accounts.keep_password(&session.user) {
+        Ok(()) => conn.json("200 OK", &serde_json::json!({}), request).await,
+        Err(error) => failed(conn, request, &error).await,
+    }
+}
+
+/// `GET /api/me`.
+pub fn me(asker: &Asker) -> Result<Value, Error> {
+    match asker {
+        Asker::Signed(session) => value(Me::of(session)),
+        _ => Err(no_account()),
+    }
+}
+
+fn no_account() -> Error {
+    Error::new(ErrorCode::Usage, "only a browser signed in to an account has one")
+}
+
+/// The body of an auth request, which is small.
+fn read<T: DeserializeOwned>(request: &Request) -> Result<T, Error> {
+    if request.body.len() > MOST {
+        return Err(Error::new(ErrorCode::TooLarge, "the request body is over 8 KiB"));
+    }
+    super::body(request)
+}
+
+fn refusal(refused: Refused) -> (&'static str, Error) {
+    let error = |message: String| Error::new(ErrorCode::BadLogin, message);
+    match refused {
+        Refused::TooManyTries | Refused::Wait(_) => ("429 Too Many Requests", error(refused.to_string())),
+        Refused::BadLogin => ("401 Unauthorized", error(refused.to_string())),
+        Refused::Failed(error) => (status(error.code), error),
+    }
+}
+
+async fn failed(conn: &mut Connection<'_>, request: &Request, error: &Error) -> io::Result<bool> {
+    conn.json(status(error.code), &ErrorBody { error }, request).await
+}
+
+/// The header that sets the session cookie to `value`, which only requests to this engine carry,
+/// and only over HTTPS when the browser reached it at the HTTPS public address. Without `max_age`
+/// the browser drops it when it closes.
+fn cookie(conn: &Connection<'_>, request: &Request, value: &str, max_age: Option<u32>) -> String {
+    let secure = conn.ctx.gate.addressing().exposure.secure(request.host());
+    let (name, flag) = if secure { (SECURE_SESSION, "; Secure") } else { (SESSION, "") };
+    let age = max_age.map(|secs| format!("; Max-Age={secs}")).unwrap_or_default();
+    format!("Set-Cookie: {name}={value}; Path=/{age}; HttpOnly; SameSite=Strict{flag}\r\n")
+}

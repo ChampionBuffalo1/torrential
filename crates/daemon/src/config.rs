@@ -34,7 +34,7 @@ pub struct Config {
     pub plays_max: PlaysMax,
     pub exposure: Exposure,
     /// The network interface, such as a VPN's `wg0`, that every torrent socket is bound to. The web
-    /// app, pairing and casting stay on every network.
+    /// app and casting stay on every network.
     pub torrent_interface: Option<InterfaceName>,
     /// The port torrents listen on, such as one a VPN forwards. `None` picks one automatically.
     pub torrent_port: Option<NonZeroU16>,
@@ -70,10 +70,10 @@ struct BrandingFile {
 /// How devices outside the home reach the engine.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Exposure {
-    /// `server: true`: the engine listens on the network with nothing paired, and lets a paired
-    /// device in by whatever address it uses.
+    /// `server: true`: the engine listens on the network before anyone has an account, and lets a
+    /// signed-in browser in by whatever address it uses.
     pub server: bool,
-    /// `public_address`, which pairing links and QR codes use.
+    /// `public_address`, the HTTPS address in front of the engine, such as a domain.
     pub public_address: Option<PublicAddress>,
     /// `trusted_proxies`: addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` is trusted.
     pub trusted_proxies: Vec<IpNet>,

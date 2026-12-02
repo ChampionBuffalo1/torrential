@@ -6,13 +6,13 @@ use torrential_core::PieceMap;
 use torrential_core::watching::{FINISHED_SHARE, FINISHED_WITHIN, SAVE_EVERY, WORTH_SAVING};
 use ts_rs::{Config, TS};
 
+use super::accounts::{Me, NewPassword, SignIn, User};
 use super::cast::Start;
-use super::devices::{Me, Offer, Shown};
 use super::online::{Listed, Named, Online};
 use super::play::Playing;
 use super::titles::{Forget, Found, Measured, Play, PlayingLine, Position, Saved};
 use super::{BrandingReply, FfmpegLine, Pieces, SearchLine, VersionReply};
-use crate::daemon::devices::OFFER;
+use crate::daemon::accounts::Role;
 use crate::daemon::downloads::{PIECE_RUNS, Served};
 use crate::daemon::media::thumbnail;
 use crate::daemon::media::tracks::{Audio, Chapter, Media, Subtitle, Video};
@@ -47,9 +47,11 @@ fn declarations(cfg: &Config) -> Vec<String> {
         Position::decl(cfg),
         Saved::decl(cfg),
         Forget::decl(cfg),
-        Offer::decl(cfg),
-        Shown::decl(cfg),
+        Role::decl(cfg),
+        User::decl(cfg),
         Me::decl(cfg),
+        SignIn::decl(cfg),
+        NewPassword::decl(cfg),
         Start::decl(cfg),
         BrandingReply::decl(cfg),
     ]);
@@ -57,13 +59,12 @@ fn declarations(cfg: &Config) -> Vec<String> {
 }
 
 /// Numbers the web app and the engine must agree on: each name, what it is, and its value.
-fn constants() -> [(&'static str, &'static str, String); 12] {
+fn constants() -> [(&'static str, &'static str, String); 11] {
     [
         ("SHORT_ID", "Hex digits every screen shows of an ID.", torrential_core::id::SHORT_ID.to_string()),
         ("SLICES", "Equal runs of a torrent's pieces in `Progress.piece_map`.", PieceMap::SLICES.to_string()),
         ("PIECE_RUNS", "Equal runs of a file's bytes in `GET /api/pieces`.", PIECE_RUNS.to_string()),
         ("SEARCH_LIMIT", "Results `POST /api/search` answers when it names no limit.", super::SEARCH_LIMIT.to_string()),
-        ("PAIRING_MINUTES", "How long a pairing code works.", (OFFER.as_secs() / 60).to_string()),
         ("THUMBNAIL_EVERY", "Seconds of video one thumbnail stands for.", thumbnail::EVERY.to_string()),
         (
             "THUMBNAIL_MARGIN_BYTES",

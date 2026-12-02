@@ -14,9 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cast::{Cast, CastAction, CastRequest, TvList};
 use crate::catalog::{EpisodeInfo, TitleCard, TitleDetails, TitleId, VideoRef};
-use crate::device::DeviceList;
+use crate::error::Error;
 use crate::error::Tried;
-use crate::error::{Error, ErrorCode};
 use crate::id::ReleaseId;
 use crate::indexer::{ApiKey, IndexerList};
 use crate::job::{Job, Selection, TorrentFile};
@@ -32,7 +31,7 @@ pub const WRITES_STOP_WITHIN: Duration = Duration::from_secs(10);
 pub const STEP_WITHIN: Duration = Duration::from_secs(240);
 const REPLY_WITHIN: Duration = Duration::from_secs(30);
 
-pub const WIRE_VERSION: u32 = 12;
+pub const WIRE_VERSION: u32 = 13;
 /// Version of every JSON document printed with `--json`.
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
@@ -110,14 +109,6 @@ pub enum Request {
     /// The same play, answered as `get` answers, for a download kept without a player. Once a
     /// source starts, it downloads as `get` downloads, not in playing order.
     GetTitle(TitleRequest),
-    /// The phones and TVs this machine let in, and the pairing offer open now.
-    Devices,
-    /// Opens a pairing offer for one more device, in place of any open one.
-    AddDevice,
-    /// Locks a device out at once.
-    RemoveDevice {
-        id: String,
-    },
     /// The TVs on the home network and the casts playing. `fresh` searches the network again even
     /// when the last search was moments ago.
     Tvs {
@@ -158,63 +149,6 @@ pub enum Request {
 }
 
 impl Request {
-    /// Why a paired device may not send this request, or `None` when it may. A device reaches the
-    /// engine from another machine, so it may not stop the engine, list, add or remove devices, or
-    /// name a path on the engine's machine: a folder, a `.torrent` file, or a player's socket. It
-    /// may manage the indexers, since the server's engine is the one that searches them.
-    pub fn refused_to_device(&self) -> Option<Error> {
-        let local = |message: &str, hint: &str| Some(Error::new(ErrorCode::LocalOnly, message).with_hint(hint));
-        let torrent_file = |target: &Target| match target {
-            Target::TorrentFile(_) => local(
-                "the engine reads a .torrent file on its own machine, so another machine cannot name one",
-                "pass the torrent's magnet link or URL instead",
-            ),
-            _ => None,
-        };
-        match self {
-            Request::Hello
-            | Request::Search { .. }
-            | Request::Status { .. }
-            | Request::Pause { .. }
-            | Request::Resume { .. }
-            | Request::Remove { .. }
-            | Request::Verify { .. }
-            | Request::Watch { .. }
-            | Request::Titles { .. }
-            | Request::Title { .. }
-            | Request::Sources { .. }
-            | Request::PlayTitle(_)
-            | Request::GetTitle(_)
-            | Request::Tvs { .. }
-            | Request::CastControl { .. }
-            | Request::Home
-            | Request::Indexers
-            | Request::AddIndexer { .. }
-            | Request::RemoveIndexer { .. } => None,
-            Request::Files { target, .. } | Request::Cast(CastRequest { target, .. }) => torrent_file(target),
-            Request::Get(GetRequest { target, dir, .. }) | Request::Play(PlayRequest { target, dir, .. }) => {
-                match dir {
-                    Some(_) => local(
-                        "only the machine that runs the engine can choose the folder a download goes to",
-                        "leave out --dir, and the download goes to the engine's download folder",
-                    ),
-                    None => torrent_file(target),
-                }
-            }
-            Request::Shutdown { .. } => {
-                local("only the machine that runs the engine can stop it", "run torrential engine stop on that machine")
-            }
-            Request::Devices | Request::AddDevice | Request::RemoveDevice { .. } => local(
-                "only the machine that runs the engine can list, add, or remove devices",
-                "run torrential devices on that machine",
-            ),
-            Request::Follow { .. } => local(
-                "only a player on the machine that runs the engine can be followed",
-                "play on that machine, or in the web app",
-            ),
-        }
-    }
-
     /// How long a client waits for the engine to answer this request. For a streamed reply, the
     /// limit holds for each frame. A watch's events come with no limit.
     pub fn within(&self) -> Duration {
@@ -305,10 +239,6 @@ pub enum Response {
     GetTitle {
         reply: Box<GetReply>,
         title: Box<TitlePlayed>,
-    },
-    Devices {
-        #[serde(flatten)]
-        list: DeviceList,
     },
     Tvs {
         #[serde(flatten)]
@@ -443,7 +373,6 @@ replies! {
     Box<TitleSources> => Sources { sources },
     (Box<PlayReply>, Box<TitlePlayed>) => PlayTitle { reply, title },
     (Box<GetReply>, Box<TitlePlayed>) => GetTitle { reply, title },
-    DeviceList => Devices { list },
     TvList => Tvs { list },
     Box<Cast> => Cast { cast },
     Box<Home> => Home { home },
@@ -672,79 +601,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_paired_device_may_not_stop_the_engine_manage_devices_or_name_a_path_on_its_machine() {
-        let file = || Target::TorrentFile(PathBuf::from("/srv/films/sintel.torrent"));
-        let prefix = || Target::Prefix("9b5212".into());
-        let get = |target, dir: Option<&str>| {
-            Request::Get(GetRequest {
-                target,
-                dir: dir.map(PathBuf::from),
-                files: vec![],
-                max_size: None,
-                dry_run: false,
-            })
-        };
-        let cast = |target| {
-            Request::Cast(CastRequest {
-                tv: None,
-                target,
-                source: None,
-                file: None,
-                video: None,
-                subtitle: None,
-                start_at: None,
-            })
-        };
-        let folder = Some("only the machine that runs the engine can choose the folder a download goes to");
-        let torrent = Some("the engine reads a .torrent file on its own machine, so another machine cannot name one");
-        let stop = Some("only the machine that runs the engine can stop it");
-        let devices = Some("only the machine that runs the engine can list, add, or remove devices");
-        let cases = [
-            ("hello", Request::Hello, None),
-            ("status", Request::Status { refs: vec![] }, None),
-            ("remove with its files", Request::Remove { refs: vec!["9b5212".into()], delete: true }, None),
-            ("get into the engine's folder", get(prefix(), None), None),
-            (
-                "files of a magnet",
-                Request::Files { target: Target::Magnet("magnet:?xt=urn:btih:9b52".into()), timeout_ms: 1 },
-                None,
-            ),
-            ("cast a download", cast(prefix()), None),
-            ("get into a folder", get(prefix(), Some("/home/ada/.ssh")), folder),
-            (
-                "play into a folder",
-                Request::Play(PlayRequest { target: prefix(), dir: Some("/tmp".into()), files: vec![0] }),
-                folder,
-            ),
-            ("get a .torrent file", get(file(), None), torrent),
-            ("files of a .torrent file", Request::Files { target: file(), timeout_ms: 1 }, torrent),
-            ("cast a .torrent file", cast(file()), torrent),
-            ("stop", Request::Shutdown { asked: true }, stop),
-            ("make way for another version", Request::Shutdown { asked: false }, stop),
-            ("list devices", Request::Devices, devices),
-            ("add a device", Request::AddDevice, devices),
-            ("remove a device", Request::RemoveDevice { id: "3f9a0c2e".into() }, devices),
-            ("list indexers", Request::Indexers, None),
-            (
-                "add an indexer",
-                Request::AddIndexer { url: "http://127.0.0.1:9696".into(), name: None, key: crate::ApiKey::new("k3y") },
-                None,
-            ),
-            ("remove an indexer", Request::RemoveIndexer { name: "filelist".into() }, None),
-            (
-                "follow a player",
-                Request::Follow { video: "tt0063350".parse().unwrap(), release: None, socket: "/tmp/mpv".into() },
-                Some("only a player on the machine that runs the engine can be followed"),
-            ),
-        ];
-        for (what, request, refused) in cases {
-            let error = request.refused_to_device();
-            assert_eq!(error.as_ref().map(|error| error.message.as_str()), refused, "{what}");
-            assert!(error.is_none_or(|error| error.code == ErrorCode::LocalOnly), "{what}");
-        }
-    }
-
-    #[test]
     fn a_search_without_stream_is_the_non_streaming_search() {
         let json = r#"{"op":"search","query":{"text":"arch","limit":10,"timeout_ms":6000}}"#;
         let Request::Search { query, stream } = serde_json::from_str(json).unwrap() else { panic!("not a search") };
@@ -788,7 +644,8 @@ mod tests {
                 "get_title",
             ],
         ),
-        (6, &["devices", "add_device", "remove_device"]),
+        // devices, add_device and remove_device, which version 13 took out.
+        (6, &[]),
         (7, &["home"]),
         (8, &["tvs", "cast", "cast_control"]),
         // `get` and `play` stopped carrying the max size: the engine reads config.yaml itself.
@@ -799,6 +656,8 @@ mod tests {
         (11, &[]),
         // Torznab indexers are added, listed and removed through the engine, which may be on a server.
         (12, &["indexers", "add_indexer", "remove_indexer"]),
+        // Pairing gave way to accounts.
+        (13, &[]),
     ];
 
     #[test]
@@ -810,16 +669,6 @@ mod tests {
         let added: std::collections::BTreeSet<&str> = ADDED.iter().flat_map(|(_, ops)| ops.iter().copied()).collect();
         assert_eq!(ops, added, "a new request goes in ADDED under a new wire version");
         assert_eq!(ADDED.last().map(|(version, _)| *version), Some(WIRE_VERSION));
-    }
-
-    #[test]
-    fn a_device_list_reads_as_one_flat_document() {
-        let list = Response::Devices { list: crate::DeviceList::default() };
-        let text = serde_json::to_string(&list).unwrap();
-        assert_eq!(text, r#"{"type":"devices","devices":[],"offer":null,"unreachable":null}"#);
-        assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), list);
-        let remove = serde_json::to_value(Request::RemoveDevice { id: "3f9a0c2e".into() }).unwrap();
-        assert_eq!(remove, serde_json::json!({"op": "remove_device", "id": "3f9a0c2e"}));
     }
 
     #[test]

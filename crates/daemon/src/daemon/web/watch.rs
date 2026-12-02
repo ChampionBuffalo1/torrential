@@ -99,7 +99,7 @@ async fn subtitle_conversion(ctx: &Ctx, request: &Request) -> Result<Conversion,
 async fn pipe(
     conn: &mut Connection<'_>,
     request: &Request,
-    (program, args, input): Conversion,
+    (program, args, input, _grant): Conversion,
     content_type: &str,
 ) -> io::Result<bool> {
     let mut command = tokio::process::Command::new(&program);

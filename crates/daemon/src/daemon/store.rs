@@ -684,11 +684,9 @@ fn at(seconds: i64) -> SystemTime {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::Arc;
 
     use super::*;
     use crate::daemon::db;
-    use crate::daemon::devices::Devices;
     use torrential_core::{ErrorCode, ReleaseId};
 
     fn open(path: &Path) -> Store {
@@ -904,7 +902,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_database_from_0_4_0_gains_devices_and_plays_and_keeps_its_downloads() {
+    async fn a_database_from_0_4_0_gains_plays_and_accounts_and_keeps_its_downloads() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         let mut old = Store::open(&db::connect_with(&path, &db::MIGRATIONS[..6]).unwrap()).unwrap();
@@ -948,10 +946,14 @@ mod tests {
         let key = store.remove(&tomb, Some((&name, folder, 300))).unwrap().unwrap();
         assert_eq!(store.deletions().unwrap(), [Recorded { key, job: play.id, play: name, folder, bytes: 300 }]);
 
-        let devices = Arc::new(Devices::open(&db, crate::config::Exposure::default()).unwrap());
-        let code = devices.add(47919, 1_800_000_000).unwrap().offer.unwrap().code;
-        let phone = std::net::IpAddr::from([192, 168, 1, 40]);
-        let (device, _) = devices.pair(&code, Some("iPhone"), phone, 1_800_000_000).unwrap();
-        assert_eq!(Devices::open(&db, crate::config::Exposure::default()).unwrap().list(47919).devices, [device]);
+        let tables: Vec<String> = store
+            .conn
+            .prepare("SELECT name FROM sqlite_schema WHERE name IN ('devices', 'users', 'sessions') ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(tables, ["sessions", "users"]);
     }
 }

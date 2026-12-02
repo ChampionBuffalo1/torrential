@@ -4,6 +4,7 @@ import { CastBar } from "./cast/CastBar";
 import { DownloadsPage } from "./downloads/DownloadsPage";
 import { Home } from "./home/Home";
 import "./index.css";
+import { loadAccount, useAccount } from "./lib/account";
 import { loadBrand } from "./lib/brand";
 import { useRemote } from "./lib/remote";
 import { isTv } from "./lib/tv";
@@ -12,6 +13,8 @@ import { TitlePlayer } from "./player/TitlePlayer";
 import { Link, useRoute } from "./router";
 import { SearchPage } from "./search/SearchPage";
 import { TitlePage } from "./titles/TitlePage";
+import { Button } from "./ui/Button";
+import { ChoosePassword } from "./ui/PasswordForm";
 
 function App() {
   const route = useRoute();
@@ -43,12 +46,38 @@ function App() {
   }
 }
 
+/** Nothing loads before the engine says who is signed in. */
+function Signed() {
+  const account = useAccount();
+  switch (account.state) {
+    case "loading":
+      return null;
+    case "failed":
+      return (
+        <main className="mx-auto flex min-h-dvh max-w-4xl flex-col items-start justify-center gap-2 px-page">
+          <h1 className="text-lg font-medium text-ink">{account.error.message}</h1>
+          {account.error.hint && <p className="text-sm">{account.error.hint}</p>}
+          <Button onClick={() => void loadAccount()} className="mt-2">
+            Try again
+          </Button>
+        </main>
+      );
+    case "signed":
+      if (account.user.must_change) return <ChoosePassword />;
+      return (
+        <>
+          <App />
+          <CastBar />
+        </>
+      );
+  }
+}
+
 document.documentElement.toggleAttribute("data-tv", isTv());
-loadBrand();
+void loadAccount().then(loadBrand);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
-    <CastBar />
+    <Signed />
   </StrictMode>,
 );

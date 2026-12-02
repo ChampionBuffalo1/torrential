@@ -1,5 +1,5 @@
 //! Play on TV for the web app: the TVs on the home network, starting a cast, and the remote
-//! control. A paired phone may use all of it.
+//! control. Anyone signed in may use all of it.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

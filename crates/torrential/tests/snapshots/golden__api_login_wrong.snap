@@ -1,0 +1,14 @@
+---
+source: crates/torrential/tests/golden.rs
+expression: value
+---
+{
+  "status": "401 Unauthorized",
+  "type": "application/json",
+  "body": {
+    "error": {
+      "code": "bad_login",
+      "message": "Invalid username or password"
+    }
+  }
+}

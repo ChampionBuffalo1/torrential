@@ -633,12 +633,6 @@ function Stage({
           <Problem
             title="This file needs ffmpeg"
             fix={/mac/i.test(navigator.userAgent) ? "brew install ffmpeg" : "sudo apt install ffmpeg"}
-            note={
-              <>
-                To watch in a desktop player instead, run{" "}
-                <code className="font-mono">torrential play {id.slice(0, 6)}</code>.
-              </>
-            }
             onRetry={onReload}
             onBack={onBack}
             back={back}
@@ -652,8 +646,7 @@ function Stage({
         {blocked === "browser" && (
           <Problem title="This browser cannot play the video" onRetry={onReload} onBack={onBack} back={back}>
             <p className="text-sm text-pretty text-soft">
-              It has no decoder for {media.video?.codec.toUpperCase() ?? "this format"}. Try another browser, or run{" "}
-              <code className="font-mono">torrential play {id.slice(0, 6)}</code> to watch in a desktop player.
+              It has no decoder for {media.video?.codec.toUpperCase() ?? "this format"}. Try another browser.
             </p>
           </Problem>
         )}

@@ -1,17 +1,12 @@
 //! Films and series from the command line, against the fake engine and its fake catalog.
-// Its stand-in mpv is a shell script, and the player's socket a Unix socket.
+// Its stand-in mpv is a shell script.
 #![cfg(unix)]
-
-use std::io::{Read, Write};
-use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use torrential_core::protocol::WIRE_VERSION;
 
 mod common;
-use common::{Home, eventually, hooks, portless};
+use common::{Home, hooks};
 
 /// The archive.org release of Night of the Living Dead, which a play tries first.
 const ARCHIVE: &str = "4c1e9a5d3b8e2f1c4a5d3b8e2f1c4a5d3b8e2f1c";
@@ -38,14 +33,6 @@ impl Home {
     }
 }
 
-/// The socket a player's arguments have it open, and the arguments with `SOCKET` in its place.
-fn socketless(argv: &str) -> (String, Option<PathBuf>) {
-    let flag = "--input-ipc-server=";
-    let socket = argv.lines().find_map(|line| line.strip_prefix(flag)).map(PathBuf::from);
-    let text = argv.lines().map(|line| if line.starts_with(flag) { "--input-ipc-server=SOCKET" } else { line });
-    (text.map(|line| format!("{line}\n")).collect(), socket)
-}
-
 #[test]
 fn title_shows_a_film_or_a_series_and_what_plays_next() {
     let home = Home::playing();
@@ -56,7 +43,7 @@ fn title_shows_a_film_or_a_series_and_what_plays_next() {
             0,
             "tt0063350 Night of the Living Dead (1968)\nkind:    film\nrating:  7.8\nruntime: 96 min\ngenres:  Horror, \
              Thriller\ncast:    Duane Jones, Judith O'Dea, Karl Hardman\nabout:   Strangers shelter in a farmhouse while \
-             the dead walk outside.\nnext:    torrential play tt0063350\n"
+             the dead walk outside.\nnext:    torrential get tt0063350\n"
         ),
         "{}",
         film.stderr
@@ -85,7 +72,7 @@ fn title_shows_a_film_or_a_series_and_what_plays_next() {
             "downloads": []
         })
     );
-    assert_eq!((doc["type"].as_str(), doc["next"].as_str()), (Some("title"), Some("torrential play tt0063350")));
+    assert_eq!((doc["type"].as_str(), doc["next"].as_str()), (Some("title"), Some("torrential get tt0063350")));
     let series = home.run(&["title", "tt9999901"]);
     assert_eq!(
         series.stdout,
@@ -93,7 +80,7 @@ fn title_shows_a_film_or_a_series_and_what_plays_next() {
          2019-05-08\t-\tUndertow\nS01E03\t2019-05-15\t-\tFog Bell\nS02E01\t2020-05-01\t-\tReturn\nS02E02\t2100-01-01\t-\t\
          Tide Tables\nS02E03\t?\t-\tUntitled\n# tt9999901 Harbor Lights (2019) · series · rated 8.1 · Drama · 44 min\n# A \
          lighthouse keeper's family runs a harbor town's only inn.\n# cast: Ada Byrne\n# up next: S01E01 Pilot\nnext: \
-         torrential play tt9999901:1:1\n"
+         torrential get tt9999901:1:1\n"
     );
 }
 
@@ -120,7 +107,7 @@ fn sources_lists_a_films_releases_in_the_order_play_tries_them() {
     );
     assert_eq!(
         (doc["type"].as_str(), doc["video"].as_str(), doc["title"]["id"].as_str(), doc["next"].as_str()),
-        (Some("sources"), Some("tt0063350"), Some("tt0063350"), Some("torrential play tt0063350"))
+        (Some("sources"), Some("tt0063350"), Some("tt0063350"), Some("torrential get tt0063350"))
     );
 }
 
@@ -150,9 +137,9 @@ fn get_moves_past_a_dead_release_and_names_the_one_that_started() {
 }
 
 #[test]
-fn a_failed_title_play_lists_in_json_each_release_it_tried_and_why() {
+fn a_failed_title_download_lists_in_json_each_release_it_tried_and_why() {
     let home = Home::playing().with(hooks::DEAD, ARCHIVE).with(hooks::TITLE_WAIT, "1s");
-    let run = home.run(&["play", "tt0063350", "--source", "4c1e9a", "--json"]);
+    let run = home.run(&["get", "tt0063350", "--source", "4c1e9a", "--json"]);
     let doc: Value = serde_json::from_str(&run.stdout).unwrap();
     assert_eq!(
         (run.code, doc),
@@ -178,7 +165,7 @@ fn a_failed_title_play_lists_in_json_each_release_it_tried_and_why() {
 #[test]
 fn sources_lists_a_release_that_failed_lately_last_and_says_why() {
     let home = Home::playing().with(hooks::DEAD, ARCHIVE).with(hooks::TITLE_WAIT, "1s");
-    assert_eq!(home.run(&["play", "tt0063350", "--source", "4c1e9a", "--json"]).code, 7);
+    assert_eq!(home.run(&["get", "tt0063350", "--source", "4c1e9a", "--json"]).code, 7);
     let doc = home.json(&["sources", "tt0063350", "--json"]);
     let releases: Vec<String> = doc["result"]["releases"]
         .as_array()
@@ -202,180 +189,11 @@ fn sources_lists_a_release_that_failed_lately_last_and_says_why() {
 }
 
 #[test]
-fn play_hands_a_title_to_the_player_as_play_does_a_torrent() {
+fn source_gets_only_the_release_it_names() {
     let home = Home::playing();
-    let run = home.run(&["play", "tt0063350"]);
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (
-            0,
-            "4c1e9a Night of the Living Dead (1968)\nsource:    Night of the Living Dead (1968)\nvideo:     \
-             night_of_the_living_dead.mp4 (747 MiB)\nsubtitles: night_of_the_living_dead.srt\n# playing in mpv · the \
-             download continues\nnext:      torrential status 4c1e9a\n"
-        ),
-        "{}",
-        run.stderr
-    );
-    // The fake's indexes answer one after another, archive.org before knaben. The play reads each
-    // answer in turn and starts on archive.org's, whose lawful swarm leads, with its three sources.
-    assert_eq!(
-        run.stderr,
-        "Finding sources of Night of the Living Dead (1968)\nFound 3 sources\nTrying 1 of 3: 4c1e9a Night of the Living \
-         Dead (1968), 1.3 GiB\nPlaying 4c1e9a Night of the Living Dead (1968), 1.3 GiB\n"
-    );
-    let argv = home.path("argv");
-    eventually("the player starts", Duration::from_secs(10), || argv.exists());
-    assert_eq!(
-        socketless(&portless(&std::fs::read_to_string(&argv).unwrap())).0,
-        format!(
-            "--sub-file=http://127.0.0.1:PORT/{ARCHIVE}/3/night_of_the_living_dead.srt\n--slang=en\n\
-             --force-media-title=Night of the Living Dead (1968)\n--input-ipc-server=SOCKET\n\
-             http://127.0.0.1:PORT/{ARCHIVE}/0/night_of_the_living_dead.mp4\n"
-        )
-    );
-}
-
-#[test]
-fn play_json_is_todays_play_document_with_the_title_and_opens_nothing() {
-    let home = Home::playing();
-    let doc = home.json(&["play", "tt0063350", "--json"]);
-    let streams: Vec<String> =
-        doc["streams"].as_array().unwrap().iter().map(|s| portless(s["url"].as_str().unwrap())).collect();
-    assert_eq!(
-        streams,
-        [
-            format!("http://127.0.0.1:PORT/{ARCHIVE}/0/night_of_the_living_dead.mp4"),
-            format!("http://127.0.0.1:PORT/{ARCHIVE}/3/night_of_the_living_dead.srt"),
-        ]
-    );
-    assert_eq!(
-        (doc["type"].as_str(), doc["name"].as_str(), doc["job"]["id"].as_str(), doc["next"].as_str()),
-        (Some("play"), Some("Night of the Living Dead (1968)"), Some(ARCHIVE), Some("torrential status 4c1e9a"))
-    );
-    assert_eq!(
-        (doc["title"]["video"].as_str(), doc["title"]["release"]["id"].as_str(), &doc["title"]["tried"]),
-        (Some("tt0063350"), Some(ARCHIVE), &json!([]))
-    );
-    assert!(!home.path("argv").exists(), "no player opened");
-}
-
-/// The player port in the first stream URL of a `play --json` document.
-fn player_port(doc: &Value) -> u16 {
-    let url = doc["streams"][0]["url"].as_str().unwrap();
-    let after = url.strip_prefix("http://127.0.0.1:").unwrap();
-    after[..after.find('/').unwrap()].parse().unwrap()
-}
-
-/// Posts `body` as JSON to the engine's web app, as its player does, and answers the status line.
-fn post_to_web(port: u16, path: &str, body: &str) -> String {
-    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let length = body.len();
-    write!(
-        stream,
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
-         Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
-    )
-    .unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).unwrap();
-    answer.lines().next().unwrap_or_default().to_string()
-}
-
-#[test]
-fn play_starts_the_player_where_the_person_stopped() {
-    let home = Home::playing();
-    let first = home.json(&["play", "tt0063350", "--json"]);
-    assert_eq!(first["title"]["resume_at"], Value::Null);
-    let saved = r#"{"video": "tt0063350", "position": 200.5, "duration": 5760.0}"#;
-    assert_eq!(post_to_web(player_port(&first), "/api/watched", saved), "HTTP/1.1 200 OK");
-    assert_eq!(home.json(&["play", "tt0063350", "--json"])["title"]["resume_at"], json!(200.5));
-
-    let run = home.run(&["play", "tt0063350"]);
-    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
-    assert_eq!(run.stderr.lines().last(), Some("Resuming at 3:20"), "{}", run.stderr);
-    let argv = home.path("argv");
-    eventually("the player starts", Duration::from_secs(10), || argv.exists());
-    assert_eq!(
-        socketless(&portless(&std::fs::read_to_string(&argv).unwrap())).0,
-        format!(
-            "--sub-file=http://127.0.0.1:PORT/{ARCHIVE}/3/night_of_the_living_dead.srt\n--slang=en\n\
-             --force-media-title=Night of the Living Dead (1968)\n--start=200\n--input-ipc-server=SOCKET\n\
-             http://127.0.0.1:PORT/{ARCHIVE}/0/night_of_the_living_dead.mp4\n"
-        )
-    );
-
-    let finished = r#"{"video": "tt0063350", "position": 5750.0, "duration": 5760.0}"#;
-    assert_eq!(post_to_web(player_port(&first), "/api/watched", finished), "HTTP/1.1 200 OK");
-    let again = home.json(&["play", "tt0063350", "--json"]);
-    assert_eq!(again["title"]["resume_at"], Value::Null, "a film watched to its credits starts at the beginning");
-}
-
-/// Plays the part of mpv at the socket in `argv`: says each of `said` and quits.
-fn say(argv: &Path, said: &[(&str, Value)]) {
-    let socket = socketless(&std::fs::read_to_string(argv).unwrap()).1.expect("mpv opens a socket");
-    let listener = UnixListener::bind(&socket).unwrap();
-    let (mut player, _) = listener.accept().unwrap();
-    let mut asked = String::new();
-    let mut byte = [0u8];
-    while asked.matches('\n').count() < 3 {
-        player.read_exact(&mut byte).unwrap();
-        asked.push(byte[0] as char);
-    }
-    assert_eq!(asked.matches("observe_property").count(), 3, "{asked}");
-    for (name, data) in said {
-        let line = json!({ "event": "property-change", "id": 1, "name": name, "data": data });
-        player.write_all(format!("{line}\n").as_bytes()).unwrap();
-    }
-}
-
-#[test]
-fn play_keeps_where_the_player_says_it_stopped() {
-    let home = Home::playing();
-    let run = home.run(&["play", "tt0063350"]);
-    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
-    let argv = home.path("argv");
-    eventually("the player starts", Duration::from_secs(10), || argv.exists());
-    say(&argv, &[("duration", json!(5760.0)), ("time-pos", json!(1234.5)), ("time-pos", Value::Null)]);
-    let place = || home.json(&["title", "tt0063350", "--json"])["title"]["next"]["resume_at"].clone();
-    eventually("the engine keeps the place", Duration::from_secs(10), || place() == json!(1234.5));
-
-    std::fs::remove_file(&argv).unwrap();
-    let run = home.run(&["play", "tt0063350"]);
-    assert_eq!((run.code, run.stderr.lines().last()), (0, Some("Resuming at 20:34")), "{}", run.stderr);
-    eventually("the player starts", Duration::from_secs(10), || argv.exists());
-    say(&argv, &[("duration", json!(5760.0)), ("time-pos", json!(5750.0))]);
-    eventually("a player that reached the credits finishes the film", Duration::from_secs(10), || {
-        home.json(&["title", "tt0063350", "--json"])["title"]["watched"][0]["finished"] == json!(true)
-    });
-}
-
-#[test]
-fn a_player_set_as_a_path_named_mpv_starts_where_the_person_stopped() {
-    let home = Home::playing();
-    let stub = home.dir.path().join("bin/mpv");
-    std::fs::write(home.dir.path().join("th/config/config.yaml"), format!("player: {}\n", stub.display())).unwrap();
-    let first = home.json(&["play", "tt0063350", "--json"]);
-    let saved = r#"{"video": "tt0063350", "position": 200.5, "duration": 5760.0}"#;
-    assert_eq!(post_to_web(player_port(&first), "/api/watched", saved), "HTTP/1.1 200 OK");
-
-    let run = home.run(&["play", "tt0063350"]);
-    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
-    let argv = home.path("argv");
-    eventually("the player starts", Duration::from_secs(10), || argv.exists());
-    assert_eq!(
-        socketless(&portless(&std::fs::read_to_string(&argv).unwrap())).0,
-        format!(
-            "--start=200\n--input-ipc-server=SOCKET\nhttp://127.0.0.1:PORT/{ARCHIVE}/0/night_of_the_living_dead.mp4\n"
-        )
-    );
-}
-
-#[test]
-fn source_plays_only_the_release_it_names() {
-    let home = Home::playing();
-    let doc = home.json(&["play", "tt0063350", "--source", "b7f2", "--json"]);
-    assert_eq!((doc["job"]["id"].as_str(), &doc["title"]["tried"]), (Some(DVD), &json!([])));
-    let missing = home.run(&["play", "tt0063350", "--source", "ffff"]);
+    let doc = home.json(&["get", "tt0063350", "--source", "b7f2", "--json"]);
+    assert_eq!((doc["reply"]["job"]["id"].as_str(), &doc["title"]["tried"]), (Some(DVD), &json!([])));
+    let missing = home.run(&["get", "tt0063350", "--source", "ffff"]);
     assert_eq!(
         (missing.code, missing.stderr.as_str()),
         (
@@ -401,7 +219,7 @@ fn a_bad_or_unknown_title_or_episode_says_how_to_find_one() {
             "error[not_found]: Cinemeta has no film or series tt0000001\nhint: run torrential titles <words> to find a title's ID\nnext: torrential titles <words>\n",
         ),
         (
-            &["play", "tt9999901:4:1"],
+            &["get", "tt9999901:4:1"],
             3,
             "error[not_found]: S04E01 is not an episode of Harbor Lights\nhint: run torrential title tt9999901 to list its episodes\nnext: torrential title tt9999901\n",
         ),

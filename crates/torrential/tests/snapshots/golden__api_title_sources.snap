@@ -25,8 +25,8 @@ expression: value
             "source": "detected"
           },
           "playback": {
-            "value": "hevc-hdr",
-            "source": "detected"
+            "value": "h264",
+            "source": "viewer"
           },
           "max_size": null,
           "room": 562939216003072,
@@ -46,6 +46,10 @@ expression: value
             "screen": null,
             "max_size": null,
             "playback": null
+          },
+          "player": {
+            "kind": "browser",
+            "playback": "h264"
           }
         },
         "wanted": {

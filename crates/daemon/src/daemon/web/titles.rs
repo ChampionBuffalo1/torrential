@@ -15,8 +15,8 @@ use torrential_core::{
 
 use super::super::book::Hidden;
 use super::super::ctx::Ctx;
-use super::super::devices::Asker;
-use super::super::http::{Connection, Request};
+use super::super::gate::Asker;
+use super::super::http::{Connection, Peer, Request};
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Shelving};
 use super::super::titles;
@@ -99,10 +99,10 @@ fn art_of(request: &Request) -> Result<(TitleId, ArtKind), Error> {
 /// `GET /api/title/sources?video=[&width=&height=&scale=&playback=]`: the title's releases as
 /// `/api/search` streams them, in the order a play from that browser tries them.
 pub async fn sources(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -> io::Result<bool> {
-    let ctx = conn.ctx;
+    let (ctx, peer) = (conn.ctx, conn.peer);
     let asked = async {
         let video: VideoRef = required(request, "video")?.parse()?;
-        let player = listed_for(request, asker)?;
+        let player = listed_for(request, asker, peer)?;
         let title = ctx.titles.resolve(&video, now()).await?;
         let jobs = ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
         let query = ctx.titles.query(&title, (ctx.preferences)(), player).await?;
@@ -155,7 +155,7 @@ impl Measured {
 /// Who a source listing ranks for, from its `width`, `height`, `scale`, and `playback`
 /// parameters, and `h264`, `hevc` and `av1` for how the browser decodes each. The screen's three
 /// come with `playback` or not at all, and the codecs all three or none.
-fn listed_for(request: &Request, asker: &Asker) -> Result<Player, Error> {
+fn listed_for(request: &Request, asker: &Asker, peer: Peer) -> Result<Player, Error> {
     let size = (number(request, "width")?, number(request, "height")?, number(request, "scale")?);
     let playback = request.param("playback").map(|text| playback(&text)).transpose()?;
     let decoding = |codec: &str| request.param(codec).map(|text| decoding(&text)).transpose();
@@ -171,21 +171,24 @@ fn listed_for(request: &Request, asker: &Asker) -> Result<Player, Error> {
         ((None, None, None), _) => None,
         _ => return Err(Error::new(ErrorCode::Usage, "a viewer needs all of width, height, scale, and playback")),
     };
-    Ok(player(viewer, playback, asker))
+    Ok(player(viewer, playback, asker, peer))
 }
 
-/// Who a web play or source listing ranks for. Every browser decodes what it reports. A browser
-/// on this Mac shows this Mac's display, so a paired device's screen counts, and this one's only
-/// on a machine without a display. A tab opened before browsers reported their screen reports
-/// only what it decodes. A request that reports neither ranks as `torrential play` does.
-fn player(viewer: Option<Viewer>, playback: Option<Playback>, asker: &Asker) -> Player {
+/// Who a web play or source listing ranks for. This user's torrential ranks for the player it
+/// opens. Every browser decodes what it reports. A browser on this Mac shows this Mac's display,
+/// so another device's screen counts, and this one's only on a machine without a display. A tab
+/// opened before browsers reported their screen reports only what it decodes, and one that reports
+/// nothing gets H.264, which every browser plays.
+fn player(viewer: Option<Viewer>, playback: Option<Playback>, asker: &Asker, peer: Peer) -> Player {
     match (viewer, playback) {
-        (Some(viewer), _) if *asker != Asker::Local => Player::Device(viewer),
+        _ if *asker == Asker::Local => Player::External,
+        (Some(viewer), _) if peer != Peer::Loopback => Player::Device(viewer),
         (Some(Viewer { screen, playback, decoders }), _) => {
             Player::Browser { playback, measured: Some(screen), decoders }
         }
-        (None, Some(playback)) => Player::Browser { playback, measured: None, decoders: None },
-        (None, None) => Player::External,
+        (None, playback) => {
+            Player::Browser { playback: playback.unwrap_or(Playback::H264), measured: None, decoders: None }
+        }
     }
 }
 
@@ -229,7 +232,7 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
         Err(updating) => return fail(conn, request, &updating).await,
     };
     let ask = super::body::<Play>(request).and_then(|Play { video, viewer, playback, source, replace, incognito }| {
-        let player = player(viewer.map(Measured::viewer).transpose()?, playback, asker);
+        let player = player(viewer.map(Measured::viewer).transpose()?, playback, asker, conn.peer);
         let hidden = Hidden::new(false, incognito);
         Ok(PlayTitle { video, pin: source, replace, player, plays: Plays::BROWSER, to: Destination::Plays, hidden })
     });

@@ -5,9 +5,9 @@
 //! send a GET here, and an old browser does not say which, but a JSON POST from another website
 //! waits for a preflight the engine never grants.
 
+pub mod accounts;
 pub mod assets;
 mod cast;
-pub mod devices;
 mod online;
 pub mod play;
 pub(super) mod titles;
@@ -29,8 +29,8 @@ use torrential_core::{
 
 use super::book::Hidden;
 use super::ctx::Ctx;
-use super::devices::Asker;
 use super::downloads::{self, Answer, Searching};
+use super::gate::Asker;
 use super::http::{Connection, Method, Request};
 use super::media::{self, Kept, Made};
 use super::owner::Command;
@@ -65,8 +65,17 @@ impl State {
     }
 }
 
-/// Answers the request for `/api/{route}` from this Mac or a paired device.
+/// Answers the request for `/api/{route}` from a signed-in browser or this user's torrential.
 pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, asker: &Asker) -> io::Result<bool> {
+    if let Asker::Signed(session) = asker
+        && session.must_change
+        && !matches!(route, "me" | "password" | "password/keep" | "logout" | "branding")
+        && !route.starts_with("branding/")
+    {
+        let error = Error::new(ErrorCode::Usage, "choose your own password first")
+            .with_hint("the admin set this one, so the web app asks for a new one");
+        return fail(conn, request, &error).await;
+    }
     match (request.method, route) {
         (Method::Post, "search") => return search(conn, request).await,
         (Method::Get, "events") => return watch::events(conn, request).await,
@@ -76,6 +85,9 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
         (Method::Post, "title/play") => return titles::play(conn, request, asker).await,
         (Method::Get, "title/art") => return titles::art(conn, request).await,
         (Method::Post, "ffmpeg") => return ffmpeg(conn, request).await,
+        (Method::Post, "logout") => return accounts::logout(conn, request, asker).await,
+        (Method::Post, "password") => return accounts::password(conn, request, asker).await,
+        (Method::Post, "password/keep") => return accounts::keep_password(conn, request, asker).await,
         _ => {}
     }
     let ctx = conn.ctx;
@@ -100,10 +112,7 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
 async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Result<Value, Error> {
     let owner = &ctx.owner;
     match (request.method, route) {
-        (Method::Get, "me") => devices::me(ctx, asker),
-        (Method::Get, "devices") => devices::list(ctx, asker),
-        (Method::Post, "devices/add") => devices::add(ctx, asker),
-        (Method::Post, "devices/remove") => devices::remove(ctx, asker, body(request)?),
+        (Method::Get, "me") => accounts::me(asker),
         (Method::Get, "tvs") => value(ctx.casts.list()),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,
         (Method::Post, "cast") => cast::start(ctx, body(request)?).await,
@@ -364,7 +373,7 @@ fn status(code: ErrorCode) -> &'static str {
     use ErrorCode::*;
     match code {
         Usage | ConfirmationRequired => "400 Bad Request",
-        NotPaired => "401 Unauthorized",
+        NotSignedIn | BadLogin => "401 Unauthorized",
         LocalOnly => "403 Forbidden",
         InvalidRef | InvalidTorrent | NotFound | NoSelection => "404 Not Found",
         AmbiguousRef | JobConflict | PathConflict => "409 Conflict",

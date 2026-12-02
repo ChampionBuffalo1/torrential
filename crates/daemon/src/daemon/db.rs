@@ -138,10 +138,11 @@ CREATE TABLE sessions (
 ) STRICT;
 CREATE INDEX sessions_by_user ON sessions(user);
 "#,
+    "DROP TABLE devices;",
 ];
 
 /// The engine's database file, checked and migrated to this version's schema. The store, the
-/// shelf and the devices each open their own connection to it, so none can reach it unmigrated.
+/// shelf and the accounts each open their own connection to it, so none can reach it unmigrated.
 pub struct Db {
     path: PathBuf,
 }
@@ -291,10 +292,10 @@ mod tests {
     }
 
     #[test]
-    fn upgrading_adds_users_and_sessions_and_keeps_devices() {
+    fn upgrading_adds_users_and_sessions_and_drops_devices() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let before = connect_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap().open().unwrap();
+        let before = connect_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 2]).unwrap().open().unwrap();
         before
             .execute(
                 "INSERT INTO devices (id, token_hash, name, added_at, seen_at) VALUES ('d', zeroblob(32), 'TV', 1, 1)",
@@ -303,8 +304,9 @@ mod tests {
             .unwrap();
         drop(before);
         let conn = connect(&path).unwrap().open().unwrap();
-        let devices: i64 = conn.query_row("SELECT count(*) FROM devices", [], |r| r.get(0)).unwrap();
-        assert_eq!(devices, 1);
+        let devices: i64 =
+            conn.query_row("SELECT count(*) FROM sqlite_schema WHERE name = 'devices'", [], |r| r.get(0)).unwrap();
+        assert_eq!(devices, 0);
         let add = |id: &str, name: &str| {
             conn.execute(
                 "INSERT INTO users (id, name, password, role, added_at, password_at) VALUES (?1, ?2, '', 'admin', 1, 1)",

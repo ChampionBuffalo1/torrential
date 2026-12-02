@@ -4,6 +4,7 @@ import { useIncognito } from "../lib/incognito";
 import { isActive, listed, useJobs } from "../lib/jobs";
 import { headerLine, setLinkMode, useLinkMode } from "../lib/linkMode";
 import { homePath, Link, navigate } from "../router";
+import { AccountMenu } from "./AccountMenu";
 import { IncognitoButton } from "./IncognitoButton";
 import { LinkModeButton } from "./LinkModeButton";
 import { UpdateNotice } from "./UpdateNotice";
@@ -121,6 +122,7 @@ export function Header({ current }: { current: "search" | "downloads" | null }) 
         <span aria-hidden="true" className="mx-1.5 h-5 w-px bg-rule max-sm:hidden" />
         <LinkModeButton />
         <IncognitoButton />
+        <AccountMenu />
       </nav>
     </header>
   );

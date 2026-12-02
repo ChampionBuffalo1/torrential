@@ -1,5 +1,5 @@
 // The engine's HTTP API, served on the same origin as this app (http://127.0.0.1:47919 by default,
-// or the Mac's address on the home network for a paired phone or TV).
+// or the address of the computer running it on the home network for a phone or TV).
 //
 // Every JSON type comes from wire.ts, which `cargo test` writes from the Rust types that make the JSON.
 // A failed request answers with a 4xx or 5xx status and `{ "error": ApiError }`.
@@ -35,20 +35,21 @@
 //   POST /api/library        { title, saved }              { saved: boolean }
 //   GET  /api/home                                         Home
 //
-// Phones and TVs. A browser on the home network that is not paired gets 401 from every route, and
-// /pair for every page. Only the Mac itself may add and remove devices:
+// Accounts. A browser that is not signed in gets 401 from every route, and the engine's own
+// /login?next= page for every page:
 //
 //   GET  /api/me                                           Me
-//   GET  /api/devices                                      DeviceList
-//   POST /api/devices/add                                  DeviceList, with a new offer
-//   POST /api/devices/remove   { id }                      DeviceList
+//   POST /api/login            SignIn                      { user: User }
+//   POST /api/setup            SignIn                      { user: User }, only from the computer running torrential while it has no account
+//   POST /api/logout           {}                          {}
+//   POST /api/password         NewPassword                 {}, and ends the person's other sessions
 //
 // The engine:
 //
 //   GET  /api/version                                      Version
 //   GET  /api/branding                                     Branding
 //
-// Play on TV. A paired phone may cast and work the remote too:
+// Play on TV. A phone may cast and work the remote too:
 //
 //   GET  /api/tvs                                          TvList, as known now
 //   POST /api/tvs              { fresh? }                  TvList, after a search of the home network
@@ -84,6 +85,8 @@ import type {
   Job,
   Kind,
   MediaInfo,
+  Me,
+  NewPassword,
   Next,
   OnlineSubtitle,
   OnlineSubtitles,
@@ -99,10 +102,12 @@ import type {
   Quality,
   Release,
   Resolution,
+  Role,
   Saved,
   SearchMessage as EngineSearchMessage,
   SearchResult,
   Season,
+  SignIn,
   Skip,
   SourceReport,
   StreamedFile,
@@ -114,6 +119,7 @@ import type {
   TorrentFile,
   Tv,
   TvList,
+  User,
   Version,
   VideoTrack,
   Viewer,
@@ -147,6 +153,8 @@ export type {
   Job,
   Kind,
   MediaInfo,
+  Me,
+  NewPassword,
   Next,
   OnlineSubtitle,
   OnlineSubtitles,
@@ -160,8 +168,10 @@ export type {
   Quality,
   Release,
   Resolution,
+  Role,
   SearchResult,
   Season,
+  SignIn,
   Skip,
   SourceReport,
   StreamedFile,
@@ -173,6 +183,7 @@ export type {
   TorrentFile,
   Tv,
   TvList,
+  User,
   Version,
   VideoTrack,
   Viewer,
@@ -232,9 +243,14 @@ export function asApiError(thrown: unknown): ApiError {
   return thrown instanceof EngineError ? thrown.error : UNREACHABLE;
 }
 
-/** A phone or TV that was removed on the Mac goes to the page that pairs it again. */
-function leaveIfUnpaired(response: Response): void {
-  if (response.status === 401) location.assign("/pair");
+/** The engine's sign-in page, which comes back to `next`, a same-origin path, afterwards. */
+export function signInPath(next: string): string {
+  return `/login?next=${encodeURIComponent(next)}`;
+}
+
+/** A browser whose session ended, or that never signed in, goes to sign in and then comes back here. */
+function leaveIfSignedOut(response: Response): void {
+  if (response.status === 401) location.assign(signInPath(location.pathname + location.search));
 }
 
 /**
@@ -242,7 +258,7 @@ function leaveIfUnpaired(response: Response): void {
  * name is a proxy in front of an engine that is not running.
  */
 export async function errorOf(response: Response): Promise<ApiError> {
-  leaveIfUnpaired(response);
+  leaveIfSignedOut(response);
   const body = (await response.json().catch(() => null)) as { error?: ApiError } | null;
   const unnamed: ApiError =
     response.status >= 500 ? UNREACHABLE : { code: "internal", message: `the engine answered ${response.status}` };
@@ -259,12 +275,6 @@ async function answered(path: string, init?: RequestInit): Promise<Response> {
 /** The JSON a request answers. A body that stops arriving, as when its request is aborted, rejects instead of answering null. */
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await answered(path, init)).json() as Promise<T>;
-}
-
-/** Sends a phone or TV the Mac removed to the page that pairs it again. */
-export async function checkPaired(): Promise<void> {
-  const response = await fetch("/api/me").catch(() => null);
-  if (response) leaveIfUnpaired(response);
 }
 
 /** The JSON values of an NDJSON body, one per line, as they arrive. */
@@ -431,8 +441,8 @@ export function watchJobs(onEvent: (event: JobEvent) => void, onConnection?: (co
   source.onopen = () => onConnection?.(true);
   source.onerror = () => {
     onConnection?.(false);
-    // The browser gives up on a stream the engine refused, which it does once a device is removed.
-    if (source.readyState === EventSource.CLOSED) void checkPaired();
+    // The browser gives up on a stream the engine refused, which it does once the session ends.
+    if (source.readyState === EventSource.CLOSED) void fetch("/api/me").then(leaveIfSignedOut, () => {});
   };
   return () => source.close();
 }
@@ -510,6 +520,25 @@ export function setSaved(title: string, saved: boolean): Promise<boolean> {
 
 export function home(signal?: AbortSignal): Promise<Home> {
   return request<Home>("/api/home", { signal });
+}
+
+export function me(): Promise<Me> {
+  return request<Me>("/api/me");
+}
+
+/** Ends this person's other sessions. A wrong current password, or a new one that is too short or too common, is refused with a message to show. */
+export function changePassword(current: string, chosen: string): Promise<void> {
+  const body: NewPassword = { current, new: chosen };
+  return post<object>("/api/password", body).then(() => {});
+}
+
+/** Keeps the password the admin set, so the web app stops asking for a new one. */
+export function keepPassword(): Promise<void> {
+  return post<object>("/api/password/keep", {}).then(() => {});
+}
+
+export function signOut(): Promise<void> {
+  return post<object>("/api/logout", {}).then(() => {});
 }
 
 export function branding(): Promise<Branding> {

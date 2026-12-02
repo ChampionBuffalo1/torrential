@@ -631,7 +631,7 @@ fn an_engine_that_aims_at_an_older_release_than_the_installed_one_leaves_the_new
     assert_eq!(server.asked(), ["/latest"], "the engine fetched no release");
     assert!(!log().contains("installed torrential 0.1.1"), "{}", log());
     assert_eq!(
-        Install::news(port).unwrap()["notice"],
+        install.news(port).unwrap()["notice"],
         "torrential 0.1.2 is installed and starts the next time the engine starts."
     );
 }
@@ -650,10 +650,18 @@ impl Install {
         self.command(Path::new("/bin/sh"), &["-c", script, &exe, &log]).spawn().unwrap()
     }
 
+    /// The header that lets a request in as this install's torrential.
+    fn bearer(&self) -> Option<String> {
+        let access = torrential_daemon::wire::Access::read(&self.state().join("engine-token")).ok()??;
+        Some(format!("Authorization: Bearer {}", access.token))
+    }
+
     /// What the web app on `port` hears about versions, or nothing while no engine answers there.
-    fn news(port: u16) -> Option<serde_json::Value> {
+    fn news(&self, port: u16) -> Option<serde_json::Value> {
+        let bearer = self.bearer()?;
         let mut page = TcpStream::connect(("127.0.0.1", port)).ok()?;
-        page.write_all(b"GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
+        let ask = format!("GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\n{bearer}\r\nConnection: close\r\n\r\n");
+        page.write_all(ask.as_bytes()).ok()?;
         let mut answer = String::new();
         page.read_to_string(&mut answer).ok()?;
         serde_json::from_str(answer.split_once("\r\n\r\n")?.1).ok()
@@ -681,9 +689,12 @@ impl Install {
 }
 
 /// A player asking for the end of a file that has not arrived, so its stream stays open.
-fn open_stream(port: u16, id: &str) -> (TcpStream, [u8; 12]) {
+fn open_stream(install: &Install, port: u16, id: &str) -> (TcpStream, [u8; 12]) {
     let mut player = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let ask = format!("GET /{id}/0/enwiki.xml.bz2 HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=23514217000-\r\n\r\n");
+    let bearer = install.bearer().unwrap();
+    let ask = format!(
+        "GET /{id}/0/enwiki.xml.bz2 HTTP/1.1\r\nHost: 127.0.0.1\r\n{bearer}\r\nRange: bytes=23514217000-\r\n\r\n"
+    );
     player.write_all(ask.as_bytes()).unwrap();
     let mut head = [0; 12];
     player.read_exact(&mut head).unwrap();
@@ -705,17 +716,18 @@ fn under_the_login_service_an_update_installs_while_a_film_plays_and_starts_once
     eventually("the service started the engine", || install.running().is_some());
     let (pid, _) = install.engine();
 
-    let (player, head) = open_stream(port, &install.wikipedia());
+    let (player, head) = open_stream(&install, port, &install.wikipedia());
     answer.send(()).unwrap();
     eventually("the engine says the update waits", || {
-        Install::news(port)
+        install
+            .news(port)
             .is_some_and(|news| news["notice"] == "torrential 0.1.1 is installed and starts when nothing is playing.")
     });
     std::thread::sleep(Duration::from_secs(1));
     let playing = (std::fs::read(install.exe()).unwrap(), install.running());
     drop(player);
     eventually("the service started 0.1.1", || install.running().is_some_and(|(now, v)| now != pid && v == "0.1.1"));
-    let news = Install::news(port);
+    let news = install.news(port);
     install.set(hooks::VERSION, "0.1.1");
     let stop = install.run(&["engine", "stop"]);
     let ended = service.wait().unwrap();
@@ -743,7 +755,7 @@ fn without_the_login_service_an_installed_update_starts_with_the_next_command() 
     let started = install.run(&["status", "--json"]);
     let (old_pid, _) = install.engine();
     eventually("the engine installed 0.1.1", || {
-        Install::news(port).is_some_and(|news| {
+        install.news(port).is_some_and(|news| {
             news["notice"] == "torrential 0.1.1 is installed and starts the next time the engine starts."
         })
     });
@@ -892,7 +904,7 @@ fn an_engine_on_another_port_because_its_own_was_taken_comes_back_on_that_port_a
     let mut service = install.supervise();
     eventually("the service started 0.1.1", || install.starts().iter().any(|(version, ..)| version == "0.1.1"));
     let ports: Vec<u16> = install.starts().into_iter().map(|(_, _, port)| port).collect();
-    let news = Install::news(ports[0]);
+    let news = install.news(ports[0]);
     install.set(hooks::VERSION, "0.1.1");
     let stop = install.run(&["engine", "stop"]);
     let ended = service.wait().unwrap();

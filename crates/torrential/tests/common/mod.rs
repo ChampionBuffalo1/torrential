@@ -146,6 +146,13 @@ impl Home {
         self.path("th/state/engine-token")
     }
 
+    /// The header that lets a request in as this home's torrential, which the engine's web routes
+    /// and files take as they take its requests.
+    pub fn bearer(&self) -> String {
+        let access = Access::read(&self.token_file()).unwrap().expect("an engine wrote its token file");
+        format!("Authorization: Bearer {}", access.token)
+    }
+
     /// What the engine of this home answers `request`, sent as this torrential sends it.
     pub fn ask(&self, request: &Request) -> Value {
         self.ask_as(Client { version: env!("CARGO_PKG_VERSION"), wire: WIRE_VERSION }, request)
