@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Release } from "../api";
-import { readable, seedLabel, seedSources } from "./release";
+import { readable, seedCount, seedSources } from "./release";
 
 describe("readable", () => {
   test("a scene name reads as its title over its tags", () => {
@@ -46,11 +46,14 @@ describe("seeds", () => {
     ...extra,
   });
 
-  test("a live count says so, and an indexer's count is marked as reported", () => {
-    expect(seedLabel(release({ live: { from: "trackers", seeders: 12, leechers: 3 }, seeders: 12 }))).toBe("12 live");
-    expect(seedLabel(release({ seeders: 1105 }))).toBe("1,105?");
-    expect(seedLabel(release({ seeds: undefined, seeders: 7 }))).toBe("7");
-    expect(seedLabel(release({ seeds: undefined, seeders: null }))).toBe("–");
+  test("a live count is counted, and an indexer's count is reported or doubted", () => {
+    expect(seedCount(release({ live: { from: "trackers", seeders: 12, leechers: 3 }, seeders: 12 }))).toEqual({ kind: "counted", count: "12" });
+    expect(seedCount(release({ live: { from: "dht", peers: 40 }, seeders: 40 }))).toEqual({ kind: "counted", count: "40" });
+    expect(seedCount(release({ seeders: 1105 }))).toEqual({ kind: "reported", count: "1,105" });
+    expect(seedCount(release({ seeds: [{ indexer: "knaben", seeders: 1105, doubtful: true }], seeders: 1105 }))).toEqual({ kind: "doubted", count: "1,105" });
+    expect(seedCount(release({ live: { from: "unreachable" }, seeders: 9 }))).toEqual({ kind: "silent", count: "9" });
+    expect(seedCount(release({ seeds: undefined, seeders: 7 }))).toEqual({ kind: "reported", count: "7" });
+    expect(seedCount(release({ seeds: undefined, seeders: null }))).toEqual({ kind: "reported", count: "–" });
   });
 
   test("each count names where it came from", () => {
