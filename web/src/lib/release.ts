@@ -42,12 +42,19 @@ export function fileName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
-/** A release's seeders: `12 live` when its swarm was counted just now, `1,105?` as an indexer reported it, or a dash. */
-export function seedLabel(release: Release): string {
+/** How far a seed count can be trusted: counted from the swarm just now, listed by the sites, doubted by every site that
+ * listed it, or listed but silent when counted. */
+export type SeedKind = "counted" | "reported" | "doubted" | "silent";
+
+/** A release's seeders and how they were learned. A dash when nobody knows. */
+export function seedCount(release: Release): { kind: SeedKind; count: string } {
   const live = release.live?.from === "trackers" ? release.live.seeders : release.live?.from === "dht" ? release.live.peers : null;
-  if (live !== null) return `${live.toLocaleString("en")} live`;
-  if (release.seeders === null) return "–";
-  return release.seeds?.length ? `${release.seeders.toLocaleString("en")}?` : release.seeders.toLocaleString("en");
+  if (live !== null) return { kind: "counted", count: live.toLocaleString("en") };
+  const count = release.seeders === null ? "–" : release.seeders.toLocaleString("en");
+  if (release.live?.from === "unreachable") return { kind: "silent", count };
+  const seeds = release.seeds ?? [];
+  const doubted = release.seeders !== null && seeds.length > 0 && seeds.every((s) => s.doubtful);
+  return { kind: doubted ? "doubted" : "reported", count };
 }
 
 /** Where a release's seed counts come from, one per line. */

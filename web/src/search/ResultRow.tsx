@@ -2,7 +2,7 @@ import { ArrowUpIcon, ClipboardDocumentCheckIcon, ClipboardDocumentIcon } from "
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Codec, Flag, Release, Resolution } from "../api";
 import { age, bytes } from "../lib/format";
-import { isVideo, readable, seedLabel, seedSources } from "../lib/release";
+import { isVideo, readable, type SeedKind, seedCount, seedSources } from "../lib/release";
 import { isTv } from "../lib/tv";
 import { Link, watchPath } from "../router";
 import { Chip } from "../ui/Chip";
@@ -18,6 +18,29 @@ const FLAGS: Record<Flag, { label: string; tone: "good" | "bad" | "plain"; title
   cam: { label: "Cam", tone: "bad", title: "A camera recording, usually low quality" },
   adult: { label: "Adult", tone: "plain", title: "Adult content" },
 };
+
+const SEED_BADGES: Record<SeedKind, { badge: string; icon: string }> = {
+  counted: { badge: "border-solid border-action/45 bg-action/15 font-semibold text-ink", icon: "fill-action" },
+  reported: { badge: "border-dashed border-white/25 text-soft", icon: "fill-pencil" },
+  doubted: { badge: "border-dashed border-white/25 text-pencil line-through", icon: "fill-pencil/60" },
+  silent: { badge: "border-solid border-rule text-pencil", icon: "fill-pencil/60" },
+};
+
+/** Solid when the swarm was counted just now, dashed when the count is only what the sites listed. */
+function SeedBadge({ release }: { release: Release }) {
+  const { kind, count } = seedCount(release);
+  const look = SEED_BADGES[kind];
+  return (
+    <span
+      title={seedSources(release)}
+      data-dead={release.seeders === 0 ? "" : undefined}
+      className={`inline-flex h-6 items-center gap-1 rounded-full border px-2 whitespace-nowrap data-dead:text-error ${look.badge}`}
+    >
+      <ArrowUpIcon className={`size-3.5 shrink-0 ${look.icon}`} />
+      {count}
+    </span>
+  );
+}
 
 /** The command that downloads a release the player cannot show. */
 export function getCommand(release: Release): string {
@@ -93,13 +116,8 @@ export function ResultRow({ release, selected = false, copied = false, onPoint, 
         <div className="sm:w-20 sm:text-right" title="Size">
           {release.size === null ? "–" : bytes(release.size)}
         </div>
-        <div
-          className="flex items-center gap-0.5 data-dead:text-error sm:w-20 sm:justify-end"
-          data-dead={release.seeders === 0 ? "" : undefined}
-          title={seedSources(release)}
-        >
-          <ArrowUpIcon className="size-4 shrink-0 fill-pencil" />
-          {seedLabel(release)}
+        <div className="flex sm:w-20 sm:justify-end">
+          <SeedBadge release={release} />
         </div>
         <div className="text-pencil sm:w-9 sm:text-right" title="Published">
           {release.published === null ? "–" : age(release.published)}
