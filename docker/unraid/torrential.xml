@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/nexxeln/torrential/issues</Support>
   <Project>https://github.com/nexxeln/torrential</Project>
-  <Overview>Search for a film or show, press Play, and watch it in a browser, on a paired phone, or on a TV while it downloads. To pair a phone or a TV, open the container's console and run: torrential devices add</Overview>
+  <Overview>Search for a film or show, press Play, and watch it in a browser, on a paired phone, or on a TV while it downloads.</Overview>
   <Category>Downloaders: MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:47919]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/nexxeln/torrential/main/docker/unraid/torrential.xml</TemplateURL>

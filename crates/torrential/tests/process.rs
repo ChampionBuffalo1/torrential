@@ -611,13 +611,7 @@ fn server_install_says_it_runs_only_on_linux() {
     let home = Home::new();
     let run = home.run(&["server", "install", "--json"]);
     assert_eq!(run.code, 2, "{}", run.stderr);
-    assert_eq!(
-        (run.json()["error"]["message"].as_str(), run.json()["error"]["hint"].as_str()),
-        (
-            Some("torrential server runs only on Linux"),
-            Some("on this computer, torrential devices add lets a phone or TV in")
-        )
-    );
+    assert_eq!(run.json()["error"]["message"].as_str(), Some("torrential server runs only on Linux"));
 }
 
 // Its stand-ins are for launchd and systemd; W4 tests the Windows logon task in CI.

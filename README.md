@@ -54,7 +54,6 @@ Or run it in Docker, for amd64 and arm64. It needs the host's network to name it
 mkdir -p ~/torrential
 docker run -d --name torrential --network host --restart unless-stopped \
   --user "$(id -u):$(id -g)" -v ~/torrential:/data ghcr.io/nexxeln/torrential
-docker exec torrential torrential devices add
 ```
 
 Templates for [Unraid](docker/unraid/torrential.xml) and [TrueNAS](docker/truenas/torrential.yaml) set the same up. A newer image updates it. Its config file is `/data/config/config.yaml`.
@@ -85,7 +84,7 @@ torrential converts MKV files and surround sound for the browser with [ffmpeg](h
   <img src="docs/add-device.webp" alt="The Devices page on the Mac, with a QR code, the address mac-mini.local:47919, a six-digit code, and one paired iPhone" width="800">
 </p>
 
-On your computer, open **Devices** and choose **Add a device**, or run `torrential devices add`. On a phone, scan the QR code. On a TV, open the address in its browser and enter the code. The device needs no account and stores nothing. The web app works with a touch screen and with a TV remote. A device you did not add sees the pairing page and nothing else.
+On your computer, open **Devices** and choose **Add a device**. On a phone, scan the QR code. On a TV, open the address in its browser and enter the code. The device needs no account and stores nothing. The web app works with a touch screen and with a TV remote. A device you did not add sees the pairing page and nothing else.
 
 ## Play on TV
 

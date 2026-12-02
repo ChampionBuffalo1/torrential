@@ -264,39 +264,6 @@ expression: value
         ]
       },
       {
-        "name": "devices",
-        "about": "List, add, or remove the phones and TVs that watch from this computer",
-        "arguments": [],
-        "flags": [],
-        "subcommands": [
-          {
-            "name": "list",
-            "about": "List the paired devices and the open code, the default",
-            "arguments": [],
-            "flags": []
-          },
-          {
-            "name": "add",
-            "about": "Show a code and a QR code that let one more phone or TV in for 10 minutes",
-            "arguments": [],
-            "flags": []
-          },
-          {
-            "name": "remove",
-            "about": "Lock a device out at once",
-            "arguments": [
-              {
-                "name": "ID",
-                "help": "A device ID from torrential devices",
-                "required": true,
-                "repeatable": false
-              }
-            ],
-            "flags": []
-          }
-        ]
-      },
-      {
         "name": "indexers",
         "about": "List, add, or remove the Torznab indexers the engine searches, such as Jackett's or Prowlarr's",
         "arguments": [],
@@ -495,61 +462,6 @@ expression: value
                 "value_name": "NAME"
               }
             ]
-          }
-        ]
-      },
-      {
-        "name": "connect",
-        "about": "Drive the engine on another machine, such as a server or a NAS, or this machine's again",
-        "arguments": [
-          {
-            "name": "ADDRESS",
-            "help": "The engine's address: the link torrential devices add shows there, a URL, a host:port, or a machine's name, such as its Tailscale name",
-            "required": false,
-            "repeatable": false
-          }
-        ],
-        "flags": [
-          {
-            "name": "--code",
-            "help": "The code torrential devices add shows on the engine's machine",
-            "takes_value": true,
-            "repeatable": false,
-            "value_name": "CODE"
-          },
-          {
-            "name": "--local",
-            "help": "Drive this machine's engine again",
-            "takes_value": false,
-            "repeatable": false
-          }
-        ]
-      },
-      {
-        "name": "pull",
-        "about": "Copy a finished download from the engine on another machine to this one",
-        "arguments": [
-          {
-            "name": "ID",
-            "help": "A download ID from torrential status",
-            "required": true,
-            "repeatable": false
-          }
-        ],
-        "flags": [
-          {
-            "name": "--files",
-            "help": "Copy only files matching this glob or exact path. Repeat to add more",
-            "takes_value": true,
-            "repeatable": true,
-            "value_name": "GLOB"
-          },
-          {
-            "name": "--dir",
-            "help": "The folder to copy into. Defaults to the download folder on this machine",
-            "takes_value": true,
-            "repeatable": false,
-            "value_name": "DIR"
           }
         ]
       },

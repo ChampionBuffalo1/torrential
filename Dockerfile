@@ -15,7 +15,6 @@
 #   mkdir -p ~/torrential
 #   docker run -d --name torrential --network host --user "$(id -u):$(id -g)" \
 #     -v ~/torrential:/data ghcr.io/nexxeln/torrential
-#   docker exec torrential torrential devices add
 
 FROM --platform=$BUILDPLATFORM debian:13-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && mkdir -p /out/data

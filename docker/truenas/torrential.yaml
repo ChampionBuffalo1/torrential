@@ -1,6 +1,5 @@
 # TrueNAS SCALE 24.10 or later: Apps, Discover Apps, the ⋮ menu, Install via YAML, then paste this.
 # Point the two folders at datasets of yours. 568 is TrueNAS's apps user, which needs to own them.
-# To pair a phone or a TV, open the app's shell and run: torrential devices add
 services:
   torrential:
     image: ghcr.io/nexxeln/torrential:latest

@@ -62,14 +62,6 @@ pub enum Command {
     /// Open the web app, to search and watch in your browser
     #[command(after_help = "Examples:\n  torrential web\n  torrential web --no-open")]
     Web(WebArgs),
-    /// List, add, or remove the phones and TVs that watch from this computer
-    #[command(
-        after_help = "Examples:\n  torrential devices\n  torrential devices add\n  torrential devices remove 3f9a0c2e --json"
-    )]
-    Devices {
-        #[command(subcommand)]
-        command: Option<DevicesCommand>,
-    },
     /// List, add, or remove the Torznab indexers the engine searches, such as Jackett's or Prowlarr's
     #[command(
         after_help = "Examples:\n  torrential indexers\n  torrential indexers add http://127.0.0.1:9696 --key <prowlarr api key>\n  torrential indexers add http://127.0.0.1:9117 --key <jackett api key>\n  torrential indexers add http://127.0.0.1:3333/torznab --name bitmagnet\n  torrential indexers remove thepiratebay --json"
@@ -86,16 +78,6 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<TvCommand>,
     },
-    /// Drive the engine on another machine, such as a server or a NAS, or this machine's again
-    #[command(
-        after_help = "Examples:\n  torrential connect http://nas.local:47919/pair#123456\n  torrential connect my-server --code 123456\n  torrential connect --local"
-    )]
-    Connect(ConnectArgs),
-    /// Copy a finished download from the engine on another machine to this one
-    #[command(
-        after_help = "Examples:\n  torrential pull 9b5212\n  torrential pull 4c1e9a --files '*.mp4' --dir ~/Movies"
-    )]
-    Pull(PullArgs),
     /// List downloads, or show one in detail
     Status(StatusArgs),
     /// Follow downloads until they finish or the timeout is reached
@@ -155,32 +137,6 @@ pub struct WebArgs {
     /// Print the address without opening a browser
     #[arg(long)]
     pub no_open: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct ConnectArgs {
-    /// The engine's address: the link torrential devices add shows there, a URL, a host:port, or a machine's name, such as its Tailscale name
-    #[arg(value_name = "ADDRESS", required_unless_present = "local", conflicts_with = "local")]
-    pub address: Option<String>,
-    /// The code torrential devices add shows on the engine's machine
-    #[arg(long, value_name = "CODE", conflicts_with = "local")]
-    pub code: Option<String>,
-    /// Drive this machine's engine again
-    #[arg(long)]
-    pub local: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct PullArgs {
-    /// A download ID from torrential status
-    #[arg(value_name = "ID", add = ArgValueCandidates::new(complete_download_ids))]
-    pub reference: String,
-    /// Copy only files matching this glob or exact path. Repeat to add more
-    #[arg(long, value_name = "GLOB")]
-    pub files: Vec<String>,
-    /// The folder to copy into. Defaults to the download folder on this machine
-    #[arg(long, value_name = "DIR")]
-    pub dir: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -380,20 +336,6 @@ pub struct VerifyArgs {
     /// Download damaged pieces again
     #[arg(long)]
     pub repair: bool,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum DevicesCommand {
-    /// List the paired devices and the open code, the default
-    List,
-    /// Show a code and a QR code that let one more phone or TV in for 10 minutes
-    Add,
-    /// Lock a device out at once
-    Remove {
-        /// A device ID from torrential devices
-        #[arg(value_name = "ID")]
-        id: String,
-    },
 }
 
 #[derive(Subcommand, Debug)]

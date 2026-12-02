@@ -497,7 +497,7 @@ async fn only_the_token_over_loopback_reaches_the_command_lines_requests_whateve
 /// What the engine at `ip` answers torrential on another machine that sends `token`: the reply, or
 /// the status of an answer without one.
 async fn from_another_machine(ip: Ipv4Addr, port: u16, token: &str, request: Request) -> Result<Response, u16> {
-    let (address, token) = (crate::wire::Address { tls: false, host: ip.to_string(), port }, token.to_string());
+    let (address, token) = (crate::wire::Address { host: ip.to_string(), port }, token.to_string());
     tokio::task::spawn_blocking(move || {
         let client = crate::wire::Client { version: "0.1.0", wire: WIRE_VERSION };
         match crate::wire::post(&address, &token, client, &request, Duration::from_secs(10)).unwrap() {

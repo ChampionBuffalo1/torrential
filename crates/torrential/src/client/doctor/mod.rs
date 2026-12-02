@@ -61,25 +61,11 @@ pub fn run(env: &Env, mode: Mode, network: bool) -> u8 {
         Ok(()) => checks.push(check(Checked::State, CheckStatus::Ok, paths.state.display().to_string())),
         Err(error) => checks.push(check(Checked::State, CheckStatus::Fail, error.message)),
     }
-    let chosen = super::remote::Remotes::using(&paths);
-    let found = match &chosen {
-        Ok(Some(chosen)) => connect::remote(chosen, env).map(Some),
-        Ok(None) => connect::running(&paths, env),
-        Err(error) => Err(error.clone()),
-    };
-    let engine = match &found {
-        Ok(Some(conn)) => match &conn.engine {
-            connect::Engine::Local { .. } => EngineAt::Here,
-            connect::Engine::Remote(address) => EngineAt::Remote(address.to_string()),
-        },
-        _ => EngineAt::Stopped,
-    };
+    let found = connect::running(&paths, env);
+    let engine = if matches!(found, Ok(Some(_))) { EngineAt::Here } else { EngineAt::Stopped };
     match found {
         Ok(Some(conn)) => {
-            let detail = match conn.engine {
-                connect::Engine::Local { .. } => format!("running {} (pid {})", conn.engine_version, conn.pid),
-                connect::Engine::Remote(address) => format!("running {} at {address}", conn.engine_version),
-            };
+            let detail = format!("running {} (pid {})", conn.engine_version, conn.pid);
             checks.push(check(Checked::Engine, CheckStatus::Ok, detail));
         }
         Ok(None) => {
@@ -227,7 +213,6 @@ pub fn skill_check(installed: &[Installed]) -> (Check, Option<String>) {
 
 pub enum EngineAt {
     Here,
-    Remote(String),
     Stopped,
 }
 
@@ -254,10 +239,6 @@ pub fn port_check(
         );
     };
     match (engine, held(port.get())) {
-        (EngineAt::Remote(address), _) => check(
-            CheckStatus::Skipped,
-            format!("{port} from config.yaml here; the engine runs at {address}, which this machine cannot check"),
-        ),
         (EngineAt::Here, true) => check(CheckStatus::Ok, format!("{port} from config.yaml, bound")),
         (EngineAt::Here, false) => check(
             CheckStatus::Fail,
