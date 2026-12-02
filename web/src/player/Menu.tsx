@@ -79,7 +79,11 @@ export function Menu({ page, title, onBack, onClose, children }: MenuProps) {
       onKeyDown={keys}
       className="absolute right-(--edge-right) bottom-full z-20 mb-3 sm:right-0 max-h-[min(78vh,--spacing(144))] w-80 max-w-[calc(100vw-(--spacing(6)))] animate-pop overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl bg-neutral-900/85 p-1.5 inset-ring inset-ring-white/10 backdrop-blur-xl motion-reduce:animate-none"
     >
-      <div key={page} className="animate-page motion-reduce:animate-none" style={{ "--page-from": onBack ? "10px" : "-10px" } as CSSProperties}>
+      <div
+        key={page}
+        className="animate-page motion-reduce:animate-none"
+        style={{ "--page-from": onBack ? "10px" : "-10px" } as CSSProperties}
+      >
         {onBack ? (
           <button type="button" role="menuitem" data-back="" onClick={onBack} className={`${ROW} font-medium`}>
             <ChevronLeftIcon className="size-4 shrink-0 fill-soft" />
@@ -160,7 +164,17 @@ export function MenuNote({ children }: { children: ReactNode }) {
 }
 
 /** A small button inside a row, such as the minus and plus of a stepper. */
-export function MenuButton({ label, onPress, children, pressed }: { label: string; onPress: () => void; children: ReactNode; pressed?: boolean }) {
+export function MenuButton({
+  label,
+  onPress,
+  children,
+  pressed,
+}: {
+  label: string;
+  onPress: () => void;
+  children: ReactNode;
+  pressed?: boolean;
+}) {
   return (
     <button
       type="button"

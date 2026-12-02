@@ -9,8 +9,9 @@ const ENGINE = process.env.TORRENTIAL_ENGINE ?? "http://127.0.0.1:47919";
 const toEngine = {
   target: ENGINE,
   changeOrigin: true,
-  configure: (proxy: { on(event: "proxyReq", listener: (request: { removeHeader(name: string): void }) => void): void }) =>
-    proxy.on("proxyReq", (request) => request.removeHeader("origin")),
+  configure: (proxy: {
+    on(event: "proxyReq", listener: (request: { removeHeader(name: string): void }) => void): void;
+  }) => proxy.on("proxyReq", (request) => request.removeHeader("origin")),
 };
 
 export default defineConfig({

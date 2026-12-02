@@ -1,7 +1,11 @@
 import type { ButtonHTMLAttributes } from "react";
 
 /** A round icon button over a video or a cast, named for screen readers and on hover. */
-export function ControlButton({ label, className = "", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+export function ControlButton({
+  label,
+  className = "",
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
   return (
     <button
       type="button"

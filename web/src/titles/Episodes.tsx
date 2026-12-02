@@ -15,13 +15,25 @@ export function seasonOrder(page: TitlePage): number[] {
 
 function facts(episode: EpisodeInfo, watched: Watched | undefined, next: boolean): string {
   if (!episode.has_aired) return episode.aired === null ? "Not announced yet" : `Airs ${day(episode.aired)}`;
-  const left = watched && !watched.finished && watched.duration ? minutesLeft(watched.position, watched.duration) : null;
+  const left =
+    watched && !watched.finished && watched.duration ? minutesLeft(watched.position, watched.duration) : null;
   return [day(episode.aired!), left, next ? "Up next" : null].filter(Boolean).join(" · ");
 }
 
-const ROW = "grid grid-cols-[--spacing(32)_minmax(0,1fr)] items-start gap-x-4 gap-y-2 rounded-lg p-2 sm:grid-cols-[--spacing(44)_minmax(0,1fr)]";
+const ROW =
+  "grid grid-cols-[--spacing(32)_minmax(0,1fr)] items-start gap-x-4 gap-y-2 rounded-lg p-2 sm:grid-cols-[--spacing(44)_minmax(0,1fr)]";
 
-function EpisodeRow({ id, episode, watched, next }: { id: string; episode: EpisodeInfo; watched: Watched | undefined; next: boolean }) {
+function EpisodeRow({
+  id,
+  episode,
+  watched,
+  next,
+}: {
+  id: string;
+  episode: EpisodeInfo;
+  watched: Watched | undefined;
+  next: boolean;
+}) {
   const aired = episode.has_aired;
   const started = watched && !watched.finished && watched.duration ? watched.position / watched.duration : null;
   const body = (
@@ -49,14 +61,20 @@ function EpisodeRow({ id, episode, watched, next }: { id: string; episode: Episo
         <p className="text-sm text-pencil tabular-nums">{facts(episode, watched, next)}</p>
       </div>
       {episode.overview && (
-        <p className="line-clamp-2 text-base text-pretty text-soft max-sm:col-span-full sm:col-start-2 sm:text-sm">{episode.overview}</p>
+        <p className="line-clamp-2 text-base text-pretty text-soft max-sm:col-span-full sm:col-start-2 sm:text-sm">
+          {episode.overview}
+        </p>
       )}
     </>
   );
   return (
     <li>
       {aired ? (
-        <Link href={playPath(videoOf(id, episode))} aria-current={next ? "true" : undefined} className={`${ROW} hover:bg-white/5`}>
+        <Link
+          href={playPath(videoOf(id, episode))}
+          aria-current={next ? "true" : undefined}
+          className={`${ROW} hover:bg-white/5`}
+        >
           {body}
         </Link>
       ) : (
@@ -101,7 +119,14 @@ export function Episodes({ page, season, onSeason, next }: Props) {
               </option>
             ))}
           </select>
-          <svg viewBox="0 0 8 5" width="8" height="5" fill="none" aria-hidden="true" className="pointer-events-none col-start-2 row-start-1 place-self-center">
+          <svg
+            viewBox="0 0 8 5"
+            width="8"
+            height="5"
+            fill="none"
+            aria-hidden="true"
+            className="pointer-events-none col-start-2 row-start-1 place-self-center"
+          >
             <path d="M.5.5 4 4 7.5.5" stroke="currentcolor" />
           </svg>
         </div>
@@ -109,7 +134,9 @@ export function Episodes({ page, season, onSeason, next }: Props) {
       <ol role="list" aria-label={seasonName(shown.number)} className="-mx-2 flex flex-col gap-1">
         {shown.episodes.map((episode) => {
           const video = videoOf(page.id, episode);
-          return <EpisodeRow key={video} id={page.id} episode={episode} watched={watched.get(video)} next={video === next} />;
+          return (
+            <EpisodeRow key={video} id={page.id} episode={episode} watched={watched.get(video)} next={video === next} />
+          );
         })}
       </ol>
     </section>

@@ -44,7 +44,10 @@ export function languageCode(tag: string | null): string | null {
 
 /** The language a subtitle file's name states, such as `en` for `Subs/2_English.srt` or `Show.S01E02.en.srt`. */
 export function languageInPath(path: string): string | null {
-  const words = path.toLowerCase().replace(/\.[a-z0-9]+$/, "").split(/[^a-z]+/);
+  const words = path
+    .toLowerCase()
+    .replace(/\.[a-z0-9]+$/, "")
+    .split(/[^a-z]+/);
   for (const word of words.reverse()) {
     const code = languageCode(word);
     if (code) return code;

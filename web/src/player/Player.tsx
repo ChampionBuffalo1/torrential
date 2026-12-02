@@ -1,6 +1,15 @@
 import { PlayIcon } from "@heroicons/react/16/solid";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { type ApiError, asApiError, download, type FilesReply, files as listFiles, type Job, type PlayInfo, type TorrentFile } from "../api";
+import {
+  type ApiError,
+  asApiError,
+  download,
+  type FilesReply,
+  files as listFiles,
+  type Job,
+  type PlayInfo,
+  type TorrentFile,
+} from "../api";
 import { bytes, count, list } from "../lib/format";
 import { useJob } from "../lib/jobs";
 import { parseLink, type TorrentLink } from "../lib/link";
@@ -10,7 +19,18 @@ import { forgetPosition, position, savePosition } from "../lib/storage";
 import { goBack, homePath, Link, navigate, watchPath } from "../router";
 import { Button } from "../ui/Button";
 import { WORTH_SAVING } from "../wire";
-import { FfmpegReadout, PlayingReadout, Problem, READING, Readout, releaseHeading, SourceLabel, Starting, Steps, TopBar } from "./Chrome";
+import {
+  FfmpegReadout,
+  PlayingReadout,
+  Problem,
+  READING,
+  Readout,
+  releaseHeading,
+  SourceLabel,
+  Starting,
+  Steps,
+  TopBar,
+} from "./Chrome";
 import { usePlayerPage } from "./page";
 import { type Memory, type Neighbor, Playback, type PlaybackProps, type Shown } from "./Playback";
 import { useSession } from "./session";
@@ -89,7 +109,11 @@ function sourceOf(link: TorrentLink | null): string | null {
 function FindingReadout({ job }: { job: Job | null }) {
   if (job && job.state !== "metadata") return <Readout job={job} />;
   const peers = job?.progress.peers ?? 0;
-  return <div className="tabular-nums">{[job && count(peers, "peer"), peers === 0 && "DHT searching"].filter(Boolean).join(" · ")}</div>;
+  return (
+    <div className="tabular-nums">
+      {[job && count(peers, "peer"), peers === 0 && "DHT searching"].filter(Boolean).join(" · ")}
+    </div>
+  );
 }
 
 interface FailedProps {
@@ -182,7 +206,9 @@ function Chooser({ target, link, reply, videos, onBack }: ChooserProps) {
   const release = readable(name);
   usePlayerPage(release.title, false, onBack);
   const first = videos[0]!;
-  const code = fileName(first.path).match(/S\d{1,2}E\d{1,3}/i)?.[0].toUpperCase();
+  const code = fileName(first.path)
+    .match(/S\d{1,2}E\d{1,3}/i)?.[0]
+    .toUpperCase();
   const seasons = new Set(videos.map((f) => fileName(f.path).match(/S(\d{1,2})E\d{1,3}/i)?.[1] ?? "").map(Number));
   const season = seasons.size === 1 && !seasons.has(0);
   const others = otherFiles(reply.files);
@@ -212,14 +238,19 @@ function Chooser({ target, link, reply, videos, onBack }: ChooserProps) {
           <div className="flex max-w-md flex-[1_1_22rem] flex-col gap-8">
             <div className="flex flex-col gap-2">
               {sourceOf(link) && <SourceLabel source={sourceOf(link)!} />}
-              <h1 className="text-3xl font-semibold tracking-tight text-balance text-ink sm:text-4xl">{release.title}</h1>
+              <h1 className="text-3xl font-semibold tracking-tight text-balance text-ink sm:text-4xl">
+                {release.title}
+              </h1>
               <p className="text-sm text-pencil tabular-nums">
                 {[release.tags, count(videos.length, "video"), bytes(reply.total_size)].filter(Boolean).join(" · ")}
               </p>
             </div>
             <Steps steps={steps} step={1} waiting />
           </div>
-          <section aria-labelledby="videos" className="flex max-w-md flex-[1_1_24rem] flex-col rounded-xl bg-raised/95 inset-ring inset-ring-white/10">
+          <section
+            aria-labelledby="videos"
+            className="flex max-w-md flex-[1_1_24rem] flex-col rounded-xl bg-raised/95 inset-ring inset-ring-white/10"
+          >
             <h2 id="videos" className="truncate px-5 pt-3.5 pb-2.5 text-sm font-medium text-ink">
               {release.title} <span className="font-normal text-pencil">{count(videos.length, "video")}</span>
             </h2>
@@ -243,7 +274,12 @@ function Chooser({ target, link, reply, videos, onBack }: ChooserProps) {
             </ul>
             {others && <p className="border-t border-white/6 px-5 pt-2.5 pb-3.5 text-xs text-pencil">{others}</p>}
             <div className="flex flex-wrap gap-2 px-5 pb-5">
-              <Button variant="primary" size="large" autoFocus onClick={() => navigate(watchPath(target, first.index), { replace: true })}>
+              <Button
+                variant="primary"
+                size="large"
+                autoFocus
+                onClick={() => navigate(watchPath(target, first.index), { replace: true })}
+              >
                 <PlayIcon className="size-3.5 fill-current" />
                 {code ? `Play ${code}` : "Play"}
               </Button>
@@ -302,7 +338,13 @@ function TorrentPlayer({ shown, target, link, file, onBack }: TorrentPlayerProps
   return (
     <main className="fixed inset-0 bg-black text-soft">
       {session.stage === "ready" ? (
-        <TorrentPlayback key={`${session.started.play.id}:${session.started.play.video.index}`} play={session.started.play} media={session.media} onReload={retry} onBack={onBack} />
+        <TorrentPlayback
+          key={`${session.started.play.id}:${session.started.play.video.index}`}
+          play={session.started.play}
+          media={session.media}
+          onReload={retry}
+          onBack={onBack}
+        />
       ) : (
         <div className="relative size-full">
           {session.stage === "failed" ? (
@@ -345,7 +387,9 @@ function torrentShown(play: PlayInfo): Shown {
   const here = videos.findIndex((f) => f.index === file.index);
   const neighbor = (at: number): Neighbor | null => {
     const other = videos[at];
-    return other ? { name: episodeName(other.path, name), go: () => navigate(watchPath(id, other.index), { replace: true }) } : null;
+    return other
+      ? { name: episodeName(other.path, name), go: () => navigate(watchPath(id, other.index), { replace: true }) }
+      : null;
   };
   const multiple = videos.length > 1;
   const release = readable(name).title;
@@ -382,7 +426,8 @@ function torrentMemory(play: PlayInfo): Memory {
     start,
     resumed: start > 0,
     save: (time, duration) => {
-      if (duration && time > WORTH_SAVING) savePosition({ id, file: file.index, name, path: file.path, time, duration });
+      if (duration && time > WORTH_SAVING)
+        savePosition({ id, file: file.index, name, path: file.path, time, duration });
     },
     forget: () => forgetPosition(id, file.index),
   };

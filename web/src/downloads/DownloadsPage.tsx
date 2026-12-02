@@ -14,7 +14,8 @@ import { SHORT_ID } from "../wire";
 function facts(job: Job): string {
   const { progress } = job;
   const size = progress.size;
-  const have = size === null ? null : job.state === "done" ? bytes(size) : `${bytes(progress.verified)} of ${bytes(size)}`;
+  const have =
+    size === null ? null : job.state === "done" ? bytes(size) : `${bytes(progress.verified)} of ${bytes(size)}`;
   const moving = job.state === "downloading" && !job.waiting_for;
   return [
     waiting(job) ?? STATE_WORDS[job.state],
@@ -29,7 +30,15 @@ function facts(job: Job): string {
 
 type Action = "pause" | "resume" | "remove";
 
-function Row({ job, onFailed, onStayed }: { job: Job; onFailed: (error: ApiError) => void; onStayed: (said: string | null) => void }) {
+function Row({
+  job,
+  onFailed,
+  onStayed,
+}: {
+  job: Job;
+  onFailed: (error: ApiError) => void;
+  onStayed: (said: string | null) => void;
+}) {
   const [busy, setBusy] = useState<Action | null>(null);
   const name = readable(job.name ?? job.id.slice(0, SHORT_ID));
   const { progress } = job;
@@ -49,7 +58,11 @@ function Row({ job, onFailed, onStayed }: { job: Job; onFailed: (error: ApiError
         <div className="truncate text-base font-medium text-ink sm:text-sm" title={job.name ?? undefined}>
           {name.title} <span className="font-normal text-pencil">{name.tags}</span>
         </div>
-        <Meter fraction={fraction} label="Downloaded" tone={job.state === "downloading" || job.state === "done" ? "action" : "muted"} />
+        <Meter
+          fraction={fraction}
+          label="Downloaded"
+          tone={job.state === "downloading" || job.state === "done" ? "action" : "muted"}
+        />
         <div className="flex flex-col gap-0.5 text-sm tabular-nums">
           <p className="truncate text-pencil">
             {facts(job)}
@@ -123,7 +136,9 @@ export function DownloadsPage() {
           </ul>
         ) : (
           <p className="max-w-[60ch] pt-4 text-base text-pretty text-pencil sm:text-sm">
-            {link === "connecting" ? "Connecting to the torrential engine." : "Nothing has been downloaded yet. What you watch shows up here."}
+            {link === "connecting"
+              ? "Connecting to the torrential engine."
+              : "Nothing has been downloaded yet. What you watch shows up here."}
           </p>
         )}
       </main>

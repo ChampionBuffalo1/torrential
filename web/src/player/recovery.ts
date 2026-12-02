@@ -51,7 +51,8 @@ export function recover(state: Recovery, event: RecoveryEvent): Recovery {
           if (event.failed) return { kind: "switching", at: event.time };
           return starved ? { kind: "suspect", since: event.now } : state;
         case "suspect":
-          if (event.failed || (starved && event.now - state.since >= STALLED_MS)) return { kind: "switching", at: event.time };
+          if (event.failed || (starved && event.now - state.since >= STALLED_MS))
+            return { kind: "switching", at: event.time };
           return starved ? state : WATCHING;
         case "switching":
           return state;

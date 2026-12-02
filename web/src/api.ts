@@ -195,7 +195,8 @@ export function mediaErrorCode(code: number): `media_error_${number}` {
 }
 
 /** The codes this app gives what fails in the browser, beside the engine's. */
-type AppErrorCode = typeof ENGINE_UNREACHABLE | typeof STREAM_FAILED | typeof STREAM_ENDED_EARLY | `media_error_${number}`;
+type AppErrorCode =
+  typeof ENGINE_UNREACHABLE | typeof STREAM_FAILED | typeof STREAM_ENDED_EARLY | `media_error_${number}`;
 
 /** One line of the /api/search stream. `update` repeats with the results so far as each source answers. */
 export type SearchMessage = Exclude<EngineSearchMessage, { type: "error" }> | { type: "error"; error: ApiError };
@@ -298,7 +299,12 @@ async function* searchMessages(path: string, init: RequestInit): AsyncGenerator<
 }
 
 function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  return request<T>(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
+  return request<T>(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
 }
 
 /** Yields the results so far each time a source answers. The last message is `done` or `error`. */
@@ -308,7 +314,12 @@ export async function* search(
 ): AsyncGenerator<SearchMessage> {
   const { signal, ...rest } = options;
   const body = JSON.stringify({ q: query, ...rest });
-  yield* searchMessages("/api/search", { method: "POST", headers: { "content-type": "application/json" }, body, signal });
+  yield* searchMessages("/api/search", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+    signal,
+  });
 }
 
 /** What keeps a download started now from the Downloads page: link mode, or this browser's incognito session, whose end deletes it. */
@@ -405,7 +416,9 @@ export function download(ref: string): Promise<Job> {
 
 /** `remove` deletes the files too, wherever they are. */
 export function change(action: "pause" | "resume" | "remove", refs: string[]): Promise<Change[]> {
-  return post<{ changes: Change[] }>(`/api/${action}`, { refs, delete: action === "remove" }).then((body) => body.changes);
+  return post<{ changes: Change[] }>(`/api/${action}`, { refs, delete: action === "remove" }).then(
+    (body) => body.changes,
+  );
 }
 
 /**
@@ -433,7 +446,10 @@ export function title(id: string, signal?: AbortSignal): Promise<TitlePage> {
 }
 
 /** A same-origin image URL. Answers 204, which fails to load, when the catalog has no such picture. */
-export function artUrl(id: string, kind: "poster" | "background" | "logo" | { season: number; episode: number }): string {
+export function artUrl(
+  id: string,
+  kind: "poster" | "background" | "logo" | { season: number; episode: number },
+): string {
   const params =
     typeof kind === "string"
       ? new URLSearchParams({ id, kind })
@@ -442,7 +458,11 @@ export function artUrl(id: string, kind: "poster" | "background" | "logo" | { se
 }
 
 /** The releases of one film or episode, ranked for playing in this browser, as each source answers. The last message is `done` or `error`. */
-export async function* sources(video: string, viewer?: Promise<Viewer>, signal?: AbortSignal): AsyncGenerator<SearchMessage> {
+export async function* sources(
+  video: string,
+  viewer?: Promise<Viewer>,
+  signal?: AbortSignal,
+): AsyncGenerator<SearchMessage> {
   const params = new URLSearchParams({ video });
   const measured = await viewer;
   if (measured) {
@@ -469,7 +489,12 @@ export async function* playTitle(request: PlayTitle, signal?: AbortSignal): Asyn
  * Kept alive past the page, since the player saves when the page hides.
  */
 export function saveWatched(entry: Position): Promise<Saved> {
-  const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(entry), keepalive: true };
+  const init = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(entry),
+    keepalive: true,
+  };
   return request<Saved>("/api/watched", init);
 }
 

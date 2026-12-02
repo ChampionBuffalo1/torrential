@@ -36,10 +36,13 @@ export function UpdateNotice({ link }: { link: JobsView["link"] }) {
     if (link !== "live") return;
     const controller = new AbortController();
     const ask = () =>
-      version(controller.signal).then((answer) => {
-        loaded ??= answer.version;
-        setLatest(answer);
-      }, () => {});
+      version(controller.signal).then(
+        (answer) => {
+          loaded ??= answer.version;
+          setLatest(answer);
+        },
+        () => {},
+      );
     ask();
     const timer = setInterval(ask, EVERY);
     return () => {

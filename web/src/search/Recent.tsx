@@ -6,7 +6,8 @@ import { Link, watchPath } from "../router";
 import { SHORT_ID } from "../wire";
 
 const SHOWN = 6;
-const ROW = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-1.5 rounded-lg px-3 py-2.5 hover:bg-white/5";
+const ROW =
+  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-1.5 rounded-lg px-3 py-2.5 hover:bg-white/5";
 
 function summary(job: Job): string {
   const { progress } = job;
@@ -36,7 +37,10 @@ function Download({ job }: { job: Job }) {
         <div className="truncate text-base font-medium text-ink sm:text-sm">
           {name.title} <span className="font-normal text-pencil">{name.tags}</span>
         </div>
-        <div className="text-sm text-soft tabular-nums data-failed:text-error" data-failed={job.state === "error" ? "" : undefined}>
+        <div
+          className="text-sm text-soft tabular-nums data-failed:text-error"
+          data-failed={job.state === "error" ? "" : undefined}
+        >
           {summary(job)}
         </div>
       </Link>

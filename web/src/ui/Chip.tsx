@@ -6,9 +6,20 @@ const TONES = {
   bad: "text-error inset-ring-error/30",
 };
 
-export function Chip({ tone = "plain", title, children }: { tone?: keyof typeof TONES; title?: string; children: ReactNode }) {
+export function Chip({
+  tone = "plain",
+  title,
+  children,
+}: {
+  tone?: keyof typeof TONES;
+  title?: string;
+  children: ReactNode;
+}) {
   return (
-    <span title={title} className={`rounded-md px-1.5 py-0.5 text-xs font-medium whitespace-nowrap inset-ring ${TONES[tone]}`}>
+    <span
+      title={title}
+      className={`rounded-md px-1.5 py-0.5 text-xs font-medium whitespace-nowrap inset-ring ${TONES[tone]}`}
+    >
       {children}
     </span>
   );

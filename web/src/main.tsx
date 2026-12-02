@@ -26,7 +26,9 @@ function App() {
     case "torrents":
       return <SearchPage query={route.query} everything={route.everything} />;
     case "watch":
-      return <Player key={playerKey(route.ref, route.file)} target={route.ref} file={route.file} choose={route.choose} />;
+      return (
+        <Player key={playerKey(route.ref, route.file)} target={route.ref} file={route.file} choose={route.choose} />
+      );
     case "downloads":
       return <DownloadsPage />;
     case "missing":

@@ -13,7 +13,16 @@ const ON_MAC = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 
 function Icon({ children }: { children: ReactNode }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" className="size-4">
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="size-4"
+    >
       {children}
     </svg>
   );
@@ -24,7 +33,8 @@ function useSearchKey() {
   useEffect(() => {
     const pressed = (event: KeyboardEvent) => {
       if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
-      if ((event.target as Element).closest("input, textarea, select") || document.querySelector("search input")) return;
+      if ((event.target as Element).closest("input, textarea, select") || document.querySelector("search input"))
+        return;
       event.preventDefault();
       setLinkMode(false);
       navigate(homePath());
@@ -79,7 +89,13 @@ export function Header({ current }: { current: "search" | "downloads" | null }) 
         )}
       </div>
       <nav aria-label="Main" className="flex shrink-0 items-center gap-1">
-        <Link href="/" aria-label="Search" title="Search (/)" aria-current={current === "search" ? "page" : undefined} className={item}>
+        <Link
+          href="/"
+          aria-label="Search"
+          title="Search (/)"
+          aria-current={current === "search" ? "page" : undefined}
+          className={item}
+        >
           <Icon>
             <circle cx="7" cy="7" r="4.5" />
             <path d="M10.5 10.5 14 14" />

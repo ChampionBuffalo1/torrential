@@ -256,7 +256,8 @@ export class RemuxSource implements Source {
   private rangeAt(time: number): { start: number; end: number } | null {
     const { buffered } = this.element;
     for (let i = 0; i < buffered.length; i++) {
-      if (time >= buffered.start(i) - 0.1 && time < buffered.end(i)) return { start: buffered.start(i), end: buffered.end(i) };
+      if (time >= buffered.start(i) - 0.1 && time < buffered.end(i))
+        return { start: buffered.start(i), end: buffered.end(i) };
     }
     return null;
   }
@@ -267,7 +268,8 @@ export class RemuxSource implements Source {
   }
 
   private async idle(buffer: SourceBuffer): Promise<void> {
-    while (buffer.updating) await new Promise((resolve) => buffer.addEventListener("updateend", resolve, { once: true }));
+    while (buffer.updating)
+      await new Promise((resolve) => buffer.addEventListener("updateend", resolve, { once: true }));
   }
 
   private async remove(buffer: SourceBuffer, from: number, to: number): Promise<void> {

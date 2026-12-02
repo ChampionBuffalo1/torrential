@@ -105,7 +105,11 @@ export function Controls(props: Props) {
         {clock("sm:hidden")}
       </div>
       <div className="flex items-center gap-1 max-sm:gap-0">
-        <ControlButton label={paused ? "Play (Space)" : "Pause (Space)"} onClick={() => actions.toggle()} className="*:[svg]:size-6">
+        <ControlButton
+          label={paused ? "Play (Space)" : "Pause (Space)"}
+          onClick={() => actions.toggle()}
+          className="*:[svg]:size-6"
+        >
           {paused ? <PlayIcon /> : <PauseIcon />}
         </ControlButton>
         {props.hasNext && (
@@ -134,7 +138,12 @@ export function Controls(props: Props) {
             <ChatBubbleBottomCenterTextIcon />
             {props.subtitled && <span className="absolute inset-x-3 bottom-1 h-0.5 rounded-full bg-action" />}
           </ControlButton>
-          <ControlButton label="Settings" aria-haspopup="menu" aria-expanded={menu === "main"} onClick={() => props.onMenu("main")}>
+          <ControlButton
+            label="Settings"
+            aria-haspopup="menu"
+            aria-expanded={menu === "main"}
+            onClick={() => props.onMenu("main")}
+          >
             <Cog6ToothIcon />
           </ControlButton>
           {props.settings}
@@ -151,7 +160,10 @@ export function Controls(props: Props) {
           </ControlButton>
         )}
         {props.onFullscreen && (
-          <ControlButton label={props.fullscreen ? "Leave fullscreen (F)" : "Fullscreen (F)"} onClick={props.onFullscreen}>
+          <ControlButton
+            label={props.fullscreen ? "Leave fullscreen (F)" : "Fullscreen (F)"}
+            onClick={props.onFullscreen}
+          >
             {props.fullscreen ? <ArrowsPointingInIcon /> : <ArrowsPointingOutIcon />}
           </ControlButton>
         )}

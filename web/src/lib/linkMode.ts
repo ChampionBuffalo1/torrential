@@ -40,7 +40,8 @@ export function isLinkMode(): boolean {
 }
 
 /** What a download that stays off the Downloads page says once it starts. */
-export const UNLISTED_STARTED = "Downloading. It stays off the Downloads page and pauses after 10 minutes unless you watch it.";
+export const UNLISTED_STARTED =
+  "Downloading. It stays off the Downloads page and pauses after 10 minutes unless you watch it.";
 
 export function useLinkMode(): boolean {
   return useSyncExternalStore(

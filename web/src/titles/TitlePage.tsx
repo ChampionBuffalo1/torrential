@@ -29,7 +29,9 @@ function primaryOf(page: Title): Primary | null {
   const episode = findEpisode(page, target.video);
   const resuming = target.resume_at !== null;
   const verb = resuming ? "Resume" : "Play";
-  const duration = page.watched.find((entry) => entry.video === target.video)?.duration ?? (page.runtime_min ? page.runtime_min * 60 : null);
+  const duration =
+    page.watched.find((entry) => entry.video === target.video)?.duration ??
+    (page.runtime_min ? page.runtime_min * 60 : null);
   return {
     video: target.video,
     label: episode ? `${verb} ${episodeCode(episode)}` : verb,
@@ -55,7 +57,11 @@ function Facts({ page }: { page: Title }) {
     <p className="flex flex-wrap items-center gap-x-2 text-sm text-soft tabular-nums">
       {facts.map((fact, at) => (
         <Fragment key={at}>
-          {at > 0 && <span aria-hidden="true" className="text-pencil">·</span>}
+          {at > 0 && (
+            <span aria-hidden="true" className="text-pencil">
+              ·
+            </span>
+          )}
           {fact}
         </Fragment>
       ))}
@@ -83,8 +89,13 @@ function SaveButton({ page, onChange }: { page: Title; onChange: (page: Title) =
 /** The title's picture across the top of the page, fading into the page. */
 function Backdrop({ page }: { page: Title }) {
   return (
-    <div aria-hidden="true" className="absolute inset-x-0 top-0 -z-10 h-[min(62vh,--spacing(120))] overflow-hidden sm:h-[min(88vh,--spacing(208))]">
-      {page.art.background && <Picture src={artUrl(page.id, "background")} alt="" className="size-full object-cover object-[50%_20%]" />}
+    <div
+      aria-hidden="true"
+      className="absolute inset-x-0 top-0 -z-10 h-[min(62vh,--spacing(120))] overflow-hidden sm:h-[min(88vh,--spacing(208))]"
+    >
+      {page.art.background && (
+        <Picture src={artUrl(page.id, "background")} alt="" className="size-full object-cover object-[50%_20%]" />
+      )}
       <div className="absolute inset-0 bg-linear-to-r from-paper via-paper/75 to-paper/10 max-sm:hidden" />
       <div className="absolute inset-0 bg-linear-to-t from-paper from-15% via-paper/45 to-paper/50 sm:from-0% sm:via-paper/40 sm:to-paper/60" />
       <div className="absolute inset-x-0 top-0 h-24 bg-linear-to-b from-paper/80 to-transparent" />
@@ -93,14 +104,12 @@ function Backdrop({ page }: { page: Title }) {
 }
 
 function Name({ page }: { page: Title }) {
-  const name = <span className="text-4xl font-semibold tracking-tight text-balance text-ink sm:text-5xl">{page.name}</span>;
+  const name = (
+    <span className="text-4xl font-semibold tracking-tight text-balance text-ink sm:text-5xl">{page.name}</span>
+  );
   return (
     <h1 className="flex min-h-24 items-end sm:min-h-32">
-      {page.art.logo ? (
-        <Logo src={artUrl(page.id, "logo")} alt={page.name} fallback={name} />
-      ) : (
-        name
-      )}
+      {page.art.logo ? <Logo src={artUrl(page.id, "logo")} alt={page.name} fallback={name} /> : name}
     </h1>
   );
 }
@@ -136,7 +145,9 @@ export function TitlePage({ id, season, sources }: Props) {
           <main className="flex max-w-[60ch] flex-col items-start gap-2 pt-[min(3vh,--spacing(6))]">
             <h1 className="text-lg font-medium text-ink">This title cannot be shown</h1>
             <p className="text-base text-pretty text-soft sm:text-sm">{sentence(state.error.message)}</p>
-            {state.error.hint && <p className="text-base text-pretty text-pencil sm:text-sm">{sentence(state.error.hint)}</p>}
+            {state.error.hint && (
+              <p className="text-base text-pretty text-pencil sm:text-sm">{sentence(state.error.hint)}</p>
+            )}
             <Link href="/" className="relative hit-area mt-2 rounded-sm text-sm text-action hover:text-ink">
               Search for a film or a show
             </Link>
@@ -148,7 +159,17 @@ export function TitlePage({ id, season, sources }: Props) {
   );
 }
 
-function Details({ page, season, sources, onChange }: { page: Title; season: number | null; sources: string | null; onChange: (page: Title) => void }) {
+function Details({
+  page,
+  season,
+  sources,
+  onChange,
+}: {
+  page: Title;
+  season: number | null;
+  sources: string | null;
+  onChange: (page: Title) => void;
+}) {
   const primary = primaryOf(page);
   const listed = sources ?? primary?.video ?? null;
   const listedEpisode = listed ? findEpisode(page, listed) : null;
@@ -191,7 +212,9 @@ function Details({ page, season, sources, onChange }: { page: Title; season: num
           page={page}
           season={shownSeason}
           next={primary?.video ?? null}
-          onSeason={(number) => navigate(titlePath(page.id, { season: number, sources: sources ?? undefined }), { replace: true })}
+          onSeason={(number) =>
+            navigate(titlePath(page.id, { season: number, sources: sources ?? undefined }), { replace: true })
+          }
         />
       )}
     </main>

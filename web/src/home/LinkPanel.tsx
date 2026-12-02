@@ -85,7 +85,14 @@ export function LinkPanel() {
     }
   };
 
-  const status = problem ?? (started ? UNLISTED_STARTED : null) ?? (empty ? "Link mode is on" : ref ? "Press Enter to play" : "This is not a magnet link, an infohash, or a .torrent URL");
+  const status =
+    problem ??
+    (started ? UNLISTED_STARTED : null) ??
+    (empty
+      ? "Link mode is on"
+      : ref
+        ? "Press Enter to play"
+        : "This is not a magnet link, an infohash, or a .torrent URL");
 
   return (
     <>
@@ -125,7 +132,10 @@ export function LinkPanel() {
           </div>
         </div>
         <div className="flex min-h-7 items-center justify-between gap-4 px-0.5">
-          <p aria-live="polite" className={`text-sm text-pretty tabular-nums ${problem ? "text-error" : "text-pencil"}`}>
+          <p
+            aria-live="polite"
+            className={`text-sm text-pretty tabular-nums ${problem ? "text-error" : "text-pencil"}`}
+          >
             {status}
           </p>
           <Button variant="quiet" size="small" onClick={() => setLinkMode(false)} className="shrink-0 text-pencil">
@@ -135,7 +145,10 @@ export function LinkPanel() {
       </search>
 
       {shown && ref && (
-        <section aria-labelledby="torrent-name" className="flex flex-col gap-3.5 rounded-xl bg-raised p-5 inset-ring inset-ring-white/10">
+        <section
+          aria-labelledby="torrent-name"
+          className="flex flex-col gap-3.5 rounded-xl bg-raised p-5 inset-ring inset-ring-white/10"
+        >
           <div className="flex flex-col gap-1">
             <h2 id="torrent-name" className="truncate text-base font-medium text-ink">
               {shown.title} {shown.tags && <span className="font-normal text-pencil">{shown.tags}</span>}
@@ -157,7 +170,6 @@ export function LinkPanel() {
           </div>
         </section>
       )}
-
     </>
   );
 }

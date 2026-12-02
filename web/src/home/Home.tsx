@@ -1,6 +1,15 @@
 import { EllipsisVerticalIcon } from "@heroicons/react/16/solid";
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
-import { type ApiError, artUrl, type Continue, ENGINE_UNREACHABLE, forgetWatched, type Home as HomeData, home, saveWatched } from "../api";
+import {
+  type ApiError,
+  artUrl,
+  type Continue,
+  ENGINE_UNREACHABLE,
+  forgetWatched,
+  type Home as HomeData,
+  home,
+  saveWatched,
+} from "../api";
 import { setTitle } from "../lib/brand";
 import { count, minutesLeft, sentence } from "../lib/format";
 import { useIncognito } from "../lib/incognito";
@@ -38,7 +47,10 @@ function describe(state: TitlesState): string {
 /** The way to today's torrent search, for what the catalog does not list. */
 function TorrentsLink({ query }: { query: string }) {
   return (
-    <Link href={torrentsPath(query, false)} className="self-start rounded-sm text-sm text-pencil hover:text-ink pointer-coarse:py-3">
+    <Link
+      href={torrentsPath(query, false)}
+      className="self-start rounded-sm text-sm text-pencil hover:text-ink pointer-coarse:py-3"
+    >
       Search torrents for “{query}”
     </Link>
   );
@@ -54,7 +66,17 @@ function Note({ query, stale, children }: { query: string; stale: boolean; child
   );
 }
 
-function Results({ query, state, onLeaveTop, grid }: { query: string; state: TitlesState; onLeaveTop: () => void; grid: RefObject<HTMLOListElement | null> }) {
+function Results({
+  query,
+  state,
+  onLeaveTop,
+  grid,
+}: {
+  query: string;
+  state: TitlesState;
+  onLeaveTop: () => void;
+  grid: RefObject<HTMLOListElement | null>;
+}) {
   // The previous answer stays, dimmed, until this one arrives, so the page does not jump.
   const answer = state.kind === "searching" ? state.before : state.kind === "idle" ? null : state;
   const stale = state.kind === "searching";
@@ -65,7 +87,9 @@ function Results({ query, state, onLeaveTop, grid }: { query: string; state: Tit
         <div role="alert" className="flex flex-col gap-1">
           <p className="text-base font-medium text-ink sm:text-sm">The search failed</p>
           <p className="text-base text-pretty text-soft sm:text-sm">{sentence(answer.error.message)}</p>
-          {answer.error.hint && <p className="text-base text-pretty text-pencil sm:text-sm">{sentence(answer.error.hint)}</p>}
+          {answer.error.hint && (
+            <p className="text-base text-pretty text-pencil sm:text-sm">{sentence(answer.error.hint)}</p>
+          )}
         </div>
       </Note>
     );
@@ -80,7 +104,9 @@ function Results({ query, state, onLeaveTop, grid }: { query: string; state: Tit
   if (answer.titles.length === 0) {
     return (
       <Note query={query} stale={stale}>
-        <p className="text-base text-pretty text-soft sm:text-sm">The catalog lists no film or show called “{query}”.</p>
+        <p className="text-base text-pretty text-soft sm:text-sm">
+          The catalog lists no film or show called “{query}”.
+        </p>
       </Note>
     );
   }
@@ -126,7 +152,8 @@ function ContinueMenu({ name, onWatched, onRemove }: { name: string; onWatched: 
     setOpen(false);
     action();
   };
-  const item = "w-full cursor-pointer rounded-md px-3 py-2 text-left text-sm text-ink hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-none pointer-coarse:py-3";
+  const item =
+    "w-full cursor-pointer rounded-md px-3 py-2 text-left text-sm text-ink hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-none pointer-coarse:py-3";
   return (
     <div className="absolute right-0 -bottom-1.5 tv:hidden">
       <button
@@ -175,7 +202,11 @@ interface CardProps {
 function ContinueCard({ href, titleHref, name, what, left, picture, watched, onWatched, onRemove }: CardProps) {
   return (
     <li className="relative">
-      <Link href={href} aria-label={[name, what, left].filter(Boolean).join(", ")} className="group/card block rounded-lg tv:focus:outline-none">
+      <Link
+        href={href}
+        aria-label={[name, what, left].filter(Boolean).join(", ")}
+        className="group/card block rounded-lg tv:focus:outline-none"
+      >
         {/* On a TV the card grows with its ring when it has focus, and the link keeps the place arrow keys measure. */}
         <div className="flex flex-col gap-2.5 rounded-lg tv:transition-transform tv:group-focus/card:scale-105 tv:group-focus/card:outline-[0.1875rem] tv:group-focus/card:outline-offset-[0.1875rem] tv:group-focus/card:outline-ink motion-reduce:tv:transition-none">
           <div className="relative aspect-video overflow-hidden rounded-lg bg-raised outline-1 -outline-offset-1 outline-white/10 group-hover/card:outline-white/30">
@@ -211,7 +242,12 @@ function ContinueCard({ href, titleHref, name, what, left, picture, watched, onW
 function TitleCard({ item, onWatched, onRemove }: { item: Continue; onWatched: () => void; onRemove: () => void }) {
   const { title, episode } = item;
   const background = (
-    <Picture src={artUrl(title.id, "background")} alt="" className="absolute inset-0 size-full object-cover" fallback={<Blank kind={title.kind} />} />
+    <Picture
+      src={artUrl(title.id, "background")}
+      alt=""
+      className="absolute inset-0 size-full object-cover"
+      fallback={<Blank kind={title.kind} />}
+    />
   );
   const started = item.resume_at !== null && item.duration !== null && item.duration > 0;
   return (
@@ -221,7 +257,18 @@ function TitleCard({ item, onWatched, onRemove }: { item: Continue; onWatched: (
       name={title.name}
       what={episode ? `${episodeCode(episode)} · ${episodeName(episode)}` : title.year}
       left={started ? minutesLeft(item.resume_at!, item.duration!) : episode ? "Next episode" : "Not started"}
-      picture={episode?.thumbnail ? <Picture src={artUrl(title.id, episode)} alt="" className="absolute inset-0 size-full object-cover" fallback={background} /> : background}
+      picture={
+        episode?.thumbnail ? (
+          <Picture
+            src={artUrl(title.id, episode)}
+            alt=""
+            className="absolute inset-0 size-full object-cover"
+            fallback={background}
+          />
+        ) : (
+          background
+        )
+      }
       watched={started ? item.resume_at! / item.duration! : null}
       onWatched={onWatched}
       onRemove={onRemove}
@@ -261,7 +308,9 @@ const EMPTY: HomeData = { continue: [], saved: [] };
 
 /** What there is to pick up again, from titles and from links, and the titles saved for later. Incognito shows nothing to pick up. */
 function Shelf({ linkMode }: { linkMode: boolean }) {
-  const [state, setState] = useState<HomeState>(() => (lastShelf ? { kind: "ready", home: lastShelf } : { kind: "loading" }));
+  const [state, setState] = useState<HomeState>(() =>
+    lastShelf ? { kind: "ready", home: lastShelf } : { kind: "loading" },
+  );
   const [links, setLinks] = useState(unfinishedLinks);
   // Asks again when the engine comes back.
   const live = useJobs().link === "live";
@@ -282,7 +331,9 @@ function Shelf({ linkMode }: { linkMode: boolean }) {
     setState({ kind: "ready", home: found });
   };
   const remove = (item: Continue) => {
-    forgetWatched(item.video).then(() => show({ ...shelf, continue: shelf.continue.filter((other) => other !== item) }));
+    forgetWatched(item.video).then(() =>
+      show({ ...shelf, continue: shelf.continue.filter((other) => other !== item) }),
+    );
   };
   // Saved as stopped at its end, so a show's next episode takes its place. One not started has no length yet, so it
   // goes on record as one second long.
@@ -305,7 +356,11 @@ function Shelf({ linkMode }: { linkMode: boolean }) {
   if (titles.length === 0 && played.length === 0 && saved.length === 0) {
     if (failed) return failed;
     if (state.kind !== "ready" || linkMode) return null;
-    return <p className="max-w-[60ch] text-base text-pretty text-pencil sm:text-sm">Search for a film or a show to watch. It plays here while it downloads.</p>;
+    return (
+      <p className="max-w-[60ch] text-base text-pretty text-pencil sm:text-sm">
+        Search for a film or a show to watch. It plays here while it downloads.
+      </p>
+    );
   }
   return (
     <div className="flex flex-col gap-10 pt-2">
@@ -380,7 +435,11 @@ export function Home({ query }: { query: string }) {
               onKeyDown={keyDown}
               status={describe(state)}
             />
-            {query.trim() ? <Results query={query.trim()} state={state} grid={grid} onLeaveTop={() => input.current?.focus()} /> : <Shelf linkMode={false} />}
+            {query.trim() ? (
+              <Results query={query.trim()} state={state} grid={grid} onLeaveTop={() => input.current?.focus()} />
+            ) : (
+              <Shelf linkMode={false} />
+            )}
           </>
         )}
       </main>

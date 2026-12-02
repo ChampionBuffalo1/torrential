@@ -19,7 +19,16 @@ export interface Cue {
 }
 
 const TIMING = /^((?:\d+:)?\d{2}:\d{2}[.,]\d{3})\s+-->\s+((?:\d+:)?\d{2}:\d{2}[.,]\d{3})(.*)$/;
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", nbsp: " ", lrm: "", rlm: "", quot: '"', apos: "'" };
+const ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  nbsp: " ",
+  lrm: "",
+  rlm: "",
+  quot: '"',
+  apos: "'",
+};
 /** ASS alignment codes of the numeric keypad: 7 8 9 are the top row, 4 5 6 the middle. */
 const ALIGNMENT = /\{\\an?([1-9])[^}]*\}/;
 

@@ -153,7 +153,7 @@
 @utility slider {
   appearance: none;
   height: --spacing(1);
-  border-radius: calc(infinity * 1px);
+  border-radius: calc(infinity* 1px);
   background: linear-gradient(to right, var(--color-ink) var(--level, 0%), rgb(255 255 255 / 0.25) var(--level, 0%));
   cursor: pointer;
 
@@ -161,7 +161,7 @@
     appearance: none;
     width: --spacing(3);
     height: --spacing(3);
-    border-radius: calc(infinity * 1px);
+    border-radius: calc(infinity* 1px);
     background: var(--color-ink);
   }
 
@@ -169,7 +169,7 @@
     width: --spacing(3);
     height: --spacing(3);
     border: 0;
-    border-radius: calc(infinity * 1px);
+    border-radius: calc(infinity* 1px);
     background: var(--color-ink);
   }
 }

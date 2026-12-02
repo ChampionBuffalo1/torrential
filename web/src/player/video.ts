@@ -22,12 +22,30 @@ export interface VideoState {
 // `timeupdate` is here to catch what no other event announces, such as data arriving for a stalled
 // playhead. It changes nothing most of the time, and then nothing renders.
 const EVENTS = [
-  "loadstart", "emptied", "loadedmetadata", "loadeddata", "durationchange", "canplay", "canplaythrough", "playing",
-  "waiting", "stalled", "play", "pause", "seeking", "seeked", "timeupdate", "ended", "volumechange", "ratechange",
-  "enterpictureinpicture", "leavepictureinpicture",
+  "loadstart",
+  "emptied",
+  "loadedmetadata",
+  "loadeddata",
+  "durationchange",
+  "canplay",
+  "canplaythrough",
+  "playing",
+  "waiting",
+  "stalled",
+  "play",
+  "pause",
+  "seeking",
+  "seeked",
+  "timeupdate",
+  "ended",
+  "volumechange",
+  "ratechange",
+  "enterpictureinpicture",
+  "leavepictureinpicture",
 ] as const;
 
-const same = (a: VideoState, b: VideoState) => (Object.keys(a) as (keyof VideoState)[]).every((key) => a[key] === b[key]);
+const same = (a: VideoState, b: VideoState) =>
+  (Object.keys(a) as (keyof VideoState)[]).every((key) => a[key] === b[key]);
 
 /** Follows one video element while anything subscribes. */
 export class VideoStore {
@@ -58,8 +76,10 @@ export class VideoStore {
   private update = (event?: Event): void => {
     if (event?.type === "emptied") this.started = false;
     const { element } = this;
-    const moving = !element.paused && element.currentTime > 0 && element.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
-    if (event?.type === "playing" || (event?.type === "canplay" && element.currentTime > 0) || moving) this.started = true;
+    const moving =
+      !element.paused && element.currentTime > 0 && element.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
+    if (event?.type === "playing" || (event?.type === "canplay" && element.currentTime > 0) || moving)
+      this.started = true;
     const next = this.read();
     if (same(next, this.state)) return;
     this.state = next;
@@ -91,7 +111,8 @@ export function useVideo<T>(store: VideoStore, select: (state: VideoState) => T)
 export function bufferedAround(element: HTMLVideoElement, reach = 0.5): [number, number] | null {
   const { buffered, currentTime } = element;
   for (let i = 0; i < buffered.length; i++) {
-    if (currentTime >= buffered.start(i) - reach && currentTime < buffered.end(i)) return [buffered.start(i), buffered.end(i)];
+    if (currentTime >= buffered.start(i) - reach && currentTime < buffered.end(i))
+      return [buffered.start(i), buffered.end(i)];
   }
   return null;
 }

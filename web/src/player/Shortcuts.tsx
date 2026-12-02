@@ -8,7 +8,11 @@ export function Shortcuts({ onClose }: { onClose: () => void }) {
   useEffect(() => close.current?.focus(), []);
 
   return (
-    <div data-overlay="" className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+    <div
+      data-overlay=""
+      className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-4"
+      onClick={onClose}
+    >
       <div
         role="dialog"
         aria-modal="true"
@@ -36,7 +40,10 @@ export function Shortcuts({ onClose }: { onClose: () => void }) {
               <h3 className="pb-1 text-xs font-medium text-pencil">{group.title}</h3>
               <dl className="flex flex-col">
                 {group.keys.map((key) => (
-                  <div key={key.keys} className="flex items-baseline justify-between gap-4 border-t border-white/8 py-1.5 text-sm first:border-t-0">
+                  <div
+                    key={key.keys}
+                    className="flex items-baseline justify-between gap-4 border-t border-white/8 py-1.5 text-sm first:border-t-0"
+                  >
                     <dt className="text-soft">{key.does}</dt>
                     <dd className="shrink-0 font-medium whitespace-pre text-ink">
                       <kbd className="font-sans">{key.keys}</kbd>

@@ -36,7 +36,12 @@ function parse(href: string): Route {
   if (parts.length === 0) return { page: "home", query: query.get("q") ?? "" };
   if (parts[0] === "title" && parts.length === 2 && TITLE_ID.test(parts[1]!)) {
     const sources = query.get("sources");
-    return { page: "title", id: parts[1]!, season: number(query.get("season")), sources: sources && VIDEO_REF.test(sources) ? sources : null };
+    return {
+      page: "title",
+      id: parts[1]!,
+      season: number(query.get("season")),
+      sources: sources && VIDEO_REF.test(sources) ? sources : null,
+    };
   }
   if (parts[0] === "play" && parts.length === 2 && VIDEO_REF.test(parts[1]!)) {
     return { page: "play", video: parts[1]!, source: query.get("source") };

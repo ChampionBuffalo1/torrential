@@ -16,7 +16,11 @@ const SIZES: [short: string, label: string, scale: number][] = [
   ["L", "Large", 1.3],
   ["XL", "Extra large", 1.65],
 ];
-const BACKINGS: [label: string, backing: SubtitleBacking][] = [["Shadow", "shadow"], ["Outline", "outline"], ["Box", "box"]];
+const BACKINGS: [label: string, backing: SubtitleBacking][] = [
+  ["Shadow", "shadow"],
+  ["Outline", "outline"],
+  ["Box", "box"],
+];
 
 export function audioLabel(track: AudioTrack): string {
   const language = languageCode(track.language);
@@ -36,7 +40,10 @@ export function offsetText(seconds: number): string {
 }
 
 const Online = ({ exact }: { exact: boolean }) => (
-  <span className="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium whitespace-nowrap text-soft inset-ring inset-ring-white/10 data-exact:text-action data-exact:inset-ring-action/30" data-exact={exact ? "" : undefined}>
+  <span
+    className="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-medium whitespace-nowrap text-soft inset-ring inset-ring-white/10 data-exact:text-action data-exact:inset-ring-action/30"
+    data-exact={exact ? "" : undefined}
+  >
     {exact ? "Online · exact" : "Online"}
   </span>
 );
@@ -69,8 +76,11 @@ export function Settings(props: Props) {
   const { chosen, online } = subtitles;
   const found = online.kind === "found" ? online.options : [];
   /** One row per language: the track in use if it is in that language, else the language's best. */
-  const languages = [...new Set(found.map((option) => option.tag!))].sort((a, b) => found.find((o) => o.tag === a)!.label.localeCompare(found.find((o) => o.tag === b)!.label));
-  const bestOf = (tag: string) => (chosen?.tag === tag && chosen.source?.kind === "online" ? chosen : found.find((option) => option.tag === tag)!);
+  const languages = [...new Set(found.map((option) => option.tag!))].sort((a, b) =>
+    found.find((o) => o.tag === a)!.label.localeCompare(found.find((o) => o.tag === b)!.label),
+  );
+  const bestOf = (tag: string) =>
+    chosen?.tag === tag && chosen.source?.kind === "online" ? chosen : found.find((option) => option.tag === tag)!;
   const wanted = [...preferredLanguages(preferences().subtitles), "en"];
   const near = languages.filter((tag) => wanted.includes(languageCode(tag) ?? "") || chosen?.tag === tag);
   const versions = chosen?.source?.kind === "online" ? found.filter((option) => option.tag === chosen.tag) : [];
@@ -101,7 +111,11 @@ export function Settings(props: Props) {
               onOpen={() => onOpen("audio")}
             />
           )}
-          <MenuLink label="Speed" value={props.speed === 1 ? "Normal" : `${props.speed}×`} onOpen={() => onOpen("speed")} />
+          <MenuLink
+            label="Speed"
+            value={props.speed === 1 ? "Normal" : `${props.speed}×`}
+            onOpen={() => onOpen("speed")}
+          />
           <MenuLink label="Subtitle style" onOpen={() => onOpen("style")} />
         </Menu>
       );
@@ -119,10 +133,18 @@ export function Settings(props: Props) {
             {online.kind === "failed" && <MenuNote>The online lookup did not answer.</MenuNote>}
             {near.map((tag) => track(bestOf(tag)))}
             {versions.length > 1 && (
-              <MenuLink label={`Other ${chosen!.label} versions`} value={String(versions.length - 1)} onOpen={() => onOpen("versions")} />
+              <MenuLink
+                label={`Other ${chosen!.label} versions`}
+                value={String(versions.length - 1)}
+                onOpen={() => onOpen("versions")}
+              />
             )}
             {languages.length > near.length && (
-              <MenuLink label={near.length ? "More languages" : "Languages"} value={String(languages.length - near.length)} onOpen={() => onOpen("languages")} />
+              <MenuLink
+                label={near.length ? "More languages" : "Languages"}
+                value={String(languages.length - near.length)}
+                onOpen={() => onOpen("languages")}
+              />
             )}
           </MenuSection>
           <MenuSection title="Timing and look">
@@ -168,14 +190,24 @@ export function Settings(props: Props) {
         <Menu page={page} title="Subtitle style" onBack={onBack} onClose={onClose}>
           <MenuRow label="Size">
             {SIZES.map(([short, label, scale]) => (
-              <MenuButton key={short} label={`${label} subtitles`} pressed={props.style.scale === scale} onPress={() => props.onStyle({ scale })}>
+              <MenuButton
+                key={short}
+                label={`${label} subtitles`}
+                pressed={props.style.scale === scale}
+                onPress={() => props.onStyle({ scale })}
+              >
                 {short}
               </MenuButton>
             ))}
           </MenuRow>
           <MenuRow label="Background">
             {BACKINGS.map(([label, backing]) => (
-              <MenuButton key={backing} label={`${label} behind subtitles`} pressed={props.style.backing === backing} onPress={() => props.onStyle({ backing })}>
+              <MenuButton
+                key={backing}
+                label={`${label} behind subtitles`}
+                pressed={props.style.backing === backing}
+                onPress={() => props.onStyle({ backing })}
+              >
                 {label}
               </MenuButton>
             ))}
@@ -202,7 +234,12 @@ export function Settings(props: Props) {
       return (
         <Menu page={page} title="Audio" onBack={onBack} onClose={onClose}>
           {audioTracks.map((option) => (
-            <MenuChoice key={option.stream} checked={option.stream === props.audio} detail={audioDetail(option)} onSelect={() => props.onAudio(option.stream)}>
+            <MenuChoice
+              key={option.stream}
+              checked={option.stream === props.audio}
+              detail={audioDetail(option)}
+              onSelect={() => props.onAudio(option.stream)}
+            >
               {audioLabel(option)}
             </MenuChoice>
           ))}

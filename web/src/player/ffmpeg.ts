@@ -11,7 +11,12 @@ export interface Fetching {
  * A file's tracks. When the browser cannot read the file and the engine has no ffmpeg yet, the
  * engine fetches it first, and `onFetch` hears how far the download is.
  */
-export async function readMedia(id: string, file: number, signal: AbortSignal, onFetch: (fetching: Fetching) => void): Promise<MediaInfo> {
+export async function readMedia(
+  id: string,
+  file: number,
+  signal: AbortSignal,
+  onFetch: (fetching: Fetching) => void,
+): Promise<MediaInfo> {
   const first = await media(id, file, signal);
   const how = plan(first, null, true);
   if (first.ffmpeg !== "fetch" || how.kind !== "blocked" || how.reason !== "ffmpeg") return first;
