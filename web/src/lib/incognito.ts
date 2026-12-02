@@ -102,12 +102,11 @@ export function setIncognito(value: boolean): void {
   }
 }
 
+export function onIncognitoChange(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 export function useIncognito(): boolean {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => session !== null,
-  );
+  return useSyncExternalStore(onIncognitoChange, () => session !== null);
 }
