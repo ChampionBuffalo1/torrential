@@ -237,6 +237,14 @@ async fn other_websites_cannot_use_the_engine_through_the_browser() {
     assert_eq!(status(vec!["Origin: https://example.org".into()]).await, 403);
     assert_eq!(status(vec![format!("Origin: http://127.0.0.1:{}", port.wrapping_add(1))]).await, 403);
     assert_eq!(fetch(&h, "GET", "/", &["Sec-Fetch-Site: cross-site"], "").await.0, 403);
+    // A link to the web app opened from another app or website.
+    let link = ["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document"];
+    assert_eq!(fetch(&h, "GET", "/", &link, "").await.0, 200);
+    assert_eq!(fetch(&h, "GET", "/api/jobs", &link, "").await.0, 403);
+    assert_eq!(fetch(&h, "GET", "/engine", &link, "").await.0, 403);
+    assert_eq!(fetch(&h, "GET", &format!("/{}/0/x.mp4", "ab".repeat(20)), &link, "").await.0, 403);
+    let framed = ["Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: iframe"];
+    assert_eq!(fetch(&h, "GET", "/", &framed, "").await.0, 403);
 
     let body = json!({ "refs": ["9b5212"] }).to_string();
     // A form on another website can send a POST, but not one typed as JSON.

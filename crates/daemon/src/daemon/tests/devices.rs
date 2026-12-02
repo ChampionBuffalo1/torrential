@@ -350,6 +350,41 @@ async fn a_phone_pairs_through_a_proxy_at_the_public_address_with_a_secure_cooki
     assert_eq!(mac_again(port).get("/api/devices").await.status, 200, "the web app on this Mac");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_link_tapped_in_another_app_opens_at_the_public_address() {
+    let public_address = PublicAddress::parse("https://tv.example.com");
+    let exposure = Exposure { server: true, public_address, ..Exposure::default() };
+    let h = Harness::with_outside(fake::Search::new(fake::isos()), Outside { exposure, ..Outside::default() });
+    let port = h.running.ctx.http_port;
+    listening(&h, lan(), true).await;
+    let phone = Browser { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port, host: "tv.example.com".into(), cookie: None };
+    let forwarded = "X-Forwarded-For: 198.51.100.4";
+    let tapped = [forwarded, "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: document"];
+    let opened = phone.send("GET", "/", &tapped, "").await;
+    assert_eq!((opened.status, opened.header("location")), (303, Some("/pair")));
+    assert_eq!(phone.send("GET", "/pair", &tapped, "").await.status, 200);
+    assert_eq!(phone.send("HEAD", "/pair", &tapped, "").await.status, 200);
+
+    for headers in [
+        vec![forwarded, "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: cors", "Sec-Fetch-Dest: empty"],
+        vec![forwarded, "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: no-cors", "Sec-Fetch-Dest: document"],
+        vec![forwarded, "Sec-Fetch-Site: cross-site", "Sec-Fetch-Mode: navigate", "Sec-Fetch-Dest: iframe"],
+    ] {
+        let answer = phone.send("GET", "/", &headers, "").await;
+        assert_eq!(
+            (answer.status, answer.body.len()),
+            (403, 0),
+            "the right address says nothing of another: {headers:?}"
+        );
+    }
+    let api = phone.send("GET", "/api/jobs", &tapped, "").await;
+    assert_eq!(api.status, 403, "only pages open from another website");
+    let post = phone
+        .send("POST", "/api/pair", &[tapped[1], tapped[2], tapped[3], forwarded, "Origin: https://example.org"], "{}")
+        .await;
+    assert_eq!(post.status, 403);
+}
+
 /// Waits out the last seconds of a minute, so tries counted by the minute all fall in one.
 async fn early_in_a_minute() {
     let second = torrential_core::time::now().rem_euclid(60);
