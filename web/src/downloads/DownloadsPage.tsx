@@ -96,7 +96,7 @@ export function DownloadsPage() {
   const [problem, setProblem] = useState<ApiError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
-    setTitle("Downloads");
+    setTitle("Downloads", true);
   }, []);
 
   return (
