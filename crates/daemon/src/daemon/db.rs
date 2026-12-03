@@ -139,6 +139,42 @@ CREATE TABLE sessions (
 CREATE INDEX sessions_by_user ON sessions(user);
 "#,
     "DROP TABLE devices;",
+    r#"
+DROP TABLE watched;
+CREATE TABLE watched (
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    video TEXT NOT NULL,
+    title TEXT NOT NULL,
+    position REAL NOT NULL CHECK (position >= 0),
+    duration REAL CHECK (duration IS NULL OR duration > 0),
+    release TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user, video)
+) STRICT;
+CREATE INDEX watched_by_title ON watched(user, title, updated_at);
+DROP TABLE library;
+CREATE TABLE library (
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('film', 'series')),
+    name TEXT NOT NULL,
+    year INTEGER,
+    rating REAL,
+    saved_at INTEGER NOT NULL,
+    PRIMARY KEY (user, title)
+) STRICT;
+CREATE TABLE job_users (
+    job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    first INTEGER NOT NULL CHECK (first IN (0, 1)),
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (job, user)
+) STRICT;
+CREATE INDEX job_users_by_user ON job_users(user);
+INSERT INTO job_users (job, user, first, added_at)
+    SELECT jobs.id, admin.id, 1, unixepoch() FROM jobs,
+        (SELECT id FROM users WHERE role = 'admin' ORDER BY added_at, rowid LIMIT 1) AS admin;
+"#,
 ];
 
 /// The engine's database file, checked and migrated to this version's schema. The store, the
@@ -295,7 +331,8 @@ mod tests {
     fn upgrading_adds_users_and_sessions_and_drops_devices() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
-        let before = connect_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 2]).unwrap().open().unwrap();
+        let users = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE users")).unwrap();
+        let before = connect_with(&path, &MIGRATIONS[..users]).unwrap().open().unwrap();
         before
             .execute(
                 "INSERT INTO devices (id, token_hash, name, added_at, seen_at) VALUES ('d', zeroblob(32), 'TV', 1, 1)",
@@ -323,6 +360,41 @@ mod tests {
         conn.execute("DELETE FROM users WHERE id = 'u'", []).unwrap();
         let sessions: i64 = conn.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0)).unwrap();
         assert_eq!(sessions, 0, "removing a user ends their sessions");
+    }
+
+    #[test]
+    fn upgrading_empties_history_and_gives_the_jobs_to_the_oldest_admin() {
+        let upgrade = |users: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("state.db");
+            let owners = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE job_users")).unwrap();
+            let before = connect_with(&path, &MIGRATIONS[..owners]).unwrap().open().unwrap();
+            before
+                .execute_batch(&format!(
+                    "{users}
+                     INSERT INTO jobs (id, info_hash, dir, selection, max_size, intent, added_at)
+                         VALUES ('j1', 'h1', x'', '[]', 0, 'running', 1), ('j2', 'h2', x'', '[]', 0, 'paused', 2);
+                     INSERT INTO watched (video, title, position, updated_at) VALUES ('tt0063350', 'tt0063350', 60, 1);
+                     INSERT INTO library (title, kind, name, saved_at) VALUES ('tt0063350', 'film', 'Night', 1);"
+                ))
+                .unwrap();
+            drop(before);
+            let conn = connect(&path).unwrap().open().unwrap();
+            let count = |table: &str| -> i64 {
+                conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+            };
+            assert_eq!((count("watched"), count("library"), count("jobs")), (0, 0, 2));
+            let mut owners = conn.prepare("SELECT job, user, first FROM job_users ORDER BY job").unwrap();
+            owners
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<Vec<(String, String, i64)>, _>>()
+                .unwrap()
+        };
+        let people = "INSERT INTO users (id, name, password, role, added_at, password_at) \
+                      VALUES ('v', 'theo', '', 'viewer', 1, 1), ('b', 'bo', '', 'admin', 3, 3), ('a', 'ada', '', 'admin', 2, 2);";
+        assert_eq!(upgrade(people), [("j1".into(), "a".into(), 1), ("j2".into(), "a".into(), 1)]);
+        assert_eq!(upgrade(""), [], "with no admin, the jobs wait for the first");
     }
 
     #[test]

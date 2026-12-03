@@ -28,6 +28,7 @@ use torrential_core::{
     Category, Error, ErrorCode, Job, Profile, Release, SearchQuery, SearchResult, Target, TorrentId,
 };
 
+use super::accounts::{Role, UserId};
 use super::book::Hidden;
 use super::ctx::Ctx;
 use super::downloads::{self, Answer, Searching};
@@ -79,7 +80,7 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
     }
     match (request.method, route) {
         (Method::Post, "search") => return search(conn, request).await,
-        (Method::Get, "events") => return watch::events(conn, request).await,
+        (Method::Get, "events") => return watch::events(conn, request, viewer(asker)).await,
         (Method::Get, "stream") => return watch::stream(conn, request).await,
         (Method::Get, "subtitles") => return watch::subtitles(conn, request).await,
         (Method::Get, "title/sources") => return titles::sources(conn, request, asker).await,
@@ -120,15 +121,19 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Post, "admin/users/password") => users::password(ctx, accounts::read(request)?).await,
         (Method::Get, "tvs") => value(ctx.casts.list()),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,
-        (Method::Post, "cast") => cast::start(ctx, body(request)?).await,
+        (Method::Post, "cast") => cast::start(ctx, body(request)?, person(ctx, asker)?).await,
         (Method::Post, "cast/control") => cast::control(ctx, body(request)?).await,
-        (Method::Post, "play") => value(play::play(ctx, body(request)?).await?),
+        (Method::Post, "play") => value(play::play(ctx, body(request)?, &person(ctx, asker)?).await?),
         (Method::Get, "titles") => titles::search(ctx, request).await,
-        (Method::Get, "title") => titles::page(ctx, request).await,
-        (Method::Post, "watched") => titles::watched(ctx, body(request)?).await,
-        (Method::Post, "watched/forget") => titles::forget(ctx, body(request)?).await,
-        (Method::Post, "library") => titles::library(ctx, body(request)?).await,
-        (Method::Get, "home") => titles::home(ctx).await,
+        (Method::Get, "title") => titles::page(ctx, request, &person(ctx, asker)?).await,
+        (Method::Post, "watched") => titles::watched(ctx, body(request)?, &person(ctx, asker)?).await,
+        (Method::Post, "watched/forget") => titles::forget(ctx, body(request)?, &person(ctx, asker)?).await,
+        (Method::Post, "library") => titles::library(ctx, body(request)?, person(ctx, asker)?).await,
+        (Method::Get, "home") => titles::home(ctx, &person(ctx, asker)?).await,
+        (Method::Post, "history/clear") => {
+            ctx.titles.shelf.clear(&person(ctx, asker)?)?;
+            Ok(serde_json::json!({}))
+        }
         (Method::Get, "branding") => value(BrandingReply::of(&ctx.branding)),
         (Method::Get, "version") => value(VersionReply { version: &ctx.version, notice: ctx.news.line() }),
         (Method::Get, "media") => {
@@ -144,7 +149,11 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
             value(Pieces { pieces: downloads::pieces(ctx, id, file).await? })
         }
         (Method::Get, "jobs") => {
-            let jobs = owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
+            let mut jobs = owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
+            if let Some(user) = viewer(asker) {
+                let mine = ctx.titles.shelf.jobs(user)?;
+                jobs.retain(|job| mine.contains(&job.id));
+            }
             value(Jobs { jobs })
         }
         (Method::Post, "files") => {
@@ -153,8 +162,10 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         }
         (Method::Post, "get") => {
             let Get { reference, unlisted, incognito } = body(request)?;
-            let hidden = Hidden::new(unlisted, incognito);
-            value(Got { job: downloads::start_unwatched(ctx, target(&reference)?, hidden).await? })
+            let (hidden, user) = (Hidden::new(unlisted, incognito), person(ctx, asker)?);
+            let job = downloads::start_unwatched(ctx, target(&reference)?, hidden).await?;
+            ctx.titles.shelf.join(&user, job.id, torrential_core::time::now())?;
+            value(Got { job })
         }
         (Method::Post, "incognito/end") => {
             let Session { session } = body(request)?;
@@ -175,6 +186,26 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
             value(Changes { changes })
         }
         _ => Err(Error::new(ErrorCode::NotFound, format!("the engine has no {} /api/{route}", method(request)))),
+    }
+}
+
+/// Whose history and library a request reads and changes: the person signed in, and for this
+/// user's torrential the oldest admin.
+fn person(ctx: &Ctx, asker: &Asker) -> Result<UserId, Error> {
+    match asker {
+        Asker::Signed(session) => Ok(session.user.clone()),
+        _ => ctx.accounts.oldest_admin()?.ok_or_else(|| {
+            Error::new(ErrorCode::Usage, "torrential has no admin yet, so it keeps no history")
+                .with_hint("set torrential up in the web app, or run torrential users add <name> --admin")
+        }),
+    }
+}
+
+/// A viewer, who sees only the downloads they played. Everyone else sees every download.
+fn viewer(asker: &Asker) -> Option<&UserId> {
+    match asker {
+        Asker::Signed(session) if session.role == Role::Viewer => Some(&session.user),
+        _ => None,
     }
 }
 

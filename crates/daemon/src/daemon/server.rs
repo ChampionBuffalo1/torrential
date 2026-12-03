@@ -14,6 +14,7 @@ use torrential_core::protocol::{
 };
 use torrential_core::{AttemptEvent, CastRequest, Error, ErrorCode, Player, Plays, SearchQuery, TorrentId};
 
+use super::accounts::UserId;
 use super::ctx::Ctx;
 use super::downloads::{
     Answer, JobEvents, Searching, files, get, listed, metadata, pause, play, remove, resume, search, streams,
@@ -32,6 +33,11 @@ use crate::wire;
 
 pub async fn handle(ctx: &Ctx, request: Request) -> Response {
     let owner = &ctx.owner;
+    // This user's torrential plays as the oldest admin, and before there is one, keeps no history.
+    let user = match ctx.accounts.oldest_admin() {
+        Ok(user) => user,
+        Err(error) => return Response::Error { error },
+    };
     let result = match request {
         Request::Hello | Request::Watch { .. } | Request::PlayTitle(_) | Request::GetTitle(_) | Request::Cast(_) => {
             Err(Error::new(ErrorCode::Usage, "this request streams, so it is not a single request"))
@@ -40,8 +46,14 @@ pub async fn handle(ctx: &Ctx, request: Request) -> Response {
         Request::Files { target, timeout_ms } => {
             files(ctx, target, Duration::from_millis(timeout_ms.into())).await.map(|files| Response::Files { files })
         }
-        Request::Get(request) => get(ctx, request).await.map(|reply| Response::Get { reply: Box::new(reply) }),
-        Request::Play(request) => play(ctx, request).await.map(|reply| Response::Play { reply: Box::new(reply) }),
+        Request::Get(request) => get(ctx, request).await.and_then(|reply| {
+            join(ctx, user.as_ref(), reply.job.id)?;
+            Ok(Response::Get { reply: Box::new(reply) })
+        }),
+        Request::Play(request) => play(ctx, request).await.and_then(|reply| {
+            join(ctx, user.as_ref(), reply.job.id)?;
+            Ok(Response::Play { reply: Box::new(reply) })
+        }),
         Request::Status { refs } => {
             owner.ask(|reply| Command::Status { refs, reply }).await.map(|jobs| Response::Jobs { jobs })
         }
@@ -64,17 +76,21 @@ pub async fn handle(ctx: &Ctx, request: Request) -> Response {
         Request::Titles { words } => {
             ctx.titles.catalog.search(words.trim()).await.map(|titles| Response::Titles { titles })
         }
-        Request::Title { id } => title_page(ctx, id).await.map(|page| Response::Title { title: Box::new(page) }),
+        Request::Title { id } => {
+            title_page(ctx, id, user.as_ref()).await.map(|page| Response::Title { title: Box::new(page) })
+        }
         Request::Sources { video } => {
-            sources(ctx, video).await.map(|sources| Response::Sources { sources: Box::new(sources) })
+            sources(ctx, video, user.as_ref()).await.map(|sources| Response::Sources { sources: Box::new(sources) })
         }
         Request::Tvs { fresh } => Ok(Response::Tvs { list: ctx.casts.search(fresh).await }),
         Request::CastControl { tv, action } => {
             ctx.casts.control(tv.as_deref(), action).await.map(|cast| Response::Cast { cast: Box::new(cast) })
         }
-        Request::Home => home(ctx).await.map(|home| Response::Home { home: Box::new(home) }),
+        Request::Home => home(ctx, user.as_ref()).await.map(|home| Response::Home { home: Box::new(home) }),
         Request::Follow { video, release, socket } => {
-            follow::follow(ctx.titles.watching.clone(), video, release, socket);
+            if let Some(user) = user {
+                follow::follow(ctx.titles.watching.clone(), user, video, release, socket);
+            }
             Ok(Response::Ok)
         }
         Request::Indexers => indexers::list(ctx).await.map(|list| Response::Indexers { list }),
@@ -84,6 +100,10 @@ pub async fn handle(ctx: &Ctx, request: Request) -> Response {
         Request::RemoveIndexer { name } => indexers::remove(ctx, &name).await.map(|list| Response::Indexers { list }),
     };
     result.unwrap_or_else(|error| Response::Error { error })
+}
+
+fn join(ctx: &Ctx, user: Option<&UserId>, job: TorrentId) -> Result<(), Error> {
+    user.map_or(Ok(()), |user| ctx.titles.shelf.join(user, job, torrential_core::time::now()))
 }
 
 /// Answers a request at `wire::PATH`, whose token the guard has checked, with its frames. The
@@ -159,8 +179,9 @@ async fn play_title(
 ) -> Result<Response, Error> {
     let _playing = ctx.playing.open()?;
     let TitleRequest { video, source } = request;
+    let user = ctx.accounts.oldest_admin()?;
     let pin = match source {
-        Some(prefix) => Some(pinned(ctx, &video, &prefix).await?.id),
+        Some(prefix) => Some(pinned(ctx, &video, &prefix, user.as_ref()).await?.id),
         None => None,
     };
     let jobs = ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
@@ -173,6 +194,7 @@ async fn play_title(
         plays: Plays::ANY,
         to: to.clone(),
         hidden: Default::default(),
+        user,
     };
     let played = match attempt::run(ctx, ask, |step| drop(steps.send(step))).await {
         Outcome::Played(played) => *played,
@@ -223,7 +245,11 @@ async fn title_frames(conn: &mut Connection<'_>, request: TitleRequest, to: Dest
 /// A cast: a frame for each step of finding a title's source, and returns the cast once the TV
 /// plays it. The cast goes on after the client leaves.
 async fn cast_frames(conn: &mut Connection<'_>, request: CastRequest) -> io::Result<Response> {
-    let (mut view, mut steps) = match conn.ctx.casts.start(request).await {
+    let started = match conn.ctx.accounts.oldest_admin() {
+        Ok(user) => conn.ctx.casts.start(request, user).await,
+        Err(error) => Err(error),
+    };
+    let (mut view, mut steps) = match started {
         Ok(started) => started,
         Err(error) => return Ok(Response::Error { error }),
     };

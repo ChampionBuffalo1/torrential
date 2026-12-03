@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use torrential_core::{Cast, CastAction, CastRequest, Error, ErrorCode, Target, VideoRef};
 
+use super::super::accounts::UserId;
 use super::super::ctx::Ctx;
 
 #[derive(Deserialize)]
@@ -36,8 +37,8 @@ pub struct Start {
     start_at: Option<f64>,
 }
 
-/// `POST /api/cast`: starts a cast and answers with it at once. `GET /api/tvs` follows it.
-pub async fn start(ctx: &Ctx, request: Start) -> Result<Value, Error> {
+/// `POST /api/cast`: starts a cast for `user` and answers with it at once. `GET /api/tvs` follows it.
+pub async fn start(ctx: &Ctx, request: Start, user: UserId) -> Result<Value, Error> {
     let Start { tv, video, source, reference, file, subtitle, start_at } = request;
     let (target, video) = match (reference, video) {
         (Some(reference), video) => (super::target(&reference)?, video),
@@ -45,7 +46,7 @@ pub async fn start(ctx: &Ctx, request: Start) -> Result<Value, Error> {
         (None, None) => return Err(Error::new(ErrorCode::Usage, "the cast names nothing to play: give video or ref")),
     };
     let request = CastRequest { tv, target, source, file, video, subtitle, start_at };
-    let (view, _) = ctx.casts.start(request).await?;
+    let (view, _) = ctx.casts.start(request, Some(user)).await?;
     let cast = view.borrow().clone();
     super::value(CastReply { cast })
 }

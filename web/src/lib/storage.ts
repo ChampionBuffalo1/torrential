@@ -1,4 +1,5 @@
-// What the app remembers in this browser: where each video stopped, and how the player was set.
+// What the app remembers in this browser: where each video stopped for the person signed in, and
+// how the player was set.
 
 import { FINISHED_SHARE, FINISHED_WITHIN } from "../wire";
 import { isIncognito } from "./incognito";
@@ -42,6 +43,8 @@ export interface Preferences {
 const POSITIONS = "torrential:positions";
 const PREFERENCES = "torrential:preferences";
 const OFFSETS = "torrential:subtitle-offsets";
+/** What `forgetHistory` sends. */
+export const HISTORY_FORGOTTEN = "torrential:history-forgotten";
 const KEPT = 200;
 export const SUBTITLE_STYLE: SubtitleStyle = { scale: 1, backing: "shadow", lift: 7 };
 const DEFAULTS: Preferences = {
@@ -70,15 +73,39 @@ function write(key: string, value: unknown): void {
   }
 }
 
+function remove(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Storage that refuses this kept nothing.
+  }
+}
+
+/** The person signed in, whose history the keys below hold. */
+let person = "";
+const mine = (key: string) => `${key}:${person}`;
+
+/** Keeps history for the person with `id`, and drops what this browser kept before accounts, which was no one's. */
+export function keepHistoryFor(id: string): void {
+  person = id;
+  [POSITIONS, OFFSETS].forEach(remove);
+}
+
+/** Forgets the history this browser keeps for the person signed in. */
+export function forgetHistory(): void {
+  [POSITIONS, OFFSETS].map(mine).forEach(remove);
+  dispatchEvent(new Event(HISTORY_FORGOTTEN));
+}
+
 const key = (id: string, file: number) => `${id}:${file}`;
 
 export function position(id: string, file: number): Position | null {
-  return read<Record<string, Position>>(POSITIONS, {})[key(id, file)] ?? null;
+  return read<Record<string, Position>>(mine(POSITIONS), {})[key(id, file)] ?? null;
 }
 
 /** Newest first. */
 export function positions(): Position[] {
-  return Object.values(read<Record<string, Position>>(POSITIONS, {})).sort((a, b) => b.at - a.at);
+  return Object.values(read<Record<string, Position>>(mine(POSITIONS), {})).sort((a, b) => b.at - a.at);
 }
 
 /** The last seconds of a video are credits, so stopping there counts as finishing it. */
@@ -88,18 +115,18 @@ export function isFinished(time: number, duration: number): boolean {
 
 export function savePosition(entry: Omit<Position, "finished" | "at">): void {
   if (isIncognito()) return;
-  const all = read<Record<string, Position>>(POSITIONS, {});
+  const all = read<Record<string, Position>>(mine(POSITIONS), {});
   all[key(entry.id, entry.file)] = { ...entry, finished: isFinished(entry.time, entry.duration), at: Date.now() };
   const newest = Object.entries(all)
     .sort(([, a], [, b]) => b.at - a.at)
     .slice(0, KEPT);
-  write(POSITIONS, Object.fromEntries(newest));
+  write(mine(POSITIONS), Object.fromEntries(newest));
 }
 
 export function forgetPosition(id: string, file: number): void {
-  const all = read<Record<string, Position>>(POSITIONS, {});
+  const all = read<Record<string, Position>>(mine(POSITIONS), {});
   delete all[key(id, file)];
-  write(POSITIONS, all);
+  write(mine(POSITIONS), all);
 }
 
 export function preferences(): Preferences {
@@ -116,14 +143,14 @@ export function savePreferences(change: Partial<Preferences>): void {
  * earlier. `track` is the track's key in the subtitle menu.
  */
 export function subtitleOffset(id: string, file: number, track: string): number {
-  return read<Record<string, number>>(OFFSETS, {})[`${id}:${file}:${track}`] ?? 0;
+  return read<Record<string, number>>(mine(OFFSETS), {})[`${id}:${file}:${track}`] ?? 0;
 }
 
 export function saveSubtitleOffset(id: string, file: number, track: string, seconds: number): void {
-  const all = read<Record<string, number>>(OFFSETS, {});
+  const all = read<Record<string, number>>(mine(OFFSETS), {});
   const name = `${id}:${file}:${track}`;
   // Insertion order is age order, so re-adding keeps the newest KEPT.
   delete all[name];
   if (seconds !== 0) all[name] = seconds;
-  write(OFFSETS, Object.fromEntries(Object.entries(all).slice(-KEPT)));
+  write(mine(OFFSETS), Object.fromEntries(Object.entries(all).slice(-KEPT)));
 }

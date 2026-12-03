@@ -1488,6 +1488,7 @@ async fn a_title_play_whose_download_goes_before_its_video_is_served_fails_with_
         plays: torrential_core::Plays::BROWSER,
         to: Destination::Plays,
         hidden: Default::default(),
+        user: Some("ada".into()),
     };
     let outcome = attempt::run(&h.running.ctx, ask, |_| {}).await;
     h.changes(Request::Remove { refs: vec![prefix(&night[3])], delete: false }).await.unwrap();
@@ -1602,6 +1603,76 @@ async fn where_a_person_stopped_shows_on_every_connection_and_decides_what_comes
     assert_eq!(refused.iter().map(|r| error(r).0).collect::<Vec<_>>(), [400, 400]);
 }
 
+/// Signs bo in as a viewer, and answers the cookie their browser sends.
+fn viewer(h: &Harness) -> String {
+    use sha2::Digest;
+    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
+    let hash: [u8; 32] = sha2::Sha256::digest([0xb0; 32]).into();
+    conn.execute_batch(
+        "INSERT INTO users (id, name, password, role, added_at, password_at) VALUES ('bo', 'bo', '', 'viewer', 1, 1)",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sessions (id, user, token_hash, remember, added_at, seen_at) VALUES ('bo', 'bo', ?1, 1, ?2, ?2)",
+        rusqlite::params![hash.as_slice(), torrential_core::time::now()],
+    )
+    .unwrap();
+    format!("Cookie: torrential_session={}", "b0".repeat(32))
+}
+
+/// A request from the browser that sends `cookie`.
+async fn send_as(h: &Harness, cookie: &str, method: &str, path: &str, body: Option<Value>) -> Value {
+    let page = Page(Page::stranger(h, Ipv4Addr::LOCALHOST).await.0, Some(cookie.to_string()));
+    let body = body.map(|body| body.to_string()).unwrap_or_default();
+    let (status, _, body) = exchange(page, method, path, &["Content-Type: application/json"], &body).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_on_one_film_keep_their_own_places_and_a_viewer_sees_only_their_downloads() {
+    let h = Harness::new();
+    let bo = viewer(&h);
+    let (film, other) = (torrent(76, "night", &[("Night.mkv", GIB)]), torrent(77, "other", &[("Other.mkv", GIB)]));
+    h.swarm.publish(film.clone());
+    h.swarm.publish(other.clone());
+    let (_, played) = post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    post(&h, "/api/play", json!({ "ref": magnet_link(&other) })).await;
+    let joined = send_as(&h, &bo, "POST", "/api/play", Some(json!({ "ref": prefix(&film) }))).await;
+    let id = played["job"]["id"].clone();
+    assert_eq!(joined["job"]["id"], id, "both play one download");
+
+    let at = |position: f64| json!({ "video": "tt0063350", "position": position, "duration": 5760.0, "starts": true });
+    assert_eq!(post(&h, "/api/watched", at(600.0)).await.1["kept"], json!(true));
+    assert_eq!(send_as(&h, &bo, "POST", "/api/watched", Some(at(1800.0))).await["kept"], json!(true));
+    let resume = |home: Value| home["continue"].as_array().unwrap().iter().map(|c| c["resume_at"].clone()).collect();
+    let ada_home = || async { resume(get(&h, "/api/home").await.1) };
+    let bo_home = || async { resume(send_as(&h, &bo, "GET", "/api/home", None).await) };
+    assert_eq!((ada_home().await, bo_home().await), (vec![json!(600.0)], vec![json!(1800.0)]));
+
+    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
+    let mut players = conn.prepare("SELECT user, first FROM job_users WHERE job = ?1 ORDER BY user").unwrap();
+    let players: Vec<(String, bool)> = players
+        .query_map([id.as_str().unwrap()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(players, [("ada".into(), true), ("bo".into(), false)]);
+
+    let ids = |jobs: &Value| jobs.as_array().unwrap().iter().map(|job| job["id"].clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&get(&h, "/api/jobs").await.1["jobs"]).len(), 2, "the admin sees every download");
+    assert_eq!(ids(&send_as(&h, &bo, "GET", "/api/jobs", None).await["jobs"]), std::slice::from_ref(&id));
+    let mut events = Page(Page::stranger(&h, Ipv4Addr::LOCALHOST).await.0, Some(bo.clone()));
+    events.send("GET", "/api/events", &[], "").await;
+    assert_eq!(events.head().await.0, 200);
+    assert_eq!(ids(&events.event().await["jobs"]), [id], "the viewer's events start with their downloads");
+
+    assert_eq!(send_as(&h, &bo, "POST", "/api/history/clear", Some(json!({}))).await, json!({}));
+    assert_eq!((ada_home().await, bo_home().await), (vec![json!(600.0)], vec![]));
+    assert_eq!(ids(&send_as(&h, &bo, "GET", "/api/jobs", None).await["jobs"]), Vec::<Value>::new());
+    assert_eq!(h.status().await.len(), 2, "clearing history deletes no download");
+}
+
 /// The fake catalog's titles kept on this machine, behind a network that drops every packet: no
 /// lookup ever answers.
 struct Unanswered(catalog_port::Fake);
@@ -1646,9 +1717,10 @@ async fn home_answers_at_once_from_the_details_kept_here_when_the_catalog_never_
         release: None,
         at,
     };
-    shelf.watch(&watched("tt0063350", 1834.2, 30)).unwrap();
-    shelf.watch(&watched("tt1727587", 60.0, 20)).unwrap();
-    shelf.watch(&watched("tt9999901:1:1", 5760.0, 10)).unwrap();
+    let ada = "ada".into();
+    shelf.watch(&ada, &watched("tt0063350", 1834.2, 30)).unwrap();
+    shelf.watch(&ada, &watched("tt1727587", 60.0, 20)).unwrap();
+    shelf.watch(&ada, &watched("tt9999901:1:1", 5760.0, 10)).unwrap();
     let sintel = TitleCard {
         id: "tt1727587".parse().unwrap(),
         kind: Kind::Film,
@@ -1657,7 +1729,7 @@ async fn home_answers_at_once_from_the_details_kept_here_when_the_catalog_never_
         rating: Some(7.4),
     };
     let shelving = Shelving::Save(sintel);
-    h.running.ctx.owner.ask(|reply| Command::Library { shelving, reply }).await.unwrap();
+    h.running.ctx.owner.ask(|reply| Command::Library { user: ada, shelving, reply }).await.unwrap();
 
     let started = Instant::now();
     let home = tokio::time::timeout(Duration::from_secs(10), get(&h, "/api/home")).await.expect("home answers");

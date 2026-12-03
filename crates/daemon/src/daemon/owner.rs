@@ -12,6 +12,7 @@ use torrential_core::{
     TorrentId,
 };
 
+use super::accounts::UserId;
 use super::admission::{self, Cap, Plan};
 use super::book::{self, Hidden, Home, Intent, JobEntry, JobRecord, Linked, Observed, Phase, Verify};
 use super::engine_port::{Activity, AddSource, AddTorrent, EngineEvent, EngineHandle};
@@ -219,7 +220,7 @@ pub enum Command {
     Watch { refs: Vec<String>, reply: Reply<(Vec<Job>, broadcast::Receiver<Update>)> },
     StreamFile { id: TorrentId, index: u32, reply: Reply<StreamFile> },
     Stream { id: TorrentId, index: u32, reply: Reply<(StreamFile, Lease)> },
-    Library { shelving: Shelving, reply: Reply<()> },
+    Library { user: UserId, shelving: Shelving, reply: Reply<()> },
     RecordResults(Vec<(Release, Option<SavedLink>)>),
     Shutdown { reply: oneshot::Sender<()> },
     Restart { reply: Reply<()> },
@@ -272,7 +273,7 @@ struct Stopping {
 pub struct Owner {
     store: Store,
     shelf: Arc<Shelf>,
-    /// The titles in the library. Every save goes through the owner, so this is the library.
+    /// The titles anyone saved. Every save goes through the owner, so this is the library.
     saved: BTreeSet<TitleId>,
     jobs: BTreeMap<TorrentId, JobEntry>,
     tombstones: Vec<Tombstone>,
@@ -338,7 +339,7 @@ impl Owner {
             tombstones: store.tombstones(now)?,
             tending: Tending::new(deleter),
             store,
-            saved: shelf.saved()?.into_iter().map(|card| card.id).collect(),
+            saved: shelf.titles_saved()?,
             shelf,
             jobs,
             probes: BTreeSet::new(),
@@ -519,8 +520,8 @@ impl Owner {
                 let streaming = self.stream_file(id, index).and_then(|file| Ok((file, self.lease(id)?)));
                 let _ = reply.send(streaming);
             }
-            Command::Library { shelving, reply } => {
-                let _ = reply.send(self.library(shelving));
+            Command::Library { user, shelving, reply } => {
+                let _ = reply.send(self.library(&user, shelving));
             }
             Command::RecordResults(releases) => self.record_results(releases),
             Command::Shutdown { reply } => self.begin_stop(Stopper::Exit(Some(reply))),

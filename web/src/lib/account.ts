@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { type ApiError, asApiError, EngineError, me, type User } from "../api";
+import { keepHistoryFor } from "./storage";
 
 export type Account = { state: "loading" } | { state: "failed"; error: ApiError } | { state: "signed"; user: User };
 
@@ -14,7 +15,9 @@ function subscribe(listener: () => void): () => void {
 /** Reads who is signed in, at start and after their password changes. A browser that is not signed in leaves for the sign-in page. */
 export async function loadAccount(): Promise<void> {
   try {
-    account = { state: "signed", user: (await me()).user };
+    const { user } = await me();
+    keepHistoryFor(user.id);
+    account = { state: "signed", user };
   } catch (thrown) {
     if (thrown instanceof EngineError && thrown.status === 401) return;
     account = { state: "failed", error: asApiError(thrown) };

@@ -14,8 +14,8 @@
 //   GET  /api/thumbnail?id=&file=&t=                    JPEG, see thumbnailUrl
 //   POST /api/ffmpeg      {}                            NDJSON stream of FfmpegMessage
 //   GET  /api/pieces?id=&file=                          FilePieces
-//   GET  /api/events                                    server-sent events, each `data:` a JobEvent
-//   GET  /api/jobs                                      { jobs: Job[] }
+//   GET  /api/events                                    server-sent events, each `data:` a JobEvent, a viewer's of only the downloads they played
+//   GET  /api/jobs                                      { jobs: Job[] }, a viewer's only the downloads they played
 //   POST /api/files       { ref }                       FilesReply
 //   POST /api/get         { ref, unlisted?, incognito? }  { job: Job }, a play no one watches yet
 //   POST /api/incognito/end  { session }                { changes: Change[] }, deletes what the session downloaded
@@ -23,7 +23,7 @@
 //   POST /api/remove      { refs, delete? }              { changes: Change[] }
 //   GET  /{id}/{file index}/{name}                      the file's bytes, with Range support
 //
-// Films and series, by IMDb ID:
+// Films and series, by IMDb ID. Where each person stopped and what they saved are theirs alone:
 //
 //   GET  /api/titles?q=                                    TitleSearch
 //   GET  /api/title?id=                                    TitlePage
@@ -34,6 +34,7 @@
 //   POST /api/watched/forget Forget                        {}
 //   POST /api/library        { title, saved }              { saved: boolean }
 //   GET  /api/home                                         Home
+//   POST /api/history/clear  {}                            {}, forgets what the person watched and the downloads they joined
 //
 // Accounts. A browser that is not signed in gets 401 from every route, and the engine's own
 // /login?next= page for every page:
@@ -527,6 +528,10 @@ export function setSaved(title: string, saved: boolean): Promise<boolean> {
 
 export function home(signal?: AbortSignal): Promise<Home> {
   return request<Home>("/api/home", { signal });
+}
+
+export function clearHistory(): Promise<void> {
+  return post<object>("/api/history/clear", {}).then(() => {});
 }
 
 export function me(): Promise<Me> {

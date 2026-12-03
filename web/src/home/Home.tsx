@@ -16,7 +16,7 @@ import { useIncognito } from "../lib/incognito";
 import { useJobs } from "../lib/jobs";
 import { useLinkMode } from "../lib/linkMode";
 import { fileName, readable } from "../lib/release";
-import { forgetPosition, type Position, positions, savePosition } from "../lib/storage";
+import { forgetPosition, HISTORY_FORGOTTEN, type Position, positions, savePosition } from "../lib/storage";
 import { useLatest } from "../lib/useLatest";
 import { SearchField, useSearchText } from "../search/SearchField";
 import { homePath, Link, navigate, playPath, titlePath, torrentsPath, watchPath } from "../router";
@@ -312,6 +312,15 @@ function Shelf({ linkMode }: { linkMode: boolean }) {
     lastShelf ? { kind: "ready", home: lastShelf } : { kind: "loading" },
   );
   const [links, setLinks] = useState(unfinishedLinks);
+  const [forgotten, setForgotten] = useState(0);
+  useEffect(() => {
+    const forget = () => {
+      setLinks(unfinishedLinks());
+      setForgotten((times) => times + 1);
+    };
+    addEventListener(HISTORY_FORGOTTEN, forget);
+    return () => removeEventListener(HISTORY_FORGOTTEN, forget);
+  }, []);
   // Asks again when the engine comes back.
   const live = useJobs().link === "live";
   const incognito = useIncognito();
@@ -322,7 +331,7 @@ function Shelf({ linkMode }: { linkMode: boolean }) {
       setState({ kind: "ready", home: found });
     },
     (error) => setState({ kind: "failed", error }),
-    [live],
+    [live, forgotten],
   );
 
   const shelf = state.kind === "ready" ? state.home : EMPTY;

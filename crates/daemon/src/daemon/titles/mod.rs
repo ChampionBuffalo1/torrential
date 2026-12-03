@@ -20,6 +20,7 @@ use torrential_core::{
     Release, ReleaseId, SearchQuery, Skip, TitleDetails, TitleId, TorrentId, VideoRef,
 };
 
+use super::accounts::UserId;
 use super::ctx::Ctx;
 use super::downloads::search;
 use super::owner::Command;
@@ -143,12 +144,17 @@ impl Titles {
         line
     }
 
+    /// What `user` watched of `title`. With no one, nothing.
+    pub fn watched(&self, user: Option<&UserId>, title: &TitleId) -> Result<Vec<torrential_core::Watched>, Error> {
+        user.map_or(Ok(Vec::new()), |user| self.shelf.watched(user, title))
+    }
+
     /// The film or episode `video` names, from the catalog's details alone. A series without an
-    /// episode is its next episode to watch, or its first when the person has caught up.
-    pub async fn resolve(&self, video: &VideoRef, now: i64) -> Result<Resolved, Error> {
+    /// episode is `user`'s next episode to watch, or its first when they have caught up.
+    pub async fn resolve(&self, video: &VideoRef, now: i64, user: Option<&UserId>) -> Result<Resolved, Error> {
         let details = self.catalog.title(&video.title).await?;
         let video = match (details.card.kind, video.episode) {
-            (Kind::Series, None) => next_episode(&details, &self.shelf.watched(&video.title)?, now)?,
+            (Kind::Series, None) => next_episode(&details, &self.watched(user, &video.title)?, now)?,
             _ => video.clone(),
         };
         let episode = playable(&details, video.episode, now)?.cloned();
@@ -254,40 +260,41 @@ pub fn playable(details: &TitleDetails, episode: Option<Episode>, now: i64) -> R
     })
 }
 
-/// One title as the catalog describes it, with where the person stopped, what plays next, and
-/// the downloads made by playing it. The socket's `title` and `GET /api/title` both answer with it.
-pub(super) async fn title_page(ctx: &Ctx, id: TitleId) -> Result<TitlePage, Error> {
+/// One title as the catalog describes it, with where `user` stopped, what plays next, and the
+/// downloads made by playing it. The socket's `title` and `GET /api/title` both answer with it.
+pub(super) async fn title_page(ctx: &Ctx, id: TitleId, user: Option<&UserId>) -> Result<TitlePage, Error> {
     let now = torrential_core::time::now();
     let details = ctx.titles.catalog.title(&id).await?;
-    let watched = ctx.titles.shelf.watched(&id)?;
+    let watched = ctx.titles.watched(user, &id)?;
     let jobs = ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
     Ok(TitlePage {
         next: next(&details, &watched, now),
         play_target: play_target(&details, &watched, now),
-        saved: ctx.titles.shelf.is_saved(&id)?,
+        saved: user.map_or(Ok(false), |user| ctx.titles.shelf.is_saved(user, &id))?,
         downloads: jobs.into_iter().filter(|job| job.title.as_ref().is_some_and(|link| link.title == id)).collect(),
         watched,
         details,
     })
 }
 
-/// For each title watched lately, its video to go on with, and the saved titles. A finished film,
-/// and a series the person has caught up with, are left out. The catalog lookups share one
-/// deadline, so an unreachable catalog cannot hold the lists up. Past it, each title's details
+/// For each title `user` watched lately, its video to go on with, and the titles they saved. A
+/// finished film, and a series they have caught up with, are left out. The catalog lookups share
+/// one deadline, so an unreachable catalog cannot hold the lists up. Past it, each title's details
 /// come from the copy kept on this machine, and a title with none is left out.
-pub(super) async fn home(ctx: &Ctx) -> Result<Home, Error> {
+pub(super) async fn home(ctx: &Ctx, user: Option<&UserId>) -> Result<Home, Error> {
+    let Some(user) = user else { return Ok(Home { going_on: Vec::new(), saved: Vec::new() }) };
     let now = torrential_core::time::now();
     let deadline = tokio::time::Instant::now() + ctx.titles.timing.home;
     let catalog = &ctx.titles.catalog;
     let mut going_on = Vec::new();
-    for recent in ctx.titles.shelf.recent(CONTINUE_MOST)? {
+    for recent in ctx.titles.shelf.recent(user, CONTINUE_MOST)? {
         let id = &recent.video.title;
         let details = match tokio::time::timeout_at(deadline, catalog.title(id)).await {
             Ok(looked_up) => looked_up.ok(),
             Err(_) => catalog.kept(id).await,
         };
         let Some(details) = details else { continue };
-        let watched = ctx.titles.shelf.watched(&recent.video.title)?;
+        let watched = ctx.titles.shelf.watched(user, &recent.video.title)?;
         let Some(Next { video, resume_at }) = next(&details, &watched, now) else { continue };
         let episode = video
             .episode
@@ -295,13 +302,13 @@ pub(super) async fn home(ctx: &Ctx) -> Result<Home, Error> {
         let duration = watched.iter().find(|w| w.video == video).and_then(|w| w.duration);
         going_on.push(Continue { title: details.card, video, episode, resume_at, duration });
     }
-    Ok(Home { going_on, saved: ctx.titles.shelf.saved()? })
+    Ok(Home { going_on, saved: ctx.titles.shelf.saved(user)? })
 }
 
 /// The releases of the film or episode `video` names, in the order a play tries them, then those
 /// ranked last for what their catalog says.
-pub(super) async fn sources(ctx: &Ctx, video: VideoRef) -> Result<TitleSources, Error> {
-    let title = ctx.titles.resolve(&video, torrential_core::time::now()).await?;
+pub(super) async fn sources(ctx: &Ctx, video: VideoRef, user: Option<&UserId>) -> Result<TitleSources, Error> {
+    let title = ctx.titles.resolve(&video, torrential_core::time::now(), user).await?;
     let mut result = search(ctx, ctx.titles.query(&title, (ctx.preferences)(), Player::External).await?).await?;
     let jobs = ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
     let ffmpeg = ctx.media.ffmpeg.converts();
@@ -327,9 +334,9 @@ pub(super) async fn sources(ctx: &Ctx, video: VideoRef) -> Result<TitleSources, 
 
 /// The release among `video`'s sources whose ID starts with `prefix`, or that is the download
 /// here of a release whose ID does, as listed before the download started.
-pub(super) async fn pinned(ctx: &Ctx, video: &VideoRef, prefix: &str) -> Result<Release, Error> {
+pub(super) async fn pinned(ctx: &Ctx, video: &VideoRef, prefix: &str, user: Option<&UserId>) -> Result<Release, Error> {
     let parsed: HexPrefix = prefix.parse()?;
-    let sources = sources(ctx, video.clone()).await?;
+    let sources = sources(ctx, video.clone(), user).await?;
     let name = title_name(&sources.title, sources.video.episode);
     let jobs = ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
     let found_as = |release: &Release| {
@@ -364,12 +371,21 @@ mod tests {
     }
 
     async fn resolve(titles: &Titles, text: &str) -> Result<String, (ErrorCode, String)> {
-        titles.resolve(&video(text), 1_762_990_000).await.map(|r| r.name()).map_err(|e| (e.code, e.message))
+        let ada = UserId::from("ada");
+        titles.resolve(&video(text), 1_762_990_000, Some(&ada)).await.map(|r| r.name()).map_err(|e| (e.code, e.message))
     }
 
     fn titles(dir: &tempfile::TempDir) -> Titles {
         let path = dir.path().join("state.db");
-        let shelf = Shelf::open(&crate::daemon::db::connect(&path).unwrap()).unwrap();
+        let db = crate::daemon::db::connect(&path).unwrap();
+        db.open()
+            .unwrap()
+            .execute(
+                "INSERT INTO users (id, name, password, role, added_at, password_at) VALUES ('ada', 'ada', '', 'admin', 1, 1)",
+                [],
+            )
+            .unwrap();
+        let shelf = Shelf::open(&db).unwrap();
         Titles::new(Arc::new(catalog_port::Fake::default()), Arc::new(shelf), Timing::default())
     }
 
@@ -536,9 +552,9 @@ mod tests {
             release: None,
             at,
         };
-        titles.shelf.watch(&finished("tt9999901:1:1", 10)).unwrap();
+        titles.shelf.watch(&"ada".into(), &finished("tt9999901:1:1", 10)).unwrap();
         assert_eq!(resolve(&titles, "tt9999901").await, Ok("Harbor Lights S01E02".into()));
-        titles.shelf.watch(&finished("tt9999901:2:1", 20)).unwrap();
+        titles.shelf.watch(&"ada".into(), &finished("tt9999901:2:1", 20)).unwrap();
         assert_eq!(
             resolve(&titles, "tt9999901").await,
             Ok("Harbor Lights S01E01".into()),

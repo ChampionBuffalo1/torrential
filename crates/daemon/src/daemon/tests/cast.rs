@@ -521,7 +521,7 @@ fn by_hand(target: Target) -> CastRequest {
 
 /// Where the person stopped Night of the Living Dead, by the watch history.
 fn kept(h: &Harness) -> Option<(f64, Option<f64>)> {
-    let watched = h.running.ctx.titles.shelf.watched(&night().title).unwrap();
+    let watched = h.running.ctx.titles.shelf.watched(&"ada".into(), &night().title).unwrap();
     watched.iter().find(|w| w.video == night()).map(|w| (w.position, w.duration))
 }
 
@@ -657,7 +657,7 @@ async fn a_cast_that_resumes_shows_where_it_resumes_while_the_tv_seeks_there() {
 
     let request =
         CastRequest { video: Some(night()), start_at: Some(2_473.0), ..by_hand(Target::Prefix(prefix(&film))) };
-    let (mut view, _) = h.running.ctx.casts.start(request).await.unwrap();
+    let (mut view, _) = h.running.ctx.casts.start(request, Some("ada".into())).await.unwrap();
     let shown = Arc::new(Mutex::new(Vec::new()));
     let watching = tokio::spawn({
         let shown = shown.clone();
@@ -760,7 +760,7 @@ async fn a_cast_holds_off_an_update_while_it_finds_its_source_and_none_starts_wh
     let h = harness(&tv, search);
     let playing = &h.running.ctx.playing;
 
-    let (mut view, _) = h.running.ctx.casts.start(by_hand(Target::Title(night()))).await.unwrap();
+    let (mut view, _) = h.running.ctx.casts.start(by_hand(Target::Title(night())), Some("ada".into())).await.unwrap();
     let held = playing.try_close().is_none();
     let state = view.borrow().state.clone();
     let stopped = control(&h, CastAction::Stop).await.unwrap_err();

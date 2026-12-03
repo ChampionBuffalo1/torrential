@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 use torrential_core::protocol::{Change, ChangeResult, Kept};
 use torrential_core::{Error, TorrentId};
 
+use super::super::accounts::UserId;
 use super::super::book::{Home, Identity, Intent, JobEntry, Observed, Play};
 use super::super::files;
 use super::super::store::{Store, Tombstone};
@@ -506,18 +507,18 @@ impl Owner {
         self.schedule();
     }
 
-    /// Saves a title in the library, or takes it out. A play of a title saved while it leaves the
-    /// plays folder stays.
-    pub(super) fn library(&mut self, shelving: Shelving) -> Result<(), Error> {
+    /// Saves a title in `user`'s library, or takes it out. A play of a title saved while it leaves
+    /// the plays folder stays.
+    pub(super) fn library(&mut self, user: &UserId, shelving: Shelving) -> Result<(), Error> {
         let card = match shelving {
             Shelving::Unsave(title) => {
-                self.shelf.unsave_title(&title)?;
-                self.saved.remove(&title);
+                self.shelf.unsave_title(user, &title)?;
+                self.saved = self.shelf.titles_saved()?;
                 return Ok(());
             }
             Shelving::Save(card) => card,
         };
-        self.shelf.save_title(&card, now())?;
+        self.shelf.save_title(user, &card, now())?;
         self.saved.insert(card.id.clone());
         let kept: Vec<TorrentId> = self
             .tending

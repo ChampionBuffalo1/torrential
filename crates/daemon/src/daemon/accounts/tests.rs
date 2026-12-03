@@ -316,3 +316,27 @@ async fn the_oldest_admin_is_chosen_by_role_not_by_who_came_first() {
     home.accounts.remove(&maya.id).unwrap();
     assert_eq!(home.accounts.oldest_admin().unwrap(), Some(ines.id));
 }
+
+#[tokio::test]
+async fn making_an_admin_gives_the_downloads_no_one_has_to_the_oldest_admin() {
+    let home = Home::new();
+    let job = |id: &str| {
+        let sql = "INSERT INTO jobs (id, info_hash, dir, selection, max_size, intent, added_at) \
+                   VALUES (?1, 'h', x'', '[]', 0, 'running', 1)";
+        home.sql().execute(sql, [id]).unwrap();
+    };
+    let owners = || -> Vec<(String, String, bool)> {
+        let sql = home.sql();
+        let mut rows = sql
+            .prepare("SELECT job, users.name, first FROM job_users JOIN users ON users.id = user ORDER BY job")
+            .unwrap();
+        rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    job("j1");
+    home.add("ada", Role::Admin, NOW).await;
+    job("j2");
+    home.add("bo", Role::Viewer, NOW + 1).await;
+    assert_eq!(owners(), [("j1".into(), "ada".into(), true)], "a viewer is given nothing");
+    home.add("cy", Role::Admin, NOW + 2).await;
+    assert_eq!(owners(), [("j1".into(), "ada".into(), true), ("j2".into(), "ada".into(), true)]);
+}

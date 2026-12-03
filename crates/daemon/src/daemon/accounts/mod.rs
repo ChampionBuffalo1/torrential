@@ -41,7 +41,7 @@ const USER: &str = "users.id, users.name, users.role, users.added_at, users.pass
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize)]
 #[serde(transparent)]
-pub(crate) struct UserId(String);
+pub struct UserId(String);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -203,7 +203,9 @@ impl Accounts {
             must_change,
             seen_at: None,
         };
-        let added = self.conn().execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(|e| self.fail(e))?;
+        let added = tx.execute(
             &format!(
                 "INSERT INTO users (id, name, password, role, added_at, password_at, must_change) \
                  SELECT ?1, ?2, ?3, ?4, ?5, ?5, ?6 WHERE {only}"
@@ -212,11 +214,24 @@ impl Accounts {
         );
         match added {
             Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) => {
-                Err(Error::new(ErrorCode::Usage, format!("someone already has the username {name}")))
+                return Err(Error::new(ErrorCode::Usage, format!("someone already has the username {name}")));
             }
-            Ok(0) => Err(Error::new(ErrorCode::Usage, "torrential is set up already, so sign in")),
-            added => added.map(|_| user).map_err(|e| self.fail(e)),
+            Ok(0) => return Err(Error::new(ErrorCode::Usage, "torrential is set up already, so sign in")),
+            added => added.map_err(|e| self.fail(e))?,
+        };
+        // Downloads from before there was an admin become the oldest admin's.
+        if role == Role::Admin {
+            tx.execute(
+                "INSERT INTO job_users (job, user, first, added_at) \
+                 SELECT jobs.id, admin.id, 1, ?1 FROM jobs, \
+                 (SELECT id FROM users WHERE role = 'admin' ORDER BY added_at, rowid LIMIT 1) AS admin \
+                 WHERE NOT EXISTS (SELECT 1 FROM job_users WHERE job = jobs.id)",
+                [now],
+            )
+            .map_err(|e| self.fail(e))?;
         }
+        tx.commit().map_err(|e| self.fail(e))?;
+        Ok(user)
     }
 
     pub(crate) fn any(&self) -> Result<bool, Error> {
@@ -244,8 +259,8 @@ impl Accounts {
         rows.map(|row| row.map_err(|e| self.fail(e))).collect()
     }
 
-    /// The admin added first, who owns what was there before accounts.
-    #[cfg_attr(not(test), allow(dead_code, reason = "per-person history calls it"))]
+    /// The admin added first, who owns what was there before accounts and what this user's
+    /// torrential plays.
     pub(crate) fn oldest_admin(&self) -> Result<Option<UserId>, Error> {
         self.conn()
             .query_row("SELECT id FROM users WHERE role = 'admin' ORDER BY added_at, rowid LIMIT 1", [], |r| r.get(0))
@@ -524,6 +539,13 @@ fn new_id() -> Result<String, Error> {
     let mut bytes = [0; 8];
     random(&mut bytes)?;
     Ok(hex(&bytes))
+}
+
+#[cfg(test)]
+impl From<&str> for UserId {
+    fn from(id: &str) -> Self {
+        Self(id.into())
+    }
 }
 
 impl ToSql for UserId {

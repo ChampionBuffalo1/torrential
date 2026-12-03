@@ -1,13 +1,25 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { signOut } from "../api";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { asApiError, clearHistory, signOut } from "../api";
 import { useUser } from "../lib/account";
+import { sentence } from "../lib/format";
+import { forgetHistory } from "../lib/storage";
 import { isBack } from "../lib/tv";
 import { Button } from "./Button";
 import { PasswordForm } from "./PasswordForm";
 
-function PasswordDialog({ onClose }: { onClose: () => void }) {
+/** A dialog of the account menu, which Back closes too. */
+function Dialog({
+  id,
+  title,
+  onClose,
+  children,
+}: {
+  id: string;
+  title: string;
+  onClose: () => void;
+  children: (close: () => void) => ReactNode;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [changed, setChanged] = useState(false);
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
@@ -16,7 +28,7 @@ function PasswordDialog({ onClose }: { onClose: () => void }) {
     <dialog
       ref={dialog}
       data-overlay=""
-      aria-labelledby="change-password-title"
+      aria-labelledby={id}
       onClose={onClose}
       onKeyDown={(event) => {
         if (!isBack(event.nativeEvent)) return;
@@ -25,29 +37,85 @@ function PasswordDialog({ onClose }: { onClose: () => void }) {
       }}
       className="m-auto w-[calc(100%-2rem)] max-w-sm animate-pop rounded-2xl bg-neutral-900/90 p-6 text-ink inset-ring inset-ring-white/10 backdrop-blur-xl backdrop:bg-black/60 motion-reduce:animate-none"
     >
-      <h2 id="change-password-title" className="pb-4 text-base font-medium">
-        Change password
+      <h2 id={id} className="pb-4 text-base font-medium">
+        {title}
       </h2>
-      {changed ? (
-        <div className="flex flex-col gap-4">
-          <p role="status" className="text-sm text-soft">
-            Password changed. You are signed out everywhere else.
-          </p>
-          <Button autoFocus onClick={close} className="self-end">
-            Close
-          </Button>
-        </div>
-      ) : (
-        <PasswordForm onChanged={() => setChanged(true)}>
-          <div className="flex justify-end gap-2">
-            <Button onClick={close}>Cancel</Button>
-            <Button type="submit" variant="primary">
-              Save
+      {children(close)}
+    </dialog>
+  );
+}
+
+function PasswordDialog({ onClose }: { onClose: () => void }) {
+  const [changed, setChanged] = useState(false);
+  return (
+    <Dialog id="change-password-title" title="Change password" onClose={onClose}>
+      {(close) =>
+        changed ? (
+          <div className="flex flex-col gap-4">
+            <p role="status" className="text-sm text-soft">
+              Password changed. You are signed out everywhere else.
+            </p>
+            <Button autoFocus onClick={close} className="self-end">
+              Close
             </Button>
           </div>
-        </PasswordForm>
+        ) : (
+          <PasswordForm onChanged={() => setChanged(true)}>
+            <div className="flex justify-end gap-2">
+              <Button onClick={close}>Cancel</Button>
+              <Button type="submit" variant="primary">
+                Save
+              </Button>
+            </div>
+          </PasswordForm>
+        )
+      }
+    </Dialog>
+  );
+}
+
+function ClearHistoryDialog({ onClose }: { onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Dialog id="clear-history-title" title="Clear my history?" onClose={onClose}>
+      {(close) => (
+        <div className="flex flex-col gap-4">
+          <p className="text-sm text-soft">
+            This forgets what you watched and where you stopped. Saved titles stay, and no download is deleted.
+          </p>
+          {error && (
+            <p role="alert" className="text-sm text-error">
+              {sentence(error)}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button autoFocus onClick={close}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={busy}
+              onClick={() => {
+                setBusy(true);
+                clearHistory().then(
+                  () => {
+                    forgetHistory();
+                    close();
+                  },
+                  (thrown) => {
+                    setError(asApiError(thrown).message);
+                    setBusy(false);
+                  },
+                );
+              }}
+            >
+              Clear history
+            </Button>
+          </div>
+        </div>
       )}
-    </dialog>
+    </Dialog>
   );
 }
 
@@ -55,7 +123,7 @@ function PasswordDialog({ onClose }: { onClose: () => void }) {
 export function AccountMenu() {
   const user = useUser();
   const [open, setOpen] = useState(false);
-  const [changing, setChanging] = useState(false);
+  const [dialog, setDialog] = useState<"password" | "history" | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const pill = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -81,6 +149,10 @@ export function AccountMenu() {
     const items = [...root.current!.querySelectorAll<HTMLElement>("[role=menuitem]")];
     const at = items.indexOf(document.activeElement as HTMLElement);
     items[(at + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+  };
+  const closed = () => {
+    setDialog(null);
+    pill.current?.focus();
   };
   const choose = (action: () => void) => () => {
     setOpen(false);
@@ -119,10 +191,18 @@ export function AccountMenu() {
           <button
             type="button"
             role="menuitem"
-            onClick={choose(() => setChanging(true))}
+            onClick={choose(() => setDialog("password"))}
             className={`${item} text-soft`}
           >
             Change password
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={choose(() => setDialog("history"))}
+            className={`${item} text-soft`}
+          >
+            Clear my history
           </button>
           <button
             type="button"
@@ -140,14 +220,8 @@ export function AccountMenu() {
           </button>
         </div>
       )}
-      {changing && (
-        <PasswordDialog
-          onClose={() => {
-            setChanging(false);
-            pill.current?.focus();
-          }}
-        />
-      )}
+      {dialog === "password" && <PasswordDialog onClose={closed} />}
+      {dialog === "history" && <ClearHistoryDialog onClose={closed} />}
     </div>
   );
 }

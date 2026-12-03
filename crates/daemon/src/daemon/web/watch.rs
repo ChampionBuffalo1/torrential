@@ -1,13 +1,15 @@
 //! What the web player asks for while a video plays: the video converted to what the browser
 //! decodes, its subtitles, and the progress of every download.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::process::Stdio;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use torrential_core::protocol::Event;
-use torrential_core::{Error, ErrorCode};
+use torrential_core::{Error, ErrorCode, TorrentId};
 
+use super::super::accounts::UserId;
 use super::super::ctx::Ctx;
 use super::super::downloads::JobEvents;
 use super::super::http::{Connection, Request};
@@ -20,23 +22,66 @@ const PIPE: usize = 64 * 1024;
 /// How much of what ffmpeg prints about a failure the engine keeps.
 const COMPLAINT: usize = 4 * 1024;
 
-/// Follows every download as server-sent events. The first is a snapshot.
-pub async fn events(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool> {
-    let (mut events, snapshot) = match JobEvents::start(conn.ctx, Vec::new()).await {
+/// Follows every download as server-sent events, or for a viewer the downloads they played. The
+/// first is a snapshot.
+pub async fn events(conn: &mut Connection<'_>, request: &Request, viewer: Option<&UserId>) -> io::Result<bool> {
+    let ctx = conn.ctx;
+    let (mut events, snapshot) = match JobEvents::start(ctx, Vec::new()).await {
         Ok(started) => started,
         Err(error) => return fail(conn, request, &error).await,
     };
+    let mut mine = viewer.map(|user| Mine { ctx, user, jobs: BTreeSet::new() });
+    let mut shown = move |event| match &mut mine {
+        Some(mine) => mine.shown(event),
+        None => Some(event),
+    };
     conn.begin("text/event-stream", request).await?;
-    send(conn, &snapshot).await?;
+    let mut event = snapshot;
     loop {
-        let event = tokio::select! {
+        if let Some(event) = shown(event) {
+            send(conn, &event).await?;
+        }
+        event = tokio::select! {
             event = events.next() => match event {
                 Some(event) => event,
                 None => return conn.end().await,
             },
             gone = conn.gone() => return Err(gone),
         };
-        send(conn, &event).await?;
+    }
+}
+
+/// The downloads a viewer played, as last read.
+struct Mine<'a> {
+    ctx: &'a Ctx,
+    user: &'a UserId,
+    jobs: BTreeSet<TorrentId>,
+}
+
+impl Mine<'_> {
+    fn read(&mut self) {
+        if let Ok(jobs) = self.ctx.titles.shelf.jobs(self.user) {
+            self.jobs = jobs;
+        }
+    }
+
+    /// `event` as the viewer sees it, if at all.
+    fn shown(&mut self, event: Event) -> Option<Event> {
+        match event {
+            Event::Snapshot { mut jobs } => {
+                self.read();
+                jobs.retain(|job| self.jobs.contains(&job.id));
+                Some(Event::Snapshot { jobs })
+            }
+            Event::Job { job } => {
+                if !self.jobs.contains(&job.id) {
+                    self.read();
+                }
+                self.jobs.contains(&job.id).then_some(Event::Job { job })
+            }
+            Event::Removed { id } => self.jobs.iter().any(|job| job.to_hex() == id).then_some(Event::Removed { id }),
+            event => Some(event),
+        }
     }
 }
 

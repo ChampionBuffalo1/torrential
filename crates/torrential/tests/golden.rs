@@ -401,6 +401,7 @@ fn every_api_route_answers_as_it_did() {
         ("ffmpeg", "POST", "/api/ffmpeg".into(), Some(json!({}))),
         ("get", "POST", "/api/get".into(), Some(json!({ "ref": ARCHIVE }))),
         ("unknown", "GET", "/api/nothing".into(), None),
+        ("history_clear", "POST", "/api/history/clear".into(), Some(json!({}))),
         ("admin_users_add", "POST", "/api/admin/users/add".into(), person("bo", "viewer")),
         ("admin_users_add_taken", "POST", "/api/admin/users/add".into(), person("BO", "viewer")),
         ("admin_users", "GET", "/api/admin/users".into(), None),

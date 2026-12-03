@@ -13,6 +13,7 @@ use torrential_core::{
     TitleCard, TitleId, TorrentId, VideoRef, Viewer, Watched,
 };
 
+use super::super::accounts::UserId;
 use super::super::book::Hidden;
 use super::super::ctx::Ctx;
 use super::super::gate::Asker;
@@ -49,9 +50,9 @@ pub(super) struct Found {
 }
 
 /// `GET /api/title?id=`.
-pub async fn page(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
+pub async fn page(ctx: &Ctx, request: &Request, user: &UserId) -> Result<Value, Error> {
     let id: TitleId = required(request, "id")?.parse()?;
-    super::value(titles::title_page(ctx, id).await?)
+    super::value(titles::title_page(ctx, id, Some(user)).await?)
 }
 
 /// `GET /api/title/art?id=&kind=[&season=&episode=]`: a picture, which the browser keeps.
@@ -103,7 +104,7 @@ pub async fn sources(conn: &mut Connection<'_>, request: &Request, asker: &Asker
     let asked = async {
         let video: VideoRef = required(request, "video")?.parse()?;
         let player = listed_for(request, asker, peer)?;
-        let title = ctx.titles.resolve(&video, now()).await?;
+        let title = ctx.titles.resolve(&video, now(), Some(&super::person(ctx, asker)?)).await?;
         let jobs = ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
         let query = ctx.titles.query(&title, (ctx.preferences)(), player).await?;
         Ok::<_, Error>((query, title.video, jobs))
@@ -233,8 +234,9 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
     };
     let ask = super::body::<Play>(request).and_then(|Play { video, viewer, playback, source, replace, incognito }| {
         let player = player(viewer.map(Measured::viewer).transpose()?, playback, asker, conn.peer);
-        let hidden = Hidden::new(false, incognito);
-        Ok(PlayTitle { video, pin: source, replace, player, plays: Plays::BROWSER, to: Destination::Plays, hidden })
+        let (hidden, user) = (Hidden::new(false, incognito), Some(super::person(ctx, asker)?));
+        let (plays, to) = (Plays::BROWSER, Destination::Plays);
+        Ok(PlayTitle { video, pin: source, replace, player, plays, to, hidden, user })
     });
     let ask = match ask {
         Ok(ask) => ask,
@@ -311,17 +313,17 @@ pub struct Position {
 /// `POST /api/watched`: where a film or episode stopped. The player sends it every few seconds,
 /// and when it starts, resumes or pauses. `kept` is false while another screen that started or
 /// resumed the video since keeps its place.
-pub async fn watched(ctx: &Ctx, request: Position) -> Result<Value, Error> {
+pub async fn watched(ctx: &Ctx, request: Position, user: &UserId) -> Result<Value, Error> {
     let Position { video, position, duration, release, tab, starts } = request;
     check_times(position, duration)?;
     let now = now();
     titles::playable(&ctx.titles.catalog.title(&video.title).await?, video.episode, now)?;
     let screen = Screen::Tab(tab);
     if starts {
-        ctx.titles.watching.start(&screen, &video);
+        ctx.titles.watching.start(user, &screen, &video);
     }
     let watched = Watched { video, position, duration, release, at: now };
-    let kept = ctx.titles.watching.save(&screen, &watched)?;
+    let kept = ctx.titles.watching.save(user, &screen, &watched)?;
     value(Saved { watched, kept })
 }
 
@@ -343,8 +345,8 @@ pub struct Forget {
 
 /// `POST /api/watched/forget`: forgets where a film or episode stopped, so it plays from the
 /// beginning and leaves Continue.
-pub async fn forget(ctx: &Ctx, request: Forget) -> Result<Value, Error> {
-    ctx.titles.watching.forget(&request.video)?;
+pub async fn forget(ctx: &Ctx, request: Forget, user: &UserId) -> Result<Value, Error> {
+    ctx.titles.watching.forget(user, &request.video)?;
     Ok(serde_json::json!({}))
 }
 
@@ -381,17 +383,18 @@ struct Shelved {
     saved: bool,
 }
 
-/// `POST /api/library`: saves a title, or takes it out.
-pub async fn library(ctx: &Ctx, request: Library) -> Result<Value, Error> {
+/// `POST /api/library`: saves a title in `user`'s library, or takes it out.
+pub async fn library(ctx: &Ctx, request: Library, user: UserId) -> Result<Value, Error> {
     let shelving = match request.saved {
         true => Shelving::Save(ctx.titles.catalog.title(&request.title).await?.card),
         false => Shelving::Unsave(request.title),
     };
-    ctx.owner.ask(|reply| Command::Library { shelving, reply }).await?;
+    ctx.owner.ask(|reply| Command::Library { user, shelving, reply }).await?;
     value(Shelved { saved: request.saved })
 }
 
-/// `GET /api/home`: for each title watched lately, its video to go on with, and the saved titles.
-pub async fn home(ctx: &Ctx) -> Result<Value, Error> {
-    super::value(titles::home(ctx).await?)
+/// `GET /api/home`: for each title `user` watched lately, its video to go on with, and the titles
+/// they saved.
+pub async fn home(ctx: &Ctx, user: &UserId) -> Result<Value, Error> {
+    super::value(titles::home(ctx, Some(user)).await?)
 }
