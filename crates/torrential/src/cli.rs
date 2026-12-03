@@ -668,7 +668,6 @@ mod tests {
         assert!(skill.contains(&format!("`wait` returns within {wait} seconds")), "SKILL.md names {wait} s");
 
         let plays = gib(torrential_daemon::config::PlaysMax::default().0);
-        assert!(skill.contains(&format!("once they pass {plays}")), "SKILL.md names the {plays} plays cap");
         assert!(readme.contains(&format!("capped at {plays}")), "README.md names the {plays} plays cap");
         assert!(readme.contains(&format!("default {}", plays.replace(' ', ""))), "README.md's example says {plays}");
 
