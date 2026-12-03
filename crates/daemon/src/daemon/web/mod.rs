@@ -10,6 +10,7 @@ pub mod assets;
 mod cast;
 mod online;
 pub mod play;
+mod storage;
 pub(super) mod titles;
 mod users;
 pub mod watch;
@@ -51,6 +52,8 @@ const SUBTITLES_KEPT: usize = 64;
 const FOUND_KEPT: usize = 64;
 const SEARCH_LIMIT: u16 = 50;
 const MOST_RESULTS: u16 = 200;
+/// The routes only an admin may use, besides every `admin/` one.
+const ADMIN_ROUTES: [&str; 5] = ["get", "storage", "pause", "resume", "remove"];
 
 /// What the API reads from outside the engine, and what it remembers between requests.
 pub struct State {
@@ -78,9 +81,14 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
             .with_hint("the admin set this one, so the web app asks for a new one");
         return fail(conn, request, &error).await;
     }
+    if (ADMIN_ROUTES.contains(&route) || route.starts_with("admin/"))
+        && let Err(error) = admin_only(asker)
+    {
+        return fail(conn, request, &error).await;
+    }
     match (request.method, route) {
         (Method::Post, "search") => return search(conn, request).await,
-        (Method::Get, "events") => return watch::events(conn, request, viewer(asker)).await,
+        (Method::Get, "events") => return watch::events(conn, request, sees(asker)).await,
         (Method::Get, "stream") => return watch::stream(conn, request).await,
         (Method::Get, "subtitles") => return watch::subtitles(conn, request).await,
         (Method::Get, "title/sources") => return titles::sources(conn, request, asker).await,
@@ -107,7 +115,7 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
     };
     match reply {
         Ok(body) => conn.json("200 OK", &body, request).await,
-        Err(error) => fail(conn, request, &error).await,
+        Err(error) => fail(conn, request, &told(viewer(asker), error)).await,
     }
 }
 
@@ -119,6 +127,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Post, "admin/users/add") => users::add(ctx, accounts::read(request)?).await,
         (Method::Post, "admin/users/remove") => users::remove(ctx, body(request)?),
         (Method::Post, "admin/users/password") => users::password(ctx, accounts::read(request)?).await,
+        (Method::Get, "storage") => storage::storage(ctx).await,
         (Method::Get, "tvs") => value(ctx.casts.list()),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,
         (Method::Post, "cast") => cast::start(ctx, body(request)?, person(ctx, asker)?).await,
@@ -150,9 +159,9 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         }
         (Method::Get, "jobs") => {
             let mut jobs = owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
-            if let Some(user) = viewer(asker) {
-                let mine = ctx.titles.shelf.jobs(user)?;
-                jobs.retain(|job| mine.contains(&job.id));
+            if let Some((user, everyone)) = sees(asker) {
+                let seen = ctx.titles.shelf.jobs(user, everyone)?;
+                jobs.retain(|job| seen.contains(&job.id));
             }
             value(Jobs { jobs })
         }
@@ -201,12 +210,32 @@ fn person(ctx: &Ctx, asker: &Asker) -> Result<UserId, Error> {
     }
 }
 
-/// A viewer, who sees only the downloads they played. Everyone else sees every download.
-fn viewer(asker: &Asker) -> Option<&UserId> {
+/// Whose downloads `asker` sees: a viewer those they played, an admin also every download no one
+/// plays in incognito, and this user's torrential every download.
+fn sees(asker: &Asker) -> Option<(&UserId, bool)> {
     match asker {
-        Asker::Signed(session) if session.role == Role::Viewer => Some(&session.user),
+        Asker::Signed(session) => Some((&session.user, session.role == Role::Admin)),
         _ => None,
     }
+}
+
+fn viewer(asker: &Asker) -> bool {
+    matches!(asker, Asker::Signed(session) if session.role == Role::Viewer)
+}
+
+fn admin_only(asker: &Asker) -> Result<(), Error> {
+    if !viewer(asker) {
+        return Ok(());
+    }
+    Err(Error::new(ErrorCode::AdminOnly, "only an admin can do this").with_hint("ask the admin of this server"))
+}
+
+/// `error` as a viewer reads it when `viewer`: with no figures about the server's disk.
+fn told(viewer: bool, error: Error) -> Error {
+    if !viewer || error.code != ErrorCode::DiskFull {
+        return error;
+    }
+    Error::new(ErrorCode::DiskFull, "this server is out of room, so ask the admin to make some")
 }
 
 /// `GET /api/version`.
@@ -410,7 +439,7 @@ fn status(code: ErrorCode) -> &'static str {
     match code {
         Usage | ConfirmationRequired => "400 Bad Request",
         NotSignedIn | BadLogin => "401 Unauthorized",
-        LocalOnly => "403 Forbidden",
+        LocalOnly | AdminOnly => "403 Forbidden",
         InvalidRef | InvalidTorrent | NotFound | NoSelection => "404 Not Found",
         AmbiguousRef | JobConflict | PathConflict => "409 Conflict",
         TooLarge => "413 Content Too Large",

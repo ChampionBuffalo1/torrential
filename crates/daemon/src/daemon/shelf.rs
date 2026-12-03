@@ -1,7 +1,7 @@
 //! Where each person stopped each film and episode, the titles they saved, and the downloads they
 //! played.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -186,12 +186,31 @@ impl Shelf {
             .map_err(|e| self.fail(e))
     }
 
-    /// The downloads `user` played.
-    pub fn jobs(&self, user: &UserId) -> Result<BTreeSet<TorrentId>, Error> {
+    /// The downloads `user` played, and with `everyone` every download no one plays in incognito.
+    pub fn jobs(&self, user: &UserId, everyone: bool) -> Result<BTreeSet<TorrentId>, Error> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT job FROM job_users WHERE user = ?1").map_err(|e| self.fail(e))?;
-        let rows = stmt.query_map([user], |r| r.get::<_, String>(0)).map_err(|e| self.fail(e))?;
+        let sql = "SELECT job FROM job_users WHERE user = ?1 UNION SELECT id FROM jobs WHERE ?2 AND incognito IS NULL";
+        let mut stmt = conn.prepare(sql).map_err(|e| self.fail(e))?;
+        let rows = stmt.query_map(params![user, everyone], |r| r.get::<_, String>(0)).map_err(|e| self.fail(e))?;
         rows.map(|row| row.map_err(|e| self.fail(e))?.parse().map_err(|_| self.unreadable("download"))).collect()
+    }
+
+    /// Who played each download no one plays in incognito, the one who started it first.
+    pub fn players(&self) -> Result<BTreeMap<TorrentId, Vec<UserId>>, Error> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT job, user FROM job_users JOIN jobs ON jobs.id = job_users.job \
+                 WHERE jobs.incognito IS NULL ORDER BY first DESC, job_users.added_at",
+            )
+            .map_err(|e| self.fail(e))?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?))).map_err(|e| self.fail(e))?;
+        let mut players = BTreeMap::<TorrentId, Vec<UserId>>::new();
+        for row in rows {
+            let (job, user) = row.map_err(|e| self.fail(e))?;
+            players.entry(job.parse().map_err(|_| self.unreadable("download"))?).or_default().push(user);
+        }
+        Ok(players)
     }
 
     /// Forgets everything `user` watched and every download they only joined. The downloads they
@@ -362,11 +381,14 @@ mod tests {
                 .unwrap()
         };
         assert_eq!((first("ada"), first("bo")), (Some(true), Some(false)));
-        assert_eq!(shelf.jobs(&bo()), Ok(BTreeSet::from([job()])), "a download that is gone is not joined");
+        assert_eq!(shelf.jobs(&bo(), false), Ok(BTreeSet::from([job()])), "a download that is gone is not joined");
 
         shelf.clear(&bo()).unwrap();
         shelf.clear(&ada()).unwrap();
-        assert_eq!((shelf.jobs(&ada()), shelf.jobs(&bo())), (Ok(BTreeSet::from([job()])), Ok(BTreeSet::new())));
+        assert_eq!(
+            (shelf.jobs(&ada(), false), shelf.jobs(&bo(), false)),
+            (Ok(BTreeSet::from([job()])), Ok(BTreeSet::new()))
+        );
         assert_eq!(rows(shelf.recent(&bo(), 10).unwrap()), []);
     }
 

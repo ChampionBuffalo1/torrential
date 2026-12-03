@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect } from "react";
+import { useUser } from "../lib/account";
 import { useBrand } from "../lib/brand";
 import { useIncognito } from "../lib/incognito";
 import { isActive, listed, useJobs } from "../lib/jobs";
@@ -52,6 +53,7 @@ export function Header({ current }: { current: "search" | "downloads" | null }) 
   const brand = useBrand();
   const incognito = useIncognito();
   const linkMode = useLinkMode();
+  const admin = useUser().role === "admin";
   const active = listed(jobs).filter(isActive).length;
   const item =
     "relative grid size-9 place-items-center rounded-lg text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink pointer-coarse:size-11";
@@ -102,23 +104,25 @@ export function Header({ current }: { current: "search" | "downloads" | null }) 
             <path d="M10.5 10.5 14 14" />
           </Icon>
         </Link>
-        <Link
-          href="/downloads"
-          aria-label={active > 0 ? `Downloads, ${active} active` : "Downloads"}
-          title="Downloads"
-          aria-current={current === "downloads" ? "page" : undefined}
-          className={item}
-        >
-          <Icon>
-            <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7" />
-            <path d="M2.5 13.5h11" />
-          </Icon>
-          {active > 0 && (
-            <span className="absolute top-0.5 right-0.5 h-3.75 min-w-3.75 rounded-full bg-action px-0.75 text-center text-[0.625rem]/3.75 font-semibold text-paper tabular-nums pointer-coarse:top-1.5 pointer-coarse:right-1.5">
-              {active}
-            </span>
-          )}
-        </Link>
+        {admin && (
+          <Link
+            href="/downloads"
+            aria-label={active > 0 ? `Downloads, ${active} active` : "Downloads"}
+            title="Downloads"
+            aria-current={current === "downloads" ? "page" : undefined}
+            className={item}
+          >
+            <Icon>
+              <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7" />
+              <path d="M2.5 13.5h11" />
+            </Icon>
+            {active > 0 && (
+              <span className="absolute top-0.5 right-0.5 h-3.75 min-w-3.75 rounded-full bg-action px-0.75 text-center text-[0.625rem]/3.75 font-semibold text-paper tabular-nums pointer-coarse:top-1.5 pointer-coarse:right-1.5">
+                {active}
+              </span>
+            )}
+          </Link>
+        )}
         <span aria-hidden="true" className="mx-1.5 h-5 w-px bg-rule max-sm:hidden" />
         <LinkModeButton />
         <IncognitoButton />

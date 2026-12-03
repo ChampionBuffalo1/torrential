@@ -22,15 +22,15 @@ const PIPE: usize = 64 * 1024;
 /// How much of what ffmpeg prints about a failure the engine keeps.
 const COMPLAINT: usize = 4 * 1024;
 
-/// Follows every download as server-sent events, or for a viewer the downloads they played. The
-/// first is a snapshot.
-pub async fn events(conn: &mut Connection<'_>, request: &Request, viewer: Option<&UserId>) -> io::Result<bool> {
+/// Follows the downloads `sees` names, or every download, as server-sent events. The first is a
+/// snapshot.
+pub async fn events(conn: &mut Connection<'_>, request: &Request, sees: Option<(&UserId, bool)>) -> io::Result<bool> {
     let ctx = conn.ctx;
     let (mut events, snapshot) = match JobEvents::start(ctx, Vec::new()).await {
         Ok(started) => started,
         Err(error) => return fail(conn, request, &error).await,
     };
-    let mut mine = viewer.map(|user| Mine { ctx, user, jobs: BTreeSet::new() });
+    let mut mine = sees.map(|(user, everyone)| Mine { ctx, user, everyone, jobs: BTreeSet::new() });
     let mut shown = move |event| match &mut mine {
         Some(mine) => mine.shown(event),
         None => Some(event),
@@ -51,21 +51,22 @@ pub async fn events(conn: &mut Connection<'_>, request: &Request, viewer: Option
     }
 }
 
-/// The downloads a viewer played, as last read.
+/// The downloads a person sees, as last read.
 struct Mine<'a> {
     ctx: &'a Ctx,
     user: &'a UserId,
+    everyone: bool,
     jobs: BTreeSet<TorrentId>,
 }
 
 impl Mine<'_> {
     fn read(&mut self) {
-        if let Ok(jobs) = self.ctx.titles.shelf.jobs(self.user) {
+        if let Ok(jobs) = self.ctx.titles.shelf.jobs(self.user, self.everyone) {
             self.jobs = jobs;
         }
     }
 
-    /// `event` as the viewer sees it, if at all.
+    /// `event` as the person sees it, if at all.
     fn shown(&mut self, event: Event) -> Option<Event> {
         match event {
             Event::Snapshot { mut jobs } => {

@@ -2,7 +2,8 @@
 // or the address of the computer running it on the home network for a phone or TV).
 //
 // Every JSON type comes from wire.ts, which `cargo test` writes from the Rust types that make the JSON.
-// A failed request answers with a 4xx or 5xx status and `{ "error": ApiError }`.
+// A failed request answers with a 4xx or 5xx status and `{ "error": ApiError }`. A viewer gets 403
+// `admin_only` from each route marked admin only.
 //
 //   POST /api/search      { q, category?, limit?, fresh? }   NDJSON stream of SearchMessage
 //   POST /api/play        { ref, file?, unlisted?, incognito? }  PlayInfo
@@ -14,13 +15,14 @@
 //   GET  /api/thumbnail?id=&file=&t=                    JPEG, see thumbnailUrl
 //   POST /api/ffmpeg      {}                            NDJSON stream of FfmpegMessage
 //   GET  /api/pieces?id=&file=                          FilePieces
-//   GET  /api/events                                    server-sent events, each `data:` a JobEvent, a viewer's of only the downloads they played
-//   GET  /api/jobs                                      { jobs: Job[] }, a viewer's only the downloads they played
+//   GET  /api/events                                    server-sent events, each `data:` a JobEvent, a viewer's of only the downloads they played, and no one's of another person's incognito downloads
+//   GET  /api/jobs                                      { jobs: Job[] }, as /api/events names them
 //   POST /api/files       { ref }                       FilesReply
-//   POST /api/get         { ref, unlisted?, incognito? }  { job: Job }, a play no one watches yet
+//   POST /api/get         { ref, unlisted?, incognito? }  { job: Job }, a play no one watches yet, admin only
 //   POST /api/incognito/end  { session }                { changes: Change[] }, deletes what the session downloaded
-//   POST /api/pause | /api/resume  { refs }               { changes: Change[] }
-//   POST /api/remove      { refs, delete? }              { changes: Change[] }
+//   POST /api/pause | /api/resume  { refs }               { changes: Change[] }, admin only
+//   POST /api/remove      { refs, delete? }              { changes: Change[] }, admin only
+//   GET  /api/storage                                   Storage, the plays folder and who played each download, admin only
 //   GET  /{id}/{file index}/{name}                      the file's bytes, with Range support
 //
 // Films and series, by IMDb ID. Where each person stopped and what they saved are theirs alone:
@@ -45,7 +47,7 @@
 //   POST /api/logout           {}                          {}
 //   POST /api/password         NewPassword                 {}, and ends the person's other sessions
 //
-// The people with an account, for the admin page and `torrential users`. Usernames match in any case:
+// The people with an account, for the admin page and `torrential users`, admin only. Usernames match in any case:
 //
 //   GET  /api/admin/users                                  People
 //   POST /api/admin/users/add       AddPerson              People, the first an admin's, the rest with a password to change at sign-in
@@ -118,6 +120,7 @@ import type {
   SignIn,
   Skip,
   SourceReport,
+  Storage,
   StreamedFile,
   SubtitleTrack,
   Swarm,
@@ -182,6 +185,7 @@ export type {
   SignIn,
   Skip,
   SourceReport,
+  Storage,
   StreamedFile,
   SubtitleTrack,
   Swarm,
@@ -430,6 +434,10 @@ export function files(ref: string, signal?: AbortSignal): Promise<FilesReply> {
  */
 export function download(ref: string): Promise<Job> {
   return post<{ job: Job }>("/api/get", { ref, ...hidden() }).then((body) => body.job);
+}
+
+export function storage(signal?: AbortSignal): Promise<Storage> {
+  return request<Storage>("/api/storage", { signal });
 }
 
 /** `remove` deletes the files too, wherever they are. */

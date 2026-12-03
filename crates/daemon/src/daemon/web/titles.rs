@@ -9,8 +9,8 @@ use tokio::sync::mpsc;
 use torrential_core::catalog::Episode;
 use torrential_core::time::now;
 use torrential_core::{
-    ArtKind, AttemptEvent, Decoders, Decoding, Error, ErrorCode, Playback, Player, Plays, Release, ReleaseId,
-    TitleCard, TitleId, TorrentId, VideoRef, Viewer, Watched,
+    ArtKind, AttemptEvent, Decoders, Decoding, Error, ErrorCode, Playback, Player, Plays, Release, ReleaseId, Skip,
+    TitleCard, TitleId, TorrentId, Tried, VideoRef, Viewer, Watched,
 };
 
 use super::super::accounts::UserId;
@@ -242,6 +242,7 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
         Ok(ask) => ask,
         Err(error) => return fail(conn, request, &error).await,
     };
+    let viewer = super::viewer(asker);
     conn.begin(NDJSON, request).await?;
     let (events_tx, mut events) = mpsc::unbounded_channel();
     // The last line comes from how the play ended.
@@ -254,16 +255,44 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
     let outcome = loop {
         tokio::select! {
             biased;
-            Some(event) = events.recv() => line(conn, &event).await?,
+            Some(event) = events.recv() => line(conn, &told(viewer, event)).await?,
             outcome = &mut attempt => break outcome,
             gone = conn.gone() => return Err(gone),
         }
     };
     while let Ok(event) = events.try_recv() {
-        line(conn, &event).await?;
+        line(conn, &told(viewer, event)).await?;
     }
+    let tried = |tried: Vec<Tried>| -> Vec<Tried> {
+        tried.into_iter().map(|Tried { release, reason }| Tried { release, reason: skip(viewer, reason) }).collect()
+    };
+    let outcome = match outcome {
+        Outcome::Failed { error, tried: before } => {
+            Outcome::Failed { error: super::told(viewer, error), tried: tried(before) }
+        }
+        Outcome::Played(mut played) => {
+            played.tried = tried(played.tried);
+            Outcome::Played(played)
+        }
+    };
     line(conn, &last(ctx, outcome).await).await?;
     conn.end().await
+}
+
+/// A step of a play as a viewer reads it when `viewer`: with no figures about the server's disk.
+fn told(viewer: bool, event: AttemptEvent) -> AttemptEvent {
+    match event {
+        AttemptEvent::Skipped { release, reason } => AttemptEvent::Skipped { release, reason: skip(viewer, reason) },
+        event => event,
+    }
+}
+
+fn skip(viewer: bool, reason: Skip) -> Skip {
+    match reason {
+        Skip::TooLarge { error } => Skip::TooLarge { error: super::told(viewer, error) },
+        Skip::Failed { error } => Skip::Failed { error: super::told(viewer, error) },
+        reason => reason,
+    }
 }
 
 /// The last line of a title play as the web app reads it. Once a source plays, the player gets

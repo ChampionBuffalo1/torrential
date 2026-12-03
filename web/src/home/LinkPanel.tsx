@@ -1,6 +1,7 @@
 import { ClipboardDocumentIcon, PlayIcon, XMarkIcon } from "@heroicons/react/16/solid";
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { asApiError, download } from "../api";
+import { useUser } from "../lib/account";
 import { bytes, count, sentence } from "../lib/format";
 import { parseLink, type TorrentLink } from "../lib/link";
 import { setLinkMode, UNLISTED_STARTED } from "../lib/linkMode";
@@ -37,6 +38,7 @@ function card(link: TorrentLink | null): Card | null {
 
 /** Home in link mode: plays a magnet link, an infohash or a .torrent URL instead of searching titles. */
 export function LinkPanel() {
+  const admin = useUser().role === "admin";
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -161,12 +163,14 @@ export function LinkPanel() {
               <PlayIcon className="size-3.5 fill-current" />
               Play
             </Button>
-            <Button size="large" onClick={() => navigate(choosePath(ref))}>
+            <Button size="large" onClick={() => navigate(choosePath(ref))} className={admin ? "" : "col-span-2"}>
               Choose a file
             </Button>
-            <Button variant="quiet" size="large" disabled={busy} onClick={getOnly}>
-              Download only
-            </Button>
+            {admin && (
+              <Button variant="quiet" size="large" disabled={busy} onClick={getOnly}>
+                Download only
+              </Button>
+            )}
           </div>
         </section>
       )}

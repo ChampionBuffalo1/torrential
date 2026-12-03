@@ -18,7 +18,7 @@ use super::super::store::{Store, Tombstone};
 use super::deleter::{Deleter, Disposal, Doom, InUse};
 use super::reach::Reach;
 use super::{Finish, Owner, Removing, Reply, Shelving, now};
-use crate::disk::Space;
+use crate::disk::{Space, reserve};
 use crate::log::log;
 
 /// How long a play no one streams keeps downloading. Long enough that a break, or a phone that
@@ -37,6 +37,16 @@ pub struct Plays {
     pub max: u64,
     /// How long a play no one streams keeps downloading.
     pub idle_after: Duration,
+}
+
+/// What the plays folder holds.
+pub struct Room {
+    pub folder: PathBuf,
+    pub max: u64,
+    /// What its disk has free past the reserve, unless the disk does not answer.
+    pub free: Option<u64>,
+    /// Each play's bytes, and whether an incognito session started it.
+    pub plays: Vec<(TorrentId, u64, bool)>,
 }
 
 /// Where a play's new download goes. A play that joins a download leaves it where it is.
@@ -394,6 +404,13 @@ impl Owner {
     pub(super) fn reclaiming(&self, space: Space) -> bool {
         !self.tending.leaving.is_empty()
             && self.space(&self.config.plays.root).is_some_and(|plays| plays.device == space.device)
+    }
+
+    pub(super) fn room(&self) -> Room {
+        let plays = self.jobs.values().filter(|job| matches!(job.record.home, Home::Plays(_)));
+        let plays = plays.map(|job| (job.id(), self.play_bytes(job), job.record.hidden.incognito.is_some())).collect();
+        let free = self.space(&self.config.plays.root).map(|space| space.free.saturating_sub(reserve(space.total)));
+        Room { folder: self.config.plays.root.clone(), max: self.config.plays.max, free, plays }
     }
 
     /// Whether `job` is a play that may pause and leave by itself: not one the person got by

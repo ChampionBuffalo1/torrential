@@ -1673,6 +1673,55 @@ async fn two_people_on_one_film_keep_their_own_places_and_a_viewer_sees_only_the
     assert_eq!(h.status().await.len(), 2, "clearing history deletes no download");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_is_refused_every_admin_route_and_no_one_else_sees_their_incognito_play() {
+    let h = Harness::new();
+    let bo = viewer(&h);
+    let (film, hidden) = (torrent(78, "night", &[("Night.mkv", GIB)]), torrent(79, "hidden", &[("Hidden.mkv", GIB)]));
+    h.swarm.publish(film.clone());
+    h.swarm.publish(hidden.clone());
+    let (_, played) = post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    let incognito = json!({ "ref": magnet_link(&hidden), "incognito": "b1" });
+    let theirs = send_as(&h, &bo, "POST", "/api/play", Some(incognito)).await;
+    let (film, hidden) = (played["job"]["id"].clone(), theirs["job"]["id"].clone());
+
+    let ids = |jobs: &Value| jobs.as_array().unwrap().iter().map(|job| job["id"].clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&send_as(&h, &bo, "GET", "/api/jobs", None).await["jobs"]), std::slice::from_ref(&hidden));
+    assert_eq!(ids(&get(&h, "/api/jobs").await.1["jobs"]), std::slice::from_ref(&film));
+    let (status, storage) = get(&h, "/api/storage").await;
+    let names: Vec<&Value> = storage["by_user"].as_array().unwrap().iter().map(|share| &share["name"]).collect();
+    assert_eq!((status, names), (200, vec![&json!("ada"), &json!("bo")]));
+    assert_eq!(
+        storage["played_by"],
+        json!({ film.as_str().unwrap(): ["ada"] }),
+        "no one learns who plays in incognito"
+    );
+
+    let refs = json!({ "refs": [film] }).to_string();
+    let routes = [
+        ("GET", "/api/admin/users", String::new()),
+        (
+            "POST",
+            "/api/admin/users/add",
+            json!({ "name": "cy", "password": "battery staple horse", "role": "admin" }).to_string(),
+        ),
+        ("POST", "/api/admin/users/password", json!({ "name": "ada", "password": "battery staple horse" }).to_string()),
+        ("POST", "/api/admin/users/remove", json!({ "name": "ada" }).to_string()),
+        ("POST", "/api/get", json!({ "ref": magnet_link(&torrent(80, "more", &[("More.mkv", GIB)])) }).to_string()),
+        ("GET", "/api/storage", String::new()),
+        ("POST", "/api/pause", refs.clone()),
+        ("POST", "/api/resume", refs.clone()),
+        ("POST", "/api/remove", refs),
+    ];
+    for (method, path, body) in routes {
+        let page = Page(Page::stranger(&h, Ipv4Addr::LOCALHOST).await.0, Some(bo.clone()));
+        let (status, _, body) = exchange(page, method, path, &["Content-Type: application/json"], &body).await;
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error(&(status, body)), (403, "admin_only", "only an admin can do this"), "{method} {path}");
+    }
+    assert_eq!(h.status().await.len(), 2, "nothing a viewer asked of an admin route happened");
+}
+
 /// The fake catalog's titles kept on this machine, behind a network that drops every packet: no
 /// lookup ever answers.
 struct Unanswered(catalog_port::Fake);

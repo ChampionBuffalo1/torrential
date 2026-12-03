@@ -10,6 +10,7 @@ use super::accounts::{Me, NewPassword, SignIn, User};
 use super::cast::Start;
 use super::online::{Listed, Named, Online};
 use super::play::Playing;
+use super::storage::{Share, Storage};
 use super::titles::{Forget, Found, Measured, Play, PlayingLine, Position, Saved};
 use super::users::{AddPerson, People, Person, RemovePerson, ResetPassword};
 use super::{BrandingReply, FfmpegLine, Pieces, SearchLine, VersionReply};
@@ -58,6 +59,8 @@ fn declarations(cfg: &Config) -> Vec<String> {
         AddPerson::decl(cfg),
         RemovePerson::decl(cfg),
         ResetPassword::decl(cfg),
+        Share::decl(cfg),
+        Storage::decl(cfg),
         Start::decl(cfg),
         BrandingReply::decl(cfg),
     ]);

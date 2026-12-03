@@ -442,6 +442,20 @@ hint: open torrential on that computer
   },
   "next": null
 }
+=== admin_only, exit 6
+error[admin_only]: only an admin can do this
+hint: ask the admin of this server
+--- json
+{
+  "schema": 1,
+  "type": "error",
+  "error": {
+    "code": "admin_only",
+    "message": "only an admin can do this",
+    "hint": "ask the admin of this server"
+  },
+  "next": null
+}
 === internal, exit 1
 error[internal]: the engine thread stopped
 --- json

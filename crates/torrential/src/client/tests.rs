@@ -921,6 +921,7 @@ fn sample(code: ErrorCode) -> Error {
         ErrorCode::LocalOnly => {
             given(code, "only the computer running torrential can set it up", "open torrential on that computer")
         }
+        ErrorCode::AdminOnly => given(code, "only an admin can do this", "ask the admin of this server"),
         ErrorCode::Internal => Error::internal("the engine thread stopped"),
     }
 }

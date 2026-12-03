@@ -1,7 +1,7 @@
 // The engine's JSON, as the Rust types that write it describe it. `cargo test` writes this file
 // from crates/core and crates/daemon/src/daemon/web, and fails when it was out of date.
 
-export type ErrorCode = "usage" | "confirmation_required" | "invalid_ref" | "invalid_torrent" | "not_found" | "ambiguous_ref" | "job_conflict" | "path_conflict" | "providers_unavailable" | "metadata_timeout" | "network_unavailable" | "fetch_failed" | "sandbox_network_blocked" | "sandbox_write_blocked" | "daemon_unavailable" | "daemon_version" | "state_corrupt" | "disk_full" | "too_large" | "no_selection" | "storage_error" | "verification_failed" | "no_source" | "interrupted" | "not_signed_in" | "bad_login" | "local_only" | "internal";
+export type ErrorCode = "usage" | "confirmation_required" | "invalid_ref" | "invalid_torrent" | "not_found" | "ambiguous_ref" | "job_conflict" | "path_conflict" | "providers_unavailable" | "metadata_timeout" | "network_unavailable" | "fetch_failed" | "sandbox_network_blocked" | "sandbox_write_blocked" | "daemon_unavailable" | "daemon_version" | "state_corrupt" | "disk_full" | "too_large" | "no_selection" | "storage_error" | "verification_failed" | "no_source" | "interrupted" | "not_signed_in" | "bad_login" | "local_only" | "admin_only" | "internal";
 
 export type Details = { "candidates": Array<Candidate> } | { "sources": Array<SourceReport> } | { "space": { required: number, available: number, } } | { "sandbox": { signal: string, harness: string | null, } } | { "versions": { client: string, daemon: string, } } | { "paths": Array<string> } | { "tried": Array<Tried> };
 
@@ -544,6 +544,35 @@ password: string, role: Role, };
 export type RemovePerson = { name: string, };
 
 export type ResetPassword = { name: string, password: string, };
+
+export type Share = { user: string, name: string, bytes: number, };
+
+export type Storage = {
+/**
+ * Bytes the plays in the plays folder take up.
+ */
+used: number,
+/**
+ * `plays.max` in config.yaml, or `None` for none.
+ */
+max: number | null,
+/**
+ * What more plays fit: the room left under `max` and on the disk past its reserve, unless
+ * there is no `max` and the disk does not answer.
+ */
+free: number | null, folder: string,
+/**
+ * Everyone in the order they were added, each with the bytes of the plays they started.
+ */
+by_user: Array<Share>,
+/**
+ * The bytes of plays started in incognito, which count for no one.
+ */
+incognito: number,
+/**
+ * Who played each download no one plays in incognito, by user ID, the one who started it first.
+ */
+played_by: Record<string, Array<string>>, };
 
 export type CastStart = {
 /**

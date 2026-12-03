@@ -10,6 +10,7 @@ import {
   type PlayInfo,
   type TorrentFile,
 } from "../api";
+import { useUser } from "../lib/account";
 import { bytes, count, list } from "../lib/format";
 import { useJob } from "../lib/jobs";
 import { parseLink, type TorrentLink } from "../lib/link";
@@ -199,6 +200,7 @@ interface ChooserProps {
 
 /** Which video of the torrent to play. */
 function Chooser({ target, link, reply, videos, onBack }: ChooserProps) {
+  const admin = useUser().role === "admin";
   const [failure, setFailure] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
   const [started, setStarted] = useState(false);
@@ -283,9 +285,11 @@ function Chooser({ target, link, reply, videos, onBack }: ChooserProps) {
                 <PlayIcon className="size-3.5 fill-current" />
                 {code ? `Play ${code}` : "Play"}
               </Button>
-              <Button variant="quiet" size="large" disabled={busy} onClick={getAll}>
-                {season ? "Download the season" : "Download all"}
-              </Button>
+              {admin && (
+                <Button variant="quiet" size="large" disabled={busy} onClick={getAll}>
+                  {season ? "Download the season" : "Download all"}
+                </Button>
+              )}
             </div>
             {failure && (
               <p role="alert" className="px-5 pb-4 text-sm text-pretty text-error">

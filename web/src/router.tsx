@@ -11,7 +11,8 @@ export type Route =
   | { page: "torrents"; query: string; everything: boolean }
   /** `choose` asks which video to play even when the torrent has one. */
   | { page: "watch"; ref: string; file: number | null; choose: boolean }
-  | { page: "downloads" }
+  /** `user` names the person whose downloads are shown, or everyone's. */
+  | { page: "downloads"; user: string | null }
   | { page: "missing" };
 
 const CHANGED = "torrential:navigate";
@@ -53,7 +54,7 @@ function parse(href: string): Route {
     const file = query.get("file");
     return { page: "watch", ref: parts[1]!, file: file === null ? null : Number(file), choose: query.has("choose") };
   }
-  if (parts[0] === "downloads" && parts.length === 1) return { page: "downloads" };
+  if (parts[0] === "downloads" && parts.length === 1) return { page: "downloads", user: query.get("user") };
   return { page: "missing" };
 }
 
@@ -83,6 +84,10 @@ export function torrentsPath(query: string, everything: boolean): string {
   if (query) params.set("q", query);
   if (everything) params.set("all", "1");
   return withQuery("/torrents", params);
+}
+
+export function downloadsPath(user?: string): string {
+  return withQuery("/downloads", new URLSearchParams(user ? { user } : {}));
 }
 
 export function watchPath(ref: string, file?: number): string {

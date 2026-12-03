@@ -1,23 +1,30 @@
-import { StrictMode } from "react";
+import { StrictMode, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { CastBar } from "./cast/CastBar";
 import { DownloadsPage } from "./downloads/DownloadsPage";
 import { Home } from "./home/Home";
 import "./index.css";
-import { loadAccount, useAccount } from "./lib/account";
+import { loadAccount, useAccount, useUser } from "./lib/account";
 import { loadBrand } from "./lib/brand";
 import { useRemote } from "./lib/remote";
 import { isTv } from "./lib/tv";
 import { Player, playerKey } from "./player/Player";
 import { TitlePlayer } from "./player/TitlePlayer";
-import { Link, useRoute } from "./router";
+import { homePath, Link, navigate, useRoute } from "./router";
 import { SearchPage } from "./search/SearchPage";
 import { TitlePage } from "./titles/TitlePage";
 import { Button } from "./ui/Button";
 import { ChoosePassword } from "./ui/PasswordForm";
 
+/** Takes a viewer from an admin's page to search before the page draws. */
+function Away() {
+  useLayoutEffect(() => navigate(homePath(), { replace: true }), []);
+  return null;
+}
+
 function App() {
   const route = useRoute();
+  const { role } = useUser();
   useRemote(route);
   switch (route.page) {
     case "home":
@@ -33,7 +40,7 @@ function App() {
         <Player key={playerKey(route.ref, route.file)} target={route.ref} file={route.file} choose={route.choose} />
       );
     case "downloads":
-      return <DownloadsPage />;
+      return role === "admin" ? <DownloadsPage user={route.user} /> : <Away />;
     case "missing":
       return (
         <main className="mx-auto flex min-h-dvh max-w-4xl flex-col items-start justify-center gap-2 px-page">

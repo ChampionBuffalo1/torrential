@@ -1,4 +1,5 @@
 import type { Job } from "../api";
+import { useUser } from "../lib/account";
 import { bytes, percent, rate } from "../lib/format";
 import { listed, STATE_WORDS, useJobs, waiting } from "../lib/jobs";
 import { readable } from "../lib/release";
@@ -51,6 +52,7 @@ function Download({ job }: { job: Job }) {
 /** The latest downloads, shown before a search. */
 export function Recent() {
   const { jobs, link } = useJobs();
+  const admin = useUser().role === "admin";
   const others = listed(jobs);
 
   if (others.length === 0) {
@@ -70,7 +72,7 @@ export function Recent() {
             <h2 id="downloads" className="text-sm font-medium text-pencil">
               Downloads
             </h2>
-            {others.length > SHOWN && (
+            {admin && others.length > SHOWN && (
               <Link href="/downloads" className="rounded-sm text-sm text-soft hover:text-ink">
                 All {jobs.length}
               </Link>

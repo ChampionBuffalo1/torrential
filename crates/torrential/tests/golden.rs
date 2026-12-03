@@ -36,6 +36,7 @@ const VOLATILE: &[&str] = &[
     "elapsed_ms",
     "expires_at",
     "finished_at",
+    "free",
     "http_port",
     "lan_address",
     "last_seen",
@@ -252,17 +253,27 @@ fn http(home: &Home, port: u16, cookie: &str, method: &str, path: &str, body: Op
     if let Some(Value::Array(users)) = answer.pointer_mut("/body/users") {
         users.iter_mut().for_each(|user| user["id"] = json!("[redacted]"));
     }
+    if let Some(Value::Array(shares)) = answer.pointer_mut("/body/by_user") {
+        let mut names = Map::new();
+        for share in shares {
+            names.insert(share["user"].as_str().unwrap().to_string(), share["name"].clone());
+            share["user"] = json!("[redacted]");
+        }
+        for users in answer["body"]["played_by"].as_object_mut().unwrap().values_mut() {
+            users.as_array_mut().unwrap().iter_mut().for_each(|user| *user = names[user.as_str().unwrap()].clone());
+        }
+    }
     home.redact(answer)
 }
 
-/// Makes the admin from this machine, as the first-run page does, and answers the cookie that
-/// keeps it signed in.
-fn set_up(port: u16) -> String {
+/// Signs `name` in through `route`, `setup` making the admin from this machine as the first-run
+/// page does, and answers the cookie that keeps them signed in.
+fn session(port: u16, route: &str, name: &str, password: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let body = json!({ "username": "ada", "password": PASSWORD, "remember": true }).to_string();
+    let body = json!({ "username": name, "password": password, "remember": true }).to_string();
     write!(
         stream,
-        "POST /api/setup HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /api/{route} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
     .unwrap();
@@ -357,7 +368,7 @@ fn every_api_route_answers_as_it_did() {
     let running = full_id(&home, RUNNING);
     let done = full_id(&home, DONE);
     let film = |path: &str| format!("{path}?id={done}&file=0");
-    let signed = set_up(port);
+    let signed = session(port, "setup", "ada", PASSWORD);
     let login = |password: &str| Some(json!({ "username": "Ada", "password": password, "remember": false }));
     let password = |current: &str, new: &str| Some(json!({ "current": current, "new": new }));
     let person =
@@ -400,6 +411,7 @@ fn every_api_route_answers_as_it_did() {
         ("remove", "POST", "/api/remove".into(), Some(json!({ "refs": [PAUSED] }))),
         ("ffmpeg", "POST", "/api/ffmpeg".into(), Some(json!({}))),
         ("get", "POST", "/api/get".into(), Some(json!({ "ref": ARCHIVE }))),
+        ("storage", "GET", "/api/storage".into(), None),
         ("unknown", "GET", "/api/nothing".into(), None),
         ("history_clear", "POST", "/api/history/clear".into(), Some(json!({}))),
         ("admin_users_add", "POST", "/api/admin/users/add".into(), person("bo", "viewer")),
@@ -431,5 +443,29 @@ fn every_api_route_answers_as_it_did() {
         ]
         .map(|(name, answer)| (name.to_string(), answer)),
     );
+    let admin = session(port, "login", "ada", "battery staple horse");
+    http(&home, port, &admin, "POST", "/api/admin/users/add", person("cy", "viewer"));
+    let viewer = session(port, "login", "cy", "battery staple horse");
+    http(&home, port, &viewer, "POST", "/api/password", password("battery staple horse", "staple horse battery"));
+    let refs = || Some(json!({ "refs": [running] }));
+    let admin_only: [(&str, &str, &str, Option<Value>); 9] = [
+        ("admin_users", "GET", "/api/admin/users", None),
+        ("admin_users_add", "POST", "/api/admin/users/add", person("dee", "viewer")),
+        (
+            "admin_users_password",
+            "POST",
+            "/api/admin/users/password",
+            Some(json!({ "name": "ada", "password": PASSWORD })),
+        ),
+        ("admin_users_remove", "POST", "/api/admin/users/remove", Some(json!({ "name": "ada" }))),
+        ("get", "POST", "/api/get", Some(json!({ "ref": ARCHIVE }))),
+        ("storage", "GET", "/api/storage", None),
+        ("pause", "POST", "/api/pause", refs()),
+        ("resume", "POST", "/api/resume", refs()),
+        ("remove", "POST", "/api/remove", refs()),
+    ];
+    answers.extend(admin_only.map(|(name, method, path, body)| {
+        (format!("api_{name}_viewer"), http(&home, port, &viewer, method, path, body))
+    }));
     snapshots(answers);
 }

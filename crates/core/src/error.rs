@@ -41,6 +41,8 @@ crate::words! {
         BadLogin = "bad_login",
         /// Something only the machine running the engine may do, such as setting it up.
         LocalOnly = "local_only",
+        /// Something only an admin may do, asked by a viewer.
+        AdminOnly = "admin_only",
         Internal = "internal",
     }
 }

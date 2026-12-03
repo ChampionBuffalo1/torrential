@@ -212,6 +212,7 @@ pub enum Command {
     Cached { id: TorrentId, reply: Reply<Option<Arc<Metainfo>>> },
     Status { refs: Vec<String>, reply: Reply<Vec<Job>> },
     WaitingFor { reply: Reply<Option<String>> },
+    Room { reply: Reply<plays::Room> },
     Pause { refs: Vec<String>, reply: Reply<Vec<Change>> },
     Resume { refs: Vec<String>, all: bool, reply: Reply<Vec<Change>> },
     Remove { refs: Vec<String>, files: Disposal, reply: Reply<Vec<Change>> },
@@ -466,6 +467,9 @@ impl Owner {
             }
             Command::WaitingFor { reply } => {
                 let _ = reply.send(Ok(self.waiting_for.clone()));
+            }
+            Command::Room { reply } => {
+                let _ = reply.send(Ok(self.room()));
             }
             Command::Pause { refs, reply } => match self.resolve_jobs(&refs, "pause") {
                 Ok(ids) => {
