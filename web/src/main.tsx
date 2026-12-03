@@ -43,7 +43,7 @@ function App() {
     case "downloads":
       return role === "admin" ? <DownloadsPage user={route.user} /> : <Away />;
     case "admin":
-      return role === "admin" ? <AdminPage /> : <Away />;
+      return role === "admin" ? <AdminPage range={route.range} /> : <Away />;
     case "missing":
       return (
         <main className="mx-auto flex min-h-dvh max-w-4xl flex-col items-start justify-center gap-2 px-page">

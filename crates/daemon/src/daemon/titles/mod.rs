@@ -5,6 +5,7 @@ pub mod attempt;
 pub mod catalog_port;
 pub mod contents;
 pub mod follow;
+pub mod watch_time;
 pub mod watching;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -39,6 +40,7 @@ pub struct Titles {
     pub catalog: Arc<dyn CatalogPort>,
     pub shelf: Arc<Shelf>,
     pub watching: Arc<watching::Watching>,
+    pub watch_time: Arc<watch_time::WatchTime>,
     pub timing: Timing,
     /// When each release last failed to play, and why. In memory, so a restart gives every one a
     /// chance.
@@ -74,11 +76,17 @@ impl Default for Timing {
 }
 
 impl Titles {
-    pub fn new(catalog: Arc<dyn CatalogPort>, shelf: Arc<Shelf>, timing: Timing) -> Self {
+    pub fn new(
+        catalog: Arc<dyn CatalogPort>,
+        shelf: Arc<Shelf>,
+        watch_time: Arc<watch_time::WatchTime>,
+        timing: Timing,
+    ) -> Self {
         Self {
             catalog,
             watching: Arc::new(watching::Watching::new(shelf.clone())),
             shelf,
+            watch_time,
             timing,
             failed: Mutex::default(),
             contents: Mutex::default(),
@@ -386,7 +394,8 @@ mod tests {
             )
             .unwrap();
         let shelf = Shelf::open(&db).unwrap();
-        Titles::new(Arc::new(catalog_port::Fake::default()), Arc::new(shelf), Timing::default())
+        let watch_time = watch_time::WatchTime::open(&db, Default::default()).unwrap();
+        Titles::new(Arc::new(catalog_port::Fake::default()), Arc::new(shelf), Arc::new(watch_time), Timing::default())
     }
 
     #[test]

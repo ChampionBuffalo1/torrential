@@ -1,4 +1,5 @@
 import { type ComponentProps, type MouseEvent, useSyncExternalStore } from "react";
+import type { Range } from "./api";
 import { TITLE_ID, VIDEO_REF } from "./lib/video";
 
 export type Route =
@@ -13,7 +14,7 @@ export type Route =
   | { page: "watch"; ref: string; file: number | null; choose: boolean }
   /** `user` names the person whose downloads are shown, or everyone's. */
   | { page: "downloads"; user: string | null }
-  | { page: "admin" }
+  | { page: "admin"; range: Range }
   | { page: "missing" };
 
 const CHANGED = "torrential:navigate";
@@ -56,7 +57,10 @@ function parse(href: string): Route {
     return { page: "watch", ref: parts[1]!, file: file === null ? null : Number(file), choose: query.has("choose") };
   }
   if (parts[0] === "downloads" && parts.length === 1) return { page: "downloads", user: query.get("user") };
-  if (parts[0] === "admin" && parts.length === 1) return { page: "admin" };
+  if (parts[0] === "admin" && parts.length === 1) {
+    const range = query.get("range");
+    return { page: "admin", range: range === "4w" || range === "year" ? range : "12w" };
+  }
   return { page: "missing" };
 }
 
@@ -90,6 +94,10 @@ export function torrentsPath(query: string, everything: boolean): string {
 
 export function downloadsPath(user?: string): string {
   return withQuery("/downloads", new URLSearchParams(user ? { user } : {}));
+}
+
+export function adminPath(range: Range): string {
+  return withQuery("/admin", new URLSearchParams(range === "12w" ? {} : { range }));
 }
 
 export function watchPath(ref: string, file?: number): string {

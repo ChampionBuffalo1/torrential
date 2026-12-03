@@ -15,7 +15,7 @@ use super::super::accounts::UserId;
 use super::super::shelf::Shelf;
 
 /// A screen that plays a video and saves where it is.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Screen {
     /// A browser tab, by the word it made up for the video it plays.
     Tab(String),

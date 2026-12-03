@@ -41,6 +41,32 @@ pub struct Config {
     /// How long a play waits for a source's file list. `None` waits the default.
     pub file_list_wait: Option<Duration>,
     pub branding: Branding,
+    pub telemetry: Telemetry,
+}
+
+/// `telemetry`: the watch time the admin page shows, which never leaves this machine.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Telemetry {
+    pub watch_time: bool,
+    /// How long hourly rows are kept, or `None` for ever.
+    pub keep: Option<Duration>,
+    pub incognito: Incognito,
+}
+
+impl Default for Telemetry {
+    fn default() -> Self {
+        Self { watch_time: true, keep: Some(Duration::from_secs(400 * 86_400)), incognito: Incognito::Hours }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Incognito {
+    /// Counted, with no title.
+    #[default]
+    Hours,
+    /// Not counted.
+    None,
 }
 
 /// `branding`: what the web app calls itself in its header and browser tab, the tab's icon, and
@@ -166,6 +192,16 @@ struct File {
     public_address: Option<Spanned<String>>,
     trusted_proxies: Vec<Spanned<String>>,
     branding: BrandingFile,
+    telemetry: TelemetryFile,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct TelemetryFile {
+    watch_time: Option<bool>,
+    /// A duration such as 400 days, or forever.
+    keep: Option<Spanned<String>>,
+    incognito: Option<Incognito>,
 }
 
 /// `torrent`: how torrents reach peers, and how long a play waits for them.
@@ -894,6 +930,26 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
             })
         })
         .transpose()?;
+    let keep = match file.telemetry.keep {
+        None => Telemetry::default().keep,
+        Some(Spanned { value, .. }) if value.trim() == "forever" => None,
+        Some(Spanned { value, referenced, .. }) => {
+            let text = value.trim();
+            let days = text.strip_suffix("days").or_else(|| text.strip_suffix("day")).map(|n| format!("{n}d"));
+            let keep = units::parse_duration(days.as_deref().unwrap_or(text)).filter(|keep| !keep.is_zero());
+            Some(keep.ok_or_else(|| {
+                (
+                    Some(referenced.line()),
+                    format!("telemetry.keep {value:?} is not a duration such as 400 days, or forever"),
+                )
+            })?)
+        }
+    };
+    let telemetry = Telemetry {
+        watch_time: file.telemetry.watch_time.unwrap_or(true),
+        keep,
+        incognito: file.telemetry.incognito.unwrap_or_default(),
+    };
     Ok(Config {
         downloads,
         search,
@@ -910,6 +966,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         torrent_port,
         file_list_wait,
         branding,
+        telemetry,
     })
 }
 
@@ -1145,6 +1202,21 @@ sources:
             assert_eq!(read(&format!("torrent:\n  file_list_wait: {bad}\n")), Err((Some(2), refused)));
         }
         assert_eq!(crate::daemon::titles::Timing::default().file_list, Duration::from_secs(20));
+    }
+
+    #[test]
+    fn watch_time_is_kept_400_days_with_incognito_hours_unless_set() {
+        let read = |text: &str| parse(text, &env()).map(|c| c.telemetry);
+        assert_eq!(read(""), Ok(Telemetry::default()));
+        assert_eq!(Telemetry::default().keep, Some(Duration::from_secs(400 * 86_400)));
+        let set = read("telemetry:\n  watch_time: false\n  keep: forever\n  incognito: none\n");
+        assert_eq!(set, Ok(Telemetry { watch_time: false, keep: None, incognito: Incognito::None }));
+        assert_eq!(read("telemetry:\n  keep: 90 days\n").map(|t| t.keep), Ok(Some(Duration::from_secs(90 * 86_400))));
+        assert_eq!(read("telemetry:\n  keep: 12h\n").map(|t| t.keep), Ok(Some(Duration::from_secs(12 * 3600))));
+        let refused = "telemetry.keep \"a while\" is not a duration such as 400 days, or forever".to_string();
+        assert_eq!(read("telemetry:\n  keep: a while\n"), Err((Some(2), refused)));
+        assert!(read("telemetry:\n  incognito: titles\n").is_err());
+        assert!(read("telemetry:\n  send: true\n").is_err());
     }
 
     #[test]

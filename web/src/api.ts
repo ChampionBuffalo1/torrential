@@ -33,6 +33,7 @@
 //   GET  /api/title/sources?video=[&width=&height=&scale=&playback=]   NDJSON stream of SearchMessage
 //   POST /api/title/play     PlayTitle                     NDJSON stream of PlayMessage
 //   POST /api/watched        Position                      Saved
+//   POST /api/played         Beat                          {}, counts the watch time of a link play or of any play in incognito, and keeps no position
 //   POST /api/watched/forget Forget                        {}
 //   POST /api/library        { title, saved }              { saved: boolean }
 //   GET  /api/home                                         Home
@@ -55,6 +56,7 @@
 //   POST /api/admin/users/remove    RemovePerson           People, unless it is the only admin; their downloads become the oldest admin's
 //   POST /api/admin/users/role      SetRole                People, unless it leaves no admin, and their sessions ended
 //   POST /api/admin/users/rename    Rename                 People
+//   GET  /api/admin/watch-time?range=4w|12w|year&offset=   WatchTime, hours watched by person, days and weeks `offset` minutes east of UTC
 //
 // The engine:
 //
@@ -72,6 +74,7 @@ import type {
   AddPerson,
   AttemptEvent,
   AudioTrack,
+  Beat,
   Branding,
   Cast,
   CastAction,
@@ -144,6 +147,7 @@ import type {
   VideoTrack,
   Viewer,
   Watched,
+  WatchTime,
 } from "./wire";
 import { THUMBNAIL_EVERY } from "./wire";
 import { incognitoSession } from "./lib/incognito";
@@ -211,6 +215,7 @@ export type {
   VideoTrack,
   Viewer,
   Watched,
+  WatchTime,
 };
 
 /** A failed request's error: the engine's, or one this app names when the engine cannot answer. */
@@ -536,6 +541,17 @@ export function saveWatched(entry: Position): Promise<Saved> {
 }
 
 /** Forgets where a film or an episode stopped, so it plays from the beginning. */
+/** A beat of a link play, or of any play in incognito, which counts watch time. */
+export function played(beat: Omit<Beat, "incognito">): Promise<void> {
+  const init = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...beat, incognito: incognitoSession() ?? undefined }),
+    keepalive: true,
+  };
+  return request<object>("/api/played", init).then(() => {});
+}
+
 export function forgetWatched(video: string): Promise<void> {
   const forget: Forget = { video };
   return post<object>("/api/watched/forget", forget).then(() => {});
@@ -574,6 +590,14 @@ export function signOut(): Promise<void> {
 
 export function people(signal?: AbortSignal): Promise<People> {
   return request<People>("/api/admin/users", { signal });
+}
+
+export type Range = "4w" | "12w" | "year";
+
+/** Hours watched in `range`, by this browser's days and weeks. */
+export function watchTime(range: Range, signal?: AbortSignal): Promise<WatchTime> {
+  const offset = -new Date().getTimezoneOffset();
+  return request<WatchTime>(`/api/admin/watch-time?range=${range}&offset=${offset}`, { signal });
 }
 
 export function addPerson(person: AddPerson): Promise<People> {

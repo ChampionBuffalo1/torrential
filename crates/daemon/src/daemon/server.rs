@@ -89,7 +89,14 @@ pub async fn handle(ctx: &Ctx, request: Request) -> Response {
         Request::Home => home(ctx, user.as_ref()).await.map(|home| Response::Home { home: Box::new(home) }),
         Request::Follow { video, release, socket } => {
             if let Some(user) = user {
-                follow::follow(ctx.titles.watching.clone(), user, video, release, socket);
+                follow::follow(
+                    ctx.titles.watching.clone(),
+                    ctx.titles.watch_time.clone(),
+                    user,
+                    video,
+                    release,
+                    socket,
+                );
             }
             Ok(Response::Ok)
         }

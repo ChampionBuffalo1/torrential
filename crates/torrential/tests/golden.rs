@@ -45,6 +45,7 @@ const VOLATILE: &[&str] = &[
     "published",
     "saved_at",
     "seen_at",
+    "start",
     "started_at",
     "took_ms",
     "updated_at",
@@ -397,6 +398,13 @@ fn every_api_route_answers_as_it_did() {
             "/api/watched".into(),
             Some(json!({ "video": "tt0063350", "position": 200.5, "duration": 5760.0 })),
         ),
+        (
+            "played",
+            "POST",
+            "/api/played".into(),
+            Some(json!({ "ref": done, "position": 10.0, "playing": true, "tab": "a1" })),
+        ),
+        ("admin_watch_time", "GET", "/api/admin/watch-time?range=12w&offset=60".into(), None),
         ("home_after", "GET", "/api/home".into(), None),
         ("search", "POST", "/api/search".into(), Some(json!({ "q": "night of the living dead" }))),
         ("search_empty", "POST", "/api/search".into(), Some(json!({ "q": " " }))),
@@ -452,7 +460,7 @@ fn every_api_route_answers_as_it_did() {
     let viewer = session(port, "login", "cy", "battery staple horse");
     http(&home, port, &viewer, "POST", "/api/password", password("battery staple horse", "staple horse battery"));
     let refs = || Some(json!({ "refs": [running] }));
-    let admin_only: [(&str, &str, &str, Option<Value>); 11] = [
+    let admin_only: [(&str, &str, &str, Option<Value>); 12] = [
         ("admin_users", "GET", "/api/admin/users", None),
         ("admin_users_add", "POST", "/api/admin/users/add", person("dee", "viewer")),
         (
@@ -466,6 +474,7 @@ fn every_api_route_answers_as_it_did() {
         ("admin_users_rename", "POST", "/api/admin/users/rename", Some(json!({ "name": "ada", "to": "eve" }))),
         ("get", "POST", "/api/get", Some(json!({ "ref": ARCHIVE }))),
         ("storage", "GET", "/api/storage", None),
+        ("admin_watch_time", "GET", "/api/admin/watch-time", None),
         ("pause", "POST", "/api/pause", refs()),
         ("resume", "POST", "/api/resume", refs()),
         ("remove", "POST", "/api/remove", refs()),

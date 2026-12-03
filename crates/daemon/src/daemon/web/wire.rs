@@ -11,8 +11,9 @@ use super::cast::Start;
 use super::online::{Listed, Named, Online};
 use super::play::Playing;
 use super::storage::{Share, Storage};
-use super::titles::{Forget, Found, Measured, Play, PlayingLine, Position, Saved};
+use super::titles::{Beat, Forget, Found, Measured, Play, PlayingLine, Position, Saved};
 use super::users::{AddPerson, People, Person, Reach, RemovePerson, Rename, ResetPassword, SetRole};
+use super::watch_time::{Bucket, Busiest, Part, Report, Total, Watcher};
 use super::{BrandingReply, FfmpegLine, Pieces, SearchLine, VersionReply};
 use crate::daemon::accounts::Role;
 use crate::daemon::downloads::{PIECE_RUNS, Served};
@@ -48,6 +49,7 @@ fn declarations(cfg: &Config) -> Vec<String> {
         PlayingLine::decl(cfg),
         Position::decl(cfg),
         Saved::decl(cfg),
+        Beat::decl(cfg),
         Forget::decl(cfg),
         Role::decl(cfg),
         User::decl(cfg),
@@ -62,6 +64,12 @@ fn declarations(cfg: &Config) -> Vec<String> {
         ResetPassword::decl(cfg),
         SetRole::decl(cfg),
         Rename::decl(cfg),
+        Bucket::decl(cfg),
+        Total::decl(cfg),
+        Part::decl(cfg),
+        Busiest::decl(cfg),
+        Watcher::decl(cfg),
+        Report::decl(cfg),
         Share::decl(cfg),
         Storage::decl(cfg),
         Start::decl(cfg),

@@ -33,6 +33,7 @@ use super::owner::{Command, MetaTarget};
 use super::playing::Open;
 use super::titles;
 use super::titles::attempt::{self, Outcome, PlayTitle, Played};
+use super::titles::watch_time::Watch;
 use super::titles::watching::{Screen, Watching};
 use crate::log::log;
 pub use ssdp::Find;
@@ -772,15 +773,15 @@ impl Run {
         }
     }
 
-    /// Keeps where the TV is in the watch history, unless another screen started or resumed the
-    /// video since.
+    /// Counts the TV's watch time, and keeps where it is in the watch history unless another
+    /// screen started or resumed the video since.
     fn save(&self, found: &Found) {
         let cast = self.view.borrow().clone();
-        let (Some(video), Some(user), Some(position), Some(duration)) =
-            (&found.video, &self.user, cast.position, cast.duration)
-        else {
-            return;
-        };
+        let (Some(user), Some(position)) = (&self.user, cast.position) else { return };
+        let watch = found.video.clone().map_or(Watch::Link(found.id), Watch::Title);
+        let playing = cast.state == CastState::Playing;
+        self.ctx.titles.watch_time.beat(user, &Screen::Cast(self.id), watch, position, playing);
+        let (Some(video), Some(duration)) = (&found.video, cast.duration) else { return };
         let watched = Watched {
             video: video.clone(),
             position: position.min(duration),

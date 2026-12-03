@@ -1,0 +1,113 @@
+---
+source: crates/torrential/tests/golden.rs
+expression: value
+---
+{
+  "status": "200 OK",
+  "type": "application/json",
+  "body": {
+    "tracking": "on",
+    "buckets": [
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      },
+      {
+        "start": "[redacted]",
+        "hours": [
+          0.0
+        ]
+      }
+    ],
+    "total": {
+      "hours": 0.0
+    },
+    "per_day": 0.0,
+    "busiest": null,
+    "started": 0,
+    "finished": 0,
+    "people": [
+      {
+        "name": "ada",
+        "role": "admin",
+        "hours": 0.0,
+        "trend": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    ]
+  }
+}

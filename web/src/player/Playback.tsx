@@ -12,7 +12,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type MediaInfo, mediaErrorCode, type PlayInfo, type TorrentFile } from "../api";
+import { type MediaInfo, mediaErrorCode, type PlayInfo, played, type TorrentFile } from "../api";
 import { CastButton } from "../cast/CastButton";
 import { clock } from "../lib/format";
 import { preferences, savePreferences, saveSubtitleOffset, subtitleOffset, type SubtitleStyle } from "../lib/storage";
@@ -64,7 +64,7 @@ export interface Memory {
   /** Starting at `start` picks up an earlier visit, which the player says, with a way to start over. */
   resumed: boolean;
   /** Where the video is. `starts` when it started or resumed here since the last save, which takes the place from other screens. */
-  save: (time: number, duration: number | null, starts: boolean) => void;
+  save: (time: number, duration: number | null, starts: boolean, playing: boolean) => void;
   forget: () => void;
 }
 
@@ -284,14 +284,18 @@ function Stage({
   }, [failure, howKind, converts]);
 
   // Where playback is, remembered for the next visit while it plays here. The engine keeps a title's place for the
-  // screen that started or resumed it last.
+  // screen that started or resumed it last, and counts watch time from these saves.
   const [unsaved] = useState(() => new Unsaved());
+  const [tab] = useState(() => Math.random().toString(36).slice(2, 10));
   const remember = useCallback(
     (seen: boolean) => {
       const save = unsaved.take({ seen });
-      if (save && !isIncognito()) memory.save(lastTime.current, duration || null, save.starts);
+      if (!save) return;
+      const [position, playing] = [lastTime.current, !element.paused && !element.ended];
+      if (shown.kind === "torrent" || isIncognito()) void played({ ref: id, position, playing, tab }).catch(() => {});
+      if (!isIncognito()) memory.save(position, duration || null, save.starts, playing);
     },
-    [unsaved, memory, duration],
+    [unsaved, memory, duration, element, shown.kind, id, tab],
   );
   useEffect(() => {
     const follow = () => {

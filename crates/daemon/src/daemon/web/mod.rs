@@ -14,6 +14,7 @@ mod storage;
 pub(super) mod titles;
 mod users;
 pub mod watch;
+mod watch_time;
 #[cfg(test)]
 mod wire;
 
@@ -129,6 +130,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Post, "admin/users/password") => users::password(ctx, accounts::read(request)?).await,
         (Method::Post, "admin/users/role") => users::role(ctx, body(request)?).await,
         (Method::Post, "admin/users/rename") => users::rename(ctx, body(request)?).await,
+        (Method::Get, "admin/watch-time") => watch_time::report(ctx, request),
         (Method::Get, "storage") => storage::storage(ctx).await,
         (Method::Get, "tvs") => value(ctx.casts.list()),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,
@@ -138,6 +140,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Get, "titles") => titles::search(ctx, request).await,
         (Method::Get, "title") => titles::page(ctx, request, &person(ctx, asker)?).await,
         (Method::Post, "watched") => titles::watched(ctx, body(request)?, &person(ctx, asker)?).await,
+        (Method::Post, "played") => titles::played(ctx, body(request)?, &person(ctx, asker)?),
         (Method::Post, "watched/forget") => titles::forget(ctx, body(request)?, &person(ctx, asker)?).await,
         (Method::Post, "library") => titles::library(ctx, body(request)?, person(ctx, asker)?).await,
         (Method::Get, "home") => titles::home(ctx, &person(ctx, asker)?).await,

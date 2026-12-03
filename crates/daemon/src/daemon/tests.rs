@@ -241,6 +241,7 @@ impl Harness {
             exposure: outside.exposure.clone(),
             news: None,
             branding: Default::default(),
+            telemetry: Default::default(),
         };
         let running =
             start(&handle, &db, ports, config(dir.path(), outside), outside.timing, "0.1.0".into(), listen).unwrap();

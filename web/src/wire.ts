@@ -493,13 +493,27 @@ tab: string,
 /**
  * The tab started or resumed the video since its last save, so it keeps the place.
  */
-starts: boolean, };
+starts: boolean, playing: boolean, };
 
 export type Saved = { watched: Watched,
 /**
  * False while another screen keeps the place.
  */
 kept: boolean, };
+
+export type Beat = { ref: string,
+/**
+ * Seconds.
+ */
+position: number, playing: boolean,
+/**
+ * A word the tab made up for the video it plays.
+ */
+tab: string,
+/**
+ * The incognito session that plays it, whose time counts with no title.
+ */
+incognito?: string, };
 
 export type Forget = { video: string, };
 
@@ -574,6 +588,54 @@ export type ResetPassword = { name: string, password: string, };
 export type SetRole = { name: string, role: Role, };
 
 export type Rename = { name: string, to: string, };
+
+export type Bucket = {
+/**
+ * Unix seconds at its first local midnight.
+ */
+start: number,
+/**
+ * Each person's, in the order of `people`.
+ */
+hours: Array<number>, };
+
+export type Total = { hours: number,
+/**
+ * Percent more or less than in the range before, unless that has no watch time.
+ */
+change?: number, };
+
+export type Part = "morning" | "afternoon" | "evening" | "night";
+
+export type Busiest = {
+/**
+ * 0 is Monday.
+ */
+weekday: number, part: Part, };
+
+export type Watcher = { name: string, role: Role, hours: number,
+/**
+ * The hours of each week of the range, oldest first.
+ */
+trend: Array<number>, };
+
+export type WatchTime = { "tracking": "off" } | { "tracking": "on",
+/**
+ * Each day of 4 weeks, week of 12 weeks, or month of a year, oldest first.
+ */
+buckets: Array<Bucket>, total: Total, per_day: number, busiest: Busiest | null,
+/**
+ * Films, episodes and link plays watched in the range.
+ */
+started: number,
+/**
+ * Of those, the ones last left within 5% of their end.
+ */
+finished: number,
+/**
+ * Everyone, in the order they were added.
+ */
+people: Array<Watcher>, };
 
 export type Share = { user: string, name: string, bytes: number, };
 

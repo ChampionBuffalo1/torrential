@@ -22,6 +22,7 @@ use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Shelving};
 use super::super::titles;
 use super::super::titles::attempt::{self, Outcome, PlayTitle, Played};
+use super::super::titles::watch_time::Watch;
 use super::super::titles::watching::Screen;
 use super::{NDJSON, fail, line, number, required, value};
 
@@ -337,17 +338,20 @@ pub struct Position {
     /// The tab started or resumed the video since its last save, so it keeps the place.
     #[serde(default)]
     starts: bool,
+    #[serde(default)]
+    playing: bool,
 }
 
 /// `POST /api/watched`: where a film or episode stopped. The player sends it every few seconds,
 /// and when it starts, resumes or pauses. `kept` is false while another screen that started or
 /// resumed the video since keeps its place.
 pub async fn watched(ctx: &Ctx, request: Position, user: &UserId) -> Result<Value, Error> {
-    let Position { video, position, duration, release, tab, starts } = request;
+    let Position { video, position, duration, release, tab, starts, playing } = request;
     check_times(position, duration)?;
     let now = now();
     titles::playable(&ctx.titles.catalog.title(&video.title).await?, video.episode, now)?;
     let screen = Screen::Tab(tab);
+    ctx.titles.watch_time.beat(user, &screen, Watch::Title(video.clone()), position, playing);
     if starts {
         ctx.titles.watching.start(user, &screen, &video);
     }
@@ -363,6 +367,35 @@ pub(super) struct Saved {
     watched: Watched,
     /// False while another screen keeps the place.
     kept: bool,
+}
+
+/// What `POST /api/played` takes: a beat of a link play, or of any play in incognito.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Beat {
+    #[serde(rename = "ref")]
+    #[cfg_attr(test, ts(rename = "ref"))]
+    reference: String,
+    /// Seconds.
+    position: f64,
+    playing: bool,
+    /// A word the tab made up for the video it plays.
+    tab: String,
+    /// The incognito session that plays it, whose time counts with no title.
+    #[cfg_attr(test, ts(optional))]
+    incognito: Option<String>,
+}
+
+/// `POST /api/played`: counts watch time, and keeps no position.
+pub fn played(ctx: &Ctx, request: Beat, user: &UserId) -> Result<Value, Error> {
+    let Beat { reference, position, playing, tab, incognito } = request;
+    check_times(position, None)?;
+    let id = reference
+        .parse()
+        .map_err(|_| Error::new(ErrorCode::InvalidRef, format!("{reference} is not a download's full ID")))?;
+    let watch = if incognito.is_some() { Watch::Incognito } else { Watch::Link(id) };
+    ctx.titles.watch_time.beat(user, &Screen::Tab(tab), watch, position, playing);
+    Ok(serde_json::json!({}))
 }
 
 /// What `POST /api/watched/forget` takes.

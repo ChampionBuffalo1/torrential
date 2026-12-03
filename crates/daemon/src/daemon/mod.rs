@@ -212,6 +212,7 @@ pub struct Listen<'a> {
     /// What the web app hears from the first request, such as the update that started this engine.
     pub news: Option<switch::News>,
     pub branding: crate::config::Branding,
+    pub telemetry: crate::config::Telemetry,
 }
 
 pub fn start(
@@ -244,6 +245,8 @@ pub fn start(
         .write(listen.access)
         .map_err(|e| Error::new(ErrorCode::StateCorrupt, format!("cannot write {}: {e}", listen.access.display())))?;
     let shelf = Arc::new(shelf::Shelf::open(db)?);
+    let watch_time = Arc::new(titles::watch_time::WatchTime::open(db, listen.telemetry)?);
+    runtime.spawn(watch_time.clone().run());
     let (events_tx, events) = mpsc::unbounded_channel();
     let (engine, thread) = engine_port::spawn(ports.engine, events_tx);
     ports.search.set_dht(engine.dht());
@@ -271,7 +274,7 @@ pub fn start(
         http_port,
         web: web::State::new(ports.subtitles),
         media: media::State::new(ports.ffmpeg),
-        titles: titles::Titles::new(ports.catalog, shelf, timing),
+        titles: titles::Titles::new(ports.catalog, shelf, watch_time, timing),
         playing,
         news,
         gate,
@@ -394,6 +397,7 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             exposure: settings.exposure.clone(),
             news,
             branding: settings.branding.clone(),
+            telemetry: settings.telemetry,
         };
         let running = start(&tokio::runtime::Handle::current(), &db, ports, config, timing, version.clone(), listen)?;
         let (pid, players) = (std::process::id(), running.ctx.http_port);
@@ -409,6 +413,9 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
         let signals = tokio::spawn(stop_on_signal(running.ctx.owner.clone()));
         let updates = tokio::spawn(switch::follow_updates(env.clone(), paths.clone(), running.ctx.clone(), service));
         let ended = running.owner.await.unwrap_or(Ended::Stopped);
+        if let Err(error) = running.ctx.titles.watch_time.flush() {
+            log(&format!("cannot keep watch time: {error}"));
+        }
         // Before the port stops answering, so a stop that finds it refusing waits for the next engine.
         if ended == Ended::Restart && service {
             service::leave_switching(paths, torrential_core::time::now());

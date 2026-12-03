@@ -231,8 +231,10 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
     const memory: Memory = {
       start: current.start,
       resumed: current.resumed,
-      save: (time, length, starts) =>
-        void saveWatched({ video, position: time, duration: length, release: release.id, tab, starts }).catch(() => {}),
+      save: (time, length, starts, playing) =>
+        void saveWatched({ video, position: time, duration: length, release: release.id, tab, starts, playing }).catch(
+          () => {},
+        ),
       forget: () => void forgetWatched(video).catch(() => {}),
     };
     const nowPlaying =

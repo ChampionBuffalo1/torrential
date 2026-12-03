@@ -348,7 +348,15 @@ function Shelf({ linkMode }: { linkMode: boolean }) {
   // goes on record as one second long.
   const watched = (item: Continue) => {
     const end = item.duration ?? 1;
-    const at = { video: item.video, position: end, duration: end, release: null, tab: "", starts: false };
+    const at = {
+      video: item.video,
+      position: end,
+      duration: end,
+      release: null,
+      tab: "",
+      starts: false,
+      playing: false,
+    };
     saveWatched(at)
       .then(() => home())
       .then(show);

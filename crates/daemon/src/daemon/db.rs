@@ -175,6 +175,17 @@ INSERT INTO job_users (job, user, first, added_at)
     SELECT jobs.id, admin.id, 1, unixepoch() FROM jobs,
         (SELECT id FROM users WHERE role = 'admin' ORDER BY added_at, rowid LIMIT 1) AS admin;
 "#,
+    r#"
+CREATE TABLE watch_time (
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    hour INTEGER NOT NULL,              -- Unix seconds at the start of the UTC hour
+    video TEXT NOT NULL,                -- the VideoRef, a link play's infohash, or '' for incognito
+    kind TEXT NOT NULL CHECK (kind IN ('title', 'link', 'incognito')),
+    seconds REAL NOT NULL CHECK (seconds >= 0 AND seconds <= 3600),
+    PRIMARY KEY (user, hour, video)
+) STRICT;
+CREATE INDEX watch_time_by_hour ON watch_time(hour);
+"#,
 ];
 
 /// The engine's database file, checked and migrated to this version's schema. The store, the
@@ -395,6 +406,33 @@ mod tests {
                       VALUES ('v', 'theo', '', 'viewer', 1, 1), ('b', 'bo', '', 'admin', 3, 3), ('a', 'ada', '', 'admin', 2, 2);";
         assert_eq!(upgrade(people), [("j1".into(), "a".into(), 1), ("j2".into(), "a".into(), 1)]);
         assert_eq!(upgrade(""), [], "with no admin, the jobs wait for the first");
+    }
+
+    #[test]
+    fn upgrading_adds_watch_time_which_goes_with_its_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let tracked = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE watch_time")).unwrap();
+        let before = connect_with(&path, &MIGRATIONS[..tracked]).unwrap().open().unwrap();
+        before
+            .execute(
+                "INSERT INTO users (id, name, password, role, added_at, password_at) VALUES ('u', 'maya', '', 'viewer', 1, 1)",
+                [],
+            )
+            .unwrap();
+        drop(before);
+        let conn = connect(&path).unwrap().open().unwrap();
+        let add = |seconds: f64| {
+            conn.execute(
+                "INSERT OR REPLACE INTO watch_time (user, hour, video, kind, seconds) VALUES ('u', 3600, '', 'incognito', ?1)",
+                [seconds],
+            )
+        };
+        assert!(add(3601.0).is_err(), "an hour holds 3600 seconds at most");
+        add(3600.0).unwrap();
+        conn.execute("DELETE FROM users WHERE id = 'u'", []).unwrap();
+        let rows: i64 = conn.query_row("SELECT count(*) FROM watch_time", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0, "removing a person removes their watch time");
     }
 
     #[test]
