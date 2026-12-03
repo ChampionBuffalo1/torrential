@@ -14,7 +14,7 @@ use super::super::ctx::Ctx;
 use super::super::gate::{Asker, Token};
 use super::super::http::{Connection, Method, Peer, Request, split_host};
 use super::{ErrorBody, branding_image, status, value};
-use crate::config::Image;
+use crate::config::{Appearance, Image};
 use crate::log::log;
 
 /// The sign-in page.
@@ -109,9 +109,10 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
                 Err(error) => return failed(conn, request, &error).await,
             };
             let (mode, title, lead) = mode.words();
-            let site_key = checker(conn).filter(|_| mode == "sign-in").map(Checker::site_key);
+            let widget = checker(conn).filter(|_| mode == "sign-in").map(|c| (c.site_key(), c.appearance()));
+            let site_key = widget.map(|(site_key, _)| site_key);
             let page = PAGE.replace("{{mode}}", mode).replace("{{title}}", title).replace("{{lead}}", lead);
-            let page = checked(page, site_key);
+            let page = checked(page, widget);
             let headers = match site_key {
                 Some(_) => PAGE_HEADERS
                     .replace("script-src 'unsafe-inline'", &format!("script-src 'unsafe-inline' {CLOUDFLARE}"))
@@ -307,23 +308,26 @@ fn checker<'a>(conn: &Connection<'a>) -> Option<&'a Checker> {
     conn.ctx.turnstile.as_ref().filter(|_| conn.peer != Peer::Loopback)
 }
 
-/// Fills the Turnstile marks of the sign-in page: with a `site_key`, the widget above Sign in,
+/// Fills the Turnstile marks of the sign-in page: with a site key, the widget above Sign in,
 /// which stays disabled until the widget gives a token, and with none, nothing.
-fn checked(page: String, site_key: Option<&str>) -> String {
+fn checked(page: String, widget: Option<(&str, Appearance)>) -> String {
+    let (site_key, appearance) = widget.unzip();
+    let appearance = appearance.unwrap_or_default();
+    // No gap in the form while the widget stays hidden.
+    let hidden =
+        if appearance == Appearance::InteractionOnly { "\n  widget.style.display = \"contents\";" } else { "" };
     let script = format!("<script src=\"{CLOUDFLARE}/turnstile/v0/api.js?render=explicit\"></script>\n");
     let render = format!(
         r#"
   var token = "";
-  var widget = document.createElement("div");
-  // No gap in the form while the widget stays hidden.
-  widget.style.display = "contents";
+  var widget = document.createElement("div");{hidden}
   form.insertBefore(widget, go);
   go.disabled = true;
   turnstile.render(widget, {{
     sitekey: {site_key},
     theme: "dark",
     action: "login",
-    appearance: "interaction-only",
+    appearance: "{appearance}",
     callback: function (given) {{
       token = given;
       go.disabled = false;
@@ -334,6 +338,7 @@ fn checked(page: String, site_key: Option<&str>) -> String {
     }},
   }});"#,
         site_key = serde_json::Value::from(site_key.unwrap_or_default()),
+        appearance = appearance.as_str(),
     );
     let reset = r#"
       token = "";

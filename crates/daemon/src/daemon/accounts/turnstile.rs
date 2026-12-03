@@ -7,6 +7,7 @@ use serde::Deserialize;
 use torrential_core::{Error, ErrorCode};
 
 use super::super::gate::{hex, random};
+use crate::config::Appearance;
 use crate::env::Turnstile;
 use crate::log::log;
 
@@ -16,6 +17,7 @@ const WITHIN: Duration = Duration::from_secs(5);
 
 pub(crate) struct Checker {
     keys: Turnstile,
+    appearance: Appearance,
     http: reqwest::Client,
 }
 
@@ -29,16 +31,20 @@ struct Verdict {
 }
 
 impl Checker {
-    pub(crate) fn new(keys: Turnstile) -> Result<Self, Error> {
+    pub(crate) fn new(keys: Turnstile, appearance: Appearance) -> Result<Self, Error> {
         let http = reqwest::Client::builder()
             .timeout(WITHIN)
             .build()
             .map_err(|e| Error::internal(format!("cannot make the Turnstile client: {e}")))?;
-        Ok(Self { keys, http })
+        Ok(Self { keys, appearance, http })
     }
 
     pub(crate) fn site_key(&self) -> &str {
         &self.keys.site_key
+    }
+
+    pub(crate) fn appearance(&self) -> Appearance {
+        self.appearance
     }
 
     /// Passes `token` only if Cloudflare says it came from the sign-in page served on `host`.

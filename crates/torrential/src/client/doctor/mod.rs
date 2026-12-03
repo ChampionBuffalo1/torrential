@@ -15,6 +15,7 @@ use crate::output::format;
 use crate::output::theme::Token;
 use crate::output::{Body, Cell, Doc, DocKind, Mode, Typed};
 use crate::skill::{self, Installed, State};
+use torrential_daemon::config::Appearance;
 use torrential_daemon::env::{Env, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY};
 use torrential_daemon::ffmpeg::Tools;
 use torrential_daemon::ffmpeg::fetch::{self, Fetch, Ffmpeg, Found};
@@ -95,10 +96,11 @@ pub fn run(env: &Env, mode: Mode, network: bool) -> u8 {
         checks.push(port_check(settings.torrent_port, saved, &engine, held));
     }
     let fetch_ffmpeg = settings.as_ref().map_or(true, |settings| settings.ffmpeg.fetch);
+    let appearance = settings.as_ref().map(|settings| settings.turnstile.appearance).unwrap_or_default();
     checks.extend(probe::checks(&paths, settings, network));
     checks.push(profile);
     checks.push(ffmpeg_check(env, &paths, fetch_ffmpeg));
-    checks.push(turnstile_check(env));
+    checks.push(turnstile_check(env, appearance));
     emit(mode, &doctor(&checks, fix), &Typed { kind: DocKind::Doctor, body: Checks { checks: &checks } })
 }
 
@@ -261,10 +263,14 @@ pub fn port_check(
 }
 
 /// The `torrential doctor` line about Turnstile, from this environment, which an engine this
-/// torrential starts or installs gets too. It never shows either key.
-fn turnstile_check(env: &Env) -> Check {
+/// torrential starts or installs gets too, with the widget's `appearance` from config.yaml. It
+/// never shows either key.
+fn turnstile_check(env: &Env, appearance: Appearance) -> Check {
     let (status, detail) = match env.turnstile() {
-        Ok(Some(_)) => (CheckStatus::Ok, "on: sign-ins from the network pass a Cloudflare check".to_string()),
+        Ok(Some(_)) => (
+            CheckStatus::Ok,
+            format!("on, appearance {}: sign-ins from the network pass a Cloudflare check", appearance.as_str()),
+        ),
         Ok(None) => (
             CheckStatus::Ok,
             format!("off; set {TURNSTILE_SITE_KEY} and {TURNSTILE_SECRET_KEY} to check sign-ins from the network"),

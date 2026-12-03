@@ -69,7 +69,7 @@ tv.example.com {
 }
 ```
 
-Open to the internet, the sign-in page can also have [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) check that each sign-in comes from a person. Add a widget for your domain in Cloudflare, then set both of its keys, `TORRENTIAL_TURNSTILE_SITE_KEY` and `TORRENTIAL_TURNSTILE_SECRET_KEY`, where you run `torrential server install`, which passes them to the service, or add them to `docker run` with `-e TORRENTIAL_TURNSTILE_SITE_KEY=… -e TORRENTIAL_TURNSTILE_SECRET_KEY=…`. Sign-ins on the server itself skip the check. `torrential doctor` says whether it is on. The service file then holds the secret key.
+Open to the internet, the sign-in page can also have [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) check that each sign-in comes from a person. Add a widget for your domain in Cloudflare, then set both of its keys, `TORRENTIAL_TURNSTILE_SITE_KEY` and `TORRENTIAL_TURNSTILE_SECRET_KEY`, where you run `torrential server install`, which passes them to the service, or add them to `docker run` with `-e TORRENTIAL_TURNSTILE_SITE_KEY=… -e TORRENTIAL_TURNSTILE_SECRET_KEY=…`. Sign-ins on the server itself skip the check. The page shows the Turnstile box above Sign in; `turnstile.appearance` in [Settings](#settings) changes that. `torrential doctor` says whether it is on. The service file then holds the secret key.
 
 ## Watch on your computer
 
@@ -189,6 +189,8 @@ branding:
   favicon: ~/icon.png # the browser tab's icon: a file on the engine's machine, or a URL
   icon: ~/logo.svg # the icon beside the name in the header, the same way
   background: ~/wall.jpg # a picture behind the sign-in page, darkened, with the form on a card over it; a file or a URL
+turnstile:
+  appearance: interaction-only # when the sign-in page shows the Turnstile box: always (the default), execute (while it checks), or interaction-only (when Cloudflare asks for a click)
 telemetry: # watch time for the admin page, which never leaves this machine
   watch_time: false # record none
   keep: 90 days # how long the hourly watch time is kept, default 400 days, or forever
