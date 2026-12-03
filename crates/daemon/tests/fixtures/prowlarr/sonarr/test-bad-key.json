@@ -9,12 +9,6 @@
       "method": "POST",
       "path": "/api/v3/indexer/test",
       "query": "",
-      "request_headers": {
-        "user-agent": "Prowlarr/3.1.0.5799 (alpine 3.24.4)",
-        "accept": "application/json",
-        "x-api-key": "00000000000000000000000000000000",
-        "content-type": "application/json"
-      },
       "request_body": {
         "id": 0,
         "enableRss": false,
@@ -81,7 +75,6 @@
         ]
       },
       "status": 401,
-      "response_headers": {},
       "response_body": null
     }
   ]

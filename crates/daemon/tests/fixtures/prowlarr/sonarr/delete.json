@@ -9,15 +9,9 @@
       "method": "DELETE",
       "path": "/api/v3/indexer/1",
       "query": "",
-      "request_headers": {
-        "user-agent": "Prowlarr/3.1.0.5799 (alpine 3.24.4)",
-        "accept": "application/json",
-        "x-api-key": "APP_KEY"
-      },
       "request_body": null,
       "status": 200,
       "response_headers": {
-        "content-type": "application/json; charset=utf-8",
         "x-application-version": "4.0.20.3014"
       },
       "response_body": {}

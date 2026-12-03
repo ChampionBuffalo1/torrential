@@ -9,12 +9,6 @@
       "method": "POST",
       "path": "/api/v3/indexer",
       "query": "",
-      "request_headers": {
-        "user-agent": "Prowlarr/3.1.0.5799 (alpine 3.24.4)",
-        "accept": "application/json",
-        "x-api-key": "APP_KEY",
-        "content-type": "application/json"
-      },
       "request_body": {
         "id": 0,
         "enableRss": true,
@@ -102,9 +96,6 @@
         ]
       },
       "status": 400,
-      "response_headers": {
-        "content-type": "application/json"
-      },
       "response_body": [
         {
           "isWarning": false,
@@ -118,12 +109,6 @@
       "method": "POST",
       "path": "/api/v3/indexer",
       "query": "forceSave=true",
-      "request_headers": {
-        "user-agent": "Prowlarr/3.1.0.5799 (alpine 3.24.4)",
-        "accept": "application/json",
-        "x-api-key": "APP_KEY",
-        "content-type": "application/json"
-      },
       "request_body": {
         "id": 0,
         "enableRss": true,
@@ -211,9 +196,6 @@
         ]
       },
       "status": 400,
-      "response_headers": {
-        "content-type": "application/json"
-      },
       "response_body": [
         {
           "isWarning": false,
