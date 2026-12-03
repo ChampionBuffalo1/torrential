@@ -26,6 +26,8 @@ pub const SESSION: &str = "torrential_session";
 /// The same over HTTPS. Browsers take a `__Host-` cookie only from this host over HTTPS, so no
 /// other site under the same domain can plant one.
 pub const SECURE_SESSION: &str = "__Host-torrential_session";
+/// The pairing page before accounts, which old bookmarks and home-screen icons still open.
+pub const PAIR: &str = "/pair";
 /// The cookie a phone or TV paired before accounts still holds.
 pub const PAIRED: &str = "torrential_device";
 const PAGE: &str = include_str!("login.html");
@@ -121,12 +123,10 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
         }
         (Method::Get | Method::Head, path) => {
             let asked = if request.query.is_empty() { path.to_string() } else { format!("{path}?{}", request.query) };
-            let location = match asked.as_str() {
-                "/" => LOGIN.to_string(),
-                asked => format!(
-                    "{LOGIN}?next={}",
-                    url::form_urlencoded::byte_serialize(asked.as_bytes()).collect::<String>()
-                ),
+            let location = if asked == "/" || path == PAIR {
+                LOGIN.to_string()
+            } else {
+                format!("{LOGIN}?next={}", url::form_urlencoded::byte_serialize(asked.as_bytes()).collect::<String>())
             };
             let headers = format!("Location: {location}\r\nCache-Control: no-store\r\n");
             conn.send("303 See Other", "text/plain; charset=utf-8", &headers, b"", request).await

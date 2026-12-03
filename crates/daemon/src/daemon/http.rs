@@ -620,7 +620,7 @@ impl Connection<'_> {
         if request.method == Method::Post {
             return self.empty("405 Method Not Allowed", "", request.keep_alive).await;
         }
-        if request.path == web::accounts::LOGIN {
+        if [web::accounts::LOGIN, web::accounts::PAIR].contains(&request.path.as_str()) {
             return self.empty("303 See Other", "Location: /\r\n", request.keep_alive).await;
         }
         match route(&request.path) {

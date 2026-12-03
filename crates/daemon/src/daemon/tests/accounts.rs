@@ -243,6 +243,8 @@ async fn a_phone_reaches_nothing_until_it_signs_in_and_nothing_once_it_signs_out
     assert_eq!(refused.error(), is(NOT_SIGNED_IN));
     for (path, next) in [
         ("/", "/login".to_string()),
+        ("/pair", "/login".to_string()),
+        ("/pair?code=1234", "/login".to_string()),
         ("/downloads", "/login?next=%2Fdownloads".to_string()),
         ("/title/tt0063350?season=2", "/login?next=%2Ftitle%2Ftt0063350%3Fseason%3D2".to_string()),
         (file.as_str(), format!("/login?next=%2F{}%2F0%2Ffilm.mp4", film.info_hash.id().to_hex())),
@@ -269,6 +271,7 @@ async fn a_phone_reaches_nothing_until_it_signs_in_and_nothing_once_it_signs_out
     );
     assert_eq!(phone.get("/api/jobs").await.json()["jobs"][0]["name"], "film");
     assert_eq!(phone.get("/api/me").await.json()["user"]["name"], "ada", "a username matches without case");
+    assert_eq!(phone.get("/pair").await.header("location"), Some("/"), "the old pairing page opens the app");
     let bytes = phone.send("GET", &file, &["Range: bytes=0-99"], "").await;
     assert_eq!((bytes.status, bytes.body.len()), (206, 100));
 
