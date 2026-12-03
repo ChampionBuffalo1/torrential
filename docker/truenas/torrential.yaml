@@ -8,6 +8,10 @@ services:
     network_mode: host
     user: "568:568"
     restart: unless-stopped
+    # To have Cloudflare Turnstile check sign-ins from the network, set both of its keys.
+    # environment:
+    #   TORRENTIAL_TURNSTILE_SITE_KEY: …
+    #   TORRENTIAL_TURNSTILE_SECRET_KEY: …
     volumes:
       - /mnt/tank/apps/torrential:/data
       - /mnt/tank/media/downloads:/data/Downloads
