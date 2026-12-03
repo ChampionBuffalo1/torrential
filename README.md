@@ -69,7 +69,7 @@ tv.example.com {
 }
 ```
 
-Open to the internet, the sign-in page can also have [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) check that each sign-in comes from a person. Add a widget for your domain in Cloudflare, then set both of its keys, `TORRENTIAL_TURNSTILE_SITE_KEY` and `TORRENTIAL_TURNSTILE_SECRET_KEY`, where you run `torrential server install`, which passes them to the service, or add them to `docker run` with `-e TORRENTIAL_TURNSTILE_SITE_KEY=… -e TORRENTIAL_TURNSTILE_SECRET_KEY=…`. Sign-ins on the server itself skip the check. `torrential doctor` says whether it is on.
+Open to the internet, the sign-in page can also have [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) check that each sign-in comes from a person. Add a widget for your domain in Cloudflare, then set both of its keys, `TORRENTIAL_TURNSTILE_SITE_KEY` and `TORRENTIAL_TURNSTILE_SECRET_KEY`, where you run `torrential server install`, which passes them to the service, or add them to `docker run` with `-e TORRENTIAL_TURNSTILE_SITE_KEY=… -e TORRENTIAL_TURNSTILE_SECRET_KEY=…`. Sign-ins on the server itself skip the check. `torrential doctor` says whether it is on. The service file then holds the secret key.
 
 ## Watch on your computer
 
@@ -85,9 +85,26 @@ torrential converts MKV files and surround sound for the browser with [ffmpeg](h
 
 ## Sign in on a phone or a TV
 
-Everyone signs in with an account of their own. The first time you open the web app on your computer, it asks you to make the admin account. Add everyone else with `torrential users add <name>`: they choose their own password when they first sign in. `torrential users` lists the accounts, `torrential users passwd <name>` sets a new password, and `torrential users remove <name>` removes one.
+Everyone signs in with an account of their own. The first time you open the web app on the computer that runs torrential, it shows **Set up torrential** and asks you to make the admin account. On a server with no browser, or in Docker, make it with `torrential users add <name> --admin` instead.
+
+The admin adds everyone else with **Add person** on the admin page, `/admin`, and gives each of them a username and a temporary password. They sign in with those, then choose their own password.
 
 On a phone or a TV, open your computer's address in the browser, such as `http://mac-mini.local:47919`, and sign in. **Keep me signed in on this device** is ticked, so a TV asks only once. The web app works with a touch screen and with a TV remote. Anyone without an account sees the sign-in page and nothing else.
+
+## Admins and viewers
+
+Each account is an admin or a viewer. A viewer can search, play, play on a TV, play a magnet link without keeping it, and use incognito. An admin can also download to keep, pause and remove downloads, see the storage, and manage people. Each person's Continue watching and saved titles are their own, and not even the admin sees them.
+
+The admin page also shows how many hours each person watched. The engine counts this watch time itself, and it never leaves the machine. The `telemetry` settings turn it off or change how long it is kept.
+
+The same accounts are in the terminal, on the machine that runs torrential:
+
+```sh
+torrential users                  # list the accounts, when each was last seen, and their open sessions
+torrential users add bo           # add a viewer, or an admin with --admin
+torrential users passwd bo        # set a temporary password and sign bo out everywhere
+torrential users remove bo        # remove an account, but never the last admin
+```
 
 ## Play on TV
 
@@ -105,17 +122,16 @@ torrential tv seek 1:02:30       # or pause, resume, volume, and stop
 
 ## In your terminal
 
-Run `torrential` to open the terminal UI on what you were watching and the titles you saved. Press `/` to find a film or a show, and Enter to open or play it in IINA, mpv, or VLC. Press `d` to see your downloads.
+Run `torrential` to open the terminal UI on what you were watching and the titles you saved. Press `/` to find a film or a show, and `d` to see your downloads.
 
-Playback is in the web app only: IINA, mpv, and VLC cannot read a play from the engine, so watch with `torrential web`.
+Playback is in the web app only, and `torrential play` says so and stops. Watch with `torrential web`, or on a TV with `torrential tv play`.
 
 Or run the commands yourself:
 
 ```sh
 torrential titles night of the living dead   # find a film or a show
-torrential play tt0063350                    # watch it in IINA, mpv, or VLC
-torrential play tt1748166 s01e02             # or one episode
 torrential get tt0063350                     # download it to keep
+torrential get tt1748166 s01e02              # or one episode
 
 torrential search arch linux iso             # or search every torrent
 torrential get 9b5212 --files '*.iso'        # and download only the files you want
@@ -152,7 +168,6 @@ downloads:
   dir: ~/Downloads/torrents # default: a torrential folder in Downloads
 plays:
   max: 50GiB # what plays may take up, default 20GiB
-player: mpv # for torrential play: iina, mpv, vlc, or a path
 subtitles:
   online: false # do not look for subtitles online
 catalog:
@@ -173,6 +188,7 @@ branding:
   name: Cinema # the web app's name in its header and browser tab, default torrential
   favicon: ~/icon.png # the browser tab's icon: a file on the engine's machine, or a URL
   icon: ~/logo.svg # the icon beside the name in the header, the same way
+  background: ~/wall.jpg # a picture behind the sign-in page, darkened, with the form on a card over it; a file or a URL
 telemetry: # watch time for the admin page, which never leaves this machine
   watch_time: false # record none
   keep: 90 days # how long the hourly watch time is kept, default 400 days, or forever

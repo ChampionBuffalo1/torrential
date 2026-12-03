@@ -17,7 +17,7 @@ use super::super::http;
 use super::super::names::Names;
 use super::super::store::Store;
 use super::{GIB, Harness, MIB, Outside, fake, torrent, written};
-use crate::config::{Exposure, PublicAddress};
+use crate::config::{Branding, Exposure, Image, PublicAddress};
 use crate::env::{Env, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY, hooks};
 
 const PASSWORD: &str = "correct horse battery";
@@ -1148,4 +1148,64 @@ async fn with_no_turnstile_keys_the_sign_in_page_loads_nothing_from_cloudflare()
     assert!(!page.text().contains("cloudflare") && !page.text().contains("{{"), "{}", page.text());
     assert!(!page.header("content-security-policy").unwrap().contains("cloudflare"));
     assert_eq!(phone.login(PASSWORD, true).await.status, 200);
+}
+
+/// An engine whose config.yaml names `background` for the sign-in page.
+fn with_background(background: Image) -> Harness {
+    let branding = Branding { background: Some(background), ..Branding::default() };
+    Harness::with_outside(fake::Search::new(fake::isos()), Outside { branding, ..Outside::default() })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sign_in_page_puts_its_form_on_a_card_over_the_background_config_yaml_names() {
+    let policy = |img: &str| {
+        format!(
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; \
+             img-src {img}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        )
+    };
+    let h = Harness::new();
+    let plain = mac_again(h.running.ctx.http_port);
+    let page = plain.get("/login").await;
+    assert!(page.text().contains("{ display: none; }\n</style>") && !page.text().contains("{{"), "{}", page.text());
+    assert_eq!(page.header("content-security-policy"), Some(policy("data:").as_str()));
+    assert_eq!(plain.get("/login/background").await.status, 404);
+
+    let picture = tempfile::Builder::new().suffix(".jpeg").tempfile().unwrap();
+    std::fs::write(picture.path(), b"\xff\xd8\xff picture").unwrap();
+    let h = with_background(Image::File(picture.path().into()));
+    let stranger = mac_again(h.running.ctx.http_port);
+    let page = stranger.get("/login").await;
+    assert!(
+        page.text().contains(r#"url("/login/background")"#) && page.text().contains("backdrop-filter: blur(16px)"),
+        "{}",
+        page.text()
+    );
+    assert_eq!(page.header("content-security-policy"), Some(policy("data: 'self'").as_str()));
+    let served = stranger.get("/login/background?file=/etc/passwd").await;
+    assert_eq!(
+        (served.status, served.header("content-type"), served.header("cache-control")),
+        (200, Some("image/jpeg"), Some("private, max-age=3600"))
+    );
+    assert_eq!(served.body, b"\xff\xd8\xff picture");
+    for other in ["/login/background/..%2F..%2Fetc%2Fpasswd", "/login/backgrounds", "/login/favicon"] {
+        assert_eq!(stranger.get(other).await.status, 303, "{other} goes to the sign-in page");
+    }
+
+    let h = with_background(Image::Url("https://pictures.example.com/wall.jpg?w=1920".into()));
+    let stranger = mac_again(h.running.ctx.http_port);
+    let page = stranger.get("/login").await;
+    assert!(page.text().contains(r#"url("https://pictures.example.com/wall.jpg?w=1920")"#), "{}", page.text());
+    assert_eq!(page.header("content-security-policy"), Some(policy("data: https://pictures.example.com").as_str()));
+    assert_eq!(stranger.get("/login/background").await.status, 404);
+
+    let h = with_background(Image::Url(r#"data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"></svg>"#.into()));
+    let page = mac_again(h.running.ctx.http_port).get("/login").await;
+    assert!(
+        page.text()
+            .contains(r#"url("data:image/svg+xml,\3c svg xmlns=\22 http://www.w3.org/2000/svg\22 \3e \3c /svg\3e ")"#),
+        "{}",
+        page.text()
+    );
+    assert_eq!(page.header("content-security-policy"), Some(policy("data:").as_str()));
 }

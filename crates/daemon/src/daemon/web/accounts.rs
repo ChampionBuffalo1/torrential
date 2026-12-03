@@ -13,11 +13,14 @@ use super::super::accounts::{Refused, Role, Session, UserId};
 use super::super::ctx::Ctx;
 use super::super::gate::{Asker, Token};
 use super::super::http::{Connection, Method, Peer, Request, split_host};
-use super::{ErrorBody, status, value};
+use super::{ErrorBody, branding_image, status, value};
+use crate::config::Image;
 use crate::log::log;
 
 /// The sign-in page.
 pub const LOGIN: &str = "/login";
+/// The picture file behind the sign-in page, which a browser loads before it signs in.
+const BACKGROUND: &str = "/login/background";
 /// The cookie that holds a session's token over plain HTTP.
 pub const SESSION: &str = "torrential_session";
 /// The same over HTTPS. Browsers take a `__Host-` cookie only from this host over HTTPS, so no
@@ -33,6 +36,15 @@ const PAGE_HEADERS: &str = "Cache-Control: no-store\r\n\
     Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
     connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n\
     Referrer-Policy: no-referrer\r\n";
+/// The sign-in page with a picture behind it: darkened toward the page's colour, with the form on
+/// a card. A browser with no `backdrop-filter` gets a solid card.
+const BACKDROP: &str = r#"
+  body { background-color: #14120f; background-image: linear-gradient(rgba(20, 18, 15, 0.6), rgba(20, 18, 15, 0.85)), url(PICTURE); background-position: center; background-size: cover; background-repeat: no-repeat; }
+  main { background: rgba(29, 26, 22, 0.94); border: 1px solid #3b3730; border-radius: 16px; padding: 24px; box-sizing: border-box; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); }
+  @media (min-width: 480px) { main { padding: 32px; } }
+  @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    main { background: rgba(29, 26, 22, 0.72); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+  }"#;
 
 /// How the sign-in page opens.
 #[derive(Clone, Copy)]
@@ -76,6 +88,10 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
     match (request.method, request.path.as_str()) {
         (Method::Post, "/api/login") => login(conn, request).await,
         (Method::Post, "/api/setup") => setup(conn, request).await,
+        (Method::Get | Method::Head, BACKGROUND) => {
+            let ctx = conn.ctx;
+            branding_image(conn, request, &ctx.branding.background).await
+        }
         (_, path) if path.starts_with("/api/") => {
             let error = Error::new(ErrorCode::NotSignedIn, "this browser is not signed in to torrential")
                 .with_hint(format!("open {LOGIN} and sign in"));
@@ -100,6 +116,7 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
                     .replace("connect-src 'self'", &format!("connect-src 'self' {CLOUDFLARE}; frame-src {CLOUDFLARE}")),
                 None => PAGE_HEADERS.to_string(),
             };
+            let (page, headers) = backdrop(page, headers, conn.ctx.branding.background.as_ref());
             conn.send("200 OK", "text/html; charset=utf-8", &headers, page.as_bytes(), request).await
         }
         (Method::Get | Method::Head, path) => {
@@ -329,6 +346,40 @@ fn checked(page: String, site_key: Option<&str>) -> String {
         ("{{token}}", ", turnstile: token"),
     ];
     parts.into_iter().fold(page, |page, (mark, part)| page.replace(mark, if site_key.is_some() { part } else { "" }))
+}
+
+/// The page and its headers with `background` behind the form, or as they are with none.
+fn backdrop(page: String, headers: String, background: Option<&Image>) -> (String, String) {
+    let (url, source) = match background {
+        None => return (page.replace("{{backdrop}}", ""), headers),
+        Some(Image::File(_)) => (BACKGROUND, Some("'self'".to_string())),
+        Some(Image::Url(url)) => {
+            // A data: URL has no origin, and `img-src data:` already lets it in.
+            let origin = url::Url::parse(url).ok().map(|url| url.origin());
+            (url.as_str(), origin.filter(url::Origin::is_tuple).map(|origin| origin.ascii_serialization()))
+        }
+    };
+    let page = page.replace("{{backdrop}}", &BACKDROP.replace("PICTURE", &css_string(url)));
+    let headers = match source {
+        Some(source) => headers.replace("img-src data:", &format!("img-src data: {source}")),
+        None => headers,
+    };
+    (page, headers)
+}
+
+/// `text` as a quoted CSS string, which cannot end itself or the page's `<style>`.
+fn css_string(text: &str) -> String {
+    let mut quoted = String::from("\"");
+    for c in text.chars() {
+        match c {
+            c if matches!(c, '"' | '\\' | '<' | '>') || c.is_control() => {
+                quoted.push_str(&format!("\\{:x} ", u32::from(c)));
+            }
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 fn no_account() -> Error {
