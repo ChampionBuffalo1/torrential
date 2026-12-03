@@ -99,6 +99,8 @@ struct Outside {
     exposure: crate::config::Exposure,
     /// The Turnstile keys the engine started with: none, unless a test says.
     turnstile: Option<crate::env::Turnstile>,
+    /// `turnstile.appearance` in config.yaml.
+    turnstile_appearance: crate::config::Appearance,
     /// `branding` in config.yaml.
     branding: crate::config::Branding,
 }
@@ -121,6 +123,7 @@ impl Default for Outside {
             search: None,
             exposure: crate::config::Exposure::default(),
             turnstile: None,
+            turnstile_appearance: crate::config::Appearance::default(),
             branding: crate::config::Branding::default(),
         }
     }
@@ -249,6 +252,7 @@ impl Harness {
             branding: outside.branding.clone(),
             telemetry: Default::default(),
             turnstile: outside.turnstile.clone(),
+            turnstile_appearance: outside.turnstile_appearance,
         };
         let running =
             start(&handle, &db, ports, config(dir.path(), outside), outside.timing, "0.1.0".into(), listen).unwrap();

@@ -214,6 +214,7 @@ pub struct Listen<'a> {
     pub branding: crate::config::Branding,
     pub telemetry: crate::config::Telemetry,
     pub turnstile: Option<crate::env::Turnstile>,
+    pub turnstile_appearance: crate::config::Appearance,
 }
 
 pub fn start(
@@ -230,7 +231,10 @@ pub fn start(
     let news = switch::Board::default();
     news.post(listen.news);
     let accounts = accounts::Accounts::open(db)?;
-    let turnstile = listen.turnstile.map(accounts::turnstile::Checker::new).transpose()?;
+    let turnstile = listen
+        .turnstile
+        .map(|keys| accounts::turnstile::Checker::new(keys, listen.turnstile_appearance))
+        .transpose()?;
     let gate = Arc::new(gate::Gate::open(listen.exposure, accounts.any()?)?);
     // Taken before the bind, so a change while the engine starts reaches the accept loop.
     let mut reach = gate.reach();
@@ -403,6 +407,7 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             branding: settings.branding.clone(),
             telemetry: settings.telemetry,
             turnstile,
+            turnstile_appearance: settings.turnstile.appearance,
         };
         let running = start(&tokio::runtime::Handle::current(), &db, ports, config, timing, version.clone(), listen)?;
         let (pid, players) = (std::process::id(), running.ctx.http_port);

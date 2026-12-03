@@ -17,7 +17,7 @@ use super::super::http;
 use super::super::names::Names;
 use super::super::store::Store;
 use super::{GIB, Harness, MIB, Outside, fake, torrent, written};
-use crate::config::{Branding, Exposure, Image, PublicAddress};
+use crate::config::{Appearance, Branding, Exposure, Image, PublicAddress};
 use crate::env::{Env, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY, hooks};
 
 const PASSWORD: &str = "correct horse battery";
@@ -243,6 +243,8 @@ async fn a_phone_reaches_nothing_until_it_signs_in_and_nothing_once_it_signs_out
     assert_eq!(refused.error(), is(NOT_SIGNED_IN));
     for (path, next) in [
         ("/", "/login".to_string()),
+        ("/pair", "/login".to_string()),
+        ("/pair?code=1234", "/login".to_string()),
         ("/downloads", "/login?next=%2Fdownloads".to_string()),
         ("/title/tt0063350?season=2", "/login?next=%2Ftitle%2Ftt0063350%3Fseason%3D2".to_string()),
         (file.as_str(), format!("/login?next=%2F{}%2F0%2Ffilm.mp4", film.info_hash.id().to_hex())),
@@ -269,6 +271,7 @@ async fn a_phone_reaches_nothing_until_it_signs_in_and_nothing_once_it_signs_out
     );
     assert_eq!(phone.get("/api/jobs").await.json()["jobs"][0]["name"], "film");
     assert_eq!(phone.get("/api/me").await.json()["user"]["name"], "ada", "a username matches without case");
+    assert_eq!(phone.get("/pair").await.header("location"), Some("/"), "the old pairing page opens the app");
     let bytes = phone.send("GET", &file, &["Range: bytes=0-99"], "").await;
     assert_eq!((bytes.status, bytes.body.len()), (206, 100));
 
@@ -1022,17 +1025,39 @@ impl Siteverify {
 /// An engine with Turnstile keys whose checks go to `siteverify`, set up with the admin `ada`, and
 /// listening on the home network.
 async fn checked(siteverify: &Siteverify) -> Harness {
+    checked_showing(siteverify, Appearance::default()).await
+}
+
+/// [`checked`], with the widget shown as `turnstile.appearance` says.
+async fn checked_showing(siteverify: &Siteverify, turnstile_appearance: Appearance) -> Harness {
     let env = Env::from_pairs([
         (hooks::ENGINE, "fake"),
         (hooks::TURNSTILE_ENDPOINT, siteverify.url.as_str()),
         (TURNSTILE_SITE_KEY, "0x4site"),
         (TURNSTILE_SECRET_KEY, "0x4secret"),
     ]);
-    let outside = Outside { turnstile: env.turnstile().unwrap(), ..Outside::default() };
+    let outside = Outside { turnstile: env.turnstile().unwrap(), turnstile_appearance, ..Outside::default() };
     let h = Harness::with_outside(fake::Search::new(fake::isos()), outside);
     set_up(&h).await;
     listening(&h, lan(), true).await;
     h
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_widget_shows_always_unless_config_yaml_hides_it_until_cloudflare_asks() {
+    let siteverify = Siteverify::new().await;
+    for (appearance, shown, hidden) in [
+        (Appearance::Always, r#"appearance: "always","#, false),
+        (Appearance::Execute, r#"appearance: "execute","#, false),
+        (Appearance::InteractionOnly, r#"appearance: "interaction-only","#, true),
+    ] {
+        let h = checked_showing(&siteverify, appearance).await;
+        let page = Browser::on(lan(), &h).get("/login").await;
+        let text = page.text();
+        assert!(text.contains(shown), "{text}");
+        assert_eq!(text.contains(r#"widget.style.display = "contents";"#), hidden, "{text}");
+        assert!(text.contains("go.disabled = true;"), "{text}");
+    }
 }
 
 fn signing_in(turnstile: &str) -> Value {

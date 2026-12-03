@@ -42,6 +42,35 @@ pub struct Config {
     pub file_list_wait: Option<Duration>,
     pub branding: Branding,
     pub telemetry: Telemetry,
+    pub turnstile: TurnstileConfig,
+}
+
+/// `turnstile`: how the sign-in page shows the Cloudflare Turnstile widget.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TurnstileConfig {
+    pub appearance: Appearance,
+}
+
+/// Cloudflare's `appearance` for the widget.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Appearance {
+    #[default]
+    Always,
+    /// Shown only while the check runs.
+    Execute,
+    /// Shown only when Cloudflare asks for a click.
+    InteractionOnly,
+}
+
+impl Appearance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Execute => "execute",
+            Self::InteractionOnly => "interaction-only",
+        }
+    }
 }
 
 /// `telemetry`: the watch time the admin page shows, which never leaves this machine.
@@ -195,6 +224,13 @@ struct File {
     trusted_proxies: Vec<Spanned<String>>,
     branding: BrandingFile,
     telemetry: TelemetryFile,
+    turnstile: TurnstileFile,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct TurnstileFile {
+    appearance: Option<Appearance>,
 }
 
 #[derive(Deserialize, Default)]
@@ -970,6 +1006,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         file_list_wait,
         branding,
         telemetry,
+        turnstile: TurnstileConfig { appearance: file.turnstile.appearance.unwrap_or_default() },
     })
 }
 
@@ -1428,6 +1465,23 @@ sources:
         assert!(error.message.starts_with("$TORRENTIAL_HOME/config/config.yaml line 2: "), "{}", error.message);
         let error = load("subtitles:\n  offline: true\n").unwrap_err();
         assert!(error.message.contains("unknown field `offline`"), "{}", error.message);
+    }
+
+    #[test]
+    fn the_turnstile_widget_shows_always_unless_the_file_says_otherwise() {
+        let appearance = |text: &str| parse(text, &env()).unwrap().turnstile.appearance;
+        assert_eq!(
+            [
+                appearance(""),
+                appearance("turnstile:\n  appearance: always\n"),
+                appearance("turnstile:\n  appearance: execute\n"),
+                appearance("turnstile:\n  appearance: interaction-only\n"),
+            ],
+            [Appearance::Always, Appearance::Always, Appearance::Execute, Appearance::InteractionOnly]
+        );
+        let error = load("turnstile:\n  appearance: never\n").unwrap_err();
+        assert!(error.message.starts_with("$TORRENTIAL_HOME/config/config.yaml line 2: "), "{}", error.message);
+        assert!(load("turnstile:\n  site_key: x\n").is_err());
     }
 
     #[test]
