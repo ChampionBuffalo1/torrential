@@ -397,6 +397,12 @@ impl Service {
     fn calls(&self) -> String {
         std::fs::read_to_string(&self.calls).unwrap_or_default()
     }
+
+    /// Starts the engine, which adds the login service.
+    fn start(&self) {
+        let run = self.home.run(&["status"]);
+        assert_eq!(run.code, 0, "the engine did not start: {}", run.stderr);
+    }
 }
 
 // Its stand-ins are for launchd and systemd; W4 tests the Windows logon task in CI.
@@ -455,7 +461,7 @@ fn the_first_engine_adds_a_login_service_and_uninstall_keeps_it_out() {
 #[test]
 fn a_command_says_when_the_login_service_starts_another_torrential() {
     let service = Service::new();
-    assert_eq!(service.home.run(&["status"]).code, 0);
+    service.start();
     let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_torrential")).unwrap().display().to_string();
     let unit = std::fs::read_to_string(&service.unit).unwrap();
     std::fs::write(&service.unit, unit.replace(&exe, "/opt/old/torrential")).unwrap();
@@ -484,7 +490,7 @@ fn a_command_says_when_the_login_service_starts_another_torrential() {
 #[test]
 fn engine_install_starts_the_service_the_engine_added_at_its_first_start() {
     let service = Service::new();
-    assert_eq!(service.home.run(&["status"]).code, 0);
+    service.start();
     let added = std::fs::read_to_string(&service.unit).unwrap();
 
     let install = service.home.json(&["engine", "install", "--json"]);
@@ -508,7 +514,7 @@ fn engine_install_starts_the_service_the_engine_added_at_its_first_start() {
 #[test]
 fn a_login_service_left_half_written_is_finished_at_the_next_start() {
     let service = Service::new();
-    assert_eq!(service.home.run(&["status"]).code, 0);
+    service.start();
     let whole = std::fs::read_to_string(&service.unit).unwrap();
     assert_eq!(service.home.run(&["engine", "stop"]).code, 0);
     std::fs::write(&service.unit, &whole[..whole.len() / 2]).unwrap();
