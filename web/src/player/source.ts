@@ -1,4 +1,5 @@
 import { type ApiError, errorOf, mediaErrorCode, STREAM_ENDED_EARLY, STREAM_FAILED, streamUrl } from "../api";
+import { Fragments, Mp4Scanner } from "./fragments";
 import { mediaSourceClass } from "./plan";
 
 export type SourceState = { kind: "streaming" } | { kind: "failed"; error: ApiError };
@@ -85,9 +86,18 @@ export interface RemuxOptions {
 
 /** Seconds buffered ahead of the playhead before reading the stream pauses. */
 const BUFFER_AHEAD = 60;
-const LEAST_AHEAD = 8;
+/**
+ * Bytes buffered before reading the stream pauses, whatever BUFFER_AHEAD allows. Firefox and Chrome
+ * refuse past 150 MB, and Firefox frees only what its decoder has read, never while paused.
+ */
+const BUDGET = 80_000_000;
+const LEAST_BUDGET = 8_000_000;
+/** Seconds ahead that are read even over budget, so playback never waits on it. */
+const LEAST_AHEAD = 4;
 /** Seconds kept behind the playhead for short seeks back. */
-const BUFFER_BEHIND = 45;
+const BUFFER_BEHIND = 10;
+/** Appends refused this long while the playhead stands still mean the buffer cannot make room. */
+const FULL_STUCK_MS = 20_000;
 /** A seek this close past the buffered end waits for the running stream instead of starting another. */
 const NEARLY = 10;
 /** Rapid seeks, as from a held arrow key, settle for this long before a stream starts. */
@@ -120,7 +130,8 @@ export class RemuxSource implements Source {
   private stream = { start: 0, ended: false };
   /** Where the last stream stopped short of the end, to tell a retry that makes no progress. */
   private shortAt: number | null = null;
-  private ahead = BUFFER_AHEAD;
+  private budget = BUDGET;
+  private readonly fragments = new Fragments();
   private settle: ReturnType<typeof setTimeout> | undefined;
   private failed = false;
   /** Where playback begins, until the element has metadata and holds that time itself. */
@@ -303,6 +314,7 @@ export class RemuxSource implements Source {
         this.redirect = null;
         try {
           await this.remove(buffer, 0, Infinity);
+          this.fragments.clear();
         } finally {
           this.clearing = false;
         }
@@ -315,13 +327,18 @@ export class RemuxSource implements Source {
       const response = await fetch(streamUrl(id, file, { t: at, video, audio }), { signal: request.signal });
       if (!response.ok || !response.body) throw await errorOf(response);
       const reader = response.body.getReader();
+      const scanner = new Mp4Scanner(this.fragments);
       for (;;) {
-        while (current() && this.aheadNow() > this.ahead) await sleep(250);
+        while (current() && this.saturated()) {
+          await sleep(250);
+          if (current()) await this.trim(buffer);
+        }
         if (!current()) return void reader.cancel().catch(() => {});
         const { done, value } = await reader.read();
         if (!current()) return void reader.cancel().catch(() => {});
         if (done) break;
         if (!(await this.append(buffer, value, current))) return;
+        scanner.feed(value);
         this.skipGap();
         await this.trim(buffer);
         if (!current()) return;
@@ -329,7 +346,13 @@ export class RemuxSource implements Source {
       await this.finish(buffer, at, current);
     } catch (error) {
       if (!current() || request.signal.aborted) return;
-      const known = typeof error === "object" && error !== null && "code" in error && "message" in error;
+      // A browser's DOMException also has a code and a message, but it is not the engine's error.
+      const known =
+        !(error instanceof DOMException) &&
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        "message" in error;
       this.fail(
         known
           ? (error as ApiError)
@@ -343,9 +366,17 @@ export class RemuxSource implements Source {
     return range ? range.end - this.element.currentTime : 0;
   }
 
+  /** Enough is buffered: BUFFER_AHEAD seconds, or the byte budget with a few seconds to play. */
+  private saturated(): boolean {
+    const ahead = this.aheadNow();
+    return ahead > BUFFER_AHEAD || (ahead > LEAST_AHEAD && this.fragments.bytes() >= this.budget);
+  }
+
   /** False when a newer stream took over while this chunk waited. */
   private async append(buffer: SourceBuffer, chunk: Uint8Array<ArrayBuffer>, current: () => boolean): Promise<boolean> {
-    for (let attempt = 0; ; attempt++) {
+    let stuck = 0;
+    let last = this.element.currentTime;
+    for (;;) {
       await this.idle(buffer);
       if (!current()) return false;
       try {
@@ -353,14 +384,17 @@ export class RemuxSource implements Source {
         await this.idle(buffer);
         return current();
       } catch (error) {
-        const full = error instanceof DOMException && error.name === "QuotaExceededError";
-        if (!full || attempt >= 20) throw error;
-        // The buffer holds less of a high-bitrate video than BUFFER_AHEAD seconds. Keep less, and wait for playback to use some.
-        // The browser frees what was played before it refuses. A removal here would run on to the next keyframe, which can
-        // lie past the playhead and take the frames it plays.
-        this.ahead = Math.max(LEAST_AHEAD, Math.min(this.ahead, this.aheadNow()) * 0.7);
-        while (current() && this.aheadNow() > this.ahead) await sleep(250);
-        if (attempt > 2) await sleep(1000);
+        if (!(error instanceof DOMException && error.name === "QuotaExceededError")) throw error;
+        // The browser holds less than the budget. Keep less from now on, free what was played, and wait for playback
+        // to use some of the rest. A paused video waits here until it plays.
+        this.budget = Math.max(LEAST_BUDGET, Math.min(this.budget, this.fragments.bytes()) * 0.8);
+        await this.trim(buffer, 1);
+        await sleep(500);
+        while (current() && this.element.paused) await sleep(500);
+        const { currentTime } = this.element;
+        stuck = currentTime === last ? stuck + 500 : 0;
+        last = currentTime;
+        if (stuck >= FULL_STUCK_MS) throw error;
       }
     }
   }
@@ -383,11 +417,24 @@ export class RemuxSource implements Source {
     }
   }
 
-  private async trim(buffer: SourceBuffer): Promise<void> {
+  /**
+   * Frees what is more than `keep` seconds behind the playhead, once twice that is buffered, or a
+   * second behind once the budget is spent. A removal runs on to the next keyframe, so it ends at
+   * the start of a fragment, which is one. A stream whose fragments cannot be read is cut far
+   * enough back that its next keyframe is behind.
+   */
+  private async trim(buffer: SourceBuffer, keep = BUFFER_BEHIND): Promise<void> {
     const { buffered, currentTime } = this.element;
-    if (buffered.length && buffered.start(0) < currentTime - BUFFER_BEHIND * 2) {
-      await this.remove(buffer, 0, currentTime - BUFFER_BEHIND);
-    }
+    if (!buffered.length) return;
+    const first = buffered.start(0);
+    this.fragments.forgetBefore(first);
+    const spent = this.fragments.bytes() >= this.budget;
+    if (!spent && first >= currentTime - keep * 2) return;
+    const behind = spent ? Math.min(keep, 1) : keep;
+    const cut = this.fragments.keyframeAtOrBefore(currentTime - behind) ?? currentTime - 30;
+    if (cut <= first + 0.1) return;
+    await this.remove(buffer, 0, cut - 0.05);
+    this.fragments.forgetBefore(cut);
   }
 
   /** The response ended: at the end of the file, or short of it when ffmpeg stopped early. */
