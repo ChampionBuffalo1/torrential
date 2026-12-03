@@ -120,9 +120,17 @@ export function command(event: KeyboardEvent): Command | null {
   const { key, code, shiftKey: shift } = event;
   const remote = isTv() ? REMOTE[key] : undefined;
   if (remote) return remote;
-  const digit = /^[0-9]$/.test(key) ? key : !shift && /^Digit[0-9]$/.test(code) && key.length === 1 && !NAMED[key] ? code.slice(5) : null;
+  const digit = /^[0-9]$/.test(key)
+    ? key
+    : !shift && /^Digit[0-9]$/.test(code) && key.length === 1 && !NAMED[key]
+      ? code.slice(5)
+      : null;
   if (digit) return { kind: "seekTo", fraction: Number(digit) / 10 };
-  const letter = /^[a-z]$/i.test(key) ? key.toLowerCase() : /^Key[A-Z]$/.test(code) && key.length === 1 ? code.slice(3).toLowerCase() : null;
+  const letter = /^[a-z]$/i.test(key)
+    ? key.toLowerCase()
+    : /^Key[A-Z]$/.test(code) && key.length === 1
+      ? code.slice(3).toLowerCase()
+      : null;
   const found = letter ? LETTERS[letter] : NAMED[key];
   return typeof found === "function" ? found(shift) : (found ?? null);
 }

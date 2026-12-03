@@ -260,9 +260,8 @@ mod tests {
         let ip: IpAddr = "100.101.102.103".parse().unwrap();
         let running = Tailnet::from_status(status("Running", "Box.tail1234.ts.net.").as_bytes()).unwrap();
         assert_eq!(running, Tailnet { name: Some("box.tail1234.ts.net".into()), ip });
-        assert_eq!(running.host(), "box.tail1234.ts.net");
         let unnamed = Tailnet::from_status(status("Running", "").as_bytes()).unwrap();
-        assert_eq!((unnamed.host(), unnamed.name), ("100.101.102.103".to_string(), None));
+        assert_eq!(unnamed, Tailnet { name: None, ip });
         assert_eq!(Tailnet::from_status(status("Stopped", "box.tail1234.ts.net.").as_bytes()), None);
         assert_eq!(Tailnet::from_status(br#"{"BackendState":"NeedsLogin","Self":null}"#), None);
         assert!(tailnet_range("100.64.0.1".parse().unwrap()) && tailnet_range("100.127.255.254".parse().unwrap()));

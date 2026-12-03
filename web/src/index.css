@@ -71,6 +71,15 @@
   }
 }
 
+/* Each person's colour, by the order they were added. Static, since code names them in var() and
+   Tailwind keeps only the variables a class uses. */
+@theme static {
+  --color-person-1: #a6c79a;
+  --color-person-2: #b7a9d6;
+  --color-person-3: #e0b872;
+  --color-person-4: #7fa7c9;
+}
+
 @layer base {
   html {
     background-color: var(--color-paper);
@@ -153,7 +162,7 @@
 @utility slider {
   appearance: none;
   height: --spacing(1);
-  border-radius: calc(infinity * 1px);
+  border-radius: calc(infinity* 1px);
   background: linear-gradient(to right, var(--color-ink) var(--level, 0%), rgb(255 255 255 / 0.25) var(--level, 0%));
   cursor: pointer;
 
@@ -161,7 +170,7 @@
     appearance: none;
     width: --spacing(3);
     height: --spacing(3);
-    border-radius: calc(infinity * 1px);
+    border-radius: calc(infinity* 1px);
     background: var(--color-ink);
   }
 
@@ -169,7 +178,7 @@
     width: --spacing(3);
     height: --spacing(3);
     border: 0;
-    border-radius: calc(infinity * 1px);
+    border-radius: calc(infinity* 1px);
     background: var(--color-ink);
   }
 }

@@ -23,7 +23,9 @@ export function seasonName(number: number): string {
 export function findEpisode(page: Pick<TitlePage, "seasons">, video: string): EpisodeInfo | null {
   const wanted = episodeOf(video);
   if (!wanted) return null;
-  return page.seasons.find((s) => s.number === wanted.season)?.episodes.find((e) => e.episode === wanted.episode) ?? null;
+  return (
+    page.seasons.find((s) => s.number === wanted.season)?.episodes.find((e) => e.episode === wanted.episode) ?? null
+  );
 }
 
 /**

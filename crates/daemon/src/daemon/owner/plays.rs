@@ -11,13 +11,14 @@ use tokio::sync::oneshot;
 use torrential_core::protocol::{Change, ChangeResult, Kept};
 use torrential_core::{Error, TorrentId};
 
+use super::super::accounts::UserId;
 use super::super::book::{Home, Identity, Intent, JobEntry, Observed, Play};
 use super::super::files;
 use super::super::store::{Store, Tombstone};
 use super::deleter::{Deleter, Disposal, Doom, InUse};
 use super::reach::Reach;
 use super::{Finish, Owner, Removing, Reply, Shelving, now};
-use crate::disk::Space;
+use crate::disk::{Space, reserve};
 use crate::log::log;
 
 /// How long a play no one streams keeps downloading. Long enough that a break, or a phone that
@@ -36,6 +37,16 @@ pub struct Plays {
     pub max: u64,
     /// How long a play no one streams keeps downloading.
     pub idle_after: Duration,
+}
+
+/// What the plays folder holds.
+pub struct Room {
+    pub folder: PathBuf,
+    pub max: u64,
+    /// What its disk has free past the reserve, unless the disk does not answer.
+    pub free: Option<u64>,
+    /// Each play's bytes, and whether an incognito session started it.
+    pub plays: Vec<(TorrentId, u64, bool)>,
 }
 
 /// Where a play's new download goes. A play that joins a download leaves it where it is.
@@ -395,6 +406,13 @@ impl Owner {
             && self.space(&self.config.plays.root).is_some_and(|plays| plays.device == space.device)
     }
 
+    pub(super) fn room(&self) -> Room {
+        let plays = self.jobs.values().filter(|job| matches!(job.record.home, Home::Plays(_)));
+        let plays = plays.map(|job| (job.id(), self.play_bytes(job), job.record.hidden.incognito.is_some())).collect();
+        let free = self.space(&self.config.plays.root).map(|space| space.free.saturating_sub(reserve(space.total)));
+        Room { folder: self.config.plays.root.clone(), max: self.config.plays.max, free, plays }
+    }
+
     /// Whether `job` is a play that may pause and leave by itself: not one the person got by
     /// hand, not one whose title they saved, and not one leaving already.
     fn tended(&self, job: &JobEntry) -> bool {
@@ -506,18 +524,18 @@ impl Owner {
         self.schedule();
     }
 
-    /// Saves a title in the library, or takes it out. A play of a title saved while it leaves the
-    /// plays folder stays.
-    pub(super) fn library(&mut self, shelving: Shelving) -> Result<(), Error> {
+    /// Saves a title in `user`'s library, or takes it out. A play of a title saved while it leaves
+    /// the plays folder stays.
+    pub(super) fn library(&mut self, user: &UserId, shelving: Shelving) -> Result<(), Error> {
         let card = match shelving {
             Shelving::Unsave(title) => {
-                self.shelf.unsave_title(&title)?;
-                self.saved.remove(&title);
+                self.shelf.unsave_title(user, &title)?;
+                self.saved = self.shelf.titles_saved()?;
                 return Ok(());
             }
             Shelving::Save(card) => card,
         };
-        self.shelf.save_title(&card, now())?;
+        self.shelf.save_title(user, &card, now())?;
         self.saved.insert(card.id.clone());
         let kept: Vec<TorrentId> = self
             .tending

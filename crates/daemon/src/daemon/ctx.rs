@@ -48,8 +48,12 @@ pub struct Ctx {
     pub titles: super::titles::Titles,
     pub playing: super::playing::Playing,
     pub news: super::switch::Board,
-    /// The phones and TVs this Mac let in, and the grants casts play from.
-    pub devices: Arc<super::devices::Devices>,
+    /// The local token, the grants casts play from, and where the engine listens.
+    pub gate: Arc<super::gate::Gate>,
+    /// The people who sign in to the web app, and their sessions.
+    pub(crate) accounts: super::accounts::Accounts,
+    /// Checks sign-ins from the network, when both Turnstile keys are set.
+    pub(crate) turnstile: Option<super::accounts::turnstile::Checker>,
     /// The TVs on the home network, and the casts playing on them.
     pub casts: super::cast::Casts,
     /// The Torznab indexers in config.yaml.

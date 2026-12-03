@@ -9,8 +9,9 @@ const ENGINE = process.env.TORRENTIAL_ENGINE ?? "http://127.0.0.1:47919";
 const toEngine = {
   target: ENGINE,
   changeOrigin: true,
-  configure: (proxy: { on(event: "proxyReq", listener: (request: { removeHeader(name: string): void }) => void): void }) =>
-    proxy.on("proxyReq", (request) => request.removeHeader("origin")),
+  configure: (proxy: {
+    on(event: "proxyReq", listener: (request: { removeHeader(name: string): void }) => void): void;
+  }) => proxy.on("proxyReq", (request) => request.removeHeader("origin")),
 };
 
 export default defineConfig({
@@ -20,6 +21,7 @@ export default defineConfig({
     host: "127.0.0.1",
     proxy: {
       "/api": toEngine,
+      "/login": toEngine,
       // Raw files of a download: /{40-hex torrent ID}/{file index}/{name}
       "^/[0-9a-f]{40}/": toEngine,
     },

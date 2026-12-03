@@ -1,7 +1,15 @@
 import type { CSSProperties } from "react";
 
 /** A thin bar filled to `fraction`, from 0 to 1. */
-export function Meter({ fraction, label, tone = "action" }: { fraction: number; label: string; tone?: "action" | "muted" }) {
+export function Meter({
+  fraction,
+  label,
+  tone = "action",
+}: {
+  fraction: number;
+  label: string;
+  tone?: "action" | "muted";
+}) {
   const filled = Math.min(1, Math.max(0, fraction));
   return (
     <div

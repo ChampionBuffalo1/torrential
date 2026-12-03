@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { type Box, nearest } from "./remote";
 
-const box = (left: number, top: number, width: number, height: number): Box => ({ left, top, right: left + width, bottom: top + height });
+const box = (left: number, top: number, width: number, height: number): Box => ({
+  left,
+  top,
+  right: left + width,
+  bottom: top + height,
+});
 
 /** A search field over two rows of posters, three and then one, as on the home page. */
 const FIELD = box(0, 0, 600, 48);

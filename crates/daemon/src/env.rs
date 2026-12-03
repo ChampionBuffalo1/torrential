@@ -8,6 +8,9 @@ use torrential_core::{Error, ErrorCode, TorrentId};
 
 pub mod hooks;
 
+pub const TURNSTILE_SITE_KEY: &str = "TORRENTIAL_TURNSTILE_SITE_KEY";
+pub const TURNSTILE_SECRET_KEY: &str = "TORRENTIAL_TURNSTILE_SECRET_KEY";
+
 /// The environment torrential started with: its variables, and where its own binary was.
 #[derive(Clone, Debug)]
 pub struct Env {
@@ -15,6 +18,15 @@ pub struct Env {
     /// Read at start, because on Linux, once an update replaces the file, the process's own path
     /// reads `<path> (deleted)`.
     executable: Result<PathBuf, String>,
+}
+
+/// The Cloudflare Turnstile keys the engine checks sign-ins from the network with.
+#[derive(Clone)]
+pub struct Turnstile {
+    pub site_key: String,
+    pub secret_key: String,
+    /// Where a test checks them instead of Cloudflare.
+    pub siteverify: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,6 +99,24 @@ impl Env {
         std::fs::canonicalize(&path).map_err(|e| {
             Error::new(ErrorCode::StorageError, format!("cannot find the torrential binary at {}: {e}", path.display()))
         })
+    }
+
+    /// Turnstile, on when both its keys are set. Only one is a mistake in the config.
+    pub fn turnstile(&self) -> Result<Option<Turnstile>, Error> {
+        let missing = |name: &str| {
+            Error::new(ErrorCode::Usage, format!("{name} is not set, and Turnstile needs both of its keys"))
+                .with_hint(format!("set {name}, or unset both to sign in without Turnstile"))
+        };
+        match (self.var(TURNSTILE_SITE_KEY), self.var(TURNSTILE_SECRET_KEY)) {
+            (None, None) => Ok(None),
+            (Some(_), None) => Err(missing(TURNSTILE_SECRET_KEY)),
+            (None, Some(_)) => Err(missing(TURNSTILE_SITE_KEY)),
+            (Some(site_key), Some(secret_key)) => Ok(Some(Turnstile {
+                site_key: site_key.to_string(),
+                secret_key: secret_key.to_string(),
+                siteverify: self.test().and_then(|test| test.var(hooks::TURNSTILE_ENDPOINT)).map(str::to_string),
+            })),
+        }
     }
 
     pub fn sandbox_harness(&self) -> Option<Agent> {

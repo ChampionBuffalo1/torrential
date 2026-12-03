@@ -1,7 +1,7 @@
 // The engine's JSON, as the Rust types that write it describe it. `cargo test` writes this file
 // from crates/core and crates/daemon/src/daemon/web, and fails when it was out of date.
 
-export type ErrorCode = "usage" | "confirmation_required" | "invalid_ref" | "invalid_torrent" | "not_found" | "ambiguous_ref" | "job_conflict" | "path_conflict" | "providers_unavailable" | "metadata_timeout" | "network_unavailable" | "fetch_failed" | "sandbox_network_blocked" | "sandbox_write_blocked" | "daemon_unavailable" | "daemon_version" | "state_corrupt" | "disk_full" | "too_large" | "no_selection" | "storage_error" | "verification_failed" | "no_source" | "interrupted" | "not_paired" | "local_only" | "internal";
+export type ErrorCode = "usage" | "confirmation_required" | "invalid_ref" | "invalid_torrent" | "not_found" | "ambiguous_ref" | "job_conflict" | "path_conflict" | "providers_unavailable" | "metadata_timeout" | "network_unavailable" | "fetch_failed" | "sandbox_network_blocked" | "sandbox_write_blocked" | "daemon_unavailable" | "daemon_version" | "state_corrupt" | "disk_full" | "too_large" | "no_selection" | "storage_error" | "verification_failed" | "no_source" | "interrupted" | "not_signed_in" | "bad_login" | "local_only" | "admin_only" | "captcha_failed" | "internal";
 
 export type Details = { "candidates": Array<Candidate> } | { "sources": Array<SourceReport> } | { "space": { required: number, available: number, } } | { "sandbox": { signal: string, harness: string | null, } } | { "versions": { client: string, daemon: string, } } | { "paths": Array<string> } | { "tried": Array<Tried> };
 
@@ -285,29 +285,6 @@ export type Decoding = "hardware" | "software" | "no";
 
 export type Decoders = { h264: Decoding, hevc: Decoding, av1: Decoding, };
 
-export type Device = {
-/**
- * Eight hex digits, which `torrential devices remove` takes.
- */
-id: string,
-/**
- * What the browser said it is, such as "iPhone" or "LG TV".
- */
-name: string,
-/**
- * Unix seconds.
- */
-added_at: number,
-/**
- * Unix seconds of its last request, to within a minute.
- */
-seen_at: number,
-/**
- * The address its last request came from, such as `192.168.1.40` or `100.101.3.4`. `None`
- * for a device paired before torrential 0.7 that has not asked since.
- */
-seen_from: string | null, };
-
 export type Container = "mkv" | "mp4" | "webm" | "avi" | "ts" | "mov" | "mpeg" | "wmv";
 
 export type Tv = {
@@ -516,7 +493,7 @@ tab: string,
 /**
  * The tab started or resumed the video since its last save, so it keeps the place.
  */
-starts: boolean, };
+starts: boolean, playing: boolean, };
 
 export type Saved = { watched: Watched,
 /**
@@ -524,46 +501,175 @@ export type Saved = { watched: Watched,
  */
 kept: boolean, };
 
+export type Beat = { ref: string,
+/**
+ * Seconds.
+ */
+position: number, playing: boolean,
+/**
+ * A word the tab made up for the video it plays.
+ */
+tab: string,
+/**
+ * The incognito session that plays it, whose time counts with no title.
+ */
+incognito?: string, };
+
 export type Forget = { video: string, };
 
-export type PairingOffer = {
-/**
- * Rows of `1` and `0`, without the quiet zone.
- */
-qr: Array<string>,
-/**
- * Six digits.
- */
-code: string,
-/**
- * The page that pairs a phone, with the code in it. The QR code holds this.
- */
-url: string,
-/**
- * What to type into a TV's browser, such as `http://studio-mac.local:47919`: the
- * `public_address` in config.yaml, else this machine's .local name and the port.
- */
-address: string,
-/**
- * This machine's address on the home network and the port, such as
- * `http://192.168.1.23:47919`, for a browser that cannot open .local names. `None` when the
- * machine has no such address.
- */
-lan_address: string | null,
-/**
- * This machine's name on its Tailscale network and the port, such as
- * `http://box.tail1234.ts.net:47919`, which a device on the tailnet opens from anywhere.
- * `None` while Tailscale does not run.
- */
-tailnet_address: string | null,
-/**
- * Unix seconds.
- */
-expires_at: number, };
+export type Role = "admin" | "viewer";
 
-export type DeviceList = { devices: Array<Device>, offer: PairingOffer | null, unreachable: string | null, };
+export type User = { id: string, name: string, role: Role,
+/**
+ * An admin set the password, so the person chooses their own before anything else.
+ */
+must_change: boolean,
+/**
+ * Their place in the order people were added, from 0, which picks their colour.
+ */
+color: number, };
 
-export type Me = { "asker": "device", device: Device | null, } | { "asker": "mac" };
+export type Me = { user: User, };
+
+export type SignIn = { username: string, password: string,
+/**
+ * "Keep me signed in on this device": the cookie lasts 400 days, and the session does not
+ * end after 12 hours idle.
+ */
+remember: boolean,
+/**
+ * The Cloudflare Turnstile token, which a sign-in from the network needs when the engine has
+ * Turnstile keys.
+ */
+turnstile?: string, };
+
+export type NewPassword = { current: string, new: string, };
+
+export type Person = { id: string, name: string, role: Role, added_at: number,
+/**
+ * The last request from any of their sessions.
+ */
+seen_at: number | null,
+/**
+ * Sessions still open.
+ */
+sessions: number,
+/**
+ * Films and episodes they have a place in.
+ */
+in_history: number,
+/**
+ * The bytes of the plays they started.
+ */
+space: number, };
+
+export type Reach = { address: string,
+/**
+ * A QR code of `address`, as an SVG document.
+ */
+qr_svg: string, };
+
+export type People = { users: Array<Person>,
+/**
+ * `plays.max` in config.yaml, which everyone's plays share, or `None` for none.
+ */
+max: number | null,
+/**
+ * Where another phone or computer signs in, unless this machine has no address to give.
+ */
+reach: Reach | null, };
+
+export type AddPerson = { name: string,
+/**
+ * A temporary password, which the person replaces at their first sign-in, unless this is the
+ * first account.
+ */
+password: string, role: Role, };
+
+export type RemovePerson = { name: string, };
+
+export type ResetPassword = { name: string, password: string, };
+
+export type SetRole = { name: string, role: Role, };
+
+export type Rename = { name: string, to: string, };
+
+export type Bucket = {
+/**
+ * Unix seconds at its first local midnight.
+ */
+start: number,
+/**
+ * Each person's, in the order of `people`.
+ */
+hours: Array<number>, };
+
+export type Total = { hours: number,
+/**
+ * Percent more or less than in the range before, unless that has no watch time.
+ */
+change?: number, };
+
+export type Part = "morning" | "afternoon" | "evening" | "night";
+
+export type Busiest = {
+/**
+ * 0 is Monday.
+ */
+weekday: number, part: Part, };
+
+export type Watcher = { name: string, role: Role, hours: number,
+/**
+ * The hours of each week of the range, oldest first.
+ */
+trend: Array<number>, };
+
+export type WatchTime = { "tracking": "off" } | { "tracking": "on",
+/**
+ * Each day of 4 weeks, week of 12 weeks, or month of a year, oldest first.
+ */
+buckets: Array<Bucket>, total: Total, per_day: number, busiest: Busiest | null,
+/**
+ * Films, episodes and link plays watched in the range.
+ */
+started: number,
+/**
+ * Of those, the ones last left within 5% of their end.
+ */
+finished: number,
+/**
+ * Everyone, in the order they were added.
+ */
+people: Array<Watcher>, };
+
+export type Share = { user: string, name: string, bytes: number, };
+
+export type Storage = {
+/**
+ * Bytes the plays in the plays folder take up.
+ */
+used: number,
+/**
+ * `plays.max` in config.yaml, or `None` for none.
+ */
+max: number | null,
+/**
+ * What more plays fit: the room left under `max` and on the disk past its reserve, unless
+ * there is no `max` and the disk does not answer.
+ */
+free: number | null, folder: string,
+/**
+ * Everyone in the order they were added, each with the bytes of the plays they started.
+ */
+by_user: Array<Share>,
+/**
+ * The bytes of plays started in incognito, which count for no one.
+ */
+incognito: number,
+/**
+ * Who played each download no one plays in incognito, by user ID, the one who started it first.
+ */
+played_by: Record<string, Array<string>>, };
 
 export type CastStart = {
 /**
@@ -596,9 +702,6 @@ export const PIECE_RUNS = 200;
 
 /** Results `POST /api/search` answers when it names no limit. */
 export const SEARCH_LIMIT = 50;
-
-/** How long a pairing code works. */
-export const PAIRING_MINUTES = 10;
 
 /** Seconds of video one thumbnail stands for. */
 export const THUMBNAIL_EVERY = 10;

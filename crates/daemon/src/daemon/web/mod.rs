@@ -5,13 +5,16 @@
 //! send a GET here, and an old browser does not say which, but a JSON POST from another website
 //! waits for a preflight the engine never grants.
 
+pub mod accounts;
 pub mod assets;
 mod cast;
-pub mod devices;
 mod online;
 pub mod play;
+mod storage;
 pub(super) mod titles;
+mod users;
 pub mod watch;
+mod watch_time;
 #[cfg(test)]
 mod wire;
 
@@ -27,10 +30,11 @@ use torrential_core::{
     Category, Error, ErrorCode, Job, Profile, Release, SearchQuery, SearchResult, Target, TorrentId,
 };
 
+use super::accounts::{Role, UserId};
 use super::book::Hidden;
 use super::ctx::Ctx;
-use super::devices::Asker;
 use super::downloads::{self, Answer, Searching};
+use super::gate::Asker;
 use super::http::{Connection, Method, Request};
 use super::media::{self, Kept, Made};
 use super::owner::Command;
@@ -49,6 +53,8 @@ const SUBTITLES_KEPT: usize = 64;
 const FOUND_KEPT: usize = 64;
 const SEARCH_LIMIT: u16 = 50;
 const MOST_RESULTS: u16 = 200;
+/// The routes only an admin may use, besides every `admin/` one.
+const ADMIN_ROUTES: [&str; 5] = ["get", "storage", "pause", "resume", "remove"];
 
 /// What the API reads from outside the engine, and what it remembers between requests.
 pub struct State {
@@ -65,17 +71,34 @@ impl State {
     }
 }
 
-/// Answers the request for `/api/{route}` from this Mac or a paired device.
+/// Answers the request for `/api/{route}` from a signed-in browser or this user's torrential.
 pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, asker: &Asker) -> io::Result<bool> {
+    if let Asker::Signed(session) = asker
+        && session.must_change
+        && !matches!(route, "me" | "password" | "password/keep" | "logout" | "branding")
+        && !route.starts_with("branding/")
+    {
+        let error = Error::new(ErrorCode::Usage, "choose your own password first")
+            .with_hint("the admin set this one, so the web app asks for a new one");
+        return fail(conn, request, &error).await;
+    }
+    if (ADMIN_ROUTES.contains(&route) || route.starts_with("admin/"))
+        && let Err(error) = admin_only(asker)
+    {
+        return fail(conn, request, &error).await;
+    }
     match (request.method, route) {
         (Method::Post, "search") => return search(conn, request).await,
-        (Method::Get, "events") => return watch::events(conn, request).await,
+        (Method::Get, "events") => return watch::events(conn, request, sees(asker)).await,
         (Method::Get, "stream") => return watch::stream(conn, request).await,
         (Method::Get, "subtitles") => return watch::subtitles(conn, request).await,
         (Method::Get, "title/sources") => return titles::sources(conn, request, asker).await,
         (Method::Post, "title/play") => return titles::play(conn, request, asker).await,
         (Method::Get, "title/art") => return titles::art(conn, request).await,
         (Method::Post, "ffmpeg") => return ffmpeg(conn, request).await,
+        (Method::Post, "logout") => return accounts::logout(conn, request, asker).await,
+        (Method::Post, "password") => return accounts::password(conn, request, asker).await,
+        (Method::Post, "password/keep") => return accounts::keep_password(conn, request, asker).await,
         _ => {}
     }
     let ctx = conn.ctx;
@@ -93,28 +116,38 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
     };
     match reply {
         Ok(body) => conn.json("200 OK", &body, request).await,
-        Err(error) => fail(conn, request, &error).await,
+        Err(error) => fail(conn, request, &told(viewer(asker), error)).await,
     }
 }
 
 async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Result<Value, Error> {
     let owner = &ctx.owner;
     match (request.method, route) {
-        (Method::Get, "me") => devices::me(ctx, asker),
-        (Method::Get, "devices") => devices::list(ctx, asker),
-        (Method::Post, "devices/add") => devices::add(ctx, asker),
-        (Method::Post, "devices/remove") => devices::remove(ctx, asker, body(request)?),
+        (Method::Get, "me") => accounts::me(ctx, asker),
+        (Method::Get, "admin/users") => users::list(ctx).await,
+        (Method::Post, "admin/users/add") => users::add(ctx, accounts::read(request)?).await,
+        (Method::Post, "admin/users/remove") => users::remove(ctx, body(request)?).await,
+        (Method::Post, "admin/users/password") => users::password(ctx, accounts::read(request)?).await,
+        (Method::Post, "admin/users/role") => users::role(ctx, body(request)?).await,
+        (Method::Post, "admin/users/rename") => users::rename(ctx, body(request)?).await,
+        (Method::Get, "admin/watch-time") => watch_time::report(ctx, request),
+        (Method::Get, "storage") => storage::storage(ctx).await,
         (Method::Get, "tvs") => value(ctx.casts.list()),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,
-        (Method::Post, "cast") => cast::start(ctx, body(request)?).await,
+        (Method::Post, "cast") => cast::start(ctx, body(request)?, person(ctx, asker)?).await,
         (Method::Post, "cast/control") => cast::control(ctx, body(request)?).await,
-        (Method::Post, "play") => value(play::play(ctx, body(request)?).await?),
+        (Method::Post, "play") => value(play::play(ctx, body(request)?, &person(ctx, asker)?).await?),
         (Method::Get, "titles") => titles::search(ctx, request).await,
-        (Method::Get, "title") => titles::page(ctx, request).await,
-        (Method::Post, "watched") => titles::watched(ctx, body(request)?).await,
-        (Method::Post, "watched/forget") => titles::forget(ctx, body(request)?).await,
-        (Method::Post, "library") => titles::library(ctx, body(request)?).await,
-        (Method::Get, "home") => titles::home(ctx).await,
+        (Method::Get, "title") => titles::page(ctx, request, &person(ctx, asker)?).await,
+        (Method::Post, "watched") => titles::watched(ctx, body(request)?, &person(ctx, asker)?).await,
+        (Method::Post, "played") => titles::played(ctx, body(request)?, &person(ctx, asker)?),
+        (Method::Post, "watched/forget") => titles::forget(ctx, body(request)?, &person(ctx, asker)?).await,
+        (Method::Post, "library") => titles::library(ctx, body(request)?, person(ctx, asker)?).await,
+        (Method::Get, "home") => titles::home(ctx, &person(ctx, asker)?).await,
+        (Method::Post, "history/clear") => {
+            ctx.titles.shelf.clear(&person(ctx, asker)?)?;
+            Ok(serde_json::json!({}))
+        }
         (Method::Get, "branding") => value(BrandingReply::of(&ctx.branding)),
         (Method::Get, "version") => value(VersionReply { version: &ctx.version, notice: ctx.news.line() }),
         (Method::Get, "media") => {
@@ -130,7 +163,11 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
             value(Pieces { pieces: downloads::pieces(ctx, id, file).await? })
         }
         (Method::Get, "jobs") => {
-            let jobs = owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
+            let mut jobs = owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
+            if let Some((user, everyone)) = sees(asker) {
+                let seen = ctx.titles.shelf.jobs(user, everyone)?;
+                jobs.retain(|job| seen.contains(&job.id));
+            }
             value(Jobs { jobs })
         }
         (Method::Post, "files") => {
@@ -139,8 +176,10 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         }
         (Method::Post, "get") => {
             let Get { reference, unlisted, incognito } = body(request)?;
-            let hidden = Hidden::new(unlisted, incognito);
-            value(Got { job: downloads::start_unwatched(ctx, target(&reference)?, hidden).await? })
+            let (hidden, user) = (Hidden::new(unlisted, incognito), person(ctx, asker)?);
+            let job = downloads::start_unwatched(ctx, target(&reference)?, hidden).await?;
+            ctx.titles.shelf.join(&user, job.id, torrential_core::time::now())?;
+            value(Got { job })
         }
         (Method::Post, "incognito/end") => {
             let Session { session } = body(request)?;
@@ -162,6 +201,46 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         }
         _ => Err(Error::new(ErrorCode::NotFound, format!("the engine has no {} /api/{route}", method(request)))),
     }
+}
+
+/// Whose history and library a request reads and changes: the person signed in, and for this
+/// user's torrential the oldest admin.
+fn person(ctx: &Ctx, asker: &Asker) -> Result<UserId, Error> {
+    match asker {
+        Asker::Signed(session) => Ok(session.user.clone()),
+        _ => ctx.accounts.oldest_admin()?.ok_or_else(|| {
+            Error::new(ErrorCode::Usage, "torrential has no admin yet, so it keeps no history")
+                .with_hint("set torrential up in the web app, or run torrential users add <name> --admin")
+        }),
+    }
+}
+
+/// Whose downloads `asker` sees: a viewer those they played, an admin also every download no one
+/// plays in incognito, and this user's torrential every download.
+fn sees(asker: &Asker) -> Option<(&UserId, bool)> {
+    match asker {
+        Asker::Signed(session) => Some((&session.user, session.role == Role::Admin)),
+        _ => None,
+    }
+}
+
+fn viewer(asker: &Asker) -> bool {
+    matches!(asker, Asker::Signed(session) if session.role == Role::Viewer)
+}
+
+fn admin_only(asker: &Asker) -> Result<(), Error> {
+    if !viewer(asker) {
+        return Ok(());
+    }
+    Err(Error::new(ErrorCode::AdminOnly, "only an admin can do this").with_hint("ask the admin of this server"))
+}
+
+/// `error` as a viewer reads it when `viewer`: with no figures about the server's disk.
+fn told(viewer: bool, error: Error) -> Error {
+    if !viewer || error.code != ErrorCode::DiskFull {
+        return error;
+    }
+    Error::new(ErrorCode::DiskFull, "this server is out of room, so ask the admin to make some")
 }
 
 /// `GET /api/version`.
@@ -364,8 +443,8 @@ fn status(code: ErrorCode) -> &'static str {
     use ErrorCode::*;
     match code {
         Usage | ConfirmationRequired => "400 Bad Request",
-        NotPaired => "401 Unauthorized",
-        LocalOnly => "403 Forbidden",
+        NotSignedIn | BadLogin => "401 Unauthorized",
+        LocalOnly | AdminOnly | CaptchaFailed => "403 Forbidden",
         InvalidRef | InvalidTorrent | NotFound | NoSelection => "404 Not Found",
         AmbiguousRef | JobConflict | PathConflict => "409 Conflict",
         TooLarge => "413 Content Too Large",

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use torrential_core::text::sanitize;
 use torrential_core::{Error, ErrorCode, Job, TorrentFile, TorrentId};
 
+use super::super::accounts::UserId;
 use super::super::book::Hidden;
 use super::super::ctx::Ctx;
 use super::super::downloads::{self, Served, served};
@@ -39,12 +40,14 @@ pub struct Playing {
     subtitles: Vec<Served>,
 }
 
-pub async fn play(ctx: &Ctx, request: Play) -> Result<Playing, Error> {
+/// `user` joins the download.
+pub async fn play(ctx: &Ctx, request: Play, user: &UserId) -> Result<Playing, Error> {
     let deadline = Instant::now() + METADATA_WAIT;
     let (source, _, playable) =
         downloads::prepare(ctx, super::target(&request.reference)?, request.file, deadline).await?;
     let hidden = Hidden::new(request.unlisted, request.incognito);
     let (job, info) = downloads::begin(ctx, source, &playable, deadline, hidden).await?;
+    ctx.titles.shelf.join(user, job.id, torrential_core::time::now())?;
     Ok(playing(ctx, job, &info, &playable).await)
 }
 

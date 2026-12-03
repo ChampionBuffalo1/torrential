@@ -12,16 +12,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type MediaInfo, mediaErrorCode, type PlayInfo, type TorrentFile } from "../api";
+import { type MediaInfo, mediaErrorCode, type PlayInfo, played, type TorrentFile } from "../api";
 import { CastButton } from "../cast/CastButton";
 import { clock } from "../lib/format";
-import {
-  preferences,
-  savePreferences,
-  saveSubtitleOffset,
-  subtitleOffset,
-  type SubtitleStyle,
-} from "../lib/storage";
+import { preferences, savePreferences, saveSubtitleOffset, subtitleOffset, type SubtitleStyle } from "../lib/storage";
 import { isIncognito } from "../lib/incognito";
 import { isTv } from "../lib/tv";
 import { SAVE_EVERY_MS } from "../wire";
@@ -70,7 +64,7 @@ export interface Memory {
   /** Starting at `start` picks up an earlier visit, which the player says, with a way to start over. */
   resumed: boolean;
   /** Where the video is. `starts` when it started or resumed here since the last save, which takes the place from other screens. */
-  save: (time: number, duration: number | null, starts: boolean) => void;
+  save: (time: number, duration: number | null, starts: boolean, playing: boolean) => void;
   forget: () => void;
 }
 
@@ -133,7 +127,11 @@ function useFullscreen(target: RefObject<HTMLElement | null>, video: HTMLVideoEl
   }, [target]);
   const toggle = useCallback(() => {
     if (document.fullscreenElement) void document.exitFullscreen();
-    else if (document.fullscreenEnabled) void target.current?.requestFullscreen().then(() => turnSideways(video), () => {});
+    else if (document.fullscreenEnabled)
+      void target.current?.requestFullscreen().then(
+        () => turnSideways(video),
+        () => {},
+      );
     else {
       try {
         (video as IPhoneVideo).webkitEnterFullscreen?.();
@@ -174,13 +172,26 @@ export const Playback = memo(function Playback(props: PlaybackProps) {
   const [element, setElement] = useState<HTMLVideoElement | null>(null);
   return (
     <div ref={frame} className="relative size-full overflow-hidden bg-black select-none">
-      <video ref={setElement} playsInline poster={props.shown.poster ?? undefined} className="absolute inset-0 size-full" />
+      <video
+        ref={setElement}
+        playsInline
+        poster={props.shown.poster ?? undefined}
+        className="absolute inset-0 size-full"
+      />
       {element && <Stage element={element} frame={frame} {...props} />}
     </div>
   );
 });
 
-function Stage({ element, frame, play, media, onReload, onBack, shown }: PlaybackProps & { element: HTMLVideoElement; frame: RefObject<HTMLDivElement | null> }) {
+function Stage({
+  element,
+  frame,
+  play,
+  media,
+  onReload,
+  onBack,
+  shown,
+}: PlaybackProps & { element: HTMLVideoElement; frame: RefObject<HTMLDivElement | null> }) {
   const { id, video: file } = play;
   const parts = useMemo<PlayerParts>(
     () => ({ element, video: new VideoStore(element), feedback: new FeedbackStore(), scrub: new Scrub() }),
@@ -228,7 +239,15 @@ function Stage({ element, frame, play, media, onReload, onBack, shown }: Playbac
         ? new DirectSource(element, file.url, start, setSourceState)
         : new RemuxSource(
             element,
-            { id, file: file.index, duration: media.duration, type: type!, video: videoMode!, audio: heard ?? undefined, start },
+            {
+              id,
+              file: file.index,
+              duration: media.duration,
+              type: type!,
+              video: videoMode!,
+              audio: heard ?? undefined,
+              start,
+            },
             setSourceState,
           );
     const remembered = preferences();
@@ -255,18 +274,28 @@ function Stage({ element, frame, play, media, onReload, onBack, shown }: Playbac
     return () => document.removeEventListener("visibilitychange", back);
   }, [failure, retry]);
   useEffect(() => {
-    if (failure && howKind === "direct" && converts && [mediaErrorCode(3), mediaErrorCode(4)].some((code) => code === failure.code)) setDirectWorks(false);
+    if (
+      failure &&
+      howKind === "direct" &&
+      converts &&
+      [mediaErrorCode(3), mediaErrorCode(4)].some((code) => code === failure.code)
+    )
+      setDirectWorks(false);
   }, [failure, howKind, converts]);
 
   // Where playback is, remembered for the next visit while it plays here. The engine keeps a title's place for the
-  // screen that started or resumed it last.
+  // screen that started or resumed it last, and counts watch time from these saves.
   const [unsaved] = useState(() => new Unsaved());
+  const [tab] = useState(() => Math.random().toString(36).slice(2, 10));
   const remember = useCallback(
     (seen: boolean) => {
       const save = unsaved.take({ seen });
-      if (save && !isIncognito()) memory.save(lastTime.current, duration || null, save.starts);
+      if (!save) return;
+      const [position, playing] = [lastTime.current, !element.paused && !element.ended];
+      if (shown.kind === "torrent" || isIncognito()) void played({ ref: id, position, playing, tab }).catch(() => {});
+      if (!isIncognito()) memory.save(position, duration || null, save.starts, playing);
     },
-    [unsaved, memory, duration],
+    [unsaved, memory, duration, element, shown.kind, id, tab],
   );
   useEffect(() => {
     const follow = () => {
@@ -314,7 +343,10 @@ function Stage({ element, frame, play, media, onReload, onBack, shown }: Playbac
     // The key stands for the source, which is a new object on every render.
   }, [element, id, file.index, chosenKey]);
 
-  const storedOffset = useMemo(() => (chosenKey ? subtitleOffset(id, file.index, chosenKey) : 0), [id, file.index, chosenKey]);
+  const storedOffset = useMemo(
+    () => (chosenKey ? subtitleOffset(id, file.index, chosenKey) : 0),
+    [id, file.index, chosenKey],
+  );
   const [shifted, setShifted] = useState<{ key: string; seconds: number } | null>(null);
   const offset = shifted && shifted.key === chosenKey ? shifted.seconds : storedOffset;
   const setOffset = useCallback(
@@ -410,7 +442,11 @@ function Stage({ element, frame, play, media, onReload, onBack, shown }: Playbac
         }
         case "subtitles":
           if (subtitles.toggle() === "none") {
-            feedback.note(subtitles.online.kind === "looking" ? "Still looking for subtitles online" : "No subtitles for this video");
+            feedback.note(
+              subtitles.online.kind === "looking"
+                ? "Still looking for subtitles online"
+                : "No subtitles for this video",
+            );
           }
           return;
         case "subtitleDelay":
@@ -437,7 +473,26 @@ function Stage({ element, frame, play, media, onReload, onBack, shown }: Playbac
           return onBack();
       }
     },
-    [actions, feedback, subtitles, offset, setOffset, media.audio, heard, goNext, goPrevious, ends, toggleFullscreen, wake, frame, sheet, menu.length, filesOpen, closeMenu, onBack],
+    [
+      actions,
+      feedback,
+      subtitles,
+      offset,
+      setOffset,
+      media.audio,
+      heard,
+      goNext,
+      goPrevious,
+      ends,
+      toggleFullscreen,
+      wake,
+      frame,
+      sheet,
+      menu.length,
+      filesOpen,
+      closeMenu,
+      onBack,
+    ],
   );
   useEffect(() => {
     // Every key shows the controls, also one that a menu or a remote's focus keeps to itself.
@@ -500,7 +555,8 @@ function Stage({ element, frame, play, media, onReload, onBack, shown }: Playbac
   const blocked = how.kind === "blocked" ? how.reason : null;
   const stuck = failure !== null || blocked !== null;
   const starting = !stuck && !started && waiting;
-  const showControls = !stuck && !starting && (awake || onControls || paused || menu.length > 0 || castOpen || scrubbing);
+  const showControls =
+    !stuck && !starting && (awake || onControls || paused || menu.length > 0 || castOpen || scrubbing);
   const hidden = showControls || stuck || starting ? undefined : "";
   /** The shortcuts dialog, or on a TV the files panel, covers the bars, so a remote cannot reach them. */
   const overlaid = sheet || (filesOpen && isTv());
@@ -529,7 +585,13 @@ function Stage({ element, frame, play, media, onReload, onBack, shown }: Playbac
           }}
         />
 
-        <SubtitleLayer track={track} offset={offset} style={style} lifted={showControls} sample={menu.at(-1) === "style"} />
+        <SubtitleLayer
+          track={track}
+          offset={offset}
+          style={style}
+          lifted={showControls}
+          sample={menu.at(-1) === "style"}
+        />
         {starting && shown.cover}
         {!stuck && <Buffering play={play} quiet={shown.replacing} />}
         <FeedbackLayer />
@@ -575,26 +637,20 @@ function Stage({ element, frame, play, media, onReload, onBack, shown }: Playbac
           <Problem
             title="This file needs ffmpeg"
             fix={/mac/i.test(navigator.userAgent) ? "brew install ffmpeg" : "sudo apt install ffmpeg"}
-            note={
-              <>
-                To watch in a desktop player instead, run <code className="font-mono">torrential play {id.slice(0, 6)}</code>.
-              </>
-            }
             onRetry={onReload}
             onBack={onBack}
             back={back}
           >
             <p className="text-sm text-pretty text-soft">
-              Browsers cannot read {media.container === "matroska" ? "MKV" : media.container} files by themselves. torrential
-              repackages them with ffmpeg as they download. Install it, then try again.
+              Browsers cannot read {media.container === "matroska" ? "MKV" : media.container} files by themselves.
+              torrential repackages them with ffmpeg as they download. Install it, then try again.
             </p>
           </Problem>
         )}
         {blocked === "browser" && (
           <Problem title="This browser cannot play the video" onRetry={onReload} onBack={onBack} back={back}>
             <p className="text-sm text-pretty text-soft">
-              It has no decoder for {media.video?.codec.toUpperCase() ?? "this format"}. Try another browser, or run{" "}
-              <code className="font-mono">torrential play {id.slice(0, 6)}</code> to watch in a desktop player.
+              It has no decoder for {media.video?.codec.toUpperCase() ?? "this format"}. Try another browser.
             </p>
           </Problem>
         )}
@@ -606,14 +662,24 @@ function Stage({ element, frame, play, media, onReload, onBack, shown }: Playbac
             className="absolute right-(--edge-right) bottom-28 z-10 flex animate-appear items-center gap-3 rounded-xl bg-black/70 py-2 pr-2 pl-4 text-sm text-ink backdrop-blur-md motion-reduce:animate-none"
           >
             <div className="flex flex-col">
-              <p className="font-medium tabular-nums">{offset === 0 ? "Out of sync?" : `Subtitles ${offsetText(offset)}`}</p>
+              <p className="font-medium tabular-nums">
+                {offset === 0 ? "Out of sync?" : `Subtitles ${offsetText(offset)}`}
+              </p>
               <p className="text-xs text-ink/65">Shift them with G and H, or here.</p>
             </div>
             <div className="flex items-center gap-1">
-              <ControlButton label="Show subtitles 0.1 s earlier (G)" onClick={() => setOffset(offset - 0.1)} className="size-8 *:[svg]:size-4">
+              <ControlButton
+                label="Show subtitles 0.1 s earlier (G)"
+                onClick={() => setOffset(offset - 0.1)}
+                className="size-8 *:[svg]:size-4"
+              >
                 <MinusIcon />
               </ControlButton>
-              <ControlButton label="Show subtitles 0.1 s later (H)" onClick={() => setOffset(offset + 0.1)} className="size-8 *:[svg]:size-4">
+              <ControlButton
+                label="Show subtitles 0.1 s later (H)"
+                onClick={() => setOffset(offset + 0.1)}
+                className="size-8 *:[svg]:size-4"
+              >
                 <PlusIcon />
               </ControlButton>
             </div>
@@ -660,7 +726,12 @@ function Stage({ element, frame, play, media, onReload, onBack, shown }: Playbac
             cast={
               <CastButton
                 look="player"
-                start={{ ref: id, file: file.index, video: shown.video ?? undefined, subtitle: chosen?.source?.kind === "file" ? chosen.source.index : undefined }}
+                start={{
+                  ref: id,
+                  file: file.index,
+                  video: shown.video ?? undefined,
+                  subtitle: chosen?.source?.kind === "file" ? chosen.source.index : undefined,
+                }}
                 at={() => element.currentTime}
                 onOpen={setCastOpen}
                 onCast={() => {

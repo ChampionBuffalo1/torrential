@@ -11,7 +11,9 @@ import { SearchField, useSearchText } from "./SearchField";
 import { type SearchState, useSearch } from "./useSearch";
 
 function failures(sources: SourceReport[]): string | null {
-  const silent = sources.filter((report) => report.outcome !== "ok" && report.outcome !== "cached" && report.outcome !== "irrelevant");
+  const silent = sources.filter(
+    (report) => report.outcome !== "ok" && report.outcome !== "cached" && report.outcome !== "irrelevant",
+  );
   return silent.length ? `${list(silent.map((report) => report.source))} did not answer` : null;
 }
 
@@ -27,7 +29,8 @@ function describe(state: SearchState): string {
     }
     case "done": {
       const { releases, total, sources, hidden_adult: hidden } = state.result;
-      const shown = total > releases.length ? `${releases.length} of ${count(total, "result")}` : count(releases.length, "result");
+      const shown =
+        total > releases.length ? `${releases.length} of ${count(total, "result")}` : count(releases.length, "result");
       const notes = [
         releases.length > 1 ? `${shown}, ranked for this machine` : shown,
         hidden ? `${hidden} adult hidden` : null,
@@ -38,7 +41,15 @@ function describe(state: SearchState): string {
   }
 }
 
-function Results({ result, stale, onOpen }: { result: SearchResult; stale: boolean; onOpen: (release: Release) => void }) {
+function Results({
+  result,
+  stale,
+  onOpen,
+}: {
+  result: SearchResult;
+  stale: boolean;
+  onOpen: (release: Release) => void;
+}) {
   const [chosen, setChosen] = useState<string | null>(null);
   const [copied, copy] = useCopied();
   const { releases } = result;
@@ -142,7 +153,9 @@ export function SearchPage({ query, everything }: Props) {
           <div role="alert" className="flex max-w-[60ch] flex-col gap-1">
             <p className="text-base font-medium text-ink sm:text-sm">The search failed</p>
             <p className="text-base text-pretty text-soft sm:text-sm">{sentence(state.error.message)}</p>
-            {state.error.hint && <p className="text-base text-pretty text-pencil sm:text-sm">{sentence(state.error.hint)}</p>}
+            {state.error.hint && (
+              <p className="text-base text-pretty text-pencil sm:text-sm">{sentence(state.error.hint)}</p>
+            )}
           </div>
         )}
         {result && result.releases.length > 0 && (

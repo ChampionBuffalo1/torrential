@@ -1,11 +1,14 @@
-//! Where a person stopped each film and episode, and the titles they saved.
+//! Where each person stopped each film and episode, the titles they saved, and the downloads they
+//! played.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use torrential_core::{Error, ErrorCode, Kind, ReleaseId, TitleCard, TitleId, VideoRef, Watched};
+use torrential_core::{Error, ErrorCode, Kind, ReleaseId, TitleCard, TitleId, TorrentId, VideoRef, Watched};
 
+use super::accounts::UserId;
 use super::db::{Db, sql_error};
 
 const WATCHED: &str = "SELECT video, position, duration, release, updated_at FROM watched";
@@ -33,19 +36,21 @@ impl Shelf {
 
     /// Saves where a film or episode stopped. Saving the same video again replaces its row with
     /// one after every other, and a save that names no release keeps the one saved before.
-    pub fn watch(&self, watched: &Watched) -> Result<(), Error> {
+    pub fn watch(&self, user: &UserId, watched: &Watched) -> Result<(), Error> {
         let Watched { video, position, duration, release, at } = watched;
         self.conn()
             .execute(
-                "INSERT OR REPLACE INTO watched (video, title, position, duration, release, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, coalesce(?5, (SELECT release FROM watched WHERE video = ?1)), ?6)",
+                "INSERT OR REPLACE INTO watched (user, video, title, position, duration, release, updated_at) \
+                 VALUES (?7, ?1, ?2, ?3, ?4, \
+                 coalesce(?5, (SELECT release FROM watched WHERE user = ?7 AND video = ?1)), ?6)",
                 params![
                     video.to_string(),
                     video.title.as_str(),
                     position,
                     duration,
                     release.as_ref().map(ReleaseId::to_ref),
-                    at
+                    at,
+                    user
                 ],
             )
             .map(drop)
@@ -54,27 +59,34 @@ impl Shelf {
 
     /// Forgets where `video` stopped, so it plays from the beginning and leaves the lists of
     /// what was watched.
-    pub fn forget(&self, video: &VideoRef) -> Result<(), Error> {
+    pub fn forget(&self, user: &UserId, video: &VideoRef) -> Result<(), Error> {
         self.conn()
-            .execute("DELETE FROM watched WHERE video = ?1", params![video.to_string()])
+            .execute("DELETE FROM watched WHERE user = ?1 AND video = ?2", params![user, video.to_string()])
             .map(drop)
             .map_err(|e| self.fail(e))
     }
 
     /// Every film or episode of `title` with a position, the most recently watched last. Of two
     /// saved in the same second, the one saved last counts as the latest.
-    pub fn watched(&self, title: &TitleId) -> Result<Vec<Watched>, Error> {
-        let sql = format!("{WATCHED} WHERE title = ?1 ORDER BY updated_at, rowid");
-        self.read(&sql, params![title.as_str()])
+    pub fn watched(&self, user: &UserId, title: &TitleId) -> Result<Vec<Watched>, Error> {
+        let sql = format!("{WATCHED} WHERE user = ?1 AND title = ?2 ORDER BY updated_at, rowid");
+        self.read(&sql, params![user, title.as_str()])
+    }
+
+    /// How many films and episodes `user` has a place in.
+    pub fn in_history(&self, user: &UserId) -> Result<u32, Error> {
+        self.conn()
+            .query_row("SELECT count(*) FROM watched WHERE user = ?1", [user], |r| r.get(0))
+            .map_err(|e| self.fail(e))
     }
 
     /// The most recently watched film or episode of each title, the most recent first.
-    pub fn recent(&self, most: usize) -> Result<Vec<Watched>, Error> {
+    pub fn recent(&self, user: &UserId, most: usize) -> Result<Vec<Watched>, Error> {
         let sql = "SELECT video, position, duration, release, updated_at FROM (\
                    SELECT *, row_number() OVER (PARTITION BY title ORDER BY updated_at DESC, rowid DESC) AS n, \
-                   rowid AS r FROM watched) \
-                   WHERE n = 1 ORDER BY updated_at DESC, r DESC LIMIT ?1";
-        self.read(sql, params![most as i64])
+                   rowid AS r FROM watched WHERE user = ?1) \
+                   WHERE n = 1 ORDER BY updated_at DESC, r DESC LIMIT ?2";
+        self.read(sql, params![user, most as i64])
     }
 
     fn read(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<Watched>, Error> {
@@ -88,22 +100,28 @@ impl Shelf {
         Error::new(ErrorCode::StateCorrupt, format!("{} has an unreadable {what}", self.path.display()))
     }
 
-    pub fn is_saved(&self, title: &TitleId) -> Result<bool, Error> {
+    pub fn is_saved(&self, user: &UserId, title: &TitleId) -> Result<bool, Error> {
         self.conn()
-            .query_row("SELECT 1 FROM library WHERE title = ?1", [title.as_str()], |_| Ok(()))
+            .query_row(
+                "SELECT 1 FROM library WHERE user = ?1 AND title = ?2",
+                params![user, title.as_str()],
+                |_| Ok(()),
+            )
             .optional()
             .map(|found| found.is_some())
             .map_err(|e| self.fail(e))
     }
 
     /// The saved titles, the most recently saved first.
-    pub fn saved(&self) -> Result<Vec<TitleCard>, Error> {
+    pub fn saved(&self, user: &UserId) -> Result<Vec<TitleCard>, Error> {
         let conn = self.conn();
         let mut stmt = conn
-            .prepare("SELECT title, kind, name, year, rating FROM library ORDER BY saved_at DESC, rowid DESC")
+            .prepare(
+                "SELECT title, kind, name, year, rating FROM library WHERE user = ?1 ORDER BY saved_at DESC, rowid DESC",
+            )
             .map_err(|e| self.fail(e))?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map([user], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -129,27 +147,87 @@ impl Shelf {
 
     /// Saves `card` in the library, keeping when it was first saved, so the library lists the
     /// title even when the catalog cannot be reached.
-    pub fn save_title(&self, card: &TitleCard, now: i64) -> Result<(), Error> {
+    pub fn save_title(&self, user: &UserId, card: &TitleCard, now: i64) -> Result<(), Error> {
         let kind = match card.kind {
             Kind::Film => "film",
             Kind::Series => "series",
         };
         self.conn()
             .execute(
-                "INSERT INTO library (title, kind, name, year, rating, saved_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-                 ON CONFLICT (title) DO UPDATE SET kind = excluded.kind, name = excluded.name, \
+                "INSERT INTO library (user, title, kind, name, year, rating, saved_at) \
+                 VALUES (?7, ?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT (user, title) DO UPDATE SET kind = excluded.kind, name = excluded.name, \
                  year = excluded.year, rating = excluded.rating",
-                params![card.id.as_str(), kind, card.name, card.year, card.rating, now],
+                params![card.id.as_str(), kind, card.name, card.year, card.rating, now, user],
             )
             .map(drop)
             .map_err(|e| self.fail(e))
     }
 
-    pub fn unsave_title(&self, title: &TitleId) -> Result<(), Error> {
+    pub fn unsave_title(&self, user: &UserId, title: &TitleId) -> Result<(), Error> {
         self.conn()
-            .execute("DELETE FROM library WHERE title = ?1", [title.as_str()])
+            .execute("DELETE FROM library WHERE user = ?1 AND title = ?2", params![user, title.as_str()])
             .map(drop)
             .map_err(|e| self.fail(e))
+    }
+
+    /// The titles anyone saved.
+    pub fn titles_saved(&self) -> Result<BTreeSet<TitleId>, Error> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT DISTINCT title FROM library").map_err(|e| self.fail(e))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| self.fail(e))?;
+        rows.map(|row| row.map_err(|e| self.fail(e))?.parse().map_err(|_| self.unreadable("saved title"))).collect()
+    }
+
+    /// `user` plays download `job`, which counts as theirs when no one played it before. A
+    /// download removed meanwhile is left alone.
+    pub fn join(&self, user: &UserId, job: TorrentId, now: i64) -> Result<(), Error> {
+        self.conn()
+            .execute(
+                "INSERT INTO job_users (job, user, first, added_at) \
+                 SELECT ?1, ?2, NOT EXISTS (SELECT 1 FROM job_users WHERE job = ?1), ?3 \
+                 WHERE EXISTS (SELECT 1 FROM jobs WHERE id = ?1) ON CONFLICT DO NOTHING",
+                params![job.to_hex(), user, now],
+            )
+            .map(drop)
+            .map_err(|e| self.fail(e))
+    }
+
+    /// The downloads `user` played, and with `everyone` every download no one plays in incognito.
+    pub fn jobs(&self, user: &UserId, everyone: bool) -> Result<BTreeSet<TorrentId>, Error> {
+        let conn = self.conn();
+        let sql = "SELECT job FROM job_users WHERE user = ?1 UNION SELECT id FROM jobs WHERE ?2 AND incognito IS NULL";
+        let mut stmt = conn.prepare(sql).map_err(|e| self.fail(e))?;
+        let rows = stmt.query_map(params![user, everyone], |r| r.get::<_, String>(0)).map_err(|e| self.fail(e))?;
+        rows.map(|row| row.map_err(|e| self.fail(e))?.parse().map_err(|_| self.unreadable("download"))).collect()
+    }
+
+    /// Who played each download no one plays in incognito, the one who started it first.
+    pub fn players(&self) -> Result<BTreeMap<TorrentId, Vec<UserId>>, Error> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT job, user FROM job_users JOIN jobs ON jobs.id = job_users.job \
+                 WHERE jobs.incognito IS NULL ORDER BY first DESC, job_users.added_at",
+            )
+            .map_err(|e| self.fail(e))?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?))).map_err(|e| self.fail(e))?;
+        let mut players = BTreeMap::<TorrentId, Vec<UserId>>::new();
+        for row in rows {
+            let (job, user) = row.map_err(|e| self.fail(e))?;
+            players.entry(job.parse().map_err(|_| self.unreadable("download"))?).or_default().push(user);
+        }
+        Ok(players)
+    }
+
+    /// Forgets everything `user` watched and every download they only joined. The downloads they
+    /// started stay theirs, and the library stays.
+    pub fn clear(&self, user: &UserId) -> Result<(), Error> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(|e| self.fail(e))?;
+        tx.execute("DELETE FROM watched WHERE user = ?1", [user]).map_err(|e| self.fail(e))?;
+        tx.execute("DELETE FROM job_users WHERE user = ?1 AND first = 0", [user]).map_err(|e| self.fail(e))?;
+        tx.commit().map_err(|e| self.fail(e))
     }
 }
 
@@ -173,8 +251,32 @@ mod tests {
     use super::*;
     use crate::daemon::db;
 
+    /// A shelf with two people, ada and bo, and one download.
     fn shelf(dir: &tempfile::TempDir) -> Shelf {
-        Shelf::open(&db::connect(&dir.path().join("state.db")).unwrap()).unwrap()
+        let shelf = Shelf::open(&db::connect(&dir.path().join("state.db")).unwrap()).unwrap();
+        shelf
+            .conn()
+            .execute_batch(&format!(
+                "INSERT OR IGNORE INTO users (id, name, password, role, added_at, password_at) \
+                 VALUES ('ada', 'ada', '', 'admin', 1, 1), ('bo', 'bo', '', 'viewer', 2, 2); \
+                 INSERT OR IGNORE INTO jobs (id, info_hash, dir, selection, max_size, intent, added_at) \
+                 VALUES ('{}', 'h', x'', '[]', 0, 'running', 1);",
+                job().to_hex()
+            ))
+            .unwrap();
+        shelf
+    }
+
+    fn ada() -> UserId {
+        UserId::from("ada")
+    }
+
+    fn bo() -> UserId {
+        UserId::from("bo")
+    }
+
+    fn job() -> TorrentId {
+        "9b521219bc48550140a666f74a29048ed78e933b".parse().unwrap()
     }
 
     fn at(video: &str, position: f64, duration: Option<f64>, at: i64) -> Watched {
@@ -190,57 +292,111 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let shelf = shelf(&dir);
         let release: ReleaseId = serde_json::from_str("\"9b521219bc48550140a666f74a29048ed78e933b\"").unwrap();
-        shelf.watch(&Watched { release: Some(release), ..at("tt9999901:1:1", 60.0, None, 10) }).unwrap();
-        shelf.watch(&at("tt9999901:1:1", 120.5, Some(2640.0), 20)).unwrap();
-        shelf.watch(&at("tt9999901:1:2", 30.0, Some(2640.0), 30)).unwrap();
-        shelf.watch(&at("tt0063350", 5.0, None, 40)).unwrap();
+        shelf.watch(&ada(), &Watched { release: Some(release), ..at("tt9999901:1:1", 60.0, None, 10) }).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:1", 120.5, Some(2640.0), 20)).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:2", 30.0, Some(2640.0), 30)).unwrap();
+        shelf.watch(&ada(), &at("tt0063350", 5.0, None, 40)).unwrap();
 
-        let series = shelf.watched(&"tt9999901".parse().unwrap()).unwrap();
+        let series = shelf.watched(&ada(), &"tt9999901".parse().unwrap()).unwrap();
         assert_eq!(rows(series.clone()), [("tt9999901:1:1".into(), 120.5, 20), ("tt9999901:1:2".into(), 30.0, 30)]);
         assert_eq!((series[0].duration, series[0].release.as_ref()), (Some(2640.0), Some(&release)));
-        assert_eq!(rows(shelf.watched(&"tt0100258".parse().unwrap()).unwrap()), []);
+        assert_eq!(rows(shelf.watched(&ada(), &"tt0100258".parse().unwrap()).unwrap()), []);
     }
 
     #[test]
     fn of_two_videos_saved_in_the_same_second_the_one_saved_last_is_the_latest() {
         let dir = tempfile::tempdir().unwrap();
         let shelf = shelf(&dir);
-        shelf.watch(&at("tt9999901:1:1", 60.0, None, 10)).unwrap();
-        shelf.watch(&at("tt9999901:1:2", 30.0, None, 10)).unwrap();
-        shelf.watch(&at("tt9999901:1:2", 90.0, None, 20)).unwrap();
-        shelf.watch(&at("tt9999901:1:1", 75.0, None, 20)).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:1", 60.0, None, 10)).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:2", 30.0, None, 10)).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:2", 90.0, None, 20)).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:1", 75.0, None, 20)).unwrap();
         assert_eq!(
-            rows(shelf.watched(&"tt9999901".parse().unwrap()).unwrap()),
+            rows(shelf.watched(&ada(), &"tt9999901".parse().unwrap()).unwrap()),
             [("tt9999901:1:2".into(), 90.0, 20), ("tt9999901:1:1".into(), 75.0, 20)]
         );
-        assert_eq!(rows(shelf.recent(1).unwrap()), [("tt9999901:1:1".into(), 75.0, 20)]);
+        assert_eq!(rows(shelf.recent(&ada(), 1).unwrap()), [("tt9999901:1:1".into(), 75.0, 20)]);
     }
 
     #[test]
     fn recent_lists_the_newest_video_of_each_title_newest_first() {
         let dir = tempfile::tempdir().unwrap();
         let shelf = shelf(&dir);
-        shelf.watch(&at("tt9999901:1:1", 60.0, None, 10)).unwrap();
-        shelf.watch(&at("tt0063350", 5.0, None, 20)).unwrap();
-        shelf.watch(&at("tt9999901:1:2", 30.0, None, 30)).unwrap();
-        shelf.watch(&at("tt0100258", 1.0, None, 5)).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:1", 60.0, None, 10)).unwrap();
+        shelf.watch(&ada(), &at("tt0063350", 5.0, None, 20)).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:2", 30.0, None, 30)).unwrap();
+        shelf.watch(&ada(), &at("tt0100258", 1.0, None, 5)).unwrap();
         assert_eq!(
-            rows(shelf.recent(10).unwrap()),
+            rows(shelf.recent(&ada(), 10).unwrap()),
             [("tt9999901:1:2".into(), 30.0, 30), ("tt0063350".into(), 5.0, 20), ("tt0100258".into(), 1.0, 5)]
         );
-        assert_eq!(rows(shelf.recent(1).unwrap()), [("tt9999901:1:2".into(), 30.0, 30)]);
+        assert_eq!(rows(shelf.recent(&ada(), 1).unwrap()), [("tt9999901:1:2".into(), 30.0, 30)]);
     }
 
     #[test]
     fn a_forgotten_video_leaves_its_title_and_the_recent_list() {
         let dir = tempfile::tempdir().unwrap();
         let shelf = shelf(&dir);
-        shelf.watch(&at("tt9999901:1:1", 60.0, None, 10)).unwrap();
-        shelf.watch(&at("tt9999901:1:2", 30.0, None, 20)).unwrap();
-        shelf.forget(&"tt9999901:1:2".parse().unwrap()).unwrap();
-        shelf.forget(&"tt0063350".parse().unwrap()).unwrap();
-        assert_eq!(rows(shelf.watched(&"tt9999901".parse().unwrap()).unwrap()), [("tt9999901:1:1".into(), 60.0, 10)]);
-        assert_eq!(rows(shelf.recent(10).unwrap()), [("tt9999901:1:1".into(), 60.0, 10)]);
+        shelf.watch(&ada(), &at("tt9999901:1:1", 60.0, None, 10)).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:2", 30.0, None, 20)).unwrap();
+        shelf.forget(&ada(), &"tt9999901:1:2".parse().unwrap()).unwrap();
+        shelf.forget(&ada(), &"tt0063350".parse().unwrap()).unwrap();
+        assert_eq!(
+            rows(shelf.watched(&ada(), &"tt9999901".parse().unwrap()).unwrap()),
+            [("tt9999901:1:1".into(), 60.0, 10)]
+        );
+        assert_eq!(rows(shelf.recent(&ada(), 10).unwrap()), [("tt9999901:1:1".into(), 60.0, 10)]);
+    }
+
+    #[test]
+    fn each_person_keeps_their_own_places_and_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf(&dir);
+        let night: TitleId = "tt0063350".parse().unwrap();
+        shelf.watch(&ada(), &at("tt0063350", 600.0, None, 10)).unwrap();
+        shelf.watch(&bo(), &at("tt0063350", 30.0, None, 20)).unwrap();
+        shelf
+            .save_title(
+                &bo(),
+                &TitleCard { id: night.clone(), kind: Kind::Film, name: "Night".into(), year: None, rating: None },
+                20,
+            )
+            .unwrap();
+        assert_eq!(rows(shelf.watched(&ada(), &night).unwrap()), [("tt0063350".into(), 600.0, 10)]);
+        assert_eq!(rows(shelf.recent(&bo(), 10).unwrap()), [("tt0063350".into(), 30.0, 20)]);
+        assert_eq!((shelf.is_saved(&ada(), &night), shelf.is_saved(&bo(), &night)), (Ok(false), Ok(true)));
+        assert_eq!(shelf.titles_saved().unwrap(), BTreeSet::from([night.clone()]));
+        shelf.forget(&ada(), &"tt0063350".parse().unwrap()).unwrap();
+        assert_eq!(rows(shelf.watched(&bo(), &night).unwrap()), [("tt0063350".into(), 30.0, 20)]);
+    }
+
+    #[test]
+    fn the_first_to_play_a_download_started_it_and_clearing_history_keeps_that() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf(&dir);
+        let gone: TorrentId = "4c1e9a5d3b8e2f1c4a5d3b8e2f1c4a5d3b8e2f1c".parse().unwrap();
+        shelf.join(&ada(), job(), 10).unwrap();
+        shelf.join(&bo(), job(), 20).unwrap();
+        shelf.join(&bo(), job(), 30).unwrap();
+        shelf.join(&bo(), gone, 30).unwrap();
+        shelf.watch(&bo(), &at("tt0063350", 600.0, None, 10)).unwrap();
+        let first = |user: &str| -> Option<bool> {
+            shelf
+                .conn()
+                .query_row("SELECT first FROM job_users WHERE user = ?1", [user], |r| r.get(0))
+                .optional()
+                .unwrap()
+        };
+        assert_eq!((first("ada"), first("bo")), (Some(true), Some(false)));
+        assert_eq!(shelf.jobs(&bo(), false), Ok(BTreeSet::from([job()])), "a download that is gone is not joined");
+
+        shelf.clear(&bo()).unwrap();
+        shelf.clear(&ada()).unwrap();
+        assert_eq!(
+            (shelf.jobs(&ada(), false), shelf.jobs(&bo(), false)),
+            (Ok(BTreeSet::from([job()])), Ok(BTreeSet::new()))
+        );
+        assert_eq!(rows(shelf.recent(&bo(), 10).unwrap()), []);
     }
 
     #[test]
@@ -256,23 +412,27 @@ mod tests {
         };
         let night = card("tt0063350", Kind::Film, "Night of the Living Dead", Some(1968), Some(7.8));
         let harbor = card("tt9999901", Kind::Series, "Harbor Lights", Some(2019), None);
-        shelf.save_title(&night, 10).unwrap();
-        shelf.save_title(&harbor, 20).unwrap();
-        shelf.save_title(&night, 30).unwrap();
-        assert_eq!(shelf.saved().unwrap(), [harbor.clone(), night.clone()]);
-        assert_eq!(shelf.is_saved(&night.id), Ok(true));
-        shelf.unsave_title(&night.id).unwrap();
-        shelf.unsave_title(&night.id).unwrap();
-        assert_eq!((shelf.saved().unwrap(), shelf.is_saved(&night.id)), (vec![harbor], Ok(false)));
+        shelf.save_title(&ada(), &night, 10).unwrap();
+        shelf.save_title(&ada(), &harbor, 20).unwrap();
+        shelf.save_title(&ada(), &night, 30).unwrap();
+        assert_eq!(shelf.saved(&ada()).unwrap(), [harbor.clone(), night.clone()]);
+        assert_eq!(shelf.is_saved(&ada(), &night.id), Ok(true));
+        shelf.unsave_title(&ada(), &night.id).unwrap();
+        shelf.unsave_title(&ada(), &night.id).unwrap();
+        assert_eq!((shelf.saved(&ada()).unwrap(), shelf.is_saved(&ada(), &night.id)), (vec![harbor], Ok(false)));
 
         drop(shelf);
         let reopened = self::shelf(&dir);
-        assert_eq!(reopened.saved().unwrap().len(), 1, "the library outlives the engine");
+        assert_eq!(reopened.saved(&ada()).unwrap().len(), 1, "the library outlives the engine");
 
         reopened
             .conn()
             .execute_batch("PRAGMA ignore_check_constraints = ON; UPDATE library SET kind = 'opera'")
             .unwrap();
-        assert_eq!(reopened.saved().unwrap_err().code, ErrorCode::StateCorrupt, "an unknown kind is not a series");
+        assert_eq!(
+            reopened.saved(&ada()).unwrap_err().code,
+            ErrorCode::StateCorrupt,
+            "an unknown kind is not a series"
+        );
     }
 }

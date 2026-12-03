@@ -1,6 +1,6 @@
 //! The engine's HTTP server. It serves downloads to video players, the web app with its API, and
-//! the requests of torrential at `wire::PATH`, this user's and paired machines'. It listens on
-//! 127.0.0.1, and on the home network too while a phone or TV is paired. A request for bytes that
+//! the requests of this user's torrential at `wire::PATH`. It listens on 127.0.0.1, and on the
+//! home network too once anyone has an account. A request for bytes that
 //! have not arrived asks the engine for their pieces first and waits for them, so a player can
 //! start and seek while the rest of the file downloads.
 
@@ -20,9 +20,10 @@ use torrential_core::{ErrorCode, TorrentId};
 
 use super::cast::{Dlna, HELLO};
 use super::ctx::Ctx;
-use super::devices::{Addressing, Asker, CAST, COOKIE, Devices, Reach};
+use super::gate::{Addressing, Asker, CAST, Gate, Reach};
 use super::owner::{Command, Lease, StreamFile};
 use super::web;
+use super::web::accounts::{PAIRED, SECURE_SESSION, SESSION};
 use crate::log::log;
 use crate::wire;
 
@@ -37,7 +38,7 @@ const RETRY: Duration = Duration::from_secs(2);
 /// How long a connection may take to send a whole request, counted from the end of the last
 /// answer. One that sends none in that time closes, so idle sockets cannot pile up.
 const REQUEST_WAIT: Duration = Duration::from_secs(10);
-/// Connections from one address of the home network that no request has shown a device's cookie
+/// Connections from one address of the home network that no request has shown a session's cookie
 /// or a cast grant on yet. A browser opens six at most to one site.
 const STRANGERS_PER_ADDRESS: usize = 16;
 /// Such connections from every address together, well inside the 256 file descriptors launchd
@@ -216,7 +217,7 @@ pub async fn accept(ctx: Arc<Ctx>, mut listener: tokio::net::TcpListener, mut re
     loop {
         let want = *reach.borrow_and_update();
         if reach_of(&listener) != want && tokio::time::Instant::now() >= retry {
-            listener = listen(listener, want, ctx.http_port, &ctx.devices).await;
+            listener = listen(listener, want, ctx.http_port, &ctx.gate).await;
             v6 = if on_network(&listener) { ipv6(ctx.http_port) } else { None };
             retry = tokio::time::Instant::now() + RETRY;
         }
@@ -258,7 +259,7 @@ fn spawn(ctx: &Arc<Ctx>, strangers: &Arc<Strangers>, stream: TcpStream, remote: 
     let peer = Peer::of(local, remote);
     let stranger = match peer {
         Peer::Loopback => None,
-        Peer::Network { remote, .. } if ctx.devices.addressing().exposure.trusts(remote) => None,
+        Peer::Network { remote, .. } if ctx.gate.addressing().exposure.trusts(remote) => None,
         Peer::Network { remote, .. } => Some(strangers.admit(remote)),
     };
     let ctx = ctx.clone();
@@ -280,16 +281,16 @@ fn spawn(ctx: &Arc<Ctx>, strangers: &Arc<Strangers>, stream: TcpStream, remote: 
             Some((stranger, closed)) => tokio::select! {
                 _ = connection(Some(stranger)).serve() => {}
                 // Once the engine stops listening on the network, nothing from it stays open.
-                () = ctx.devices.closed() => {}
+                () = ctx.gate.closed() => {}
                 Ok(()) = closed => {}
             },
         }
     });
 }
 
-/// The connections from the network that no request has shown a device's cookie or a cast grant
-/// on yet, oldest first. A new one always gets in, so strangers never turn away a paired phone or
-/// a TV. To make room, the oldest from its address closes once that address holds
+/// The connections from the network that no request has shown a session's cookie or a cast grant
+/// on yet, oldest first. A new one always gets in, so strangers never turn away a signed-in phone
+/// or a TV. To make room, the oldest from its address closes once that address holds
 /// `STRANGERS_PER_ADDRESS`, or else the oldest of all once there are `STRANGERS`. Idle sockets
 /// cannot use up the engine's file descriptors, and one address cannot crowd out the others.
 #[derive(Default)]
@@ -310,7 +311,7 @@ struct Waiting {
 }
 
 /// Resolves when a newer stranger needs the room. It fails instead once the connection stops
-/// counting, so a device's connection never closes for it.
+/// counting, so a signed-in connection never closes for it.
 type Closed = oneshot::Receiver<()>;
 
 impl Strangers {
@@ -344,7 +345,7 @@ struct Stranger {
 }
 
 impl Stranger {
-    /// Stops counting a connection whose request showed a device's cookie or a cast grant, so no
+    /// Stops counting a connection whose request showed a session's cookie or a cast grant, so no
     /// newer stranger can close it. False when one already has.
     fn trust(self) -> bool {
         let mut open = self.strangers.open();
@@ -370,8 +371,8 @@ fn reach_of(listener: &tokio::net::TcpListener) -> Reach {
 
 /// A socket on `port` where `reach` says, in place of `old`. Linux refuses every address while
 /// 127.0.0.1 holds the port, so the old socket closes first. When the home network cannot be had,
-/// 127.0.0.1 can, and `devices` records why.
-async fn listen(old: tokio::net::TcpListener, reach: Reach, port: u16, devices: &Devices) -> tokio::net::TcpListener {
+/// 127.0.0.1 can, and `gate` records why.
+async fn listen(old: tokio::net::TcpListener, reach: Reach, port: u16, gate: &Gate) -> tokio::net::TcpListener {
     drop(old);
     let open = |reach: Reach| {
         let listener = listener(reach, port)?;
@@ -381,7 +382,7 @@ async fn listen(old: tokio::net::TcpListener, reach: Reach, port: u16, devices: 
     loop {
         match open(reach) {
             Ok(listener) => {
-                devices.refused(None);
+                gate.refused(None);
                 log(&match reach {
                     Reach::Network => format!("listening on the home network on port {port}"),
                     Reach::Loopback => format!("listening on 127.0.0.1 only on port {port}"),
@@ -391,7 +392,7 @@ async fn listen(old: tokio::net::TcpListener, reach: Reach, port: u16, devices: 
             Err(e) => {
                 // The engine tries the home network again every few seconds, so each new reason
                 // is logged once.
-                let new = reach == Reach::Loopback || devices.refused(Some(e.kind()));
+                let new = reach == Reach::Loopback || gate.refused(Some(e.kind()));
                 if new {
                     let at = if reach == Reach::Network { "every address" } else { "127.0.0.1" };
                     log(&format!("cannot listen on {at} on port {port}: {e}"));
@@ -418,13 +419,16 @@ pub struct Request {
     pub method: Method,
     /// Without the query.
     pub path: String,
-    query: String,
+    pub(super) query: String,
     range: Option<String>,
     /// The body of a POST, which the guard has checked is JSON.
     pub body: Vec<u8>,
     from: Sender,
-    /// The device token in the request's cookie.
-    pub cookie: Option<String>,
+    /// The session token in the `torrential_session` cookie, and in `__Host-torrential_session`.
+    session: Option<String>,
+    secure_session: Option<String>,
+    /// Holds the cookie of a phone or TV paired before accounts.
+    pub paired: bool,
     /// The token in an `Authorization: Bearer` header, which this user's torrential sends.
     bearer: Option<String>,
     /// The User-Agent, lowercased.
@@ -452,6 +456,12 @@ impl Request {
     pub fn host(&self) -> Option<&str> {
         self.from.host.as_deref()
     }
+
+    /// The session token in the cookie a browser sends over HTTPS when `secure`, and over plain
+    /// HTTP otherwise.
+    fn session(&self, secure: bool) -> Option<&str> {
+        if secure { self.secure_session.as_deref() } else { self.session.as_deref() }
+    }
 }
 
 enum Head {
@@ -472,7 +482,7 @@ pub struct Connection<'a> {
     /// The streamed answer in progress is chunked, not ended by closing the connection.
     chunked: bool,
     /// Counts against the limit on strangers until a request head on this connection shows a
-    /// paired device's cookie or a cast grant.
+    /// session's cookie or a cast grant.
     stranger: Option<Stranger>,
 }
 
@@ -488,18 +498,17 @@ impl Connection<'_> {
                 }
                 Some(Head::Request(mut request)) => {
                     let ctx = self.ctx;
-                    self.peer = self.accepted.of_request(&request, &ctx.devices.addressing());
+                    self.peer = self.accepted.of_request(&request, &ctx.gate.addressing());
                     let peer = self.peer;
                     let now = torrential_core::time::now();
+                    let offered = request.session.is_some() || request.secure_session.is_some();
                     // No token from an address that offered too many that opened nothing is checked.
-                    if (request.cookie.is_some() || request.bearer.is_some()) && ctx.devices.spent(peer.ip(), now) {
+                    if (offered || request.bearer.is_some()) && ctx.gate.spent(peer.ip(), now) {
                         self.empty("429 Too Many Requests", "Retry-After: 60\r\n", false).await?;
                         self.linger(request.length).await;
                         return Ok(());
                     }
-                    let ask_now = |request: &Request| {
-                        ask(peer, request, ctx.http_port, &ctx.devices, torrential_core::time::now())
-                    };
+                    let ask_now = |request: &Request| ask(peer, request, ctx, torrential_core::time::now());
                     // This user's torrential may name every file of a large torrent.
                     let most =
                         if request.path == wire::PATH && ask_now(&request).is_ok() { MAX_FRAME } else { MAX_BODY };
@@ -509,8 +518,8 @@ impl Connection<'_> {
                         return Ok(());
                     }
                     // Before the body, so strangers that come while a slow body arrives cannot
-                    // close a paired device's connection.
-                    if let Ok(Asker::Device(_) | Asker::Cast(_)) = ask_now(&request)
+                    // close a signed-in connection.
+                    if let Ok(Asker::Signed(_) | Asker::Cast(_)) = ask_now(&request)
                         && let Some(stranger) = self.stranger.take()
                         && !stranger.trust()
                     {
@@ -519,13 +528,13 @@ impl Connection<'_> {
                     // Read before any refusal, since closing on an unread body resets the
                     // connection before the browser reads the answer.
                     request.body = self.read_body(request.length, by).await?;
-                    // Asked again, since a device may have been removed, or a cast dropped, while
-                    // the body arrived.
+                    // Asked again, since a session may have ended, or a cast dropped, while the body
+                    // arrived.
                     let asker = ask_now(&request);
-                    if matches!(asker, Ok(Asker::Stranger { removed: true }))
+                    if matches!(asker, Ok(Asker::Stranger { .. })) && offered
                         || matches!(asker, Err(Refusal::Unauthorized)) && request.bearer.is_some()
                     {
-                        ctx.devices.missed(peer.ip(), now);
+                        ctx.gate.missed(peer.ip(), now);
                     }
                     let asker = match asker {
                         Ok(asker) => asker,
@@ -534,11 +543,11 @@ impl Connection<'_> {
                             return Ok(());
                         }
                     };
-                    // A removed device or a dropped cast loses what it was still receiving. Checked
+                    // An ended session or a dropped cast loses what it was still receiving. Checked
                     // first, so one lost since it was asked starts nothing.
                     tokio::select! {
                         biased;
-                        () = ctx.devices.revoked(&asker) => return Ok(()),
+                        () = lost(ctx, &asker) => return Ok(()),
                         keep = self.answer(*request, &asker) => keep?,
                     }
                 }
@@ -589,7 +598,7 @@ impl Connection<'_> {
             return self.send("200 OK", "text/plain", "Cache-Control: no-store\r\n", hello, &request).await;
         }
         match asker {
-            Asker::Stranger { removed } => return web::devices::stranger(self, &request, *removed).await,
+            Asker::Stranger { expired } => return web::accounts::stranger(self, &request, *expired).await,
             Asker::Cast(_) if request.method == Method::Post => {
                 return self.empty("405 Method Not Allowed", "", request.keep_alive).await;
             }
@@ -597,13 +606,13 @@ impl Connection<'_> {
                 let dlna = self.ctx.casts.served(&request.path);
                 return self.file(request, granted.id, granted.index, dlna.as_ref()).await;
             }
-            Asker::Local | Asker::Device(_) if request.path == wire::PATH => {
+            Asker::Local if request.path == wire::PATH => {
                 if request.method != Method::Post {
                     return self.empty("405 Method Not Allowed", "", false).await;
                 }
-                return super::server::answer(self, &request, asker).await;
+                return super::server::answer(self, &request).await;
             }
-            Asker::Local | Asker::Device(_) => {}
+            Asker::Local | Asker::Signed(_) => {}
         }
         if let Some(route) = request.path.strip_prefix("/api/") {
             return web::answer(self, &request, route, asker).await;
@@ -611,7 +620,7 @@ impl Connection<'_> {
         if request.method == Method::Post {
             return self.empty("405 Method Not Allowed", "", request.keep_alive).await;
         }
-        if request.path == web::devices::PAIR {
+        if request.path == web::accounts::LOGIN {
             return self.empty("303 See Other", "Location: /\r\n", request.keep_alive).await;
         }
         match route(&request.path) {
@@ -621,13 +630,6 @@ impl Connection<'_> {
                     let mut headers = format!("Cache-Control: {}\r\n", asset.cache);
                     if asset.content_type.starts_with("text/html") {
                         headers.push_str(APP_POLICY);
-                    }
-                    // Browsers cap a cookie at 400 days, so each visit starts the 400 days again.
-                    if let (Asker::Device(_), Some(token)) = (asker, &request.cookie)
-                        && asset.content_type.starts_with("text/html")
-                    {
-                        let secure = self.ctx.devices.addressing().exposure.secure(request.host());
-                        headers.push_str(&web::devices::set_cookie(token, secure));
                     }
                     self.send("200 OK", asset.content_type, &headers, asset.bytes, &request).await
                 }
@@ -736,7 +738,7 @@ impl Connection<'_> {
         }
     }
 
-    /// Sends file `index` of download `id` to a player on this Mac, a paired device, or a cast, with
+    /// Sends file `index` of download `id` to this user's torrential, a signed-in browser, or a cast, with
     /// the type and headers a TV playing a cast reads when `dlna` says them. Its lease holds off an
     /// update's switch, and none is handed out once the switch waits for none.
     async fn file(&mut self, request: Request, id: TorrentId, index: u32, dlna: Option<&Dlna>) -> io::Result<bool> {
@@ -930,10 +932,11 @@ fn head(parsed: &httparse::Request) -> Head {
         Some((path, query)) => (path.to_string(), query.to_string()),
         None => (parsed.path.unwrap_or_default().to_string(), String::new()),
     };
-    let cookie = header("cookie").and_then(|cookies| {
-        let token = cookies.split(';').find_map(|cookie| cookie.trim().strip_prefix(COOKIE)?.strip_prefix('='));
-        token.map(String::from)
-    });
+    let cookies = header("cookie").unwrap_or_default();
+    let cookie = |name: &str| {
+        let value = cookies.split(';').find_map(|cookie| cookie.trim().strip_prefix(name)?.strip_prefix('='));
+        value.map(String::from)
+    };
     let bearer = header("authorization").and_then(|value| Some(value.strip_prefix("bearer ")?.trim().to_string()));
     // Repeated header lines are one comma-separated list (RFC 9110 §5.3).
     let forwarded_hdr: Vec<_> = parsed
@@ -984,7 +987,9 @@ fn head(parsed: &httparse::Request) -> Head {
         range: header("range"),
         body: Vec::new(),
         from,
-        cookie,
+        session: cookie(SESSION),
+        secure_session: cookie(&SECURE_SESSION.to_ascii_lowercase()),
+        paired: cookie(PAIRED).is_some(),
         bearer,
         agent: header("user-agent"),
         forwarded,
@@ -999,7 +1004,7 @@ enum Refusal {
     /// Over loopback, a request another website made, or one that names another host. From the
     /// network, a request another website made to this Mac's own address.
     Forbidden,
-    /// A request for `wire::PATH` without this user's token over loopback or a paired device's.
+    /// A request for `wire::PATH` without this user's token over loopback.
     Unauthorized,
     /// From the network, a request that names another host. It holds the address to open instead.
     Elsewhere(String),
@@ -1011,12 +1016,12 @@ enum Refusal {
 }
 
 /// Who sent `request`. Over loopback, a request that names this Mac's .local name moves to
-/// 127.0.0.1 first. At `wire::PATH`, this user's token over loopback lets a request in, and so does
-/// a paired device's token, such as torrential's on another machine. A cast URL is let in by its
-/// grant alone, anything else over loopback is this Mac, and from the network a paired device's
-/// cookie lets it in.
-fn ask(peer: Peer, request: &Request, port: u16, devices: &Devices, now: i64) -> Result<Asker, Refusal> {
-    let addressing = devices.addressing();
+/// 127.0.0.1 first. This user's token over loopback lets a request in anywhere, and only it opens
+/// `wire::PATH`. A cast URL is let in by its grant alone, and anything else by the cookie of an
+/// open session.
+fn ask(peer: Peer, request: &Request, ctx: &Ctx, now: i64) -> Result<Asker, Refusal> {
+    let port = ctx.http_port;
+    let addressing = ctx.gate.addressing();
     let name = addressing.local.clone();
     let named = |host: &str| name.as_deref() == Some(split_host(host).0);
     match peer {
@@ -1043,26 +1048,34 @@ fn ask(peer: Peer, request: &Request, port: u16, devices: &Devices, now: i64) ->
         }
         Peer::Loopback => {}
     }
-    if request.path == wire::PATH {
-        let token = request.bearer.as_deref();
-        if peer == Peer::Loopback && token.is_some_and(|token| devices.is_local(token)) {
-            return Ok(Asker::Local);
-        }
-        let device = token.and_then(|token| devices.holder(token, peer.ip(), now));
-        return device.map(|device| Asker::Device(device.id)).ok_or(Refusal::Unauthorized);
-    }
-    if request.path.starts_with(CAST) {
-        return devices.granted(&request.path).map(Asker::Cast).ok_or(Refusal::CastEnded);
-    }
-    if peer == Peer::Loopback {
+    if peer == Peer::Loopback && request.bearer.as_deref().is_some_and(|token| ctx.gate.is_local(token)) {
         return Ok(Asker::Local);
     }
-    Ok(match request.cookie.as_deref() {
-        Some(token) => {
-            devices.holder(token, peer.ip(), now).map_or(Asker::Stranger { removed: true }, |d| Asker::Device(d.id))
+    if request.path == wire::PATH {
+        return Err(Refusal::Unauthorized);
+    }
+    if request.path.starts_with(CAST) {
+        return ctx.gate.granted(&request.path).map(Asker::Cast).ok_or(Refusal::CastEnded);
+    }
+    let token = request.session(addressing.exposure.secure(request.host()));
+    let session = token.and_then(|token| match ctx.accounts.session(token, peer.ip(), now) {
+        Ok(session) => session,
+        Err(e) => {
+            log(&format!("cannot look up a session: {}", e.message));
+            None
         }
-        None => Asker::Stranger { removed: false },
-    })
+    });
+    Ok(session.map_or(Asker::Stranger { expired: request.paired }, Asker::Signed))
+}
+
+/// Returns once `asker` loses its access: its session ended, or its grant dropped. Never for this
+/// user's torrential or a stranger.
+async fn lost(ctx: &Ctx, asker: &Asker) {
+    match asker {
+        Asker::Signed(session) => ctx.accounts.closed(&session.id).await,
+        Asker::Cast(granted) => ctx.gate.dropped(granted).await,
+        Asker::Local | Asker::Stranger { .. } => std::future::pending().await,
+    }
 }
 
 /// What a request says about where it comes from, lowercased.
@@ -1070,8 +1083,8 @@ struct Sender {
     host: Option<String>,
     site: Option<String>,
     origin: Option<String>,
-    /// A GET or HEAD that opens a page of the web app in a tab, such as a pairing link tapped in a
-    /// chat app. Another website cannot read what it answers, so it may come from one.
+    /// A GET or HEAD that opens a page of the web app in a tab, such as a link tapped in a chat
+    /// app. Another website cannot read what it answers, so it may come from one.
     page_load: bool,
 }
 
@@ -1099,7 +1112,7 @@ impl Sender {
     /// to, its .local name or its tailnet name, on `port`, or by the public address, and no other
     /// website made it. A web page that rebinds its own hostname to this Mac's address still names
     /// that hostname. A server takes any name and port, since devices reach it by names it cannot
-    /// know, such as a forwarded port, and a page that rebinds its name to it holds no device's
+    /// know, such as a forwarded port, and a page that rebinds its name to it holds no session's
     /// cookie.
     fn home_allowed(&self, port: u16, local: IpAddr, addressing: &Addressing) -> bool {
         let Some(host) = self.host.as_deref() else { return false };
@@ -1137,7 +1150,7 @@ fn is_page(path: &str) -> bool {
 }
 
 /// The name and port of a `Host` header, which brackets an IPv6 address.
-fn split_host(host: &str) -> (&str, Option<u16>) {
+pub(super) fn split_host(host: &str) -> (&str, Option<u16>) {
     let (name, port) = match host.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
         Some((name, rest)) => (name, rest.strip_prefix(':')),
         None => match host.rsplit_once(':') {
@@ -1356,7 +1369,7 @@ mod tests {
     #[test]
     fn only_pages_of_the_web_app_are_pages() {
         assert!(is_page("/"));
-        assert!(is_page("/pair"));
+        assert!(is_page("/login"));
         assert!(!is_page("/api/jobs"));
         assert!(!is_page(wire::PATH));
         assert!(!is_page("/cast/abc"));

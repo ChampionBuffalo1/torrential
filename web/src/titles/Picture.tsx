@@ -78,7 +78,10 @@ export function Picture({ src, alt, className = "", style, fallback = null, onLo
 export function Blank({ kind }: { kind: Kind }) {
   const Mark = kind === "film" ? FilmIcon : TvIcon;
   return (
-    <div aria-hidden="true" className="absolute inset-0 flex items-center justify-center bg-linear-to-b from-raised to-white/4">
+    <div
+      aria-hidden="true"
+      className="absolute inset-0 flex items-center justify-center bg-linear-to-b from-raised to-white/4"
+    >
       <Mark className="size-7 stroke-1 text-white/15" />
     </div>
   );

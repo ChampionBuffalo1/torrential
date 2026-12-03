@@ -1,7 +1,7 @@
 //! What every `--json` command and every JSON `/api` route answers, against the fake engine with
 //! its downloads held still. A change detector for moves that keep behavior the same: any change in
-//! a field, a word, or an exit code shows as a snapshot diff. Times, ports, PIDs, pairing codes and
-//! the test's own folder are taken out, so two runs give the same snapshots.
+//! a field, a word, or an exit code shows as a snapshot diff. Times, ports, PIDs, IDs of accounts
+//! and the test's own folder are taken out, so two runs give the same snapshots.
 // Its stand-in mpv, ffmpeg and ffprobe are shell scripts.
 #![cfg(unix)]
 
@@ -22,6 +22,8 @@ const FAILED: &str = "a90d44";
 const PAUSED: &str = "91fd3b";
 const DONE: &str = "5e02c8";
 const ARCH: &str = "c7b9e3";
+/// The admin's password.
+const PASSWORD: &str = "correct horse battery";
 
 /// Keys whose values change from run to run: clock times, durations measured while running, and
 /// what the operating system hands out.
@@ -34,15 +36,16 @@ const VOLATILE: &[&str] = &[
     "elapsed_ms",
     "expires_at",
     "finished_at",
+    "free",
     "http_port",
     "lan_address",
     "last_seen",
     "ms",
-    "paired_at",
     "pid",
     "published",
-    "qr",
     "saved_at",
+    "seen_at",
+    "start",
     "started_at",
     "took_ms",
     "updated_at",
@@ -129,8 +132,7 @@ fn parse(text: String) -> Value {
 fn redact(value: Value, home: &[String]) -> Value {
     match value {
         Value::Object(map) => {
-            // What the disk has free, how far a check has got, and the pairing link with its code
-            // and this machine's name.
+            // What the disk has free, and how far a check has got.
             let disk = map.get("check").is_some_and(|check| check == "disk");
             let checking = map.get("state").is_some_and(|state| state == "checking");
             Value::Object(
@@ -139,6 +141,8 @@ fn redact(value: Value, home: &[String]) -> Value {
                         let value = match (key.as_str(), value) {
                             // Present only on a machine on a tailnet.
                             ("tailnet_address", _) => json!("[redacted]"),
+                            // The machine's own address and its QR code, if it has one.
+                            ("reach", _) => json!("[redacted]"),
                             (_, Value::Null) => Value::Null,
                             (key, _) if VOLATILE.contains(&key) => json!("[redacted]"),
                             ("detail", _) if disk => json!("[redacted]"),
@@ -189,16 +193,17 @@ fn after_each(text: &str, before: &str, number: &str) -> String {
     out + rest
 }
 
-/// Sends one HTTP/1.0 request to the engine's web app and answers its status and body. A stream of
+/// Sends one HTTP/1.0 request to the engine's web app from a browser with `cookie`, and answers
+/// its status, the session cookie it sets with the token taken out, and its body. A stream of
 /// lines answers its last line; the event stream answers its first event.
-fn http(home: &Home, port: u16, method: &str, path: &str, body: Option<Value>) -> Value {
+fn http(home: &Home, port: u16, cookie: &str, method: &str, path: &str, body: Option<Value>) -> Value {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     let body = body.map(|b| b.to_string()).unwrap_or_default();
     let typed = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
     write!(
         stream,
-        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{typed}Content-Length: {}\r\n\r\n{body}",
+        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\n{typed}Content-Length: {}\r\n\r\n{body}",
         body.len()
     )
     .unwrap();
@@ -219,10 +224,13 @@ fn http(home: &Home, port: u16, method: &str, path: &str, body: Option<Value>) -
     let text = String::from_utf8(answer).unwrap();
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
     let status = head.lines().next().unwrap().trim_start_matches("HTTP/1.1 ").trim_start_matches("HTTP/1.0 ");
-    let content_type = head
-        .lines()
-        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-type: ").map(str::to_string))
-        .unwrap_or_default();
+    let header = |name: &str| {
+        head.lines().find_map(|line| {
+            let (key, value) = line.split_once(": ")?;
+            key.eq_ignore_ascii_case(name).then(|| value.to_string())
+        })
+    };
+    let content_type = header("content-type").unwrap_or_default().to_ascii_lowercase();
     let body = if events {
         let first = body.split("\n\n").next().unwrap();
         let data = first.lines().filter_map(|line| line.strip_prefix("data: ")).collect::<String>();
@@ -233,7 +241,49 @@ fn http(home: &Home, port: u16, method: &str, path: &str, body: Option<Value>) -
     } else {
         serde_json::from_str(body).unwrap_or(Value::String(body.to_string()))
     };
-    home.redact(json!({ "status": status, "type": content_type, "body": body }))
+    let mut answer = json!({ "status": status, "type": content_type, "body": body });
+    if let Some(set) = header("set-cookie") {
+        let (name, rest) = set.split_once('=').unwrap();
+        let token = rest.split(';').next().unwrap();
+        let shown = if token.is_empty() { set.clone() } else { set.replacen(token, "[token]", 1) };
+        answer["set_cookie"] = json!(shown);
+        answer["cache_control"] = json!(header("cache-control"));
+        assert!(name.ends_with("torrential_session"), "{set}");
+    }
+    if let Some(id) = answer.pointer_mut("/body/user/id") {
+        *id = json!("[redacted]");
+    }
+    if let Some(Value::Array(users)) = answer.pointer_mut("/body/users") {
+        users.iter_mut().for_each(|user| user["id"] = json!("[redacted]"));
+    }
+    if let Some(Value::Array(shares)) = answer.pointer_mut("/body/by_user") {
+        let mut names = Map::new();
+        for share in shares {
+            names.insert(share["user"].as_str().unwrap().to_string(), share["name"].clone());
+            share["user"] = json!("[redacted]");
+        }
+        for users in answer["body"]["played_by"].as_object_mut().unwrap().values_mut() {
+            users.as_array_mut().unwrap().iter_mut().for_each(|user| *user = names[user.as_str().unwrap()].clone());
+        }
+    }
+    home.redact(answer)
+}
+
+/// Signs `name` in through `route`, `setup` making the admin from this machine as the first-run
+/// page does, and answers the cookie that keeps them signed in.
+fn session(port: u16, route: &str, name: &str, password: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let body = json!({ "username": name, "password": password, "remember": true }).to_string();
+    write!(
+        stream,
+        "POST /api/{route} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let cookie = answer.lines().find_map(|line| line.strip_prefix("Set-Cookie: "));
+    cookie.and_then(|cookie| cookie.split(';').next()).unwrap_or_else(|| panic!("{answer}")).to_string()
 }
 
 fn full_id(home: &Home, short: &str) -> String {
@@ -301,11 +351,7 @@ fn every_command_answers_in_json_as_it_did() {
         ("resume_failed", &["resume", FAILED, "--json"]),
         ("verify", &["verify", ARCH, "--json"]),
         ("rm", &["rm", PAUSED, "--json"]),
-        ("play_title", &["play", "tt0063350", "--json"]),
-        ("play_download", &["play", DONE, "--json"]),
-        ("devices", &["devices", "--json"]),
-        ("devices_add", &["devices", "add", "--json"]),
-        ("devices_remove_unknown", &["devices", "remove", "3f9a0c2e", "--json"]),
+        ("play", &["play", "tt0063350", "--json"]),
         ("tv", &["tv", "--json"]),
         ("tv_pause", &["tv", "pause", "--json"]),
         ("setup", &["setup", "--json"]),
@@ -325,12 +371,17 @@ fn every_api_route_answers_as_it_did() {
     let running = full_id(&home, RUNNING);
     let done = full_id(&home, DONE);
     let film = |path: &str| format!("{path}?id={done}&file=0");
+    let signed = session(port, "setup", "ada", PASSWORD);
+    let login = |password: &str| Some(json!({ "username": "Ada", "password": password, "remember": false }));
+    let password = |current: &str, new: &str| Some(json!({ "current": current, "new": new }));
+    let person =
+        |name: &str, role: &str| Some(json!({ "name": name, "password": "battery staple horse", "role": role }));
     let steps: Vec<(&str, &str, String, Option<Value>)> = vec![
         ("version", "GET", "/api/version".into(), None),
         ("me", "GET", "/api/me".into(), None),
-        ("devices", "GET", "/api/devices".into(), None),
-        ("devices_add", "POST", "/api/devices/add".into(), Some(json!({}))),
-        ("devices_remove_unknown", "POST", "/api/devices/remove".into(), Some(json!({ "id": "3f9a0c2e" }))),
+        ("password_wrong", "POST", "/api/password".into(), password("incorrect horse battery", "battery staple")),
+        ("password_common", "POST", "/api/password".into(), password(PASSWORD, "password1")),
+        ("password_keep", "POST", "/api/password/keep".into(), Some(json!({}))),
         ("tvs", "GET", "/api/tvs".into(), None),
         ("tvs_search", "POST", "/api/tvs".into(), Some(json!({}))),
         ("cast_no_tv", "POST", "/api/cast".into(), Some(json!({ "tv": "nowhere", "video": "tt0063350" }))),
@@ -347,6 +398,13 @@ fn every_api_route_answers_as_it_did() {
             "/api/watched".into(),
             Some(json!({ "video": "tt0063350", "position": 200.5, "duration": 5760.0 })),
         ),
+        (
+            "played",
+            "POST",
+            "/api/played".into(),
+            Some(json!({ "ref": done, "position": 10.0, "playing": true, "tab": "a1" })),
+        ),
+        ("admin_watch_time", "GET", "/api/admin/watch-time?range=12w&offset=60".into(), None),
         ("home_after", "GET", "/api/home".into(), None),
         ("search", "POST", "/api/search".into(), Some(json!({ "q": "night of the living dead" }))),
         ("search_empty", "POST", "/api/search".into(), Some(json!({ "q": " " }))),
@@ -363,11 +421,66 @@ fn every_api_route_answers_as_it_did() {
         ("remove", "POST", "/api/remove".into(), Some(json!({ "refs": [PAUSED] }))),
         ("ffmpeg", "POST", "/api/ffmpeg".into(), Some(json!({}))),
         ("get", "POST", "/api/get".into(), Some(json!({ "ref": ARCHIVE }))),
+        ("storage", "GET", "/api/storage".into(), None),
         ("unknown", "GET", "/api/nothing".into(), None),
+        ("history_clear", "POST", "/api/history/clear".into(), Some(json!({}))),
+        ("admin_users_add", "POST", "/api/admin/users/add".into(), person("bo", "viewer")),
+        ("admin_users_add_taken", "POST", "/api/admin/users/add".into(), person("BO", "viewer")),
+        ("admin_users", "GET", "/api/admin/users".into(), None),
+        (
+            "admin_users_password",
+            "POST",
+            "/api/admin/users/password".into(),
+            Some(json!({ "name": "Bo", "password": "horse battery staple" })),
+        ),
+        ("admin_users_remove_last_admin", "POST", "/api/admin/users/remove".into(), Some(json!({ "name": "ADA" }))),
+        ("admin_users_role", "POST", "/api/admin/users/role".into(), Some(json!({ "name": "bo", "role": "admin" }))),
+        ("admin_users_rename", "POST", "/api/admin/users/rename".into(), Some(json!({ "name": "Bo", "to": "bea" }))),
+        ("admin_users_remove", "POST", "/api/admin/users/remove".into(), Some(json!({ "name": "bea" }))),
+        ("password", "POST", "/api/password".into(), password(PASSWORD, "battery staple horse")),
+        ("logout", "POST", "/api/logout".into(), Some(json!({}))),
+        ("me_signed_out", "GET", "/api/me".into(), None),
     ];
-    snapshots(
-        steps
-            .into_iter()
-            .map(|(name, method, path, body)| (format!("api_{name}"), http(&home, port, method, &path, body))),
+    let mut answers: Vec<(String, Value)> = steps
+        .into_iter()
+        .map(|(name, method, path, body)| (format!("api_{name}"), http(&home, port, &signed, method, &path, body)))
+        .collect();
+    let stranger = "torrential_device=00";
+    let again = Some(json!({ "username": "eve", "password": PASSWORD }));
+    answers.extend(
+        [
+            ("api_setup_again", http(&home, port, stranger, "POST", "/api/setup", again)),
+            ("api_login_wrong", http(&home, port, stranger, "POST", "/api/login", login(PASSWORD))),
+            ("api_login", http(&home, port, stranger, "POST", "/api/login", login("battery staple horse"))),
+        ]
+        .map(|(name, answer)| (name.to_string(), answer)),
     );
+    let admin = session(port, "login", "ada", "battery staple horse");
+    http(&home, port, &admin, "POST", "/api/admin/users/add", person("cy", "viewer"));
+    let viewer = session(port, "login", "cy", "battery staple horse");
+    http(&home, port, &viewer, "POST", "/api/password", password("battery staple horse", "staple horse battery"));
+    let refs = || Some(json!({ "refs": [running] }));
+    let admin_only: [(&str, &str, &str, Option<Value>); 12] = [
+        ("admin_users", "GET", "/api/admin/users", None),
+        ("admin_users_add", "POST", "/api/admin/users/add", person("dee", "viewer")),
+        (
+            "admin_users_password",
+            "POST",
+            "/api/admin/users/password",
+            Some(json!({ "name": "ada", "password": PASSWORD })),
+        ),
+        ("admin_users_remove", "POST", "/api/admin/users/remove", Some(json!({ "name": "ada" }))),
+        ("admin_users_role", "POST", "/api/admin/users/role", Some(json!({ "name": "cy", "role": "admin" }))),
+        ("admin_users_rename", "POST", "/api/admin/users/rename", Some(json!({ "name": "ada", "to": "eve" }))),
+        ("get", "POST", "/api/get", Some(json!({ "ref": ARCHIVE }))),
+        ("storage", "GET", "/api/storage", None),
+        ("admin_watch_time", "GET", "/api/admin/watch-time", None),
+        ("pause", "POST", "/api/pause", refs()),
+        ("resume", "POST", "/api/resume", refs()),
+        ("remove", "POST", "/api/remove", refs()),
+    ];
+    answers.extend(admin_only.map(|(name, method, path, body)| {
+        (format!("api_{name}_viewer"), http(&home, port, &viewer, method, path, body))
+    }));
+    snapshots(answers);
 }

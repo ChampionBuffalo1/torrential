@@ -23,6 +23,7 @@ use torrential_core::{
     ReleaseId, Resolution, Target, TitleLink, TorrentId, Tv, TvList, VideoRef, Viewer, Watched,
 };
 
+use super::accounts::UserId;
 use super::ctx::Ctx;
 use super::downloads;
 use super::media;
@@ -32,6 +33,7 @@ use super::owner::{Command, MetaTarget};
 use super::playing::Open;
 use super::titles;
 use super::titles::attempt::{self, Outcome, PlayTitle, Played};
+use super::titles::watch_time::Watch;
 use super::titles::watching::{Screen, Watching};
 use crate::log::log;
 pub use ssdp::Find;
@@ -245,9 +247,11 @@ impl Casts {
 
     /// Starts a cast in place of any on the same TV, unless the engine is stopping for an update.
     /// Returns the cast as it changes, and the steps of finding a title's source.
+    /// `user` keeps the place it plays from and to, and the download it plays.
     pub async fn start(
         &self,
         request: CastRequest,
+        user: Option<UserId>,
     ) -> Result<(watch::Receiver<Cast>, broadcast::Receiver<AttemptEvent>), Error> {
         let ctx = self.ctx.upgrade().ok_or_else(|| Error::internal("the engine is stopping"))?;
         if request.start_at.is_some_and(|at| !at.is_finite() || at < 0.0) {
@@ -294,7 +298,7 @@ impl Casts {
             });
             (id, before)
         };
-        let run = Run { ctx, tv, view: view_tx, id, before };
+        let run = Run { ctx, tv, view: view_tx, id, before, user };
         tokio::spawn(run.cast(request, control, steps_tx, playing));
         Ok((view, steps))
     }
@@ -463,6 +467,7 @@ struct Run {
     id: u64,
     /// The cast this one took the TV from, which may still be sending it a video.
     before: Option<watch::Receiver<Cast>>,
+    user: Option<UserId>,
 }
 
 impl Run {
@@ -476,7 +481,7 @@ impl Run {
         playing: Open,
     ) {
         let found = tokio::select! {
-            found = find(&self.ctx, &self.tv, &request, &steps, &self.view) => Some(found),
+            found = find(&self.ctx, &self.tv, &request, self.user.as_ref(), &steps, &self.view) => Some(found),
             () = until_stopped(&mut control) => None,
         };
         drop(steps);
@@ -525,9 +530,9 @@ impl Run {
         }
         let tv = &self.tv.tv;
         let host = facing(&tv.address)?;
-        let video = ctx.devices.grant(found.id, found.file, &found.path)?;
+        let video = ctx.gate.grant(found.id, found.file, &found.path)?;
         let caption =
-            found.subtitle.as_ref().map(|(index, path)| ctx.devices.grant(found.id, *index, path)).transpose()?;
+            found.subtitle.as_ref().map(|(index, path)| ctx.gate.grant(found.id, *index, path)).transpose()?;
         reachable(ctx, host).await?;
         let at = |path: &str| format!("http://{}{path}", std::net::SocketAddr::new(host, ctx.http_port));
         let url = at(video.path());
@@ -541,7 +546,8 @@ impl Run {
             served.push((grant.path().to_string(), Dlna { mime: format!("text/{kind}"), caption: None, video: false }));
         }
         let _serving = Serving::new(&ctx.casts, served);
-        let _keeping = found.video.as_ref().map(|video| Keeping::new(&ctx.titles.watching, video, self.id));
+        let _keeping = (found.video.as_ref().zip(self.user.as_ref()))
+            .map(|(video, user)| Keeping::new(&ctx.titles.watching, user, video, self.id));
         let duration = media::probed(ctx, found.id, found.file).and_then(|media| media.duration);
         let film = found.video.as_ref().is_some_and(|video| video.episode.is_none());
         let kind = found.subtitle.as_ref().map(|(_, path)| extension(path));
@@ -754,26 +760,28 @@ impl Run {
 
     /// The TV resumed the video, so it keeps the place from now on.
     fn start(&self, found: &Found) {
-        if let Some(video) = &found.video {
-            self.ctx.titles.watching.start(&Screen::Cast(self.id), video);
+        if let (Some(video), Some(user)) = (&found.video, &self.user) {
+            self.ctx.titles.watching.start(user, &Screen::Cast(self.id), video);
         }
     }
 
     /// The cast stops before it answers, so another screen that plays the video keeps the place
     /// from its next save.
     fn let_go(&self, found: &Found) {
-        if let Some(video) = &found.video {
-            self.ctx.titles.watching.stop(&Screen::Cast(self.id), video);
+        if let (Some(video), Some(user)) = (&found.video, &self.user) {
+            self.ctx.titles.watching.stop(user, &Screen::Cast(self.id), video);
         }
     }
 
-    /// Keeps where the TV is in the watch history, unless another screen started or resumed the
-    /// video since.
+    /// Counts the TV's watch time, and keeps where it is in the watch history unless another
+    /// screen started or resumed the video since.
     fn save(&self, found: &Found) {
         let cast = self.view.borrow().clone();
-        let (Some(video), Some(position), Some(duration)) = (&found.video, cast.position, cast.duration) else {
-            return;
-        };
+        let (Some(user), Some(position)) = (&self.user, cast.position) else { return };
+        let watch = found.video.clone().map_or(Watch::Link(found.id), Watch::Title);
+        let playing = cast.state == CastState::Playing;
+        self.ctx.titles.watch_time.beat(user, &Screen::Cast(self.id), watch, position, playing);
+        let (Some(video), Some(duration)) = (&found.video, cast.duration) else { return };
         let watched = Watched {
             video: video.clone(),
             position: position.min(duration),
@@ -781,7 +789,7 @@ impl Run {
             release: found.release,
             at: now(),
         };
-        if let Err(error) = self.ctx.titles.watching.save(&Screen::Cast(self.id), &watched) {
+        if let Err(error) = self.ctx.titles.watching.save(user, &Screen::Cast(self.id), &watched) {
             log(&format!("cannot keep where {} stopped: {error}", found.name));
         }
     }
@@ -939,6 +947,7 @@ async fn find(
     ctx: &Ctx,
     tv: &Renderer,
     request: &CastRequest,
+    user: Option<&UserId>,
     steps: &broadcast::Sender<AttemptEvent>,
     view: &watch::Sender<Cast>,
 ) -> Result<Found, Error> {
@@ -946,7 +955,7 @@ async fn find(
         Target::Title(video) => {
             let pin = match &request.source {
                 Some(prefix) => {
-                    let release = titles::pinned(ctx, video, prefix).await?;
+                    let release = titles::pinned(ctx, video, prefix, user).await?;
                     if !Plays::tv(&tv.tv).decodes(Quality::parse(&release.name)) {
                         return Err(Error::new(
                             ErrorCode::Usage,
@@ -967,6 +976,7 @@ async fn find(
                 plays: Plays::tv(&tv.tv),
                 to: Destination::Plays,
                 hidden: Default::default(),
+                user: user.cloned(),
             };
             let outcome = attempt::run(ctx, ask, |step| {
                 if let AttemptEvent::Resolved { title, video, .. } = &step {
@@ -993,9 +1003,12 @@ async fn find(
             let (job, _) = downloads::begin(ctx, source, &playable, deadline, Default::default()).await?;
             let video = request.video.clone().or_else(|| job.title.as_ref().and_then(video_of));
             let release = job.title.as_ref().and_then(|link| link.release);
-            let resume_at = match &video {
-                Some(video) => ctx.titles.watching.resume_at(video)?,
-                None => None,
+            if let Some(user) = user {
+                ctx.titles.shelf.join(user, job.id, now())?;
+            }
+            let resume_at = match (&video, user) {
+                (Some(video), Some(user)) => ctx.titles.watching.resume_at(user, video)?,
+                _ => None,
             };
             let name = match &video {
                 Some(video) => ctx
@@ -1086,7 +1099,7 @@ async fn reachable(ctx: &Ctx, host: IpAddr) -> Result<(), Error> {
     let deadline = Instant::now() + REACHABLE_WITHIN;
     while !ours(&ctx.casts, &url).await {
         if Instant::now() >= deadline {
-            let why = ctx.devices.list(ctx.http_port).unreachable;
+            let why = ctx.gate.unreachable(ctx.http_port);
             return Err(Error::new(
                 ErrorCode::NetworkUnavailable,
                 why.unwrap_or_else(|| format!("the TV cannot reach torrential at {host}:{}", ctx.http_port)),
@@ -1131,21 +1144,22 @@ impl Drop for Serving<'_> {
 /// dropped. A screen that starts or resumes the video later takes the place from it.
 struct Keeping<'a> {
     watching: &'a Watching,
+    user: UserId,
     video: VideoRef,
     screen: Screen,
 }
 
 impl<'a> Keeping<'a> {
-    fn new(watching: &'a Watching, video: &VideoRef, id: u64) -> Self {
+    fn new(watching: &'a Watching, user: &UserId, video: &VideoRef, id: u64) -> Self {
         let screen = Screen::Cast(id);
-        watching.start(&screen, video);
-        Self { watching, video: video.clone(), screen }
+        watching.start(user, &screen, video);
+        Self { watching, user: user.clone(), video: video.clone(), screen }
     }
 }
 
 impl Drop for Keeping<'_> {
     fn drop(&mut self) {
-        self.watching.stop(&self.screen, &self.video);
+        self.watching.stop(&self.user, &self.screen, &self.video);
     }
 }
 

@@ -29,7 +29,8 @@ interface Props {
 type Look = "page" | "player" | "row";
 
 /** On a phone, the list from a page or a row rises from the bottom of the screen. */
-const SHEET = "max-sm:fixed max-sm:inset-x-4 max-sm:top-auto max-sm:bottom-[max(1rem,env(safe-area-inset-bottom))] max-sm:w-auto";
+const SHEET =
+  "max-sm:fixed max-sm:inset-x-4 max-sm:top-auto max-sm:bottom-[max(1rem,env(safe-area-inset-bottom))] max-sm:w-auto";
 
 /** Tailwind's `max-sm`, where the list from a page or a row is a sheet. */
 const NARROW = "(width < 40rem)";
@@ -195,7 +196,11 @@ function Picker({
           onClick={() => look(true)}
           className="flex size-7 items-center justify-center rounded-full text-soft hover:bg-white/10 hover:text-ink disabled:opacity-50"
         >
-          {looking ? <Spinner className="size-3.5" /> : <ArrowPathIcon aria-hidden="true" className="size-4 fill-current" />}
+          {looking ? (
+            <Spinner className="size-3.5" />
+          ) : (
+            <ArrowPathIcon aria-hidden="true" className="size-4 fill-current" />
+          )}
         </button>
       </div>
       {tvs.map((tv) => (
@@ -219,10 +224,13 @@ function Picker({
       {tvs.length === 0 && looking && <p className="px-2.5 py-2 text-sm text-soft">Looking for TVs on this network…</p>}
       {tvs.length === 0 && search.kind === "done" && (
         <p className="px-2.5 py-2 text-sm text-pretty text-soft">
-          No TV answered. Check that the TV is on, on the same network as the computer running torrential, and that its DLNA or media sharing setting is on.
+          No TV answered. Check that the TV is on, on the same network as the computer running torrential, and that its
+          DLNA or media sharing setting is on.
         </p>
       )}
-      {search.kind === "failed" && <p className="px-2.5 py-2 text-sm text-pretty text-error">{sentence(search.error.message)}</p>}
+      {search.kind === "failed" && (
+        <p className="px-2.5 py-2 text-sm text-pretty text-error">{sentence(search.error.message)}</p>
+      )}
       {error && (
         <div className="flex flex-col gap-0.5 px-2.5 py-2">
           <p className="text-sm text-pretty text-error">{sentence(error.message)}</p>

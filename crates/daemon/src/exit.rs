@@ -42,8 +42,11 @@ pub const fn code(error: ErrorCode) -> u8 {
         | DaemonUnavailable
         | DaemonVersion
         | StateCorrupt
-        | NotPaired
-        | LocalOnly => ENVIRONMENT,
+        | NotSignedIn
+        | BadLogin
+        | LocalOnly
+        | AdminOnly
+        | CaptchaFailed => ENVIRONMENT,
         DiskFull | TooLarge | NoSelection | StorageError | VerificationFailed | NoSource => DOWNLOAD,
         Interrupted => INTERRUPTED,
     }

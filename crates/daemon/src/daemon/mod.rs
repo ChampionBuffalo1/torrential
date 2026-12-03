@@ -1,14 +1,15 @@
+pub(crate) mod accounts;
 pub mod admission;
 pub(crate) mod book;
 pub(crate) mod cast;
 pub(crate) mod ctx;
 pub(crate) mod db;
 mod detector;
-pub mod devices;
 pub(crate) mod downloads;
 pub(crate) mod engine_port;
 pub mod fake;
 pub mod files;
+pub(crate) mod gate;
 pub(crate) mod http;
 pub(crate) mod indexers;
 pub(crate) mod libtorrent;
@@ -211,6 +212,8 @@ pub struct Listen<'a> {
     /// What the web app hears from the first request, such as the update that started this engine.
     pub news: Option<switch::News>,
     pub branding: crate::config::Branding,
+    pub telemetry: crate::config::Telemetry,
+    pub turnstile: Option<crate::env::Turnstile>,
 }
 
 pub fn start(
@@ -226,9 +229,11 @@ pub fn start(
     ports.search.restore(store.results(torrential_core::time::now())?);
     let news = switch::Board::default();
     news.post(listen.news);
-    let devices = Arc::new(devices::Devices::open(db, listen.exposure)?);
+    let accounts = accounts::Accounts::open(db)?;
+    let turnstile = listen.turnstile.map(accounts::turnstile::Checker::new).transpose()?;
+    let gate = Arc::new(gate::Gate::open(listen.exposure, accounts.any()?)?);
     // Taken before the bind, so a change while the engine starts reaches the accept loop.
-    let mut reach = devices.reach();
+    let mut reach = gate.reach();
     let players = http::bind(listen.ports, *reach.borrow_and_update())
         .and_then(|listener| {
             listener.set_nonblocking(true)?;
@@ -238,10 +243,12 @@ pub fn start(
         .map_err(|e| Error::internal(format!("cannot listen for players and the web app: {e}")))?;
     let http_port =
         players.local_addr().map_err(|e| Error::internal(format!("cannot read the player port: {e}")))?.port();
-    Access { port: http_port, token: devices.local_token() }
+    Access { port: http_port, token: gate.local_token() }
         .write(listen.access)
         .map_err(|e| Error::new(ErrorCode::StateCorrupt, format!("cannot write {}: {e}", listen.access.display())))?;
     let shelf = Arc::new(shelf::Shelf::open(db)?);
+    let watch_time = Arc::new(titles::watch_time::WatchTime::open(db, listen.telemetry)?);
+    runtime.spawn(watch_time.clone().run());
     let (events_tx, events) = mpsc::unbounded_channel();
     let (engine, thread) = engine_port::spawn(ports.engine, events_tx);
     ports.search.set_dht(engine.dht());
@@ -269,10 +276,12 @@ pub fn start(
         http_port,
         web: web::State::new(ports.subtitles),
         media: media::State::new(ports.ffmpeg),
-        titles: titles::Titles::new(ports.catalog, shelf, timing),
+        titles: titles::Titles::new(ports.catalog, shelf, watch_time, timing),
         playing,
         news,
-        devices,
+        gate,
+        accounts,
+        turnstile,
         casts: cast::Casts::new(ctx.clone(), ports.tvs),
         indexers: ports.indexers,
         branding: listen.branding,
@@ -326,6 +335,7 @@ fn fail_start(paths: Option<&Paths>, error: &Error) -> u8 {
 fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server: bool) -> Result<Ended, Startup> {
     let mut settings = Config::load(paths, env)?;
     settings.exposure.server |= server;
+    let turnstile = env.turnstile()?;
     let io = |what: &str, e: std::io::Error| Error::new(ErrorCode::StateCorrupt, format!("cannot {what}: {e}"));
     paths.make_state().map_err(|e| io(&format!("create {}", paths.state.display()), e))?;
     paths::check_state_filesystem(&paths.state)?;
@@ -391,6 +401,8 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             exposure: settings.exposure.clone(),
             news,
             branding: settings.branding.clone(),
+            telemetry: settings.telemetry,
+            turnstile,
         };
         let running = start(&tokio::runtime::Handle::current(), &db, ports, config, timing, version.clone(), listen)?;
         let (pid, players) = (std::process::id(), running.ctx.http_port);
@@ -406,6 +418,9 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
         let signals = tokio::spawn(stop_on_signal(running.ctx.owner.clone()));
         let updates = tokio::spawn(switch::follow_updates(env.clone(), paths.clone(), running.ctx.clone(), service));
         let ended = running.owner.await.unwrap_or(Ended::Stopped);
+        if let Err(error) = running.ctx.titles.watch_time.flush() {
+            log(&format!("cannot keep watch time: {error}"));
+        }
         // Before the port stops answering, so a stop that finds it refusing waits for the next engine.
         if ended == Ended::Restart && service {
             service::leave_switching(paths, torrential_core::time::now());

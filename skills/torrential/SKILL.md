@@ -50,6 +50,6 @@ A `# update:` line means a newer torrential is out. Tell the user once and offer
 
 `torrential tv` lists the TVs on the home network (any smart TV with DLNA). When the user asks to watch on the TV, run `torrential tv play <title id or torrent id>`, with `--tv <part of its name>` if more than one answers. It returns once the TV plays, and the cast goes on without you. `torrential tv pause`, `resume`, `seek 1:02:30`, `volume 20`, and `stop` work the remote.
 
-## Another machine's engine
+## Accounts
 
-`torrential connect <address>` makes every command drive the engine on a server or NAS, after the user runs `torrential devices add` there and passes its code with `--code` or its link. Run it only when the user asks. Downloads then run and land on that machine, and `torrential engine status` shows its `address`. `play` and `setup` work only with this machine's engine, so use `torrential web` or `torrential tv play` instead. `torrential pull <id>` copies a finished download from that machine into this one's download folder, and run again it goes on from where a cut copy stopped. `torrential connect --local` switches back.
+People sign in to the web app with accounts, which `torrential users` lists. Run the rest only when the user asks. `torrential users add <name>` (`--admin` for an admin, which the first account must be) and `torrential users passwd <name>` read the password from a hidden prompt, or as one line on stdin, such as `printf '%s\n' "$password" | torrential users add bo`. Use only a password the user gives you. Everyone but the first admin then chooses their own at the next sign-in. `torrential users remove <name> --yes` removes one, but never the last admin.

@@ -19,7 +19,15 @@ function run(events: RecoveryEvent[], from: Recovery = WATCHING): Recovery[] {
 }
 
 test("a source that sends nothing for 45 seconds while the video waits is replaced at the playhead", () => {
-  expect(run([sample(0, { waiting: false, ahead: 30 }), sample(1000), sample(30_000), sample(45_999), sample(46_000, { time: 313 })])).toEqual([
+  expect(
+    run([
+      sample(0, { waiting: false, ahead: 30 }),
+      sample(1000),
+      sample(30_000),
+      sample(45_999),
+      sample(46_000, { time: 313 }),
+    ]),
+  ).toEqual([
     { kind: "watching" },
     { kind: "suspect", since: 1000 },
     { kind: "suspect", since: 1000 },
@@ -37,15 +45,15 @@ test("bytes arriving clear a suspicion", () => {
 });
 
 test("a video that plays, is paused, or has a second buffered is not suspected", () => {
-  expect(run([sample(0, { waiting: false }), sample(1000, { ahead: 1 }), sample(2000, { waiting: false, ahead: 0 })])).toEqual([
-    { kind: "watching" },
-    { kind: "watching" },
-    { kind: "watching" },
-  ]);
+  expect(
+    run([sample(0, { waiting: false }), sample(1000, { ahead: 1 }), sample(2000, { waiting: false, ahead: 0 })]),
+  ).toEqual([{ kind: "watching" }, { kind: "watching" }, { kind: "watching" }]);
 });
 
 test("a download that fails is replaced at once, buffered or not", () => {
-  expect(run([sample(0, { failed: true, waiting: false, ahead: 20, time: 90 })])).toEqual([{ kind: "switching", at: 90 }]);
+  expect(run([sample(0, { failed: true, waiting: false, ahead: 20, time: 90 })])).toEqual([
+    { kind: "switching", at: 90 },
+  ]);
   expect(run([sample(0), sample(3000, { failed: true })])).toEqual([
     { kind: "suspect", since: 0 },
     { kind: "switching", at: 312.5 },
@@ -60,7 +68,9 @@ test("the engine's answer ends a switch", () => {
 
 test("with no other source, the player keeps waiting on this one until Retry", () => {
   const exhausted: Recovery = { kind: "exhausted", error: NO_SOURCE };
-  expect(run([sample(1000), sample(90_000), { type: "retry", now: 91_000 }, sample(92_000), sample(136_000)], exhausted)).toEqual([
+  expect(
+    run([sample(1000), sample(90_000), { type: "retry", now: 91_000 }, sample(92_000), sample(136_000)], exhausted),
+  ).toEqual([
     exhausted,
     exhausted,
     { kind: "suspect", since: 91_000 },
@@ -70,7 +80,9 @@ test("with no other source, the player keeps waiting on this one until Retry", (
 });
 
 test("a source that comes back by itself ends the wait", () => {
-  expect(run([sample(1000, { receiving: true })], { kind: "exhausted", error: NO_SOURCE })).toEqual([{ kind: "watching" }]);
+  expect(run([sample(1000, { receiving: true })], { kind: "exhausted", error: NO_SOURCE })).toEqual([
+    { kind: "watching" },
+  ]);
 });
 
 test("answers and Retry outside their state change nothing", () => {
@@ -80,4 +92,3 @@ test("answers and Retry outside their state change nothing", () => {
     { kind: "watching" },
   ]);
 });
-

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#14120f">
+<link rel="icon" href="data:,">
+<title>{{title}}</title>
+<style>
+  :root { color-scheme: dark; }
+  html { background: #14120f; color: #bdb5a6; font: 16px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; }
+  main { width: 100%; max-width: 26rem; display: flex; flex-direction: column; gap: 24px; }
+  header { display: flex; flex-direction: column; gap: 8px; }
+  h1 { margin: 0; font-size: 18px; font-weight: 600; color: #f0e9dc; letter-spacing: -0.01em; }
+  p { margin: 0; }
+  form { display: flex; flex-direction: column; gap: 16px; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  label { font-size: 14px; color: #837c70; }
+  input { font: inherit; color: #f0e9dc; background: #1d1a16; border: 1px solid #3b3730; border-radius: 12px; padding: 12px 14px; width: 100%; box-sizing: border-box; }
+  input:focus { border-color: #a6c79a; outline: none; }
+  .secret { position: relative; }
+  .secret input { padding-right: 52px; }
+  .secret button { position: absolute; right: 6px; top: 6px; bottom: 6px; display: grid; place-items: center; color: #bdb5a6; background: transparent; border: 0; border-radius: 8px; padding: 0 10px; cursor: pointer; }
+  .secret button[aria-pressed="false"] .off { display: none; }
+  .keep { flex-direction: row; align-items: center; gap: 10px; font-size: 14px; color: #bdb5a6; cursor: pointer; }
+  .keep input { width: 16px; height: 16px; margin: 0; accent-color: #a6c79a; }
+  #go { font: inherit; font-weight: 500; color: #14120f; background: #a6c79a; border: 0; border-radius: 12px; padding: 14px; min-height: 48px; cursor: pointer; }
+  #go[disabled] { opacity: 0.5; }
+  :focus-visible { outline: 2px solid #a6c79a; outline-offset: 2px; }
+  #status { min-height: 1.5em; font-size: 14px; }
+  #status.error { color: #e2806e; }
+  footer { padding-top: 16px; border-top: 1px solid #3b3730; font-size: 14px; color: #837c70; }
+  [data-mode="sign-in"] .setup, [data-mode="setup"] footer, [data-mode="closed"] form, [data-mode="closed"] footer { display: none; }
+</style>
+</head>
+<body data-mode="{{mode}}">
+<main>
+  <header>
+    <h1>{{title}}</h1>
+    <p>{{lead}}</p>
+  </header>
+  <form id="form" novalidate>
+    <div class="field">
+      <label for="username">Username</label>
+      <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <div class="secret">
+        <input id="password" type="password" autocomplete="current-password">
+        <button type="button" aria-controls="password" aria-label="Show password" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="off" d="M4 4l16 16"/></svg></button>
+      </div>
+    </div>
+    <div class="field setup">
+      <label for="confirm">Repeat password</label>
+      <div class="secret">
+        <input id="confirm" type="password" autocomplete="new-password">
+        <button type="button" aria-controls="confirm" aria-label="Show repeated password" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="off" d="M4 4l16 16"/></svg></button>
+      </div>
+    </div>
+    <label class="field keep"><input id="remember" type="checkbox" checked>Keep me signed in on this device</label>
+    <button id="go" type="submit">Sign in</button>
+    <p id="status" role="status"></p>
+  </form>
+  <footer>No account? Ask the admin of this server to make one for you.</footer>
+</main>
+{{turnstile}}<script>
+(function () {
+  var setup = document.body.getAttribute("data-mode") === "setup";
+  var form = document.getElementById("form");
+  var username = document.getElementById("username");
+  var password = document.getElementById("password");
+  var confirm = document.getElementById("confirm");
+  var go = document.getElementById("go");
+  var status = document.getElementById("status");{{render}}
+
+  if (setup) {
+    go.textContent = "Create admin";
+    password.setAttribute("autocomplete", "new-password");
+  }
+
+  function sentence(text) {
+    text = String(text).trim();
+    text = text.charAt(0).toUpperCase() + text.slice(1);
+    return /[.?]$/.test(text) ? text : text + ".";
+  }
+
+  function say(text, error) {
+    status.textContent = text;
+    status.className = error ? "error" : "";
+  }
+
+  // Only a path on this server, so a link cannot send the person to another site after they sign in.
+  function next() {
+    var match = /[?&]next=([^&]*)/.exec(location.search);
+    var path = "/";
+    try {
+      path = match ? decodeURIComponent(match[1].replace(/\+/g, " ")) : "/";
+    } catch (e) {}
+    return /^\/(?![\/\\])/.test(path) ? path : "/";
+  }
+
+  [].forEach.call(document.querySelectorAll(".secret button"), function (eye) {
+    var input = document.getElementById(eye.getAttribute("aria-controls"));
+    eye.addEventListener("click", function () {
+      var hidden = input.type === "password";
+      input.type = hidden ? "text" : "password";
+      eye.setAttribute("aria-pressed", String(hidden));
+    });
+  });
+
+  form.addEventListener("submit", function (event) {
+    event.preventDefault();
+    if (!username.value || !password.value) {
+      say("Enter your username and password.", true);
+      (username.value ? password : username).focus();
+      return;
+    }
+    if (setup && confirm.value !== password.value) {
+      say("The two passwords differ, so type them again.", true);
+      confirm.select();
+      return;
+    }
+    go.disabled = true;
+    say(setup ? "Creating the admin account" : "Signing in", false);
+    // XMLHttpRequest, because some TV browsers have no fetch.
+    var request = new XMLHttpRequest();
+    request.open("POST", setup ? "/api/setup" : "/api/login");
+    request.setRequestHeader("Content-Type", "application/json");
+    request.onload = function () {
+      if (request.status === 200) {
+        location.replace(next());
+        return;
+      }
+      var message = "torrential refused, so try again";
+      try {
+        message = JSON.parse(request.responseText).error.message;
+      } catch (e) {}
+      go.disabled = false;{{reset}}
+      say(sentence(message), true);
+      password.select();
+    };
+    request.onerror = function () {
+      go.disabled = false;{{reset}}
+      say("Cannot reach torrential, so check that the computer running it is awake and on this network.", true);
+    };
+    var remember = document.getElementById("remember").checked;
+    request.send(JSON.stringify({ username: username.value, password: password.value, remember: remember{{token}} }));
+  });
+})();
+</script>
+</body>
+</html>

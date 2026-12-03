@@ -9,18 +9,20 @@ use tokio::sync::mpsc;
 use torrential_core::catalog::Episode;
 use torrential_core::time::now;
 use torrential_core::{
-    ArtKind, AttemptEvent, Decoders, Decoding, Error, ErrorCode, Playback, Player, Plays, Release, ReleaseId,
-    TitleCard, TitleId, TorrentId, VideoRef, Viewer, Watched,
+    ArtKind, AttemptEvent, Decoders, Decoding, Error, ErrorCode, Playback, Player, Plays, Release, ReleaseId, Skip,
+    TitleCard, TitleId, TorrentId, Tried, VideoRef, Viewer, Watched,
 };
 
+use super::super::accounts::UserId;
 use super::super::book::Hidden;
 use super::super::ctx::Ctx;
-use super::super::devices::Asker;
-use super::super::http::{Connection, Request};
+use super::super::gate::Asker;
+use super::super::http::{Connection, Peer, Request};
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Shelving};
 use super::super::titles;
 use super::super::titles::attempt::{self, Outcome, PlayTitle, Played};
+use super::super::titles::watch_time::Watch;
 use super::super::titles::watching::Screen;
 use super::{NDJSON, fail, line, number, required, value};
 
@@ -49,9 +51,9 @@ pub(super) struct Found {
 }
 
 /// `GET /api/title?id=`.
-pub async fn page(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
+pub async fn page(ctx: &Ctx, request: &Request, user: &UserId) -> Result<Value, Error> {
     let id: TitleId = required(request, "id")?.parse()?;
-    super::value(titles::title_page(ctx, id).await?)
+    super::value(titles::title_page(ctx, id, Some(user)).await?)
 }
 
 /// `GET /api/title/art?id=&kind=[&season=&episode=]`: a picture, which the browser keeps.
@@ -99,11 +101,11 @@ fn art_of(request: &Request) -> Result<(TitleId, ArtKind), Error> {
 /// `GET /api/title/sources?video=[&width=&height=&scale=&playback=]`: the title's releases as
 /// `/api/search` streams them, in the order a play from that browser tries them.
 pub async fn sources(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -> io::Result<bool> {
-    let ctx = conn.ctx;
+    let (ctx, peer) = (conn.ctx, conn.peer);
     let asked = async {
         let video: VideoRef = required(request, "video")?.parse()?;
-        let player = listed_for(request, asker)?;
-        let title = ctx.titles.resolve(&video, now()).await?;
+        let player = listed_for(request, asker, peer)?;
+        let title = ctx.titles.resolve(&video, now(), Some(&super::person(ctx, asker)?)).await?;
         let jobs = ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
         let query = ctx.titles.query(&title, (ctx.preferences)(), player).await?;
         Ok::<_, Error>((query, title.video, jobs))
@@ -155,7 +157,7 @@ impl Measured {
 /// Who a source listing ranks for, from its `width`, `height`, `scale`, and `playback`
 /// parameters, and `h264`, `hevc` and `av1` for how the browser decodes each. The screen's three
 /// come with `playback` or not at all, and the codecs all three or none.
-fn listed_for(request: &Request, asker: &Asker) -> Result<Player, Error> {
+fn listed_for(request: &Request, asker: &Asker, peer: Peer) -> Result<Player, Error> {
     let size = (number(request, "width")?, number(request, "height")?, number(request, "scale")?);
     let playback = request.param("playback").map(|text| playback(&text)).transpose()?;
     let decoding = |codec: &str| request.param(codec).map(|text| decoding(&text)).transpose();
@@ -171,21 +173,24 @@ fn listed_for(request: &Request, asker: &Asker) -> Result<Player, Error> {
         ((None, None, None), _) => None,
         _ => return Err(Error::new(ErrorCode::Usage, "a viewer needs all of width, height, scale, and playback")),
     };
-    Ok(player(viewer, playback, asker))
+    Ok(player(viewer, playback, asker, peer))
 }
 
-/// Who a web play or source listing ranks for. Every browser decodes what it reports. A browser
-/// on this Mac shows this Mac's display, so a paired device's screen counts, and this one's only
-/// on a machine without a display. A tab opened before browsers reported their screen reports
-/// only what it decodes. A request that reports neither ranks as `torrential play` does.
-fn player(viewer: Option<Viewer>, playback: Option<Playback>, asker: &Asker) -> Player {
+/// Who a web play or source listing ranks for. This user's torrential ranks for the player it
+/// opens. Every browser decodes what it reports. A browser on this Mac shows this Mac's display,
+/// so another device's screen counts, and this one's only on a machine without a display. A tab
+/// opened before browsers reported their screen reports only what it decodes, and one that reports
+/// nothing gets H.264, which every browser plays.
+fn player(viewer: Option<Viewer>, playback: Option<Playback>, asker: &Asker, peer: Peer) -> Player {
     match (viewer, playback) {
-        (Some(viewer), _) if *asker != Asker::Local => Player::Device(viewer),
+        _ if *asker == Asker::Local => Player::External,
+        (Some(viewer), _) if peer != Peer::Loopback => Player::Device(viewer),
         (Some(Viewer { screen, playback, decoders }), _) => {
             Player::Browser { playback, measured: Some(screen), decoders }
         }
-        (None, Some(playback)) => Player::Browser { playback, measured: None, decoders: None },
-        (None, None) => Player::External,
+        (None, playback) => {
+            Player::Browser { playback: playback.unwrap_or(Playback::H264), measured: None, decoders: None }
+        }
     }
 }
 
@@ -229,14 +234,16 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
         Err(updating) => return fail(conn, request, &updating).await,
     };
     let ask = super::body::<Play>(request).and_then(|Play { video, viewer, playback, source, replace, incognito }| {
-        let player = player(viewer.map(Measured::viewer).transpose()?, playback, asker);
-        let hidden = Hidden::new(false, incognito);
-        Ok(PlayTitle { video, pin: source, replace, player, plays: Plays::BROWSER, to: Destination::Plays, hidden })
+        let player = player(viewer.map(Measured::viewer).transpose()?, playback, asker, conn.peer);
+        let (hidden, user) = (Hidden::new(false, incognito), Some(super::person(ctx, asker)?));
+        let (plays, to) = (Plays::BROWSER, Destination::Plays);
+        Ok(PlayTitle { video, pin: source, replace, player, plays, to, hidden, user })
     });
     let ask = match ask {
         Ok(ask) => ask,
         Err(error) => return fail(conn, request, &error).await,
     };
+    let viewer = super::viewer(asker);
     conn.begin(NDJSON, request).await?;
     let (events_tx, mut events) = mpsc::unbounded_channel();
     // The last line comes from how the play ended.
@@ -249,16 +256,44 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
     let outcome = loop {
         tokio::select! {
             biased;
-            Some(event) = events.recv() => line(conn, &event).await?,
+            Some(event) = events.recv() => line(conn, &told(viewer, event)).await?,
             outcome = &mut attempt => break outcome,
             gone = conn.gone() => return Err(gone),
         }
     };
     while let Ok(event) = events.try_recv() {
-        line(conn, &event).await?;
+        line(conn, &told(viewer, event)).await?;
     }
+    let tried = |tried: Vec<Tried>| -> Vec<Tried> {
+        tried.into_iter().map(|Tried { release, reason }| Tried { release, reason: skip(viewer, reason) }).collect()
+    };
+    let outcome = match outcome {
+        Outcome::Failed { error, tried: before } => {
+            Outcome::Failed { error: super::told(viewer, error), tried: tried(before) }
+        }
+        Outcome::Played(mut played) => {
+            played.tried = tried(played.tried);
+            Outcome::Played(played)
+        }
+    };
     line(conn, &last(ctx, outcome).await).await?;
     conn.end().await
+}
+
+/// A step of a play as a viewer reads it when `viewer`: with no figures about the server's disk.
+fn told(viewer: bool, event: AttemptEvent) -> AttemptEvent {
+    match event {
+        AttemptEvent::Skipped { release, reason } => AttemptEvent::Skipped { release, reason: skip(viewer, reason) },
+        event => event,
+    }
+}
+
+fn skip(viewer: bool, reason: Skip) -> Skip {
+    match reason {
+        Skip::TooLarge { error } => Skip::TooLarge { error: super::told(viewer, error) },
+        Skip::Failed { error } => Skip::Failed { error: super::told(viewer, error) },
+        reason => reason,
+    }
 }
 
 /// The last line of a title play as the web app reads it. Once a source plays, the player gets
@@ -303,22 +338,25 @@ pub struct Position {
     /// The tab started or resumed the video since its last save, so it keeps the place.
     #[serde(default)]
     starts: bool,
+    #[serde(default)]
+    playing: bool,
 }
 
 /// `POST /api/watched`: where a film or episode stopped. The player sends it every few seconds,
 /// and when it starts, resumes or pauses. `kept` is false while another screen that started or
 /// resumed the video since keeps its place.
-pub async fn watched(ctx: &Ctx, request: Position) -> Result<Value, Error> {
-    let Position { video, position, duration, release, tab, starts } = request;
+pub async fn watched(ctx: &Ctx, request: Position, user: &UserId) -> Result<Value, Error> {
+    let Position { video, position, duration, release, tab, starts, playing } = request;
     check_times(position, duration)?;
     let now = now();
     titles::playable(&ctx.titles.catalog.title(&video.title).await?, video.episode, now)?;
     let screen = Screen::Tab(tab);
+    ctx.titles.watch_time.beat(user, &screen, Watch::Title(video.clone()), position, playing);
     if starts {
-        ctx.titles.watching.start(&screen, &video);
+        ctx.titles.watching.start(user, &screen, &video);
     }
     let watched = Watched { video, position, duration, release, at: now };
-    let kept = ctx.titles.watching.save(&screen, &watched)?;
+    let kept = ctx.titles.watching.save(user, &screen, &watched)?;
     value(Saved { watched, kept })
 }
 
@@ -331,6 +369,35 @@ pub(super) struct Saved {
     kept: bool,
 }
 
+/// What `POST /api/played` takes: a beat of a link play, or of any play in incognito.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Beat {
+    #[serde(rename = "ref")]
+    #[cfg_attr(test, ts(rename = "ref"))]
+    reference: String,
+    /// Seconds.
+    position: f64,
+    playing: bool,
+    /// A word the tab made up for the video it plays.
+    tab: String,
+    /// The incognito session that plays it, whose time counts with no title.
+    #[cfg_attr(test, ts(optional))]
+    incognito: Option<String>,
+}
+
+/// `POST /api/played`: counts watch time, and keeps no position.
+pub fn played(ctx: &Ctx, request: Beat, user: &UserId) -> Result<Value, Error> {
+    let Beat { reference, position, playing, tab, incognito } = request;
+    check_times(position, None)?;
+    let id = reference
+        .parse()
+        .map_err(|_| Error::new(ErrorCode::InvalidRef, format!("{reference} is not a download's full ID")))?;
+    let watch = if incognito.is_some() { Watch::Incognito } else { Watch::Link(id) };
+    ctx.titles.watch_time.beat(user, &Screen::Tab(tab), watch, position, playing);
+    Ok(serde_json::json!({}))
+}
+
 /// What `POST /api/watched/forget` takes.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -340,8 +407,8 @@ pub struct Forget {
 
 /// `POST /api/watched/forget`: forgets where a film or episode stopped, so it plays from the
 /// beginning and leaves Continue.
-pub async fn forget(ctx: &Ctx, request: Forget) -> Result<Value, Error> {
-    ctx.titles.watching.forget(&request.video)?;
+pub async fn forget(ctx: &Ctx, request: Forget, user: &UserId) -> Result<Value, Error> {
+    ctx.titles.watching.forget(user, &request.video)?;
     Ok(serde_json::json!({}))
 }
 
@@ -378,17 +445,18 @@ struct Shelved {
     saved: bool,
 }
 
-/// `POST /api/library`: saves a title, or takes it out.
-pub async fn library(ctx: &Ctx, request: Library) -> Result<Value, Error> {
+/// `POST /api/library`: saves a title in `user`'s library, or takes it out.
+pub async fn library(ctx: &Ctx, request: Library, user: UserId) -> Result<Value, Error> {
     let shelving = match request.saved {
         true => Shelving::Save(ctx.titles.catalog.title(&request.title).await?.card),
         false => Shelving::Unsave(request.title),
     };
-    ctx.owner.ask(|reply| Command::Library { shelving, reply }).await?;
+    ctx.owner.ask(|reply| Command::Library { user, shelving, reply }).await?;
     value(Shelved { saved: request.saved })
 }
 
-/// `GET /api/home`: for each title watched lately, its video to go on with, and the saved titles.
-pub async fn home(ctx: &Ctx) -> Result<Value, Error> {
-    super::value(titles::home(ctx).await?)
+/// `GET /api/home`: for each title `user` watched lately, its video to go on with, and the titles
+/// they saved.
+pub async fn home(ctx: &Ctx, user: &UserId) -> Result<Value, Error> {
+    super::value(titles::home(ctx, Some(user)).await?)
 }

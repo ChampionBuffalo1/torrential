@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use torrential_core::error::Details;
 use torrential_core::protocol::{
-    Change, ChangeResult, DownloadPlan, FilesReply, GetOutcome, GetReply, Kept, MetadataSource, PlayReply, Response,
-    Stream, TitlePlayed,
+    Change, ChangeResult, DownloadPlan, FilesReply, GetOutcome, GetReply, Kept, MetadataSource, Response,
 };
 use torrential_core::{
     Error, ErrorCode, FileRisk, Flag, InfoHash, Job, JobStatus, LocatorId, Progress, Release, ReleaseId, SearchQuery,
@@ -20,7 +19,6 @@ use super::doctor::{Check, CheckStatus, Checked, EngineAt, doctor, port_check, s
 use super::engine::{DaemonReport, daemon_status};
 use super::files::{Files, files, keep_matching};
 use super::get::get;
-use super::play::{Hold, Playing, hold_line, play, playing_line};
 use super::search::search;
 use super::skill::{skill_changes, skill_status};
 use super::titles::view::*;
@@ -669,14 +667,13 @@ fn wait_until_done_timeout_error_and_stop() {
 }
 
 #[test]
-fn daemon_status_running_stopped_and_on_another_machine() {
+fn daemon_status_running_and_stopped() {
     let running = DaemonReport {
         engine: "running",
         pid: Some(4242),
         version: Some("0.1.0".into()),
         address: Some("http://127.0.0.1:47919".into()),
-        device: None,
-        log: Some("/Users/ada/.local/state/torrential/engine.log".into()),
+        log: "/Users/ada/.local/state/torrential/engine.log".into(),
         downloads: Some(2),
         this_version: "0.1.0".into(),
         service_binary: None,
@@ -691,14 +688,8 @@ fn daemon_status_running_stopped_and_on_another_machine() {
         service_binary,
         ..running.clone()
     };
-    let remote = DaemonReport {
-        address: Some("http://nas.local:47919".into()),
-        device: Some("3f9a0c2e".into()),
-        log: None,
-        ..running.clone()
-    };
     let mut out = String::new();
-    for report in [running, stopped, other, remote] {
+    for report in [running, stopped, other] {
         out.push_str(&both(&daemon_status(&report), &crate::output::Typed { kind: DocKind::Daemon, body: &report }));
     }
     insta::assert_snapshot!(out);
@@ -758,7 +749,6 @@ fn doctor_says_which_port_torrents_listen_on_and_whether_it_is_bound() {
         (CheckStatus::Fail, "25418 from config.yaml is held by another program, so the engine will not start".into())
     );
     assert_eq!(line(set, None, EngineAt::Stopped, false).0, CheckStatus::Ok);
-    assert_eq!(line(set, None, EngineAt::Remote("nas:8765".into()), false).0, CheckStatus::Skipped);
 }
 
 #[test]
@@ -926,12 +916,13 @@ fn sample(code: ErrorCode) -> Error {
         )
         .with_next("torrential resume 770e77"),
         ErrorCode::Interrupted => given(code, "interrupted", "run the command again"),
-        ErrorCode::NotPaired => torrential_daemon::daemon::devices::Refused::WrongCode.error(),
-        ErrorCode::LocalOnly => given(
-            code,
-            "only the computer running torrential can add or remove devices",
-            "open torrential on that computer to do it",
-        ),
+        ErrorCode::NotSignedIn => given(code, "this browser is not signed in to torrential", "open /login and sign in"),
+        ErrorCode::BadLogin => Error::new(code, "Invalid username or password"),
+        ErrorCode::LocalOnly => {
+            given(code, "only the computer running torrential can set it up", "open torrential on that computer")
+        }
+        ErrorCode::AdminOnly => given(code, "only an admin can do this", "ask the admin of this server"),
+        ErrorCode::CaptchaFailed => Error::new(code, "The sign-in check failed, so try again."),
         ErrorCode::Internal => Error::internal("the engine thread stopped"),
     }
 }
@@ -1010,8 +1001,7 @@ fn a_tab_in_a_path_stays_inside_its_column() {
         pid: None,
         version: None,
         address: None,
-        device: None,
-        log: Some("/state/my\ntorrential/engine.log".into()),
+        log: "/state/my\ntorrential/engine.log".into(),
         downloads: None,
         this_version: "0.1.0".into(),
         service_binary: None,
@@ -1036,69 +1026,6 @@ fn a_tab_in_a_path_stays_inside_its_column() {
     );
     let row: Vec<String> = wait_row(Duration::from_secs(3), "9b5212", &named).into_iter().map(|c| c.text).collect();
     assert_eq!(row.join("\t"), "3s\t9b5212\tpaused\t?\t?\t-\t-\t-\tarch linux.iso");
-}
-
-#[test]
-fn play_shows_the_files_it_plays_and_the_runtime_once_known() {
-    let stream = |index, path: &str, size| Stream {
-        index,
-        path: path.into(),
-        size,
-        url: format!("http://127.0.0.1:47919/6bc1af{}/{index}/{path}", "0".repeat(34)),
-    };
-    let film = job("6bc1af", Some("night_of_the_living_dead_dvd"), JobStatus::Downloading, downloading());
-    let reply = PlayReply {
-        job: film.clone(),
-        streams: vec![stream(1, "Night.mp4", 596_399_542), stream(0, "Night.asr.srt", 52_633)],
-    };
-    let bare = PlayReply { job: film.clone(), streams: vec![stream(2, "VTS_01_1.mp4", 262_668_288)] };
-    let named = |name: &str, reply: &PlayReply| Playing { name: name.into(), reply: reply.clone(), title: None };
-    let title = TitlePlayed {
-        video: "tt0063350".parse().unwrap(),
-        name: "Night of the Living Dead (1968)".into(),
-        release: release(ReleaseId::Torrent(tid("6bc1af")), "Night of the Living Dead (1968) [DVD]"),
-        tried: Vec::new(),
-        resume_at: None,
-    };
-    let titled = Playing { title: Some(title), ..named("Night of the Living Dead (1968)", &bare) };
-    let out = [
-        play(&named("Night of the Living Dead (1968)", &reply), Some(Duration::from_secs(5772))).plain(),
-        play(&named("night_of_the_living_dead_dvd", &bare), None).plain(),
-        play(&titled, None).plain(),
-    ];
-    assert_eq!(
-        out,
-        [
-            "6bc1af Night of the Living Dead (1968)\nvideo:     Night.mp4 (569 MiB)\nsubtitles: Night.asr.srt\n\
-             runtime:   1:36:12\nnext:      torrential status 6bc1af\n",
-            "6bc1af night_of_the_living_dead_dvd\nvideo: VTS_01_1.mp4 (250 MiB)\nnext:  torrential status 6bc1af\n",
-            "6bc1af Night of the Living Dead (1968)\nsource: Night of the Living Dead (1968) [DVD]\nvideo:  VTS_01_1.mp4 \
-             (250 MiB)\nnext:   torrential status 6bc1af\n",
-        ]
-    );
-    assert_eq!(
-        playing_line("IINA", &film),
-        "\u{1b}[38;2;153;255;228m▶\u{1b}[0m Playing in IINA. The download continues: torrential status 6bc1af\n"
-    );
-}
-
-#[test]
-fn a_held_start_says_why_and_for_how_long() {
-    let lines = [
-        hold_line(Hold::Reading),
-        hold_line(Hold::Buffering(Duration::from_secs(4))),
-        hold_line(Hold::Countdown(Duration::from_secs(29 * 60 + 40))),
-        hold_line(Hold::Stalled),
-    ];
-    assert_eq!(
-        lines,
-        [
-            "Buffering…",
-            "Buffering… ready in 0:04",
-            "Starts in 29:40 so playback does not pause. Press Enter to start now",
-            "Waiting for peers",
-        ]
-    );
 }
 
 #[test]

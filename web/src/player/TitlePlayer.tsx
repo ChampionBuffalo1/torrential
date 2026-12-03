@@ -62,7 +62,15 @@ function neighbors(page: TitlePage | null, video: string): { previous: Neighbor 
 }
 
 /** Tells the recovery what the player sees, once a second. */
-function StallWatch({ play, element, dispatch }: { play: PlayInfo; element: RefObject<HTMLVideoElement | null>; dispatch: Dispatch<RecoveryEvent> }) {
+function StallWatch({
+  play,
+  element,
+  dispatch,
+}: {
+  play: PlayInfo;
+  element: RefObject<HTMLVideoElement | null>;
+  dispatch: Dispatch<RecoveryEvent>;
+}) {
   const parts = usePlayer();
   const job = useRef(play.job);
   job.current = useJob(play.id) ?? play.job;
@@ -89,7 +97,15 @@ function StallWatch({ play, element, dispatch }: { play: PlayInfo; element: RefO
 }
 
 /** What recovery is doing, over the picture. */
-function RecoveryNotice({ recovery, switched, onRetry }: { recovery: Recovery; switched: boolean; onRetry: () => void }) {
+function RecoveryNotice({
+  recovery,
+  switched,
+  onRetry,
+}: {
+  recovery: Recovery;
+  switched: boolean;
+  onRetry: () => void;
+}) {
   let notice = null;
   if (recovery.kind === "switching") {
     notice = (
@@ -111,7 +127,10 @@ function RecoveryNotice({ recovery, switched, onRetry }: { recovery: Recovery; s
     notice = <p className="py-1.5 pr-2">Switched to another source.</p>;
   }
   return (
-    <div role="status" className="pointer-events-none absolute inset-x-0 top-[max(--spacing(18),10vh)] z-20 flex justify-center px-4">
+    <div
+      role="status"
+      className="pointer-events-none absolute inset-x-0 top-[max(--spacing(18),10vh)] z-20 flex justify-center px-4"
+    >
       {notice && (
         <div className="pointer-events-auto flex max-w-full animate-appear items-center gap-3 rounded-xl bg-black/70 py-1 pr-1 pl-4 text-sm text-pretty text-ink backdrop-blur-md motion-reduce:animate-none">
           {notice}
@@ -149,11 +168,13 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
   const name = heard.title?.name ?? page?.name ?? null;
   const year = heard.title?.year ?? page?.year ?? null;
   const naming = useMemo<Naming>(
-    () => ({ title: name, detail: episode ? `${episodeCode(episode)} · ${episodeName(episode)}` : year ? String(year) : null }),
+    () => ({
+      title: name,
+      detail: episode ? `${episodeCode(episode)} · ${episodeName(episode)}` : year ? String(year) : null,
+    }),
     [name, episode, year],
   );
   const kind = episodeOf(playing) || page?.kind === "series" ? "episode" : "film";
-
 
   const [recovery, dispatch] = useReducer(recover, WATCHING);
   const [swapped, setSwapped] = useState<Current | null>(null);
@@ -164,7 +185,13 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
   const first = useMemo<Current | null>(
     () =>
       session.stage === "ready"
-        ? { started: session.started, media: session.media, start: session.started.resumeAt ?? 0, resumed: (session.started.resumeAt ?? 0) > 0, poster: null }
+        ? {
+            started: session.started,
+            media: session.media,
+            start: session.started.resumeAt ?? 0,
+            resumed: (session.started.resumeAt ?? 0) > 0,
+            poster: null,
+          }
         : null,
     [session],
   );
@@ -204,11 +231,16 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
     const memory: Memory = {
       start: current.start,
       resumed: current.resumed,
-      save: (time, length, starts) =>
-        void saveWatched({ video, position: time, duration: length, release: release.id, tab, starts }).catch(() => {}),
+      save: (time, length, starts, playing) =>
+        void saveWatched({ video, position: time, duration: length, release: release.id, tab, starts, playing }).catch(
+          () => {},
+        ),
       forget: () => void forgetWatched(video).catch(() => {}),
     };
-    const nowPlaying = kind === "episode" ? { title: heading.detail ?? heading.title, album: heading.title } : { title: heading.title, album: "" };
+    const nowPlaying =
+      kind === "episode"
+        ? { title: heading.detail ?? heading.title, album: heading.title }
+        : { title: heading.title, album: "" };
     return {
       kind,
       video: started.video,
@@ -218,7 +250,13 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
       videos: [],
       memory,
       cover: current.poster ? null : (
-        <TitleStarting attempt={heard} naming={naming} backdrop={backdrop} step={3} readout={<PlayingReadout play={started.play} />} />
+        <TitleStarting
+          attempt={heard}
+          naming={naming}
+          backdrop={backdrop}
+          step={3}
+          readout={<PlayingReadout play={started.play} />}
+        />
       ),
       poster: current.poster,
       overlay: <StallWatch play={started.play} element={element} dispatch={dispatch} />,
@@ -235,8 +273,19 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
     <main className="fixed inset-0 bg-black text-soft">
       {current && shown ? (
         <>
-          <Playback key={current.started.play.id} play={current.started.play} media={current.media} onReload={onRetry} onBack={back} shown={shown} />
-          <RecoveryNotice recovery={recovery} switched={switched} onRetry={() => dispatch({ type: "retry", now: performance.now() })} />
+          <Playback
+            key={current.started.play.id}
+            play={current.started.play}
+            media={current.media}
+            onReload={onRetry}
+            onBack={back}
+            shown={shown}
+          />
+          <RecoveryNotice
+            recovery={recovery}
+            switched={switched}
+            onRetry={() => dispatch({ type: "retry", now: performance.now() })}
+          />
         </>
       ) : (
         <div className="relative size-full">
@@ -259,7 +308,13 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
               naming={naming}
               backdrop={backdrop}
               step={session.stage === "reading" ? 2 : heard.found === null ? 0 : 1}
-              readout={session.stage === "reading" && session.ffmpeg ? <FfmpegReadout fetching={session.ffmpeg} /> : readingJob && <Readout job={readingJob} />}
+              readout={
+                session.stage === "reading" && session.ffmpeg ? (
+                  <FfmpegReadout fetching={session.ffmpeg} />
+                ) : (
+                  readingJob && <Readout job={readingJob} />
+                )
+              }
             />
           )}
           <div className="absolute inset-x-0 top-0 z-10">

@@ -1,4 +1,5 @@
 import { type ComponentProps, type MouseEvent, useSyncExternalStore } from "react";
+import type { Range } from "./api";
 import { TITLE_ID, VIDEO_REF } from "./lib/video";
 
 export type Route =
@@ -11,7 +12,9 @@ export type Route =
   | { page: "torrents"; query: string; everything: boolean }
   /** `choose` asks which video to play even when the torrent has one. */
   | { page: "watch"; ref: string; file: number | null; choose: boolean }
-  | { page: "downloads" }
+  /** `user` names the person whose downloads are shown, or everyone's. */
+  | { page: "downloads"; user: string | null }
+  | { page: "admin"; range: Range }
   | { page: "missing" };
 
 const CHANGED = "torrential:navigate";
@@ -36,7 +39,12 @@ function parse(href: string): Route {
   if (parts.length === 0) return { page: "home", query: query.get("q") ?? "" };
   if (parts[0] === "title" && parts.length === 2 && TITLE_ID.test(parts[1]!)) {
     const sources = query.get("sources");
-    return { page: "title", id: parts[1]!, season: number(query.get("season")), sources: sources && VIDEO_REF.test(sources) ? sources : null };
+    return {
+      page: "title",
+      id: parts[1]!,
+      season: number(query.get("season")),
+      sources: sources && VIDEO_REF.test(sources) ? sources : null,
+    };
   }
   if (parts[0] === "play" && parts.length === 2 && VIDEO_REF.test(parts[1]!)) {
     return { page: "play", video: parts[1]!, source: query.get("source") };
@@ -48,7 +56,11 @@ function parse(href: string): Route {
     const file = query.get("file");
     return { page: "watch", ref: parts[1]!, file: file === null ? null : Number(file), choose: query.has("choose") };
   }
-  if (parts[0] === "downloads" && parts.length === 1) return { page: "downloads" };
+  if (parts[0] === "downloads" && parts.length === 1) return { page: "downloads", user: query.get("user") };
+  if (parts[0] === "admin" && parts.length === 1) {
+    const range = query.get("range");
+    return { page: "admin", range: range === "4w" || range === "year" ? range : "12w" };
+  }
   return { page: "missing" };
 }
 
@@ -78,6 +90,14 @@ export function torrentsPath(query: string, everything: boolean): string {
   if (query) params.set("q", query);
   if (everything) params.set("all", "1");
   return withQuery("/torrents", params);
+}
+
+export function downloadsPath(user?: string): string {
+  return withQuery("/downloads", new URLSearchParams(user ? { user } : {}));
+}
+
+export function adminPath(range: Range): string {
+  return withQuery("/admin", new URLSearchParams(range === "12w" ? {} : { range }));
 }
 
 export function watchPath(ref: string, file?: number): string {

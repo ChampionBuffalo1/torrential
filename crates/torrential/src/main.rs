@@ -24,7 +24,7 @@ const SHORT_HELP: &str = "torrential searches torrent indexes and downloads torr
 
   torrential search <words>       search for torrents
   torrential titles <words>       find a film or series
-  torrential play <ID>            play a film, an episode, or a torrent's video
+  torrential web                  open the web app, to search and watch
   torrential files <ID>           list a torrent's files
   torrential get <ID>             start a download
   torrential wait <ID>            follow a download until it finishes

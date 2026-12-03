@@ -46,7 +46,10 @@ export function useDownloaded(job: Job, file: StreamedFile, totalSize: number): 
     };
   }, [id, file.index, done]);
 
-  const coarse = useMemo(() => (own || done ? null : fromTorrentMap(job, file, totalSize)), [own, done, job, file, totalSize]);
+  const coarse = useMemo(
+    () => (own || done ? null : fromTorrentMap(job, file, totalSize)),
+    [own, done, job, file, totalSize],
+  );
   return done ? WHOLE : (own ?? coarse ?? WHOLE);
 }
 

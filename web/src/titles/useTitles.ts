@@ -30,7 +30,10 @@ export function useTitles(query: string): TitlesState {
   useEffect(() => {
     if (!words || answered.has(words)) return setState(known(words));
     const stop = new AbortController();
-    setState((before) => ({ kind: "searching", before: before.kind === "searching" ? before.before : before.kind === "idle" ? null : before }));
+    setState((before) => ({
+      kind: "searching",
+      before: before.kind === "searching" ? before.before : before.kind === "idle" ? null : before,
+    }));
     titles(words, stop.signal).then(
       (answer) => {
         if (answer.offline) return setState({ kind: "offline" });

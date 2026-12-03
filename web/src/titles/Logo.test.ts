@@ -9,7 +9,16 @@ function picture(width: number, height: number, drawn: [number, number][]): Uint
 }
 
 test("a logo centered in clear margins is measured to its drawn pixels", () => {
-  expect(inkOf(picture(8, 4, [[2, 1], [5, 2]]), 8, 4)).toEqual({ left: 0.25, top: 0.25, width: 0.5, height: 0.5, ratio: 2 });
+  expect(
+    inkOf(
+      picture(8, 4, [
+        [2, 1],
+        [5, 2],
+      ]),
+      8,
+      4,
+    ),
+  ).toEqual({ left: 0.25, top: 0.25, width: 0.5, height: 0.5, ratio: 2 });
 });
 
 test("a faint glow is not counted as drawn", () => {

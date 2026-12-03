@@ -17,8 +17,7 @@ struct Web {
     opened: bool,
 }
 
-/// Opens the web app of the engine this torrential drives. A browser that is not paired with an
-/// engine on another machine gets its pairing page first.
+/// Opens the web app of this machine's engine.
 pub fn run(conn: &Conn, args: WebArgs, mode: Mode, env: &Env) -> Result<u8, Error> {
     let url = conn.engine.address().to_string();
     let opened = !args.no_open && mode != Mode::Json;

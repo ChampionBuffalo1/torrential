@@ -106,12 +106,6 @@ pub fn sources(mut conn: Conn, video: VideoRef, mode: Mode) -> Result<u8, Error>
     Ok(emit(mode, &doc, &Typed { kind: DocKind::Sources, body: &*sources }))
 }
 
-/// Plays a film or an episode from the first of its sources that starts.
-pub fn play(conn: &mut Conn, request: TitleRequest, mode: Mode) -> Result<(PlayReply, TitlePlayed), Error> {
-    let shown = Shown::new(mode);
-    play_each(conn, request, |step| shown.step(step, "Playing"))
-}
-
 /// Plays a film or an episode from the first of its sources that starts, handing each step to
 /// `each` as it happens.
 pub fn play_each(

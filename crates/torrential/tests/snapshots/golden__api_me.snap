@@ -6,6 +6,12 @@ expression: value
   "status": "200 OK",
   "type": "application/json",
   "body": {
-    "asker": "mac"
+    "user": {
+      "id": "[redacted]",
+      "name": "ada",
+      "role": "admin",
+      "must_change": false,
+      "color": 0
+    }
   }
 }

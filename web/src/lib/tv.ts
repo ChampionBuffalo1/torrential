@@ -56,5 +56,7 @@ const BACK_CODES = new Set([461, 10009]);
 /** Back on a remote. Escape on any device, and on a TV also Backspace outside a text field. */
 export function isBack(event: KeyboardEvent): boolean {
   if (event.key === "Escape" || event.key === "GoBack" || BACK_CODES.has(event.keyCode)) return true;
-  return event.key === "Backspace" && isTv() && !(event.target as Element).closest("input, textarea, [contenteditable]");
+  return (
+    event.key === "Backspace" && isTv() && !(event.target as Element).closest("input, textarea, [contenteditable]")
+  );
 }

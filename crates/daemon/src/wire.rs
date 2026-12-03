@@ -1,14 +1,12 @@
-//! How torrential reaches an engine. Each request is a POST to the engine's HTTP port with a token:
-//! the one the engine wrote in its state folder for this user's torrential, or the device token
-//! `torrential connect` got by pairing with an engine on another machine. The engine answers in
+//! How torrential reaches an engine. Each request is a POST to the engine's HTTP port with the
+//! token the engine wrote in its state folder for this user's torrential. The engine answers in
 //! frames: the updates the request streams, then its reply. The request is HTTP/1.0, so the
 //! frames follow the head as they are, and the answer ends when the engine closes the connection.
 
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -52,13 +50,9 @@ impl Access {
     }
 }
 
-/// Where an engine answers: `http://127.0.0.1:47919` for this machine's, or another machine's
-/// address. An `https` address reaches an engine behind a proxy such as Caddy, which the engine
-/// itself never needs.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(into = "String", try_from = "String")]
+/// Where an engine answers, such as `http://127.0.0.1:47919`.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Address {
-    pub tls: bool,
     /// A name, an IPv4 address, or an IPv6 address without brackets.
     pub host: String,
     pub port: u16,
@@ -66,30 +60,7 @@ pub struct Address {
 
 impl Address {
     pub fn local(port: u16) -> Self {
-        Self { tls: false, host: "127.0.0.1".to_string(), port }
-    }
-
-    /// Reads what a person types for an engine on another machine: a URL or a pairing link such
-    /// as `http://nas.local:47919/pair#123456`, a `host:port`, or a name alone, such as a Tailscale
-    /// machine's, for the engine's own port. A pairing link's code comes back with it.
-    pub fn parse(text: &str) -> Result<(Self, Option<String>), String> {
-        let text = text.trim();
-        let url = if text.contains("://") { text.to_string() } else { format!("http://{text}") };
-        let url = url::Url::parse(&url).map_err(|e| format!("{text} is not an address: {e}"))?;
-        let tls = match url.scheme() {
-            "http" => false,
-            "https" => true,
-            other => return Err(format!("{text} is not an address: torrential speaks http and https, not {other}")),
-        };
-        let host = match url.host() {
-            Some(url::Host::Domain(name)) => name.to_string(),
-            Some(url::Host::Ipv4(ip)) => ip.to_string(),
-            Some(url::Host::Ipv6(ip)) => ip.to_string(),
-            None => return Err(format!("{text} is not an address: it names no machine")),
-        };
-        let port = url.port().unwrap_or(if tls { 443 } else { crate::daemon::http::PORT });
-        let code = url.fragment().map(|code| code.trim().to_string()).filter(|code| !code.is_empty());
-        Ok((Self { tls, host, port }, code))
+        Self { host: "127.0.0.1".to_string(), port }
     }
 
     /// `host:port`, as a `Host` header names it.
@@ -101,25 +72,7 @@ impl Address {
 
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (self.tls, self.port) {
-            (true, 443) => write!(f, "https://{}", self.authority().trim_end_matches(":443")),
-            (true, _) => write!(f, "https://{}", self.authority()),
-            (false, _) => write!(f, "http://{}", self.authority()),
-        }
-    }
-}
-
-impl From<Address> for String {
-    fn from(address: Address) -> Self {
-        address.to_string()
-    }
-}
-
-impl TryFrom<String> for Address {
-    type Error = String;
-
-    fn try_from(text: String) -> Result<Self, String> {
-        Self::parse(&text).map(|(address, _)| address)
+        write!(f, "http://{}", self.authority())
     }
 }
 
@@ -133,50 +86,9 @@ pub struct Client<'a> {
 /// How the engine answered a request.
 pub enum Answer {
     /// The frames of the reply, for `read_frame`.
-    Frames(BufReader<Stream>),
+    Frames(BufReader<TcpStream>),
     /// An answer without frames, by its status, such as 401 for a token the engine does not take.
     Status(u16),
-}
-
-/// A connection to an engine: plain, or TLS for an `https` address.
-pub enum Stream {
-    Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
-}
-
-impl Stream {
-    /// How long a read waits, or no limit.
-    pub fn set_read_timeout(&self, within: Option<Duration>) -> io::Result<()> {
-        match self {
-            Self::Plain(tcp) => tcp.set_read_timeout(within),
-            Self::Tls(tls) => tls.sock.set_read_timeout(within),
-        }
-    }
-}
-
-impl Read for Stream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(tcp) => tcp.read(buf),
-            Self::Tls(tls) => tls.read(buf),
-        }
-    }
-}
-
-impl Write for Stream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(tcp) => tcp.write(buf),
-            Self::Tls(tls) => tls.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Plain(tcp) => tcp.flush(),
-            Self::Tls(tls) => tls.flush(),
-        }
-    }
 }
 
 /// The status and headers of an answer, with lowercase header names.
@@ -191,7 +103,7 @@ impl Head {
     }
 }
 
-/// What torrential tells an engine it is. A device that pairs is named after its system.
+/// What torrential tells an engine it is.
 const AGENT: &str = concat!("torrential/", env!("CARGO_PKG_VERSION"));
 #[cfg(target_os = "macos")]
 const SYSTEM: &str = "Macintosh";
@@ -210,7 +122,7 @@ pub fn exchange(
     headers: &[(&str, &str)],
     body: &[u8],
     within: Duration,
-) -> io::Result<(Head, BufReader<Stream>)> {
+) -> io::Result<(Head, BufReader<TcpStream>)> {
     let mut stream = open(address, within)?;
     let mut head =
         format!("{method} {target} HTTP/1.0\r\nHost: {}\r\nUser-Agent: {AGENT} ({SYSTEM})\r\n", address.authority());
@@ -247,7 +159,7 @@ pub fn exchange(
 }
 
 /// A connection to `address`, trying each of its addresses in turn.
-fn open(address: &Address, within: Duration) -> io::Result<Stream> {
+fn open(address: &Address, within: Duration) -> io::Result<TcpStream> {
     let mut failed = io::Error::new(io::ErrorKind::NotFound, format!("{} names no address", address.host));
     for ip in (address.host.as_str(), address.port).to_socket_addrs()? {
         match TcpStream::connect_timeout(&ip, within) {
@@ -255,33 +167,12 @@ fn open(address: &Address, within: Duration) -> io::Result<Stream> {
                 tcp.set_read_timeout(Some(within))?;
                 tcp.set_write_timeout(Some(within))?;
                 tcp.set_nodelay(true)?;
-                if !address.tls {
-                    return Ok(Stream::Plain(tcp));
-                }
-                let name = rustls::pki_types::ServerName::try_from(address.host.clone())
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-                let tls = rustls::ClientConnection::new(tls()?, name).map_err(io::Error::other)?;
-                return Ok(Stream::Tls(Box::new(rustls::StreamOwned::new(tls, tcp))));
+                return Ok(tcp);
             }
             Err(e) => failed = e,
         }
     }
     Err(failed)
-}
-
-/// TLS that trusts what the system trusts.
-fn tls() -> io::Result<Arc<rustls::ClientConfig>> {
-    static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
-    let config = CONFIG.get_or_init(|| {
-        use rustls_platform_verifier::BuilderVerifierExt;
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .and_then(|builder| builder.with_platform_verifier())
-            .map_err(|e| e.to_string())?;
-        Ok(Arc::new(config.with_no_client_auth()))
-    });
-    config.clone().map_err(io::Error::other)
 }
 
 /// Sends `request` to the engine at `address` with `token`, and reads the head of the answer,
@@ -294,11 +185,6 @@ pub fn post(address: &Address, token: &str, client: Client, request: &Request, w
     let headers = [("Authorization", bearer.as_str()), ("Content-Type", "application/json")];
     let (head, reader) = exchange(address, "POST", &target, &headers, &body, within)?;
     Ok(if head.status == 200 { Answer::Frames(reader) } else { Answer::Status(head.status) })
-}
-
-/// Where an engine serves file `index` of download `id`, whole or in ranges, under its own name.
-pub fn file_route(id: torrential_core::TorrentId, index: u32, path: &str) -> String {
-    crate::daemon::http::route_of(id, index, path)
 }
 
 /// Sends `request` to this machine's engine and reads its reply, which comes in one frame.
@@ -314,28 +200,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_address_is_read_from_a_pairing_link_a_url_a_host_and_port_or_a_name() {
-        let read = |text: &str| Address::parse(text).map(|(address, code)| (address.to_string(), code));
-        let cases = [
-            ("http://nas.local:47919/pair#123456", "http://nas.local:47919", Some("123456")),
-            ("nas.local:47919", "http://nas.local:47919", None),
-            ("  NAS.local  ", "http://nas.local:47919", None),
-            ("my-server", "http://my-server:47919", None),
-            ("my-server.tail1234.ts.net", "http://my-server.tail1234.ts.net:47919", None),
-            ("100.101.102.103:8080", "http://100.101.102.103:8080", None),
-            ("[fd7a:115c:a1e0::1]:47919", "http://[fd7a:115c:a1e0::1]:47919", None),
-            ("https://tv.example.com", "https://tv.example.com", None),
-            ("https://tv.example.com:8443/", "https://tv.example.com:8443", None),
-        ];
-        for (text, address, code) in cases {
-            assert_eq!(read(text), Ok((address.to_string(), code.map(String::from))), "{text}");
-        }
-        for wrong in ["ftp://nas.local", "http://", "nas.local:99999"] {
-            assert!(read(wrong).is_err(), "{wrong}");
-        }
-        let (tailnet, _) = Address::parse("my-server.tail1234.ts.net").unwrap();
-        assert_eq!(serde_json::to_string(&tailnet).unwrap(), r#""http://my-server.tail1234.ts.net:47919""#);
-        assert_eq!(serde_json::from_str::<Address>(r#""http://my-server.tail1234.ts.net:47919""#).unwrap(), tailnet);
+    fn this_machines_engine_is_named_by_its_loopback_address() {
         assert_eq!(Address::local(47919).authority(), "127.0.0.1:47919");
     }
 

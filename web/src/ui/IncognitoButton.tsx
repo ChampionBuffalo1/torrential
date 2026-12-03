@@ -16,7 +16,10 @@ function IncognitoIcon({ filled }: { filled: boolean }) {
       className="size-5.5 shrink-0"
     >
       <path d="M3 11h18" />
-      <path d="M6.5 11 8 5.5c.2-.6.8-.9 1.4-.7L12 5.6l2.6-.8c.6-.2 1.2.1 1.4.7L17.5 11Z" fill={filled ? "currentColor" : "none"} />
+      <path
+        d="M6.5 11 8 5.5c.2-.6.8-.9 1.4-.7L12 5.6l2.6-.8c.6-.2 1.2.1 1.4.7L17.5 11Z"
+        fill={filled ? "currentColor" : "none"}
+      />
       <circle cx="7.5" cy="16.5" r="2.75" />
       <circle cx="16.5" cy="16.5" r="2.75" />
       <path d="M10.25 16.5c1.1-.8 2.4-.8 3.5 0" />

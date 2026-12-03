@@ -68,7 +68,17 @@ interface Props {
 const ROW =
   "grid w-full min-w-0 grid-cols-1 items-center gap-x-6 gap-y-1.5 rounded-lg px-3 py-2.5 text-left hover:bg-white/5 data-selected:bg-white/8 sm:grid-cols-[minmax(0,1fr)_auto]";
 
-export function ResultRow({ release, selected = false, copied = false, onPoint, onCopy, href, pick, failed, action }: Props) {
+export function ResultRow({
+  release,
+  selected = false,
+  copied = false,
+  onPoint,
+  onCopy,
+  href,
+  pick,
+  failed,
+  action,
+}: Props) {
   const row = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (selected) row.current?.scrollIntoView({ block: "nearest" });

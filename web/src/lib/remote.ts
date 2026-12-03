@@ -4,7 +4,12 @@ import { isBack, isTv } from "./tv";
 
 export type Direction = "up" | "down" | "left" | "right";
 
-const DIRECTIONS: Partial<Record<string, Direction>> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+const DIRECTIONS: Partial<Record<string, Direction>> = {
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+};
 
 export interface Box {
   left: number;
@@ -40,7 +45,9 @@ export function nearest(from: Box, direction: Direction, boxes: Box[]): number {
       ? Math.min(box.right, from.right) - Math.max(box.left, from.left)
       : Math.min(box.bottom, from.bottom) - Math.max(box.top, from.top);
     const aside = Math.max(0, -overlap);
-    const lineUp = vertical ? Math.abs(box.left - from.left) : Math.abs(middle(box.top, box.bottom) - middle(from.top, from.bottom));
+    const lineUp = vertical
+      ? Math.abs(box.left - from.left)
+      : Math.abs(middle(box.top, box.bottom) - middle(from.top, from.bottom));
     const score = gap + 2 * aside + 0.02 * lineUp;
     if (score < bestScore) {
       best = at;
@@ -50,14 +57,17 @@ export function nearest(from: Box, direction: Direction, boxes: Box[]): number {
   return best;
 }
 
-const FOCUSABLE = "a[href], button:not(:disabled), input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), [tabindex]";
+const FOCUSABLE =
+  "a[href], button:not(:disabled), input:not(:disabled):not([type=hidden]), select:not(:disabled), textarea:not(:disabled), [tabindex]";
 /** Fields that use Left and Right to move the caret or change a value. */
 const SIDEWAYS = "input:not([type=radio]):not([type=checkbox]), textarea, [role=slider]";
 const TEXT = "input:not([type=radio]):not([type=checkbox]):not([type=range]), textarea";
 
 /** A radio button drawn as its label is where its label is. */
 function boxOf(element: Element): DOMRect {
-  return (element.matches("input[type=radio], input[type=checkbox]") ? (element.closest("label") ?? element) : element).getBoundingClientRect();
+  return (
+    element.matches("input[type=radio], input[type=checkbox]") ? (element.closest("label") ?? element) : element
+  ).getBoundingClientRect();
 }
 
 function focusables(scope: Element): HTMLElement[] {
@@ -89,7 +99,8 @@ function land(element: HTMLElement, page: boolean): void {
   if (!page) return reveal(element);
   const box = element.getBoundingClientRect();
   const margin = innerHeight * 0.15;
-  if (box.top < margin || box.bottom > innerHeight - margin) element.scrollIntoView({ block: "center", inline: "nearest" });
+  if (box.top < margin || box.bottom > innerHeight - margin)
+    element.scrollIntoView({ block: "center", inline: "nearest" });
 }
 
 /** The first thing to focus on a page: what it shows, rather than its search field. */
@@ -114,7 +125,10 @@ function scope(active: HTMLElement | null, direction: Direction): Element | null
 
 function pressed(event: KeyboardEvent, onBack: (() => void) | null): void {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
-  const active = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+  const active =
+    document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null;
   const direction = DIRECTIONS[event.key];
   if (direction) {
     const within = scope(active, direction);
@@ -180,10 +194,16 @@ function rescue(): () => void {
   const focused = (event: FocusEvent) => {
     if (!(event.target instanceof Element)) return;
     const box = event.target.getBoundingClientRect();
-    last = { element: event.target, href: location.href, x: middle(box.left, box.right), y: middle(box.top, box.bottom) };
+    last = {
+      element: event.target,
+      href: location.href,
+      x: middle(box.left, box.right),
+      y: middle(box.top, box.bottom),
+    };
   };
   const watcher = new MutationObserver(() => {
-    if (!last || last.href !== location.href || last.element.isConnected || document.activeElement !== document.body) return;
+    if (!last || last.href !== location.href || last.element.isConnected || document.activeElement !== document.body)
+      return;
     const { x, y } = last;
     const distance = (element: Element) => {
       const box = boxOf(element);

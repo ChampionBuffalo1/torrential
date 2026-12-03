@@ -37,7 +37,13 @@ export function inkOf(pixels: Uint8ClampedArray, width: number, height: number):
   }
   if (right < 0) return whole(width, height);
   const [inkWidth, inkHeight] = [right + 1 - left, bottom + 1 - top];
-  return { left: left / width, top: top / height, width: inkWidth / width, height: inkHeight / height, ratio: inkWidth / inkHeight };
+  return {
+    left: left / width,
+    top: top / height,
+    width: inkWidth / width,
+    height: inkHeight / height,
+    ratio: inkWidth / inkHeight,
+  };
 }
 
 function measure(image: HTMLImageElement): Ink {

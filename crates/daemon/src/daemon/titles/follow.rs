@@ -12,6 +12,8 @@ use torrential_core::time::now;
 use torrential_core::watching::SAVE_EVERY;
 use torrential_core::{ReleaseId, VideoRef, Watched};
 
+use super::super::accounts::UserId;
+use super::watch_time::{Watch, WatchTime};
 use super::watching::{Screen, Watching};
 use crate::log::log;
 
@@ -25,20 +27,35 @@ const OBSERVED: [&str; 3] = ["time-pos", "duration", "pause"];
 /// Numbers the players followed, so each is a screen of its own.
 static PLAYERS: AtomicU64 = AtomicU64::new(0);
 
-/// Follows the player at `socket` playing `video` until the player quits, keeping its place.
-pub fn follow(watching: Arc<Watching>, video: VideoRef, release: Option<ReleaseId>, socket: PathBuf) {
+/// Follows the player at `socket` playing `video` until the player quits, keeping `user`'s place
+/// and counting their watch time.
+pub fn follow(
+    watching: Arc<Watching>,
+    watch_time: Arc<WatchTime>,
+    user: UserId,
+    video: VideoRef,
+    release: Option<ReleaseId>,
+    socket: PathBuf,
+) {
     let screen = Screen::Player(PLAYERS.fetch_add(1, Ordering::Relaxed));
     tokio::spawn(async move {
         let Some(stream) = open(&socket).await else {
             log(&format!("the player of {video} opened no socket at {}, so its place is not kept", socket.display()));
             return;
         };
-        watching.start(&screen, &video);
-        let player = Follower { watching: &watching, screen: &screen, video: &video, release };
+        watching.start(&user, &screen, &video);
+        let player = Follower {
+            watching: &watching,
+            watch_time: &watch_time,
+            user: &user,
+            screen: &screen,
+            video: &video,
+            release,
+        };
         if let Err(error) = player.follow(stream).await {
             log(&format!("lost the player of {video}: {error}"));
         }
-        watching.stop(&screen, &video);
+        watching.stop(&user, &screen, &video);
         let _ = std::fs::remove_file(&socket);
     });
 }
@@ -70,6 +87,8 @@ async fn connect(path: &Path) -> std::io::Result<tokio::net::windows::named_pipe
 
 struct Follower<'a> {
     watching: &'a Watching,
+    watch_time: &'a WatchTime,
+    user: &'a UserId,
     screen: &'a Screen,
     video: &'a VideoRef,
     release: Option<ReleaseId>,
@@ -125,7 +144,7 @@ impl Follower<'_> {
                 line = lines.next_line() => match line {
                     Ok(Some(line)) => {
                         if place.heard(&line) {
-                            self.watching.start(self.screen, self.video);
+                            self.watching.start(self.user, self.screen, self.video);
                         }
                     }
                     Ok(None) => break Ok(()),
@@ -147,6 +166,7 @@ impl Follower<'_> {
 
     fn save(&self, place: Place) {
         let Some(position) = place.position else { return };
+        self.watch_time.beat(self.user, self.screen, Watch::Title(self.video.clone()), position, !place.paused);
         let watched = Watched {
             video: self.video.clone(),
             position: place.duration.map_or(position, |duration| position.min(duration)),
@@ -154,7 +174,7 @@ impl Follower<'_> {
             release: self.release,
             at: now(),
         };
-        if let Err(error) = self.watching.save(self.screen, &watched) {
+        if let Err(error) = self.watching.save(self.user, self.screen, &watched) {
             log(&format!("cannot keep where {} stopped: {error}", self.video));
         }
     }

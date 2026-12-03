@@ -115,10 +115,81 @@ CREATE TABLE deletions (
     "ALTER TABLE devices ADD COLUMN seen_from TEXT;",
     "ALTER TABLE jobs ADD COLUMN unlisted INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE jobs ADD COLUMN incognito TEXT;",
+    r#"
+CREATE TABLE users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(name) BETWEEN 1 AND 64),
+    password TEXT NOT NULL,              -- the Argon2id PHC string
+    role TEXT NOT NULL CHECK (role IN ('admin', 'viewer')),
+    added_at INTEGER NOT NULL,
+    password_at INTEGER NOT NULL,
+    must_change INTEGER NOT NULL DEFAULT 0 CHECK (must_change IN (0, 1)),
+    seen_at INTEGER
+) STRICT;
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash BLOB NOT NULL UNIQUE CHECK (length(token_hash) = 32),
+    remember INTEGER NOT NULL CHECK (remember IN (0, 1)),
+    agent TEXT,
+    added_at INTEGER NOT NULL,
+    seen_at INTEGER NOT NULL,
+    seen_from TEXT
+) STRICT;
+CREATE INDEX sessions_by_user ON sessions(user);
+"#,
+    "DROP TABLE devices;",
+    r#"
+DROP TABLE watched;
+CREATE TABLE watched (
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    video TEXT NOT NULL,
+    title TEXT NOT NULL,
+    position REAL NOT NULL CHECK (position >= 0),
+    duration REAL CHECK (duration IS NULL OR duration > 0),
+    release TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user, video)
+) STRICT;
+CREATE INDEX watched_by_title ON watched(user, title, updated_at);
+DROP TABLE library;
+CREATE TABLE library (
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('film', 'series')),
+    name TEXT NOT NULL,
+    year INTEGER,
+    rating REAL,
+    saved_at INTEGER NOT NULL,
+    PRIMARY KEY (user, title)
+) STRICT;
+CREATE TABLE job_users (
+    job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    first INTEGER NOT NULL CHECK (first IN (0, 1)),
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (job, user)
+) STRICT;
+CREATE INDEX job_users_by_user ON job_users(user);
+INSERT INTO job_users (job, user, first, added_at)
+    SELECT jobs.id, admin.id, 1, unixepoch() FROM jobs,
+        (SELECT id FROM users WHERE role = 'admin' ORDER BY added_at, rowid LIMIT 1) AS admin;
+"#,
+    r#"
+CREATE TABLE watch_time (
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    hour INTEGER NOT NULL,              -- Unix seconds at the start of the UTC hour
+    video TEXT NOT NULL,                -- the VideoRef, a link play's infohash, or '' for incognito
+    kind TEXT NOT NULL CHECK (kind IN ('title', 'link', 'incognito')),
+    seconds REAL NOT NULL CHECK (seconds >= 0 AND seconds <= 3600),
+    PRIMARY KEY (user, hour, video)
+) STRICT;
+CREATE INDEX watch_time_by_hour ON watch_time(hour);
+"#,
 ];
 
 /// The engine's database file, checked and migrated to this version's schema. The store, the
-/// shelf and the devices each open their own connection to it, so none can reach it unmigrated.
+/// shelf and the accounts each open their own connection to it, so none can reach it unmigrated.
 pub struct Db {
     path: PathBuf,
 }
@@ -265,6 +336,103 @@ mod tests {
         let rows: i64 = backup.query_row("SELECT count(*) FROM tombstones", [], |r| r.get(0)).unwrap();
         let backup_version: i64 = backup.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!((rows, backup_version), (1, shipped));
+    }
+
+    #[test]
+    fn upgrading_adds_users_and_sessions_and_drops_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let users = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE users")).unwrap();
+        let before = connect_with(&path, &MIGRATIONS[..users]).unwrap().open().unwrap();
+        before
+            .execute(
+                "INSERT INTO devices (id, token_hash, name, added_at, seen_at) VALUES ('d', zeroblob(32), 'TV', 1, 1)",
+                [],
+            )
+            .unwrap();
+        drop(before);
+        let conn = connect(&path).unwrap().open().unwrap();
+        let devices: i64 =
+            conn.query_row("SELECT count(*) FROM sqlite_schema WHERE name = 'devices'", [], |r| r.get(0)).unwrap();
+        assert_eq!(devices, 0);
+        let add = |id: &str, name: &str| {
+            conn.execute(
+                "INSERT INTO users (id, name, password, role, added_at, password_at) VALUES (?1, ?2, '', 'admin', 1, 1)",
+                [id, name],
+            )
+        };
+        add("u", "maya").unwrap();
+        assert!(add("v", "MAYA").is_err(), "names are unique without case");
+        conn.execute(
+            "INSERT INTO sessions (id, user, token_hash, remember, added_at, seen_at) VALUES ('s', 'u', zeroblob(32), 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM users WHERE id = 'u'", []).unwrap();
+        let sessions: i64 = conn.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(sessions, 0, "removing a user ends their sessions");
+    }
+
+    #[test]
+    fn upgrading_empties_history_and_gives_the_jobs_to_the_oldest_admin() {
+        let upgrade = |users: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("state.db");
+            let owners = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE job_users")).unwrap();
+            let before = connect_with(&path, &MIGRATIONS[..owners]).unwrap().open().unwrap();
+            before
+                .execute_batch(&format!(
+                    "{users}
+                     INSERT INTO jobs (id, info_hash, dir, selection, max_size, intent, added_at)
+                         VALUES ('j1', 'h1', x'', '[]', 0, 'running', 1), ('j2', 'h2', x'', '[]', 0, 'paused', 2);
+                     INSERT INTO watched (video, title, position, updated_at) VALUES ('tt0063350', 'tt0063350', 60, 1);
+                     INSERT INTO library (title, kind, name, saved_at) VALUES ('tt0063350', 'film', 'Night', 1);"
+                ))
+                .unwrap();
+            drop(before);
+            let conn = connect(&path).unwrap().open().unwrap();
+            let count = |table: &str| -> i64 {
+                conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+            };
+            assert_eq!((count("watched"), count("library"), count("jobs")), (0, 0, 2));
+            let mut owners = conn.prepare("SELECT job, user, first FROM job_users ORDER BY job").unwrap();
+            owners
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<Vec<(String, String, i64)>, _>>()
+                .unwrap()
+        };
+        let people = "INSERT INTO users (id, name, password, role, added_at, password_at) \
+                      VALUES ('v', 'theo', '', 'viewer', 1, 1), ('b', 'bo', '', 'admin', 3, 3), ('a', 'ada', '', 'admin', 2, 2);";
+        assert_eq!(upgrade(people), [("j1".into(), "a".into(), 1), ("j2".into(), "a".into(), 1)]);
+        assert_eq!(upgrade(""), [], "with no admin, the jobs wait for the first");
+    }
+
+    #[test]
+    fn upgrading_adds_watch_time_which_goes_with_its_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let tracked = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE watch_time")).unwrap();
+        let before = connect_with(&path, &MIGRATIONS[..tracked]).unwrap().open().unwrap();
+        before
+            .execute(
+                "INSERT INTO users (id, name, password, role, added_at, password_at) VALUES ('u', 'maya', '', 'viewer', 1, 1)",
+                [],
+            )
+            .unwrap();
+        drop(before);
+        let conn = connect(&path).unwrap().open().unwrap();
+        let add = |seconds: f64| {
+            conn.execute(
+                "INSERT OR REPLACE INTO watch_time (user, hour, video, kind, seconds) VALUES ('u', 3600, '', 'incognito', ?1)",
+                [seconds],
+            )
+        };
+        assert!(add(3601.0).is_err(), "an hour holds 3600 seconds at most");
+        add(3600.0).unwrap();
+        conn.execute("DELETE FROM users WHERE id = 'u'", []).unwrap();
+        let rows: i64 = conn.query_row("SELECT count(*) FROM watch_time", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0, "removing a person removes their watch time");
     }
 
     #[test]

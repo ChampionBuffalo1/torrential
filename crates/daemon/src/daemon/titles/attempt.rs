@@ -17,6 +17,7 @@ use torrential_core::{
     Skip, SourceReport, Swarm, TitleLink, TorrentId, Tried, VideoRef,
 };
 
+use super::super::accounts::UserId;
 use super::super::book::Hidden;
 use super::super::ctx::{Ctx, OwnerHandle};
 use super::super::downloads::{self, Answer};
@@ -57,6 +58,8 @@ pub struct PlayTitle {
     pub to: Destination,
     /// What the web app keeps a download this starts from.
     pub hidden: Hidden,
+    /// Whose place it resumes from and whose download it is, or no one's.
+    pub user: Option<UserId>,
 }
 
 pub enum Outcome {
@@ -113,7 +116,7 @@ pub async fn run(ctx: &Ctx, ask: PlayTitle, mut report: impl FnMut(AttemptEvent)
     if let Some(id) = ask.replace {
         ctx.titles.failed(ReleaseId::Torrent(id), Skip::Stalled);
     }
-    let title = match ctx.titles.resolve(&ask.video, torrential_core::time::now()).await {
+    let title = match ctx.titles.resolve(&ask.video, torrential_core::time::now(), ask.user.as_ref()).await {
         Ok(title) => title,
         Err(error) => return ended(&mut report, Outcome::Failed { error, tried: Vec::new() }),
     };
@@ -272,10 +275,11 @@ impl Searching<'_> {
     }
 }
 
-/// Where the person stopped `video`, unless they finished it. A place that cannot be read plays
-/// from the beginning, and the log says why.
-fn resume_at(ctx: &Ctx, video: &VideoRef) -> Option<f64> {
-    ctx.titles.watching.resume_at(video).unwrap_or_else(|error| {
+/// Where `user` stopped `video`, unless they finished it. A place that cannot be read plays from
+/// the beginning, and the log says why.
+fn resume_at(ctx: &Ctx, user: Option<&UserId>, video: &VideoRef) -> Option<f64> {
+    let user = user?;
+    ctx.titles.watching.resume_at(user, video).unwrap_or_else(|error| {
         log(&format!("{video} plays from the beginning, for where it stopped cannot be read: {error}"));
         None
     })
@@ -341,12 +345,17 @@ impl Walk<'_> {
         match trial.run(self, &release, asked, report).await {
             Ok((job, file)) => {
                 let id = job.id;
-                if let Err(error) = ctx.owner.ask(|reply| Command::Played { id, reply }).await {
+                let user = self.ask.user.as_ref();
+                let played = async {
+                    ctx.owner.ask(|reply| Command::Played { id, reply }).await?;
+                    user.map_or(Ok(()), |user| ctx.titles.shelf.join(user, id, torrential_core::time::now()))
+                };
+                if let Err(error) = played.await {
                     return Some(ended(report, Outcome::Failed { error, tried: std::mem::take(&mut self.tried) }));
                 }
                 trial.hold = None;
                 let video = self.title.video.clone();
-                let resume_at = resume_at(ctx, &video);
+                let resume_at = resume_at(ctx, user, &video);
                 let tried = std::mem::take(&mut self.tried);
                 let played = Played { name: self.title.name(), video, release, job: id, file, resume_at, tried };
                 let outcome = ended(report, Outcome::Played(Box::new(played)));
@@ -685,6 +694,7 @@ mod tests {
             plays: Plays::BROWSER,
             to: Destination::Plays,
             hidden: Default::default(),
+            user: None,
         };
         let line: Vec<Release> = (1..=12).map(release).collect();
         type Row<'a> = (Option<u8>, Option<u8>, &'a [u8], &'a [u8]);
@@ -713,6 +723,7 @@ mod tests {
             plays: Plays::BROWSER,
             to: Destination::Plays,
             hidden: Default::default(),
+            user: None,
         };
         let demoted = |n: u8, rejected: bool| Release {
             demoted: Some(torrential_core::Demoted { why: "archive.org: 42 min, expected 96".into(), rejected }),

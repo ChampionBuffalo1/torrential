@@ -35,10 +35,16 @@ crate::words! {
         /// that the engine stopped it.
         NoSource = "no_source",
         Interrupted = "interrupted",
-        /// A browser on the home network that is not one of the paired devices.
-        NotPaired = "not_paired",
-        /// Something only the machine running the engine may do, such as adding a device.
+        /// A browser that is not signed in to an account.
+        NotSignedIn = "not_signed_in",
+        /// A username and password that do not match, or too many tries at one.
+        BadLogin = "bad_login",
+        /// Something only the machine running the engine may do, such as setting it up.
         LocalOnly = "local_only",
+        /// Something only an admin may do, asked by a viewer.
+        AdminOnly = "admin_only",
+        /// A sign-in from the network that Cloudflare Turnstile did not pass.
+        CaptchaFailed = "captcha_failed",
         Internal = "internal",
     }
 }

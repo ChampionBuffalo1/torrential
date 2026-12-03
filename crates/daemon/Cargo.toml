@@ -9,6 +9,7 @@ license.workspace = true
 torrential-core = { path = "../core" }
 torrential-engine = { path = "../engine" }
 torrential-search = { path = "../search" }
+argon2 = "0.6"
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7"
 flate2 = "1"
@@ -21,8 +22,6 @@ lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "x
 qrcodegen = "1.8"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
-rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -30,6 +29,7 @@ sha2 = "0.10"
 socket2 = "0.6"
 tar = { version = "0.4", default-features = false }
 tokio = { version = "1.53", features = ["rt-multi-thread", "net", "sync", "time", "signal", "macros", "io-util", "fs", "process"] }
+unicode-normalization = "0.1"
 url = "2.5"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 

@@ -81,7 +81,8 @@ interface AirPlayElement extends HTMLVideoElement {
 export function useAirPlay(element: HTMLVideoElement, enabled: boolean): (() => void) | null {
   const [available, setAvailable] = useState(false);
   useEffect(() => {
-    const changed = (event: Event) => setAvailable((event as Event & { availability?: string }).availability === "available");
+    const changed = (event: Event) =>
+      setAvailable((event as Event & { availability?: string }).availability === "available");
     element.addEventListener("webkitplaybacktargetavailabilitychanged", changed);
     return () => element.removeEventListener("webkitplaybacktargetavailabilitychanged", changed);
   }, [element]);

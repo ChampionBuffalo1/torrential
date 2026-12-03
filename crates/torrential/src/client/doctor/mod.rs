@@ -15,7 +15,7 @@ use crate::output::format;
 use crate::output::theme::Token;
 use crate::output::{Body, Cell, Doc, DocKind, Mode, Typed};
 use crate::skill::{self, Installed, State};
-use torrential_daemon::env::Env;
+use torrential_daemon::env::{Env, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY};
 use torrential_daemon::ffmpeg::Tools;
 use torrential_daemon::ffmpeg::fetch::{self, Fetch, Ffmpeg, Found};
 use torrential_daemon::paths::Paths;
@@ -61,25 +61,11 @@ pub fn run(env: &Env, mode: Mode, network: bool) -> u8 {
         Ok(()) => checks.push(check(Checked::State, CheckStatus::Ok, paths.state.display().to_string())),
         Err(error) => checks.push(check(Checked::State, CheckStatus::Fail, error.message)),
     }
-    let chosen = super::remote::Remotes::using(&paths);
-    let found = match &chosen {
-        Ok(Some(chosen)) => connect::remote(chosen, env).map(Some),
-        Ok(None) => connect::running(&paths, env),
-        Err(error) => Err(error.clone()),
-    };
-    let engine = match &found {
-        Ok(Some(conn)) => match &conn.engine {
-            connect::Engine::Local { .. } => EngineAt::Here,
-            connect::Engine::Remote(address) => EngineAt::Remote(address.to_string()),
-        },
-        _ => EngineAt::Stopped,
-    };
+    let found = connect::running(&paths, env);
+    let engine = if matches!(found, Ok(Some(_))) { EngineAt::Here } else { EngineAt::Stopped };
     match found {
         Ok(Some(conn)) => {
-            let detail = match conn.engine {
-                connect::Engine::Local { .. } => format!("running {} (pid {})", conn.engine_version, conn.pid),
-                connect::Engine::Remote(address) => format!("running {} at {address}", conn.engine_version),
-            };
+            let detail = format!("running {} (pid {})", conn.engine_version, conn.pid);
             checks.push(check(Checked::Engine, CheckStatus::Ok, detail));
         }
         Ok(None) => {
@@ -112,6 +98,7 @@ pub fn run(env: &Env, mode: Mode, network: bool) -> u8 {
     checks.extend(probe::checks(&paths, settings, network));
     checks.push(profile);
     checks.push(ffmpeg_check(env, &paths, fetch_ffmpeg));
+    checks.push(turnstile_check(env));
     emit(mode, &doctor(&checks, fix), &Typed { kind: DocKind::Doctor, body: Checks { checks: &checks } })
 }
 
@@ -139,6 +126,7 @@ pub enum Checked {
     Profile,
     Ffmpeg,
     Port,
+    Turnstile,
 }
 
 impl fmt::Display for Checked {
@@ -155,6 +143,7 @@ impl fmt::Display for Checked {
             Self::Profile => f.write_str("profile"),
             Self::Ffmpeg => f.write_str("ffmpeg"),
             Self::Port => f.write_str("port"),
+            Self::Turnstile => f.write_str("turnstile"),
         }
     }
 }
@@ -227,7 +216,6 @@ pub fn skill_check(installed: &[Installed]) -> (Check, Option<String>) {
 
 pub enum EngineAt {
     Here,
-    Remote(String),
     Stopped,
 }
 
@@ -254,10 +242,6 @@ pub fn port_check(
         );
     };
     match (engine, held(port.get())) {
-        (EngineAt::Remote(address), _) => check(
-            CheckStatus::Skipped,
-            format!("{port} from config.yaml here; the engine runs at {address}, which this machine cannot check"),
-        ),
         (EngineAt::Here, true) => check(CheckStatus::Ok, format!("{port} from config.yaml, bound")),
         (EngineAt::Here, false) => check(
             CheckStatus::Fail,
@@ -274,6 +258,20 @@ pub fn port_check(
             check(CheckStatus::Ok, format!("{port} from config.yaml, free; the engine listens on it when it starts"))
         }
     }
+}
+
+/// The `torrential doctor` line about Turnstile, from this environment, which an engine this
+/// torrential starts or installs gets too. It never shows either key.
+fn turnstile_check(env: &Env) -> Check {
+    let (status, detail) = match env.turnstile() {
+        Ok(Some(_)) => (CheckStatus::Ok, "on: sign-ins from the network pass a Cloudflare check".to_string()),
+        Ok(None) => (
+            CheckStatus::Ok,
+            format!("off; set {TURNSTILE_SITE_KEY} and {TURNSTILE_SECRET_KEY} to check sign-ins from the network"),
+        ),
+        Err(error) => (CheckStatus::Fail, error.message),
+    };
+    Check { check: Checked::Turnstile, status, detail }
 }
 
 /// The `torrential doctor` line about ffmpeg, which the web player uses to play what the browser

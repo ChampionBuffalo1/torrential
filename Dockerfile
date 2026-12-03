@@ -10,12 +10,19 @@
 #   mkdir -p image/amd64 && tar -xzf dist/torrential-x86_64-unknown-linux-musl.tar.gz -C image/amd64
 #   docker build -t torrential .
 #
-# Run it on the host's network: the pairing link names the host's addresses, and finding TVs
-# (SSDP) multicasts on the home network. Everything it keeps is in /data:
+# Run it on the host's network, since finding TVs (SSDP) multicasts on the home network.
+# Everything it keeps is in /data. Then make the admin account, the first one:
 #   mkdir -p ~/torrential
 #   docker run -d --name torrential --network host --user "$(id -u):$(id -g)" \
 #     -v ~/torrential:/data ghcr.io/nexxeln/torrential
-#   docker exec torrential torrential devices add
+#   docker exec -it torrential torrential users add <name> --admin
+# To have Cloudflare Turnstile check sign-ins from the network, add both of its keys to docker run:
+#   -e TORRENTIAL_TURNSTILE_SITE_KEY=… -e TORRENTIAL_TURNSTILE_SECRET_KEY=…
+#
+# To upgrade, pull the new image and recreate the container on the same /data. As it starts, the
+# engine copies its database to /data/state/state.v<N>.bak, then migrates it. To roll back, stop
+# the container, replace /data/state/state.db with that copy, delete state.db-wal and state.db-shm
+# if they are there, and run the older image.
 
 FROM --platform=$BUILDPLATFORM debian:13-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && mkdir -p /out/data

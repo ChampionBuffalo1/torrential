@@ -3,7 +3,7 @@ use std::process::Command;
 
 use torrential_core::{Error, ErrorCode};
 
-use crate::env::{Env, TestHooks, hooks};
+use crate::env::{Env, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY, TestHooks, hooks};
 use crate::fsutil::write_atomic;
 use crate::paths::Paths;
 use crate::update::Audience;
@@ -55,16 +55,27 @@ fn xml(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-pub fn unit(manager: Manager, exe: &Path, log: &Path, torrential_home: Option<&str>, user: &str) -> String {
+/// The variables of `env` a unit passes the engine.
+fn passed(env: &Env) -> Vec<(&'static str, &str)> {
+    ["TORRENTIAL_HOME", TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY]
+        .into_iter()
+        .filter_map(|name| env.var(name).map(|value| (name, value)))
+        .collect()
+}
+
+pub fn unit(manager: Manager, exe: &Path, log: &Path, vars: &[(&str, &str)], user: &str) -> String {
     let exe = exe.display().to_string();
     match manager {
         Manager::Launchd => {
-            let env = torrential_home.map_or_else(String::new, |home| {
-                format!(
-                    "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>TORRENTIAL_HOME</key>\n    <string>{}</string>\n  </dict>\n",
-                    xml(home)
-                )
-            });
+            let env: String = vars
+                .iter()
+                .map(|(name, value)| format!("    <key>{name}</key>\n    <string>{}</string>\n", xml(value)))
+                .collect();
+            let env = if env.is_empty() {
+                env
+            } else {
+                format!("  <key>EnvironmentVariables</key>\n  <dict>\n{env}  </dict>\n")
+            };
             format!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -98,16 +109,15 @@ pub fn unit(manager: Manager, exe: &Path, log: &Path, torrential_home: Option<&s
             )
         }
         Manager::Systemd => {
-            let env =
-                torrential_home.map_or_else(String::new, |home| format!("Environment=\"TORRENTIAL_HOME={home}\"\n"));
+            let env: String = vars.iter().map(|(name, value)| format!("Environment=\"{name}={value}\"\n")).collect();
             format!(
                 "[Unit]\nDescription=torrential engine\n\n[Service]\nExecStart=\"{exe}\" daemon run --service\n{env}Restart=on-failure\n\n[Install]\nWantedBy=default.target\n"
             )
         }
         Manager::TaskScheduler => {
-            // A task passes no environment and keeps no output, so cmd sets TORRENTIAL_HOME and
+            // A task passes no environment and keeps no output, so cmd sets the variables and
             // appends what the engine prints to its log. conhost gives it a console with no window.
-            let set = torrential_home.map_or_else(String::new, |home| format!("set \"TORRENTIAL_HOME={home}\"&& "));
+            let set: String = vars.iter().map(|(name, value)| format!("set \"{name}={value}\"&& ")).collect();
             let exe = without_verbatim(&exe);
             let command =
                 format!("cmd.exe /d /s /c \"{set}\"{exe}\" daemon run --service >> \"{}\" 2>&1\"", log.display());
@@ -383,7 +393,7 @@ pub fn install(env: &Env, paths: &Paths) -> Result<Report, Error> {
     let manager = Manager::current();
     let path = manager.unit_path(home(env)?, paths);
     let _ = std::fs::remove_file(paths.login_service_declined());
-    let text = unit(manager, &env.installed()?, &paths.log(), env.var("TORRENTIAL_HOME"), &user(env));
+    let text = unit(manager, &env.installed()?, &paths.log(), &passed(env), &user(env));
     let wrote = put(manager, &path, &text)?;
     activate(env, manager, &path)?;
     let result = if wrote { Change::Installed } else { Change::AlreadyInstalled };
@@ -431,7 +441,7 @@ pub fn add_at_start(env: &Env, paths: &Paths) -> Result<Option<PathBuf>, Error> 
     }
     let manager = Manager::current();
     let path = manager.unit_path(home(env)?, paths);
-    let text = unit(manager, &env.installed()?, &paths.log(), None, &user(env));
+    let text = unit(manager, &env.installed()?, &paths.log(), &passed(env), &user(env));
     let current = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -547,7 +557,7 @@ mod tests {
     fn the_logon_task_runs_the_engine_for_this_person_with_no_window_and_logs_what_it_prints() {
         let exe = Path::new(r"C:\Users\Ada & Bo\AppData\Local\Programs\torrential\torrential.exe");
         let log = Path::new(r"C:\Users\Ada & Bo\AppData\Local\torrential\state\engine.log");
-        let task = unit(Manager::TaskScheduler, exe, log, None, r"STUDIO\ada");
+        let task = unit(Manager::TaskScheduler, exe, log, &[], r"STUDIO\ada");
         let line = |tag: &str| task.lines().find(|line| line.contains(tag)).unwrap().trim().to_string();
         assert_eq!(line("<UserId>"), r"<UserId>STUDIO\ada</UserId>");
         assert_eq!(line("<Command>"), "<Command>conhost.exe</Command>");
@@ -556,12 +566,8 @@ mod tests {
             r#"<Arguments>--headless cmd.exe /d /s /c ""C:\Users\Ada &amp; Bo\AppData\Local\Programs\torrential\torrential.exe" daemon run --service &gt;&gt; "C:\Users\Ada &amp; Bo\AppData\Local\torrential\state\engine.log" 2&gt;&amp;1"</Arguments>"#
         );
         let canonical = Path::new(r"\\?\C:\Users\Ada & Bo\AppData\Local\Programs\torrential\torrential.exe");
-        assert_eq!(
-            unit(Manager::TaskScheduler, canonical, log, None, r"STUDIO\ada"),
-            task,
-            "cmd runs no verbatim path"
-        );
-        let home = unit(Manager::TaskScheduler, exe, log, Some(r"D:\th"), r"STUDIO\ada");
+        assert_eq!(unit(Manager::TaskScheduler, canonical, log, &[], r"STUDIO\ada"), task, "cmd runs no verbatim path");
+        let home = unit(Manager::TaskScheduler, exe, log, &[("TORRENTIAL_HOME", r"D:\th")], r"STUDIO\ada");
         assert!(home.contains(r#"/c "set "TORRENTIAL_HOME=D:\th"&amp;&amp; "C:\"#), "{home}");
         assert_eq!(encoded(Manager::TaskScheduler, "<a/>")[..4], [0xFF, 0xFE, b'<', 0]);
     }
@@ -571,11 +577,43 @@ mod tests {
         let (exe, log) = (r"C:\Ada & Bo\<bin>\torrential", Path::new("/state/engine.log"));
         for manager in [Manager::Launchd, Manager::Systemd, Manager::TaskScheduler] {
             for home in [None, Some(r"D:\th & co")] {
-                let written = unit(manager, Path::new(exe), log, home, "ada");
+                let vars: Vec<_> = home.map(|home| ("TORRENTIAL_HOME", home)).into_iter().collect();
+                let written = unit(manager, Path::new(exe), log, &vars, "ada");
                 let expected = Starts { exe: exe.to_string(), home: home.map(str::to_string) };
                 assert_eq!(starts(manager, &written), Some(expected), "{manager:?} {home:?}");
             }
         }
         assert_eq!(starts(Manager::Systemd, "[Service]\nExecStart=/usr/bin/other\n"), None);
+    }
+
+    #[test]
+    fn launchd_and_systemd_pass_the_engine_its_home_and_the_turnstile_keys() {
+        let env = Env::from_pairs([
+            ("PATH", "/usr/bin"),
+            ("TORRENTIAL_HOME", "/srv/th"),
+            (TURNSTILE_SITE_KEY, "0x4site"),
+            (TURNSTILE_SECRET_KEY, "0x4secret"),
+        ]);
+        let (exe, log) = (Path::new("/usr/bin/torrential"), Path::new("/state/engine.log"));
+        let systemd = unit(Manager::Systemd, exe, log, &passed(&env), "ada");
+        let lines = [
+            r#"Environment="TORRENTIAL_HOME=/srv/th""#,
+            r#"Environment="TORRENTIAL_TURNSTILE_SITE_KEY=0x4site""#,
+            r#"Environment="TORRENTIAL_TURNSTILE_SECRET_KEY=0x4secret""#,
+        ];
+        assert!(systemd.contains(&lines.join("\n")) && !systemd.contains("PATH"), "{systemd}");
+        let launchd = unit(Manager::Launchd, exe, log, &passed(&env), "ada");
+        let lines = [
+            "  <key>EnvironmentVariables</key>",
+            "  <dict>",
+            "    <key>TORRENTIAL_HOME</key>",
+            "    <string>/srv/th</string>",
+            "    <key>TORRENTIAL_TURNSTILE_SITE_KEY</key>",
+            "    <string>0x4site</string>",
+            "    <key>TORRENTIAL_TURNSTILE_SECRET_KEY</key>",
+            "    <string>0x4secret</string>",
+            "  </dict>",
+        ];
+        assert!(launchd.contains(&lines.join("\n")), "{launchd}");
     }
 }

@@ -21,7 +21,9 @@ const SAMPLE: Cue = {
 };
 
 function Run({ span }: { span: Span }) {
-  const style = [span.italic && "italic", span.bold && "font-bold", span.underline && "underline"].filter(Boolean).join(" ");
+  const style = [span.italic && "italic", span.bold && "font-bold", span.underline && "underline"]
+    .filter(Boolean)
+    .join(" ");
   return style ? <span className={style}>{span.text}</span> : span.text;
 }
 
@@ -134,7 +136,9 @@ export function SubtitleLayer({ track, offset, style, lifted, sample }: Props) {
       style={{ "--scale": style.scale, "--lift": `${style.lift}%` } as CSSProperties}
     >
       {top.length > 0 && (
-        <div className={`${stack} top-[5%] transition-[top] duration-200 group-data-lifted/subtitles:top-20 motion-reduce:transition-none`}>
+        <div
+          className={`${stack} top-[5%] transition-[top] duration-200 group-data-lifted/subtitles:top-20 motion-reduce:transition-none`}
+        >
           {top.map((cue) => (
             <Lines key={`${cue.start}:${cue.text}`} cue={cue} boxed={boxed} />
           ))}

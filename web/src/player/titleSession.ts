@@ -73,7 +73,11 @@ export function heard(attempt: Attempt, message: PlayMessage): Attempt {
     case "check":
       return attempt.trying ? { ...attempt, trying: { ...attempt.trying, check: message.check } } : attempt;
     case "skipped":
-      return { ...attempt, trying: null, passed: [...attempt.passed, passed(attempt, message.release, message.reason)] };
+      return {
+        ...attempt,
+        trying: null,
+        passed: [...attempt.passed, passed(attempt, message.release, message.reason)],
+      };
     case "playing":
     case "failed":
       return attempt;
@@ -98,15 +102,25 @@ export async function attempt(
   onStep: (attempt: Attempt) => void,
 ): Promise<{ started: Started; attempt: Attempt } | { error: ApiError; tried: Passed[]; attempt: Attempt }> {
   let now = beginning(request.video);
-  let outcome: { started: Started; attempt: Attempt } | { error: ApiError; tried: Passed[]; attempt: Attempt } | null = null;
+  let outcome: { started: Started; attempt: Attempt } | { error: ApiError; tried: Passed[]; attempt: Attempt } | null =
+    null;
   try {
     for await (const message of playTitle({ ...request, viewer: await viewer() }, signal)) {
       if (outcome) continue;
       if (message.type === "playing") {
-        const started = { video: message.video, release: message.release, play: message.play, resumeAt: message.resume_at };
+        const started = {
+          video: message.video,
+          release: message.release,
+          play: message.play,
+          resumeAt: message.resume_at,
+        };
         outcome = { started, attempt: { ...now, named: { ...now.named, [message.release.id]: message.release } } };
       } else if (message.type === "failed") {
-        outcome = { error: message.error, tried: message.tried.map((tried) => passed(now, tried.release, tried.reason)), attempt: now };
+        outcome = {
+          error: message.error,
+          tried: message.tried.map((tried) => passed(now, tried.release, tried.reason)),
+          attempt: now,
+        };
       } else {
         now = heard(now, message);
         onStep(now);

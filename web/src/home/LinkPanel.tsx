@@ -1,6 +1,7 @@
 import { ClipboardDocumentIcon, PlayIcon, XMarkIcon } from "@heroicons/react/16/solid";
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { asApiError, download } from "../api";
+import { useUser } from "../lib/account";
 import { bytes, count, sentence } from "../lib/format";
 import { parseLink, type TorrentLink } from "../lib/link";
 import { setLinkMode, UNLISTED_STARTED } from "../lib/linkMode";
@@ -37,6 +38,7 @@ function card(link: TorrentLink | null): Card | null {
 
 /** Home in link mode: plays a magnet link, an infohash or a .torrent URL instead of searching titles. */
 export function LinkPanel() {
+  const admin = useUser().role === "admin";
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -85,7 +87,14 @@ export function LinkPanel() {
     }
   };
 
-  const status = problem ?? (started ? UNLISTED_STARTED : null) ?? (empty ? "Link mode is on" : ref ? "Press Enter to play" : "This is not a magnet link, an infohash, or a .torrent URL");
+  const status =
+    problem ??
+    (started ? UNLISTED_STARTED : null) ??
+    (empty
+      ? "Link mode is on"
+      : ref
+        ? "Press Enter to play"
+        : "This is not a magnet link, an infohash, or a .torrent URL");
 
   return (
     <>
@@ -125,7 +134,10 @@ export function LinkPanel() {
           </div>
         </div>
         <div className="flex min-h-7 items-center justify-between gap-4 px-0.5">
-          <p aria-live="polite" className={`text-sm text-pretty tabular-nums ${problem ? "text-error" : "text-pencil"}`}>
+          <p
+            aria-live="polite"
+            className={`text-sm text-pretty tabular-nums ${problem ? "text-error" : "text-pencil"}`}
+          >
             {status}
           </p>
           <Button variant="quiet" size="small" onClick={() => setLinkMode(false)} className="shrink-0 text-pencil">
@@ -135,7 +147,10 @@ export function LinkPanel() {
       </search>
 
       {shown && ref && (
-        <section aria-labelledby="torrent-name" className="flex flex-col gap-3.5 rounded-xl bg-raised p-5 inset-ring inset-ring-white/10">
+        <section
+          aria-labelledby="torrent-name"
+          className="flex flex-col gap-3.5 rounded-xl bg-raised p-5 inset-ring inset-ring-white/10"
+        >
           <div className="flex flex-col gap-1">
             <h2 id="torrent-name" className="truncate text-base font-medium text-ink">
               {shown.title} {shown.tags && <span className="font-normal text-pencil">{shown.tags}</span>}
@@ -148,16 +163,17 @@ export function LinkPanel() {
               <PlayIcon className="size-3.5 fill-current" />
               Play
             </Button>
-            <Button size="large" onClick={() => navigate(choosePath(ref))}>
+            <Button size="large" onClick={() => navigate(choosePath(ref))} className={admin ? "" : "col-span-2"}>
               Choose a file
             </Button>
-            <Button variant="quiet" size="large" disabled={busy} onClick={getOnly}>
-              Download only
-            </Button>
+            {admin && (
+              <Button variant="quiet" size="large" disabled={busy} onClick={getOnly}>
+                Download only
+              </Button>
+            )}
           </div>
         </section>
       )}
-
     </>
   );
 }

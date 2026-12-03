@@ -15,7 +15,10 @@ import { SHORT_ID } from "../wire";
 /** The title's picture behind the screens before playback, dark enough for text at any point of it. */
 function Backdrop({ src }: { src: string | null }) {
   return (
-    <div aria-hidden="true" className="absolute inset-0 overflow-hidden bg-radial-[at_15%_95%] from-raised to-black to-70%">
+    <div
+      aria-hidden="true"
+      className="absolute inset-0 overflow-hidden bg-radial-[at_15%_95%] from-raised to-black to-70%"
+    >
       <div className="absolute inset-0 opacity-40">
         <Picture src={src} alt="" className="size-full object-cover" />
       </div>
@@ -123,7 +126,10 @@ export function TitleStarting({ attempt, naming, backdrop, step, readout }: Star
       <div className="absolute inset-0 flex items-end overflow-y-auto pt-20 pr-[max(--spacing(6),7vw,env(safe-area-inset-right))] pb-[max(--spacing(8),11vh)] pl-[max(--spacing(6),7vw,env(safe-area-inset-left))]">
         <div className="flex w-full max-w-xl animate-appear flex-col gap-8 motion-reduce:animate-none">
           <Name naming={naming} />
-          <Steps steps={steps(attempt).map((stage, at) => (at === 1 && playing ? { ...stage, title: playing } : stage))} step={step} />
+          <Steps
+            steps={steps(attempt).map((stage, at) => (at === 1 && playing ? { ...stage, title: playing } : stage))}
+            step={step}
+          />
           {readout && <div className="min-h-5 text-sm text-soft">{readout}</div>}
           <PassedList title="Passed over" passed={attempt.passed} />
         </div>

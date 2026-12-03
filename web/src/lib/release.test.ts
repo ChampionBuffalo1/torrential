@@ -12,7 +12,10 @@ describe("readable", () => {
 
   test("a year in parentheses keeps neither parenthesis", () => {
     expect(readable("Sintel (2010)")).toEqual({ title: "Sintel", tags: "2010" });
-    expect(readable("Night of the Living Dead (1968) [1080p]")).toEqual({ title: "Night of the Living Dead", tags: "1968 [1080p]" });
+    expect(readable("Night of the Living Dead (1968) [1080p]")).toEqual({
+      title: "Night of the Living Dead",
+      tags: "1968 [1080p]",
+    });
   });
 
   test("a title that ends in a period before its tags drops the period", () => {
@@ -47,10 +50,18 @@ describe("seeds", () => {
   });
 
   test("a live count is counted, and an indexer's count is reported or doubted", () => {
-    expect(seedCount(release({ live: { from: "trackers", seeders: 12, leechers: 3 }, seeders: 12 }))).toEqual({ kind: "counted", count: "12" });
-    expect(seedCount(release({ live: { from: "dht", peers: 40 }, seeders: 40 }))).toEqual({ kind: "counted", count: "40" });
+    expect(seedCount(release({ live: { from: "trackers", seeders: 12, leechers: 3 }, seeders: 12 }))).toEqual({
+      kind: "counted",
+      count: "12",
+    });
+    expect(seedCount(release({ live: { from: "dht", peers: 40 }, seeders: 40 }))).toEqual({
+      kind: "counted",
+      count: "40",
+    });
     expect(seedCount(release({ seeders: 1105 }))).toEqual({ kind: "reported", count: "1,105" });
-    expect(seedCount(release({ seeds: [{ indexer: "knaben", seeders: 1105, doubtful: true }], seeders: 1105 }))).toEqual({ kind: "doubted", count: "1,105" });
+    expect(
+      seedCount(release({ seeds: [{ indexer: "knaben", seeders: 1105, doubtful: true }], seeders: 1105 })),
+    ).toEqual({ kind: "doubted", count: "1,105" });
     expect(seedCount(release({ live: { from: "unreachable" }, seeders: 9 }))).toEqual({ kind: "silent", count: "9" });
     expect(seedCount(release({ seeds: undefined, seeders: 7 }))).toEqual({ kind: "reported", count: "7" });
     expect(seedCount(release({ seeds: undefined, seeders: null }))).toEqual({ kind: "reported", count: "–" });

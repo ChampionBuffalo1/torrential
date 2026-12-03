@@ -222,7 +222,7 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
     },
     {
       "name": "play",
-      "about": "Play a video in your media player while it downloads",
+      "about": "Say where to watch: playback is in the web app, from torrential web, or on a TV with torrential tv play",
       "arguments": [
         {
           "name": "WORDS",
@@ -258,39 +258,6 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
           "help": "Print the address without opening a browser",
           "takes_value": false,
           "repeatable": false
-        }
-      ]
-    },
-    {
-      "name": "devices",
-      "about": "List, add, or remove the phones and TVs that watch from this computer",
-      "arguments": [],
-      "flags": [],
-      "subcommands": [
-        {
-          "name": "list",
-          "about": "List the paired devices and the open code, the default",
-          "arguments": [],
-          "flags": []
-        },
-        {
-          "name": "add",
-          "about": "Show a code and a QR code that let one more phone or TV in for 10 minutes",
-          "arguments": [],
-          "flags": []
-        },
-        {
-          "name": "remove",
-          "about": "Lock a device out at once",
-          "arguments": [
-            {
-              "name": "ID",
-              "help": "A device ID from torrential devices",
-              "required": true,
-              "repeatable": false
-            }
-          ],
-          "flags": []
         }
       ]
     },
@@ -493,61 +460,6 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
               "value_name": "NAME"
             }
           ]
-        }
-      ]
-    },
-    {
-      "name": "connect",
-      "about": "Drive the engine on another machine, such as a server or a NAS, or this machine's again",
-      "arguments": [
-        {
-          "name": "ADDRESS",
-          "help": "The engine's address: the link torrential devices add shows there, a URL, a host:port, or a machine's name, such as its Tailscale name",
-          "required": false,
-          "repeatable": false
-        }
-      ],
-      "flags": [
-        {
-          "name": "--code",
-          "help": "The code torrential devices add shows on the engine's machine",
-          "takes_value": true,
-          "repeatable": false,
-          "value_name": "CODE"
-        },
-        {
-          "name": "--local",
-          "help": "Drive this machine's engine again",
-          "takes_value": false,
-          "repeatable": false
-        }
-      ]
-    },
-    {
-      "name": "pull",
-      "about": "Copy a finished download from the engine on another machine to this one",
-      "arguments": [
-        {
-          "name": "ID",
-          "help": "A download ID from torrential status",
-          "required": true,
-          "repeatable": false
-        }
-      ],
-      "flags": [
-        {
-          "name": "--files",
-          "help": "Copy only files matching this glob or exact path. Repeat to add more",
-          "takes_value": true,
-          "repeatable": true,
-          "value_name": "GLOB"
-        },
-        {
-          "name": "--dir",
-          "help": "The folder to copy into. Defaults to the download folder on this machine",
-          "takes_value": true,
-          "repeatable": false,
-          "value_name": "DIR"
         }
       ]
     },
@@ -776,21 +688,88 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
     },
     {
       "name": "server",
-      "about": "Run the engine as a server on Linux: it starts at boot without a login, and paired devices reach it from anywhere",
+      "about": "Run the engine as a server on Linux: it starts at boot without a login, and anyone with an account signs in from anywhere",
       "arguments": [],
       "flags": [],
       "subcommands": [
         {
           "name": "install",
-          "about": "Start the engine at boot, keep it on the network, and show a code that pairs the first device",
+          "about": "Start the engine at boot and keep it on the network. Make the first account with torrential users add <name> --admin",
           "arguments": [],
           "flags": []
         },
         {
           "name": "uninstall",
-          "about": "Go back to an engine that starts at login and listens on the network only while a device is paired",
+          "about": "Go back to an engine that starts at login and listens on the network only once anyone has an account",
           "arguments": [],
           "flags": []
+        }
+      ]
+    },
+    {
+      "name": "users",
+      "about": "List, add, or remove the accounts people sign in to the web app with, or set a new password",
+      "arguments": [],
+      "flags": [],
+      "subcommands": [
+        {
+          "name": "list",
+          "about": "List the accounts, when each was added and last seen, and their open sessions, the default",
+          "arguments": [],
+          "flags": []
+        },
+        {
+          "name": "add",
+          "about": "Add an account. Its password is asked for twice, or read as one line from stdin, and the person changes it at their first sign-in, unless it is the first account",
+          "arguments": [
+            {
+              "name": "NAME",
+              "help": "The username, 1 to 64 characters, matched in any case",
+              "required": true,
+              "repeatable": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "--admin",
+              "help": "Make it an admin. The first account must be one",
+              "takes_value": false,
+              "repeatable": false
+            }
+          ]
+        },
+        {
+          "name": "passwd",
+          "about": "Set a new password, asked for as add asks. The person changes it at their next sign-in, and is signed out everywhere",
+          "arguments": [
+            {
+              "name": "NAME",
+              "help": "A username from torrential users",
+              "required": true,
+              "repeatable": false
+            }
+          ],
+          "flags": []
+        },
+        {
+          "name": "remove",
+          "about": "Remove an account and sign it out everywhere. The last admin stays",
+          "arguments": [
+            {
+              "name": "NAME",
+              "help": "A username from torrential users",
+              "required": true,
+              "repeatable": false
+            }
+          ],
+          "flags": [
+            {
+              "name": "--yes",
+              "help": "Remove it without asking",
+              "takes_value": false,
+              "repeatable": false
+            }
+          ]
         }
       ]
     },
@@ -1115,12 +1094,27 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
       "retryable": true
     },
     {
-      "code": "not_paired",
+      "code": "not_signed_in",
+      "exit": 6,
+      "retryable": false
+    },
+    {
+      "code": "bad_login",
       "exit": 6,
       "retryable": false
     },
     {
       "code": "local_only",
+      "exit": 6,
+      "retryable": false
+    },
+    {
+      "code": "admin_only",
+      "exit": 6,
+      "retryable": false
+    },
+    {
+      "code": "captcha_failed",
       "exit": 6,
       "retryable": false
     },

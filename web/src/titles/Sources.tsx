@@ -80,7 +80,12 @@ export function Sources({ video, label, kind, open: opened }: Props) {
             {describe(state, kind)}
           </p>
           {result && result.releases.length > 0 && (
-            <ol role="list" aria-label="Sources" aria-busy={state.kind === "searching" && state.stale} className="-mx-3 flex flex-col gap-px aria-busy:opacity-50">
+            <ol
+              role="list"
+              aria-label="Sources"
+              aria-busy={state.kind === "searching" && state.stale}
+              className="-mx-3 flex flex-col gap-px aria-busy:opacity-50"
+            >
               {result.releases.map((release, at) => (
                 <ResultRow
                   key={release.id}
@@ -90,7 +95,11 @@ export function Sources({ video, label, kind, open: opened }: Props) {
                   failed={release.failed && skipText(release.failed)}
                   action={
                     tvs.length > 0 && isVideo(release) ? (
-                      <CastButton look="row" label={`Play ${readable(release.name).title} on TV`} start={{ video, source: release.id }} />
+                      <CastButton
+                        look="row"
+                        label={`Play ${readable(release.name).title} on TV`}
+                        start={{ video, source: release.id }}
+                      />
                     ) : undefined
                   }
                 />

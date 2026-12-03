@@ -37,7 +37,10 @@ export function FeedbackLayer() {
             {note.text}
             {note.level !== undefined && (
               <div className="h-1 w-36 overflow-hidden rounded-full bg-white/25">
-                <div className="h-full w-(--level) rounded-full bg-white" style={{ "--level": `${note.level * 100}%` } as CSSProperties} />
+                <div
+                  className="h-full w-(--level) rounded-full bg-white"
+                  style={{ "--level": `${note.level * 100}%` } as CSSProperties}
+                />
               </div>
             )}
           </div>

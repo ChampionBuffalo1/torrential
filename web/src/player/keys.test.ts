@@ -3,7 +3,17 @@ import { leaveOnBack } from "./keys";
 
 /** A key press as the starting player hears it, which records whether it was cancelled. */
 function press(key: string, { keyCode = 0, metaKey = false } = {}) {
-  const event = { key, keyCode, metaKey, code: "", ctrlKey: false, altKey: false, shiftKey: false, cancelled: false, preventDefault() {} };
+  const event = {
+    key,
+    keyCode,
+    metaKey,
+    code: "",
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    cancelled: false,
+    preventDefault() {},
+  };
   event.preventDefault = () => void (event.cancelled = true);
   return event;
 }

@@ -116,7 +116,11 @@ function useOnlineLookup(id: string, file: number): OnlineLookup {
  * The exact match to show in place of `showing`, an online track timed for another release, or
  * null to keep it. A track the person `picked` from the menu stays.
  */
-export function upgrade(showing: SubtitleOption | null, picked: string | null, found: SubtitleOption[]): SubtitleOption | null {
+export function upgrade(
+  showing: SubtitleOption | null,
+  picked: string | null,
+  found: SubtitleOption[],
+): SubtitleOption | null {
   if (!showing || showing.exact || showing.key === picked) return null;
   return found.find((option) => option.exact && option.tag === showing.tag) ?? null;
 }
@@ -158,7 +162,9 @@ export function useSubtitleTracks(play: PlayInfo, media: MediaInfo): Subtitles {
   const all = useMemo(() => [...local, ...(found ?? [])], [local, found]);
 
   const wanted = useRef(preferences().subtitles);
-  const [key, setKey] = useState<string | null>(() => bestIn(local, wanted.current ? [wanted.current] : [])?.key ?? null);
+  const [key, setKey] = useState<string | null>(
+    () => bestIn(local, wanted.current ? [wanted.current] : [])?.key ?? null,
+  );
   /** The person has chosen in this session, so nothing turns on by itself any more. */
   const decided = useRef(false);
   /** The track the person last picked from the menu. */
@@ -205,7 +211,8 @@ export function useSubtitleTracks(play: PlayInfo, media: MediaInfo): Subtitles {
     }
     const languages = preferredLanguages(wanted.current);
     const again = all.find((option) => option.key === last.current && option.source);
-    const pick = again ?? bestIn(local, languages) ?? bestIn(found ?? [], languages) ?? local.find((option) => option.source);
+    const pick =
+      again ?? bestIn(local, languages) ?? bestIn(found ?? [], languages) ?? local.find((option) => option.source);
     if (!pick) return "none";
     show(pick.key);
     return pick;

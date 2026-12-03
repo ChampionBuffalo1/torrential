@@ -8,7 +8,12 @@ import { cardFacts } from "./words";
 function Poster({ card }: { card: TitleCard }) {
   return (
     <div className="relative aspect-2/3 overflow-hidden rounded-lg bg-raised outline-1 -outline-offset-1 outline-white/10 group-hover/card:outline-white/30">
-      <Picture src={artUrl(card.id, "poster")} alt="" className="absolute inset-0 size-full object-cover" fallback={<Blank kind={card.kind} />} />
+      <Picture
+        src={artUrl(card.id, "poster")}
+        alt=""
+        className="absolute inset-0 size-full object-cover"
+        fallback={<Blank kind={card.kind} />}
+      />
     </div>
   );
 }

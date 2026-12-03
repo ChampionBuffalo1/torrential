@@ -68,18 +68,33 @@ function Remote({ cast, volume, onDismiss }: { cast: Cast; volume: boolean; onDi
   const started = cast.state === "playing" || cast.state === "paused";
   const position = scrub ?? cast.position ?? 0;
   const status =
-    cast.state === "finding" ? `Finding a source for ${cast.name}` : cast.state === "loading" ? `Starting on ${cast.tv_name}` : `On ${cast.tv_name}`;
+    cast.state === "finding"
+      ? `Finding a source for ${cast.name}`
+      : cast.state === "loading"
+        ? `Starting on ${cast.tv_name}`
+        : `On ${cast.tv_name}`;
   return (
-    <section aria-label={`Playing on ${cast.tv_name}`} className="mx-auto flex max-w-4xl flex-col gap-1.5 px-4 py-2.5 sm:px-6">
+    <section
+      aria-label={`Playing on ${cast.tv_name}`}
+      className="mx-auto flex max-w-4xl flex-col gap-1.5 px-4 py-2.5 sm:px-6"
+    >
       <div className="flex items-center gap-3">
-        {started ? <TvIcon aria-hidden="true" className="size-5 shrink-0 fill-action" /> : <Spinner className="size-4 text-soft" />}
+        {started ? (
+          <TvIcon aria-hidden="true" className="size-5 shrink-0 fill-action" />
+        ) : (
+          <Spinner className="size-4 text-soft" />
+        )}
         <div className="flex min-w-0 flex-1 flex-col">
           <p className="truncate text-sm font-medium text-ink">{cast.name}</p>
           <p className="truncate text-xs text-soft">{status}</p>
         </div>
         {started && (
           <>
-            <ControlButton label="Back 10 seconds" onClick={() => act({ action: "seek", position: Math.max(0, (cast.position ?? 0) - 10) })} className="max-sm:hidden">
+            <ControlButton
+              label="Back 10 seconds"
+              onClick={() => act({ action: "seek", position: Math.max(0, (cast.position ?? 0) - 10) })}
+              className="max-sm:hidden"
+            >
               <BackwardIcon />
             </ControlButton>
             <ControlButton
@@ -91,7 +106,9 @@ function Remote({ cast, volume, onDismiss }: { cast: Cast; volume: boolean; onDi
             </ControlButton>
             <ControlButton
               label="Forward 30 seconds"
-              onClick={() => act({ action: "seek", position: Math.min(cast.duration ?? Infinity, (cast.position ?? 0) + 30) })}
+              onClick={() =>
+                act({ action: "seek", position: Math.min(cast.duration ?? Infinity, (cast.position ?? 0) + 30) })
+              }
               className="max-sm:hidden"
             >
               <ForwardIcon />

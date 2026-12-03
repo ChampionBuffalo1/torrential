@@ -1,8 +1,9 @@
 // The engine's HTTP API, served on the same origin as this app (http://127.0.0.1:47919 by default,
-// or the Mac's address on the home network for a paired phone or TV).
+// or the address of the computer running it on the home network for a phone or TV).
 //
 // Every JSON type comes from wire.ts, which `cargo test` writes from the Rust types that make the JSON.
-// A failed request answers with a 4xx or 5xx status and `{ "error": ApiError }`.
+// A failed request answers with a 4xx or 5xx status and `{ "error": ApiError }`. A viewer gets 403
+// `admin_only` from each route marked admin only.
 //
 //   POST /api/search      { q, category?, limit?, fresh? }   NDJSON stream of SearchMessage
 //   POST /api/play        { ref, file?, unlisted?, incognito? }  PlayInfo
@@ -14,16 +15,17 @@
 //   GET  /api/thumbnail?id=&file=&t=                    JPEG, see thumbnailUrl
 //   POST /api/ffmpeg      {}                            NDJSON stream of FfmpegMessage
 //   GET  /api/pieces?id=&file=                          FilePieces
-//   GET  /api/events                                    server-sent events, each `data:` a JobEvent
-//   GET  /api/jobs                                      { jobs: Job[] }
+//   GET  /api/events                                    server-sent events, each `data:` a JobEvent, a viewer's of only the downloads they played, and no one's of another person's incognito downloads
+//   GET  /api/jobs                                      { jobs: Job[] }, as /api/events names them
 //   POST /api/files       { ref }                       FilesReply
-//   POST /api/get         { ref, unlisted?, incognito? }  { job: Job }, a play no one watches yet
+//   POST /api/get         { ref, unlisted?, incognito? }  { job: Job }, a play no one watches yet, admin only
 //   POST /api/incognito/end  { session }                { changes: Change[] }, deletes what the session downloaded
-//   POST /api/pause | /api/resume  { refs }               { changes: Change[] }
-//   POST /api/remove      { refs, delete? }              { changes: Change[] }
+//   POST /api/pause | /api/resume  { refs }               { changes: Change[] }, admin only
+//   POST /api/remove      { refs, delete? }              { changes: Change[] }, admin only
+//   GET  /api/storage                                   Storage, the plays folder and who played each download, admin only
 //   GET  /{id}/{file index}/{name}                      the file's bytes, with Range support
 //
-// Films and series, by IMDb ID:
+// Films and series, by IMDb ID. Where each person stopped and what they saved are theirs alone:
 //
 //   GET  /api/titles?q=                                    TitleSearch
 //   GET  /api/title?id=                                    TitlePage
@@ -31,24 +33,37 @@
 //   GET  /api/title/sources?video=[&width=&height=&scale=&playback=]   NDJSON stream of SearchMessage
 //   POST /api/title/play     PlayTitle                     NDJSON stream of PlayMessage
 //   POST /api/watched        Position                      Saved
+//   POST /api/played         Beat                          {}, counts the watch time of a link play or of any play in incognito, and keeps no position
 //   POST /api/watched/forget Forget                        {}
 //   POST /api/library        { title, saved }              { saved: boolean }
 //   GET  /api/home                                         Home
+//   POST /api/history/clear  {}                            {}, forgets what the person watched and the downloads they joined
 //
-// Phones and TVs. A browser on the home network that is not paired gets 401 from every route, and
-// /pair for every page. Only the Mac itself may add and remove devices:
+// Accounts. A browser that is not signed in gets 401 from every route, and the engine's own
+// /login?next= page for every page:
 //
 //   GET  /api/me                                           Me
-//   GET  /api/devices                                      DeviceList
-//   POST /api/devices/add                                  DeviceList, with a new offer
-//   POST /api/devices/remove   { id }                      DeviceList
+//   POST /api/login            SignIn                      { user: User }, or 403 `captcha_failed` from the network when the engine has Turnstile keys and Cloudflare does not pass `turnstile`
+//   POST /api/setup            SignIn                      { user: User }, only from the computer running torrential while it has no account
+//   POST /api/logout           {}                          {}
+//   POST /api/password         NewPassword                 {}, and ends the person's other sessions
+//
+// The people with an account, for the admin page and `torrential users`, admin only. Usernames match in any case:
+//
+//   GET  /api/admin/users                                  People, with where another device signs in
+//   POST /api/admin/users/add       AddPerson              People, the first an admin's, the rest with a password to change at sign-in
+//   POST /api/admin/users/password  ResetPassword          People, with a password to change at sign-in and their sessions ended
+//   POST /api/admin/users/remove    RemovePerson           People, unless it is the only admin; their downloads become the oldest admin's
+//   POST /api/admin/users/role      SetRole                People, unless it leaves no admin, and their sessions ended
+//   POST /api/admin/users/rename    Rename                 People
+//   GET  /api/admin/watch-time?range=4w|12w|year&offset=   WatchTime, hours watched by person, days and weeks `offset` minutes east of UTC
 //
 // The engine:
 //
 //   GET  /api/version                                      Version
 //   GET  /api/branding                                     Branding
 //
-// Play on TV. A paired phone may cast and work the remote too:
+// Play on TV. A phone may cast and work the remote too:
 //
 //   GET  /api/tvs                                          TvList, as known now
 //   POST /api/tvs              { fresh? }                  TvList, after a search of the home network
@@ -56,8 +71,10 @@
 //   POST /api/cast/control     { tv?, ...CastAction }       { cast: Cast }
 
 import type {
+  AddPerson,
   AttemptEvent,
   AudioTrack,
+  Beat,
   Branding,
   Cast,
   CastAction,
@@ -84,12 +101,16 @@ import type {
   Job,
   Kind,
   MediaInfo,
+  Me,
+  NewPassword,
   Next,
   OnlineSubtitle,
   OnlineSubtitles,
   OnlineTitle,
   Decoders,
   Decoding,
+  People,
+  Person,
   PlayInfo,
   Playback,
   PlayingLine,
@@ -98,13 +119,20 @@ import type {
   Progress,
   Quality,
   Release,
+  RemovePerson,
+  Rename,
+  ResetPassword,
   Resolution,
+  Role,
   Saved,
   SearchMessage as EngineSearchMessage,
   SearchResult,
   Season,
+  SetRole,
+  SignIn,
   Skip,
   SourceReport,
+  Storage,
   StreamedFile,
   SubtitleTrack,
   Swarm,
@@ -114,10 +142,12 @@ import type {
   TorrentFile,
   Tv,
   TvList,
+  User,
   Version,
   VideoTrack,
   Viewer,
   Watched,
+  WatchTime,
 } from "./wire";
 import { THUMBNAIL_EVERY } from "./wire";
 import { incognitoSession } from "./lib/incognito";
@@ -147,12 +177,16 @@ export type {
   Job,
   Kind,
   MediaInfo,
+  Me,
+  NewPassword,
   Next,
   OnlineSubtitle,
   OnlineSubtitles,
   OnlineTitle,
   Decoders,
   Decoding,
+  People,
+  Person,
   PlayInfo,
   Playback,
   PlayTitle,
@@ -160,10 +194,13 @@ export type {
   Quality,
   Release,
   Resolution,
+  Role,
   SearchResult,
   Season,
+  SignIn,
   Skip,
   SourceReport,
+  Storage,
   StreamedFile,
   SubtitleTrack,
   Swarm,
@@ -173,10 +210,12 @@ export type {
   TorrentFile,
   Tv,
   TvList,
+  User,
   Version,
   VideoTrack,
   Viewer,
   Watched,
+  WatchTime,
 };
 
 /** A failed request's error: the engine's, or one this app names when the engine cannot answer. */
@@ -195,7 +234,8 @@ export function mediaErrorCode(code: number): `media_error_${number}` {
 }
 
 /** The codes this app gives what fails in the browser, beside the engine's. */
-type AppErrorCode = typeof ENGINE_UNREACHABLE | typeof STREAM_FAILED | typeof STREAM_ENDED_EARLY | `media_error_${number}`;
+type AppErrorCode =
+  typeof ENGINE_UNREACHABLE | typeof STREAM_FAILED | typeof STREAM_ENDED_EARLY | `media_error_${number}`;
 
 /** One line of the /api/search stream. `update` repeats with the results so far as each source answers. */
 export type SearchMessage = Exclude<EngineSearchMessage, { type: "error" }> | { type: "error"; error: ApiError };
@@ -231,9 +271,14 @@ export function asApiError(thrown: unknown): ApiError {
   return thrown instanceof EngineError ? thrown.error : UNREACHABLE;
 }
 
-/** A phone or TV that was removed on the Mac goes to the page that pairs it again. */
-function leaveIfUnpaired(response: Response): void {
-  if (response.status === 401) location.assign("/pair");
+/** The engine's sign-in page, which comes back to `next`, a same-origin path, afterwards. */
+export function signInPath(next: string): string {
+  return `/login?next=${encodeURIComponent(next)}`;
+}
+
+/** A browser whose session ended, or that never signed in, goes to sign in and then comes back here. */
+function leaveIfSignedOut(response: Response): void {
+  if (response.status === 401) location.assign(signInPath(location.pathname + location.search));
 }
 
 /**
@@ -241,7 +286,7 @@ function leaveIfUnpaired(response: Response): void {
  * name is a proxy in front of an engine that is not running.
  */
 export async function errorOf(response: Response): Promise<ApiError> {
-  leaveIfUnpaired(response);
+  leaveIfSignedOut(response);
   const body = (await response.json().catch(() => null)) as { error?: ApiError } | null;
   const unnamed: ApiError =
     response.status >= 500 ? UNREACHABLE : { code: "internal", message: `the engine answered ${response.status}` };
@@ -258,12 +303,6 @@ async function answered(path: string, init?: RequestInit): Promise<Response> {
 /** The JSON a request answers. A body that stops arriving, as when its request is aborted, rejects instead of answering null. */
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await answered(path, init)).json() as Promise<T>;
-}
-
-/** Sends a phone or TV the Mac removed to the page that pairs it again. */
-export async function checkPaired(): Promise<void> {
-  const response = await fetch("/api/me").catch(() => null);
-  if (response) leaveIfUnpaired(response);
 }
 
 /** The JSON values of an NDJSON body, one per line, as they arrive. */
@@ -298,7 +337,12 @@ async function* searchMessages(path: string, init: RequestInit): AsyncGenerator<
 }
 
 function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  return request<T>(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
+  return request<T>(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
 }
 
 /** Yields the results so far each time a source answers. The last message is `done` or `error`. */
@@ -308,7 +352,12 @@ export async function* search(
 ): AsyncGenerator<SearchMessage> {
   const { signal, ...rest } = options;
   const body = JSON.stringify({ q: query, ...rest });
-  yield* searchMessages("/api/search", { method: "POST", headers: { "content-type": "application/json" }, body, signal });
+  yield* searchMessages("/api/search", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+    signal,
+  });
 }
 
 /** What keeps a download started now from the Downloads page: link mode, or this browser's incognito session, whose end deletes it. */
@@ -403,9 +452,15 @@ export function download(ref: string): Promise<Job> {
   return post<{ job: Job }>("/api/get", { ref, ...hidden() }).then((body) => body.job);
 }
 
+export function storage(signal?: AbortSignal): Promise<Storage> {
+  return request<Storage>("/api/storage", { signal });
+}
+
 /** `remove` deletes the files too, wherever they are. */
 export function change(action: "pause" | "resume" | "remove", refs: string[]): Promise<Change[]> {
-  return post<{ changes: Change[] }>(`/api/${action}`, { refs, delete: action === "remove" }).then((body) => body.changes);
+  return post<{ changes: Change[] }>(`/api/${action}`, { refs, delete: action === "remove" }).then(
+    (body) => body.changes,
+  );
 }
 
 /**
@@ -418,8 +473,8 @@ export function watchJobs(onEvent: (event: JobEvent) => void, onConnection?: (co
   source.onopen = () => onConnection?.(true);
   source.onerror = () => {
     onConnection?.(false);
-    // The browser gives up on a stream the engine refused, which it does once a device is removed.
-    if (source.readyState === EventSource.CLOSED) void checkPaired();
+    // The browser gives up on a stream the engine refused, which it does once the session ends.
+    if (source.readyState === EventSource.CLOSED) void fetch("/api/me").then(leaveIfSignedOut, () => {});
   };
   return () => source.close();
 }
@@ -433,7 +488,10 @@ export function title(id: string, signal?: AbortSignal): Promise<TitlePage> {
 }
 
 /** A same-origin image URL. Answers 204, which fails to load, when the catalog has no such picture. */
-export function artUrl(id: string, kind: "poster" | "background" | "logo" | { season: number; episode: number }): string {
+export function artUrl(
+  id: string,
+  kind: "poster" | "background" | "logo" | { season: number; episode: number },
+): string {
   const params =
     typeof kind === "string"
       ? new URLSearchParams({ id, kind })
@@ -442,7 +500,11 @@ export function artUrl(id: string, kind: "poster" | "background" | "logo" | { se
 }
 
 /** The releases of one film or episode, ranked for playing in this browser, as each source answers. The last message is `done` or `error`. */
-export async function* sources(video: string, viewer?: Promise<Viewer>, signal?: AbortSignal): AsyncGenerator<SearchMessage> {
+export async function* sources(
+  video: string,
+  viewer?: Promise<Viewer>,
+  signal?: AbortSignal,
+): AsyncGenerator<SearchMessage> {
   const params = new URLSearchParams({ video });
   const measured = await viewer;
   if (measured) {
@@ -469,11 +531,27 @@ export async function* playTitle(request: PlayTitle, signal?: AbortSignal): Asyn
  * Kept alive past the page, since the player saves when the page hides.
  */
 export function saveWatched(entry: Position): Promise<Saved> {
-  const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(entry), keepalive: true };
+  const init = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(entry),
+    keepalive: true,
+  };
   return request<Saved>("/api/watched", init);
 }
 
 /** Forgets where a film or an episode stopped, so it plays from the beginning. */
+/** A beat of a link play, or of any play in incognito, which counts watch time. */
+export function played(beat: Omit<Beat, "incognito">): Promise<void> {
+  const init = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...beat, incognito: incognitoSession() ?? undefined }),
+    keepalive: true,
+  };
+  return request<object>("/api/played", init).then(() => {});
+}
+
 export function forgetWatched(video: string): Promise<void> {
   const forget: Forget = { video };
   return post<object>("/api/watched/forget", forget).then(() => {});
@@ -485,6 +563,67 @@ export function setSaved(title: string, saved: boolean): Promise<boolean> {
 
 export function home(signal?: AbortSignal): Promise<Home> {
   return request<Home>("/api/home", { signal });
+}
+
+export function clearHistory(): Promise<void> {
+  return post<object>("/api/history/clear", {}).then(() => {});
+}
+
+export function me(): Promise<Me> {
+  return request<Me>("/api/me");
+}
+
+/** Ends this person's other sessions. A wrong current password, or a new one that is too short or too common, is refused with a message to show. */
+export function changePassword(current: string, chosen: string): Promise<void> {
+  const body: NewPassword = { current, new: chosen };
+  return post<object>("/api/password", body).then(() => {});
+}
+
+/** Keeps the password the admin set, so the web app stops asking for a new one. */
+export function keepPassword(): Promise<void> {
+  return post<object>("/api/password/keep", {}).then(() => {});
+}
+
+export function signOut(): Promise<void> {
+  return post<object>("/api/logout", {}).then(() => {});
+}
+
+export function people(signal?: AbortSignal): Promise<People> {
+  return request<People>("/api/admin/users", { signal });
+}
+
+export type Range = "4w" | "12w" | "year";
+
+/** Hours watched in `range`, by this browser's days and weeks. */
+export function watchTime(range: Range, signal?: AbortSignal): Promise<WatchTime> {
+  const offset = -new Date().getTimezoneOffset();
+  return request<WatchTime>(`/api/admin/watch-time?range=${range}&offset=${offset}`, { signal });
+}
+
+export function addPerson(person: AddPerson): Promise<People> {
+  return post("/api/admin/users/add", person);
+}
+
+/** `password` is temporary: the person chooses their own at their next sign-in, and is signed out everywhere until then. */
+export function resetPassword(name: string, password: string): Promise<People> {
+  const body: ResetPassword = { name, password };
+  return post("/api/admin/users/password", body);
+}
+
+export function removePerson(name: string): Promise<People> {
+  const body: RemovePerson = { name };
+  return post("/api/admin/users/remove", body);
+}
+
+/** Signs the person out everywhere. */
+export function setRole(name: string, role: Role): Promise<People> {
+  const body: SetRole = { name, role };
+  return post("/api/admin/users/role", body);
+}
+
+export function rename(name: string, to: string): Promise<People> {
+  const body: Rename = { name, to };
+  return post("/api/admin/users/rename", body);
 }
 
 export function branding(): Promise<Branding> {

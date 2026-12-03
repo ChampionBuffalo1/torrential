@@ -122,12 +122,15 @@ export function Steps({ steps, step, waiting = false }: { steps: Step[]; step: n
         >
           <div className="flex h-lh w-5 shrink-0 items-center justify-center">
             {at < step && <CheckIcon className="size-4 fill-action" />}
-            {at === step && (waiting ? <div className="size-2 rounded-full bg-ink" /> : <Spinner className="size-4 text-ink" />)}
+            {at === step &&
+              (waiting ? <div className="size-2 rounded-full bg-ink" /> : <Spinner className="size-4 text-ink" />)}
             {at > step && <div className="size-1.5 rounded-full bg-rule" />}
           </div>
           <div className="flex min-w-0 flex-col gap-0.5">
             <p className="group-data-[state=now]/step:font-medium">{stage.title}</p>
-            {at === step && stage.detail && <p className="max-w-[52ch] text-sm text-pretty text-pencil tabular-nums">{stage.detail}</p>}
+            {at === step && stage.detail && (
+              <p className="max-w-[52ch] text-sm text-pretty text-pencil tabular-nums">{stage.detail}</p>
+            )}
           </div>
         </li>
       ))}
@@ -142,7 +145,10 @@ export const READING: Step[] = [
 ];
 
 const STEPS: Step[] = [
-  { title: "Finding the files", detail: "Asking peers what is in this torrent. With few peers this can take up to a minute." },
+  {
+    title: "Finding the files",
+    detail: "Asking peers what is in this torrent. With few peers this can take up to a minute.",
+  },
   ...READING,
 ];
 
@@ -175,7 +181,11 @@ export function Starting({ step, name, readout, source = null }: StartingProps) 
         {(release || source) && (
           <div className="flex flex-col gap-2">
             {source && <SourceLabel source={source} />}
-            {release && <h1 className="text-3xl font-semibold tracking-tight text-balance text-ink sm:text-4xl">{release.title}</h1>}
+            {release && (
+              <h1 className="text-3xl font-semibold tracking-tight text-balance text-ink sm:text-4xl">
+                {release.title}
+              </h1>
+            )}
             {release?.tags && <p className="text-sm text-pencil">{release.tags}</p>}
           </div>
         )}
@@ -229,7 +239,10 @@ export function Buffering({ play, quiet = false }: { play: PlayInfo; quiet?: boo
   if (!waiting || patient) return null;
   const { progress } = job;
   return (
-    <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center">
+    <div
+      role="status"
+      className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center"
+    >
       <div className="flex flex-col items-center gap-3 rounded-2xl bg-black/55 px-6 py-5 backdrop-blur-md">
         <Spinner className="size-8 text-white" />
         {fetching && !quiet && (
@@ -321,9 +334,22 @@ interface ProblemProps {
 }
 
 /** Playback cannot go on. Says why in the engine's words, and what to do. */
-export function Problem({ title, error, children, fix, note, also, onRetry, onBack, back = "Back to search" }: ProblemProps) {
+export function Problem({
+  title,
+  error,
+  children,
+  fix,
+  note,
+  also,
+  onRetry,
+  onBack,
+  back = "Back to search",
+}: ProblemProps) {
   return (
-    <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center gap-5 bg-black/70 p-6 text-center">
+    <div
+      role="alert"
+      className="absolute inset-0 flex flex-col items-center justify-center gap-5 bg-black/70 p-6 text-center"
+    >
       <div className="flex max-w-[52ch] flex-col gap-2">
         <h2 className="text-lg font-medium text-balance text-ink">{title}</h2>
         {error && <p className="text-sm text-pretty text-soft">{sentence(error.message)}</p>}

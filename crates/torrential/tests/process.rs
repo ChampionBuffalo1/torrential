@@ -9,7 +9,7 @@ use torrential_core::protocol::{Request, WIRE_VERSION};
 use torrential_daemon::wire::{Access, Client};
 
 mod common;
-use common::{Home, alive, eventually, hooks, kill, portless, read_post};
+use common::{Home, alive, eventually, hooks, kill, read_post};
 
 const ARCH: &str = "9b521219bc48550140a666f74a29048ed78e933b";
 
@@ -194,7 +194,10 @@ fn a_newer_client_uses_an_engine_that_plays_a_film_and_switches_it_once_the_film
     let (pid, _) = home.engine().unwrap();
     // A player asks for the end of a file that has not arrived, so its stream stays open.
     let mut player = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
-    let ask = format!("GET /{id}/0/enwiki.xml.bz2 HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=23514217000-\r\n\r\n");
+    let bearer = home.bearer();
+    let ask = format!(
+        "GET /{id}/0/enwiki.xml.bz2 HTTP/1.1\r\nHost: 127.0.0.1\r\n{bearer}\r\nRange: bytes=23514217000-\r\n\r\n"
+    );
     player.write_all(ask.as_bytes()).unwrap();
     let mut head = [0; 12];
     player.read_exact(&mut head).unwrap();
@@ -560,7 +563,6 @@ fn server_install_lingers_starts_the_service_and_shows_a_code_and_uninstall_undo
     let uid = unsafe { libc::geteuid() };
     assert_eq!((install["result"].as_str(), install["lingering"].as_bool()), (Some("installed"), Some(true)));
     assert_eq!(install["unit"].as_str(), Some(service.unit.display().to_string().as_str()));
-    assert_eq!(install["offer"]["code"].as_str().map(str::len), Some(6), "{install}");
     assert_eq!(
         service.calls(),
         format!(
@@ -605,19 +607,73 @@ fn engine_run_with_server_runs_a_server_and_leaves_config_yaml_alone() {
     assert!(!home.path("th/config/config.yaml").exists(), "the image's engine writes no server line");
 }
 
+#[test]
+fn an_engine_with_one_turnstile_key_refuses_to_start_and_names_the_other() {
+    for (set, missing) in [
+        ("TORRENTIAL_TURNSTILE_SITE_KEY", "TORRENTIAL_TURNSTILE_SECRET_KEY"),
+        ("TORRENTIAL_TURNSTILE_SECRET_KEY", "TORRENTIAL_TURNSTILE_SITE_KEY"),
+    ] {
+        let home = Home::new().with(set, "0x4AAAAAAAkey");
+        let run = home.run(&["engine", "run"]);
+        assert_eq!(run.code, 2, "{}", run.stderr);
+        let said = format!("{missing} is not set, and Turnstile needs both of its keys");
+        assert!(run.stderr.contains(&said) && !run.stderr.contains("0x4AAAAAAAkey"), "{}", run.stderr);
+    }
+}
+
+#[test]
+fn users_manages_accounts_through_the_engine_with_passwords_piped_in() {
+    let home = Home::new().with(hooks::ENGINE, "fake");
+    let users = |args: &[&str], stdin: &str| {
+        let out = home.command(&[&["users"], args].concat()).write_stdin(stdin).output().unwrap();
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+        (out.status.code().unwrap(), text(out.stdout), text(out.stderr))
+    };
+    let header = "NAME\tROLE\tADDED\tLAST SEEN\tSESSIONS\n";
+
+    let ada = users(&["add", "ada", "--admin"], "correct horse battery\n");
+    assert_eq!(
+        ada,
+        (0, format!("{header}ada\tadmin\tnow\tnever\t0\n# 1 account\n# added ada, the admin\n"), "".into())
+    );
+    let bo = users(&["add", "bo"], "battery staple horse\n");
+    assert!(bo.1.ends_with("bo\tviewer\tnow\tnever\t0\n# 2 accounts\n# added bo, who chooses their own password at their first sign-in\n"), "{bo:?}");
+    let reset = users(&["passwd", "BO"], "horse battery staple\n");
+    assert!(
+        reset.1.ends_with("# set a new password for BO, who chooses their own at their next sign-in\n"),
+        "{reset:?}"
+    );
+    assert_eq!(
+        users(&["passwd", "bo"], "horse\n").2,
+        "error[usage]: A password needs 8 to 256 characters, so choose another.\n"
+    );
+
+    let unasked = users(&["remove", "bo"], "");
+    assert_eq!(
+        (unasked.0, unasked.2.as_str()),
+        (2, "error[confirmation_required]: removing bo needs confirmation\nhint: add --yes to confirm\n")
+    );
+    let last = users(&["remove", "ada", "--yes"], "");
+    assert_eq!(
+        (last.0, last.2.as_str()),
+        (2, "error[usage]: this is the only admin, so make another person an admin first\n")
+    );
+    let removed = users(&["remove", "bo", "--yes"], "");
+    assert!(removed.1.ends_with("# 1 account\n# removed bo\n"), "{removed:?}");
+    let listed: Value = serde_json::from_str(&users(&["list", "--json"], "").1).unwrap();
+    assert_eq!(
+        (&listed["type"], &listed["users"][0]["name"], &listed["users"][0]["role"]),
+        (&json!("users"), &json!("ada"), &json!("admin"))
+    );
+}
+
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn server_install_says_it_runs_only_on_linux() {
     let home = Home::new();
     let run = home.run(&["server", "install", "--json"]);
     assert_eq!(run.code, 2, "{}", run.stderr);
-    assert_eq!(
-        (run.json()["error"]["message"].as_str(), run.json()["error"]["hint"].as_str()),
-        (
-            Some("torrential server runs only on Linux"),
-            Some("on this computer, torrential devices add lets a phone or TV in")
-        )
-    );
+    assert_eq!(run.json()["error"]["message"].as_str(), Some("torrential server runs only on Linux"));
 }
 
 // Its stand-ins are for launchd and systemd; W4 tests the Windows logon task in CI.
@@ -734,117 +790,22 @@ fn search_get_and_wait_rechecks_a_completed_download() {
     assert_eq!(last["outcome"], "done");
 }
 
-const NIGHT: &str = "4c1e9a5d3b8e2f1c4a5d3b8e2f1c4a5d3b8e2f1c";
-
-/// Puts `PORT` in place of the player port, which is another one when a second engine holds it.
 #[test]
-fn play_json_names_the_video_and_its_subtitles_and_opens_nothing() {
-    let home = Home::new().with(hooks::ENGINE, "fake").with(hooks::FAKE_RATE, "1MiB");
-    assert_eq!(home.run(&["search", "night", "of", "the", "living", "dead"]).code, 0);
-    let doc = home.json(&["play", "4c1e9a", "--json"]);
-    let streams: Vec<(u64, String, u64, String)> = doc["streams"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| {
-            let url = portless(s["url"].as_str().unwrap());
-            (s["index"].as_u64().unwrap(), s["path"].as_str().unwrap().into(), s["size"].as_u64().unwrap(), url)
-        })
-        .collect();
-    assert_eq!(
-        streams,
-        [
-            (
-                0,
-                "night_of_the_living_dead.mp4".into(),
-                747 << 20,
-                format!("http://127.0.0.1:PORT/{NIGHT}/0/night_of_the_living_dead.mp4")
-            ),
-            (
-                3,
-                "night_of_the_living_dead.srt".into(),
-                49 << 10,
-                format!("http://127.0.0.1:PORT/{NIGHT}/3/night_of_the_living_dead.srt")
-            ),
-        ]
-    );
-    assert_eq!(
-        (doc["type"].as_str(), doc["name"].as_str(), doc["job"]["id"].as_str(), doc["next"].as_str()),
-        (Some("play"), Some("night_of_the_living_dead"), Some(NIGHT), Some("torrential status 4c1e9a"))
-    );
-    assert_eq!(
-        doc["job"]["selection"],
-        serde_json::json!({"kind": "patterns", "value": ["night_of_the_living_dead.mp4", "night_of_the_living_dead.srt"]})
-    );
-}
-
-#[test]
-fn play_searches_for_words_and_for_an_id_that_names_nothing() {
-    let home = Home::new().with(hooks::ENGINE, "fake").with(hooks::FAKE_RATE, "1MiB");
-    for words in [&["night", "of", "the", "living", "dead"][..], &["dead"]] {
-        let doc = home.json(&[&["play"], words, &["--json"]].concat());
+fn play_points_to_the_web_app_and_starts_nothing() {
+    let home = Home::new().with(hooks::ENGINE, "fake");
+    for words in [&["4c1e9a"][..], &["tt0063350"], &["night", "of", "the", "living", "dead"]] {
+        let run = home.run(&[&["play"], words].concat());
         assert_eq!(
-            (doc["name"].as_str(), doc["job"]["id"].as_str()),
-            (Some("Night of the Living Dead (1968)"), Some(NIGHT)),
+            (run.code, run.stderr.as_str()),
+            (
+                2,
+                "error[usage]: torrential play no longer opens a media player, as playback is in the web app\nhint: \
+                 run torrential web to watch, or torrential tv play to play on a TV\n"
+            ),
             "{words:?}"
         );
     }
-    let nothing = home.run(&["play", "zzzz", "nothing"]);
-    assert_eq!(
-        (nothing.code, nothing.stderr.as_str()),
-        (
-            3,
-            "error[not_found]: no video result matches \"zzzz nothing\"\nhint: run torrential search zzzz nothing to \
-             see all results\nnext: torrential search zzzz nothing\n"
-        )
-    );
-}
-
-#[test]
-fn play_refuses_a_torrent_without_a_video() {
-    let home = Home::new().with(hooks::ENGINE, "fake");
-    assert_eq!(home.run(&["search", "night", "of", "the", "living", "dead"]).code, 0);
-    let run = home.run(&["play", "c48e01"]);
-    assert_eq!(
-        (run.code, run.stderr.as_str()),
-        (
-            7,
-            "error[no_selection]: Night of the Living Dead score has no video file\nhint: run torrential files c48e01 \
-             to list its files\nnext: torrential files c48e01\n"
-        )
-    );
-}
-
-// Its stand-in mpv is a shell script.
-#[cfg(unix)]
-#[test]
-fn play_opens_the_configured_player_with_the_subtitles_and_the_system_language() {
-    let mut home = Home::new().with(hooks::ENGINE, "fake").with(hooks::FAKE_RATE, "1MiB");
-    let argv = home.path("argv");
-    let bin = home.stub("mpv", &format!("printf '%s\\n' \"$@\" > {}.part\nmv {0}.part {0}", argv.display()));
-    home.write_config("player: mpv\n");
-    home.set("PATH", &format!("{}:/usr/bin:/bin", bin.display()));
-    assert_eq!(home.run(&["search", "night", "of", "the", "living", "dead"]).code, 0);
-    let run = home.run(&["play", "4c1e9a"]);
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (
-            0,
-            "4c1e9a night_of_the_living_dead\nvideo:     night_of_the_living_dead.mp4 (747 MiB)\nsubtitles: \
-             night_of_the_living_dead.srt\n# playing in mpv · the download continues\nnext:      torrential \
-             status 4c1e9a\n"
-        ),
-        "{}",
-        run.stderr
-    );
-    eventually("the player starts", Duration::from_secs(10), || argv.exists());
-    assert_eq!(
-        portless(&std::fs::read_to_string(&argv).unwrap()),
-        format!(
-            "--sub-file=http://127.0.0.1:PORT/{NIGHT}/3/night_of_the_living_dead.srt\n--slang=en\n\
-             --force-media-title=night_of_the_living_dead\nhttp://127.0.0.1:PORT/{NIGHT}/0/night_of_the_living_dead.mp4\n"
-        )
-    );
+    assert!(home.engine().is_none(), "play started no engine");
 }
 
 #[test]
@@ -1254,7 +1215,11 @@ fn web_prints_the_address_of_the_web_app_and_opens_it_unless_told_not_to() {
     });
 
     let mut page = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    page.write_all(b"GET /api/jobs HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let bearer = home.bearer();
+    page.write_all(
+        format!("GET /api/jobs HTTP/1.1\r\nHost: 127.0.0.1\r\n{bearer}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .unwrap();
     let mut answer = String::new();
     page.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");

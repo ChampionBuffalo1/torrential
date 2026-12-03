@@ -5,7 +5,6 @@ use torrential_core::Error;
 use torrential_core::Job;
 use torrential_core::protocol::Request;
 
-use super::remote::Remotes;
 use super::{connect, emit, launch};
 use crate::cli::DaemonCommand;
 use crate::output::theme::Token;
@@ -18,15 +17,9 @@ pub fn run(command: DaemonCommand, env: &Env, mode: Mode) -> Result<u8, Error> {
     let paths = Paths::from_process(env)?;
     match command {
         DaemonCommand::Status => {
-            let chosen = Remotes::using(&paths)?;
-            let found = match &chosen {
-                Some(chosen) => Some(connect::remote(chosen, env)?),
-                None => connect::running(&paths, env)?,
-            };
-            let local = chosen.is_none();
-            let log = local.then(|| paths.log().display().to_string());
-            // The login service starts this machine's engine, so it says nothing of one on another.
-            let service_binary = if local { service::starts_another(env, &paths) } else { None };
+            let found = connect::running(&paths, env)?;
+            let log = paths.log().display().to_string();
+            let service_binary = service::starts_another(env, &paths);
             let this_version = env.version();
             let report = match found {
                 Some(mut conn) => {
@@ -35,14 +28,9 @@ pub fn run(command: DaemonCommand, env: &Env, mode: Mode) -> Result<u8, Error> {
                     DaemonReport {
                         engine: "running",
                         pid: Some(conn.pid),
-                        notice: local
-                            .then(|| {
-                                connect::mismatch(Some(&conn.engine_version), service_binary.as_deref(), &this_version)
-                            })
-                            .flatten(),
+                        notice: connect::mismatch(Some(&conn.engine_version), service_binary.as_deref(), &this_version),
                         version: Some(conn.engine_version.clone()),
                         address: Some(conn.engine.address().to_string()),
-                        device: chosen.map(|chosen| chosen.device),
                         log,
                         downloads,
                         this_version,
@@ -54,7 +42,6 @@ pub fn run(command: DaemonCommand, env: &Env, mode: Mode) -> Result<u8, Error> {
                     pid: None,
                     version: None,
                     address: None,
-                    device: None,
                     log,
                     downloads: None,
                     notice: connect::mismatch(None, service_binary.as_deref(), &this_version),
@@ -140,12 +127,8 @@ pub struct DaemonReport {
     pub version: Option<String>,
     /// Where the engine serves the web app and this torrential's requests.
     pub address: Option<String>,
-    /// This machine's device ID on the engine on another machine that `torrential connect` chose.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub device: Option<String>,
-    /// The log of this machine's engine. An engine on another machine keeps its own there.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub log: Option<String>,
+    /// The engine's log.
+    pub log: String,
     pub downloads: Option<usize>,
     /// The version of this torrential, which the engine should run.
     pub this_version: String,
@@ -170,17 +153,11 @@ pub fn daemon_status(report: &DaemonReport) -> Doc {
     if let Some(address) = &report.address {
         fields.push(("address", Cell::new(address.clone())));
     }
-    let mut summary: Vec<String> = report.notice.iter().cloned().collect();
-    if let Some(device) = &report.device {
-        fields.push(("device", Cell::new(device.clone())));
-        summary.push("an engine on another machine; torrential connect --local drives this machine's".to_string());
-    }
+    let summary: Vec<String> = report.notice.iter().cloned().collect();
     if let Some(service) = &report.service_binary {
         fields.push(("service", Cell::new(service.clone())));
     }
-    if let Some(log) = &report.log {
-        fields.push(("log", Cell::new(log.clone())));
-    }
+    fields.push(("log", Cell::new(report.log.clone())));
     let next = if report.service_binary.is_some() { "torrential engine install" } else { "torrential status" };
     Doc { body: Body::Fields { title: Vec::new(), fields }, summary, next: Some(next.to_string()) }
 }

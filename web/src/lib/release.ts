@@ -48,7 +48,8 @@ export type SeedKind = "counted" | "reported" | "doubted" | "silent";
 
 /** A release's seeders and how they were learned. A dash when nobody knows. */
 export function seedCount(release: Release): { kind: SeedKind; count: string } {
-  const live = release.live?.from === "trackers" ? release.live.seeders : release.live?.from === "dht" ? release.live.peers : null;
+  const live =
+    release.live?.from === "trackers" ? release.live.seeders : release.live?.from === "dht" ? release.live.peers : null;
   if (live !== null) return { kind: "counted", count: live.toLocaleString("en") };
   const count = release.seeders === null ? "–" : release.seeders.toLocaleString("en");
   if (release.live?.from === "unreachable") return { kind: "silent", count };

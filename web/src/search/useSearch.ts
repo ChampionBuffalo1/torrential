@@ -9,9 +9,11 @@ export type SearchState =
   | { kind: "done"; result: SearchResult }
   | { kind: "failed"; error: ApiError };
 
-
 /** Follows the search stream that `open` starts, and starts it again whenever `key` changes. A null key is idle. */
-export function useSearchStream(key: string | null, open: (signal: AbortSignal) => AsyncGenerator<SearchMessage>): SearchState {
+export function useSearchStream(
+  key: string | null,
+  open: (signal: AbortSignal) => AsyncGenerator<SearchMessage>,
+): SearchState {
   const [state, setState] = useState<SearchState>({ kind: "idle" });
   const opener = useRef(open);
   opener.current = open;

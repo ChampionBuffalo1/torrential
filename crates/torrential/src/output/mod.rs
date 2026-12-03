@@ -191,11 +191,9 @@ torrential_core::words! {
     pub enum DocKind {
         Cast = "cast",
         Completions = "completions",
-        Connect = "connect",
         Daemon = "daemon",
         DaemonService = "daemon_service",
         DaemonStop = "daemon_stop",
-        Devices = "devices",
         Doctor = "doctor",
         Error = "error",
         Files = "files",
@@ -203,7 +201,6 @@ torrential_core::words! {
         Indexers = "indexers",
         Play = "play",
         Progress = "progress",
-        Pull = "pull",
         Result = "result",
         Schema = "schema",
         Server = "server",
@@ -216,6 +213,7 @@ torrential_core::words! {
         Tvs = "tvs",
         Update = "update",
         UpdateCheck = "update_check",
+        Users = "users",
         Web = "web",
     }
 }
