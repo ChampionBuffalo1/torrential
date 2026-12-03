@@ -356,8 +356,9 @@ export class RemuxSource implements Source {
         const full = error instanceof DOMException && error.name === "QuotaExceededError";
         if (!full || attempt >= 20) throw error;
         // The buffer holds less of a high-bitrate video than BUFFER_AHEAD seconds. Keep less, and wait for playback to use some.
+        // The browser frees what was played before it refuses. A removal here would run on to the next keyframe, which can
+        // lie past the playhead and take the frames it plays.
         this.ahead = Math.max(LEAST_AHEAD, Math.min(this.ahead, this.aheadNow()) * 0.7);
-        await this.remove(buffer, 0, Math.max(0, this.element.currentTime - 5));
         while (current() && this.aheadNow() > this.ahead) await sleep(250);
         if (attempt > 2) await sleep(1000);
       }
