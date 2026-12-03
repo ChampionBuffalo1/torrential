@@ -69,13 +69,14 @@ pub enum Incognito {
     None,
 }
 
-/// `branding`: what the web app calls itself in its header and browser tab, the tab's icon, and
-/// the icon beside the name in the header.
+/// `branding`: what the web app calls itself in its header and browser tab, the tab's icon, the
+/// icon beside the name in the header, and the picture behind the sign-in page.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Branding {
     pub name: Option<String>,
     pub favicon: Option<Image>,
     pub icon: Option<Image>,
+    pub background: Option<Image>,
 }
 
 /// A URL the browser loads, or a file on the engine's machine that it serves.
@@ -91,6 +92,7 @@ struct BrandingFile {
     name: Option<String>,
     favicon: Option<Spanned<String>>,
     icon: Option<Spanned<String>>,
+    background: Option<Spanned<String>>,
 }
 
 /// How devices outside the home reach the engine.
@@ -902,6 +904,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         name: file.branding.name,
         favicon: image("favicon", file.branding.favicon)?,
         icon: image("icon", file.branding.icon)?,
+        background: image("background", file.branding.background)?,
     };
     let moved = |old: &str, new: &str, line: u64| (Some(line), format!("{old} is now {new}, under torrent"));
     if let Some(old) = &file.torrent_interface {
@@ -1157,6 +1160,19 @@ sources:
         assert_eq!(
             icon("branding:\n  icon: logo.svg\n"),
             Err((Some(2), "branding.icon \"logo.svg\" must be a URL, an absolute path, or start with ~/".to_string()))
+        );
+        let background = |text: &str| parse(text, &env()).map(|c| c.branding.background);
+        assert_eq!(background(""), Ok(None));
+        assert_eq!(
+            background("branding:\n  background: ~/wall.jpg\n"),
+            Ok(Some(Image::File(Path::new(HOME).join("wall.jpg"))))
+        );
+        assert_eq!(
+            background("branding:\n  background: wall.jpg\n"),
+            Err((
+                Some(2),
+                "branding.background \"wall.jpg\" must be a URL, an absolute path, or start with ~/".to_string()
+            ))
         );
     }
 

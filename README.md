@@ -188,6 +188,7 @@ branding:
   name: Cinema # the web app's name in its header and browser tab, default torrential
   favicon: ~/icon.png # the browser tab's icon: a file on the engine's machine, or a URL
   icon: ~/logo.svg # the icon beside the name in the header, the same way
+  background: ~/wall.jpg # a picture behind the sign-in page, darkened, with the form on a card over it; a file or a URL
 telemetry: # watch time for the admin page, which never leaves this machine
   watch_time: false # record none
   keep: 90 days # how long the hourly watch time is kept, default 400 days, or forever

@@ -99,6 +99,8 @@ struct Outside {
     exposure: crate::config::Exposure,
     /// The Turnstile keys the engine started with: none, unless a test says.
     turnstile: Option<crate::env::Turnstile>,
+    /// `branding` in config.yaml.
+    branding: crate::config::Branding,
 }
 
 impl Default for Outside {
@@ -119,6 +121,7 @@ impl Default for Outside {
             search: None,
             exposure: crate::config::Exposure::default(),
             turnstile: None,
+            branding: crate::config::Branding::default(),
         }
     }
 }
@@ -243,7 +246,7 @@ impl Harness {
             access: &dir.path().join(TOKEN_FILE),
             exposure: outside.exposure.clone(),
             news: None,
-            branding: Default::default(),
+            branding: outside.branding.clone(),
             telemetry: Default::default(),
             turnstile: outside.turnstile.clone(),
         };

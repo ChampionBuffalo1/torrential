@@ -6,7 +6,7 @@ const INDEX: &str = "/index.html";
 /// Vite names these files by a hash of their content, so a browser can keep them for good.
 const HASHED: &str = "/assets/";
 
-const TYPES: [(&str, &str); 14] = [
+const TYPES: [(&str, &str); 15] = [
     ("html", "text/html; charset=utf-8"),
     ("js", "text/javascript; charset=utf-8"),
     ("css", "text/css; charset=utf-8"),
@@ -15,6 +15,7 @@ const TYPES: [(&str, &str); 14] = [
     ("svg", "image/svg+xml"),
     ("png", "image/png"),
     ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
     ("webp", "image/webp"),
     ("ico", "image/x-icon"),
     ("woff2", "font/woff2"),
