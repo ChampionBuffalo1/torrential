@@ -1,0 +1,227 @@
+{
+  "scenario": "A tracker added in Prowlarr whose test search finds nothing in the app's categories: the app answers 400, Prowlarr retries once with forceSave=true and gives up.",
+  "prowlarr": "3.1.0.5799",
+  "app": "sonarr",
+  "app_version": "4.0.20.3014",
+  "server": "http://proxy:8080/prowlarr/sonarr",
+  "exchanges": [
+    {
+      "method": "POST",
+      "path": "/api/v3/indexer",
+      "query": "",
+      "request_headers": {
+        "user-agent": "Prowlarr/3.1.0.5799 (alpine 3.24.4)",
+        "accept": "application/json",
+        "x-api-key": "APP_KEY",
+        "content-type": "application/json"
+      },
+      "request_body": {
+        "id": 0,
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "enableInteractiveSearch": true,
+        "priority": 25,
+        "name": "Fake Tracker (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/1/",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "apiPath",
+            "value": "/api",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "apiKey",
+            "value": "PROWLARR_KEY",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "categories",
+            "value": [
+              5000,
+              5040
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "animeCategories",
+            "value": [
+              5070
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "animeStandardFormatSearch",
+            "value": true,
+            "type": "checkbox",
+            "advanced": false
+          },
+          {
+            "name": "additionalParameters",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1,
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "seedCriteria.seedRatio",
+            "type": "number",
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seedTime",
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "seedCriteria.seasonPackSeedTime",
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false,
+            "type": "checkbox",
+            "advanced": true
+          }
+        ]
+      },
+      "status": 400,
+      "response_headers": {
+        "content-type": "application/json"
+      },
+      "response_body": [
+        {
+          "isWarning": false,
+          "propertyName": "",
+          "errorMessage": "Query successful, but no results in the configured categories were returned from your indexer. This may be an issue with the indexer or your indexer category settings.",
+          "severity": "error"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v3/indexer",
+      "query": "forceSave=true",
+      "request_headers": {
+        "user-agent": "Prowlarr/3.1.0.5799 (alpine 3.24.4)",
+        "accept": "application/json",
+        "x-api-key": "APP_KEY",
+        "content-type": "application/json"
+      },
+      "request_body": {
+        "id": 0,
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "enableInteractiveSearch": true,
+        "priority": 25,
+        "name": "Fake Tracker (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/1/",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "apiPath",
+            "value": "/api",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "apiKey",
+            "value": "PROWLARR_KEY",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "categories",
+            "value": [
+              5000,
+              5040
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "animeCategories",
+            "value": [
+              5070
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "animeStandardFormatSearch",
+            "value": true,
+            "type": "checkbox",
+            "advanced": false
+          },
+          {
+            "name": "additionalParameters",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1,
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "seedCriteria.seedRatio",
+            "type": "number",
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seedTime",
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "seedCriteria.seasonPackSeedTime",
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false,
+            "type": "checkbox",
+            "advanced": true
+          }
+        ]
+      },
+      "status": 400,
+      "response_headers": {
+        "content-type": "application/json"
+      },
+      "response_body": [
+        {
+          "isWarning": false,
+          "propertyName": "",
+          "errorMessage": "Query successful, but no results in the configured categories were returned from your indexer. This may be an issue with the indexer or your indexer category settings.",
+          "severity": "error"
+        }
+      ]
+    }
+  ]
+}

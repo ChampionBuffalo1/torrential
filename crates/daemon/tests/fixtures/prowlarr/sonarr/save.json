@@ -1,0 +1,108 @@
+{
+  "scenario": "Save of a new app (AddOnly), with no trackers yet.",
+  "prowlarr": "3.1.0.5799",
+  "app": "sonarr",
+  "app_version": "4.0.20.3014",
+  "server": "http://proxy:8080/prowlarr/sonarr",
+  "exchanges": [
+    {
+      "method": "POST",
+      "path": "/api/v3/indexer/test",
+      "query": "",
+      "request_headers": {
+        "user-agent": "Prowlarr/3.1.0.5799 (alpine 3.24.4)",
+        "accept": "application/json",
+        "x-api-key": "APP_KEY",
+        "content-type": "application/json"
+      },
+      "request_body": {
+        "id": 0,
+        "enableRss": false,
+        "enableAutomaticSearch": false,
+        "enableInteractiveSearch": false,
+        "priority": 25,
+        "name": "Test (Prowlarr)",
+        "implementation": "Newznab",
+        "configContract": "NewznabSettings",
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/0/",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "apiPath",
+            "value": "/api",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "apiKey",
+            "value": "PROWLARR_KEY",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "categories",
+            "value": [
+              5000,
+              5010,
+              5020,
+              5030,
+              5040,
+              5045,
+              5050,
+              5090
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "animeCategories",
+            "value": [
+              5070
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "animeStandardFormatSearch",
+            "value": true,
+            "type": "checkbox",
+            "advanced": false
+          },
+          {
+            "name": "additionalParameters",
+            "type": "textbox",
+            "advanced": true
+          }
+        ]
+      },
+      "status": 200,
+      "response_headers": {
+        "content-type": "application/json; charset=utf-8",
+        "x-application-version": "4.0.20.3014"
+      },
+      "response_body": "{}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v3/indexer",
+      "query": "",
+      "request_headers": {
+        "user-agent": "Prowlarr/3.1.0.5799 (alpine 3.24.4)",
+        "accept": "application/json",
+        "x-api-key": "APP_KEY"
+      },
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "content-type": "application/json; charset=utf-8",
+        "x-application-version": "4.0.20.3014"
+      },
+      "response_body": []
+    }
+  ]
+}

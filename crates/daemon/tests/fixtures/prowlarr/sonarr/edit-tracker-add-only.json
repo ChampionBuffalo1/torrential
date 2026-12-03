@@ -1,0 +1,8 @@
+{
+  "scenario": "A tracker edited in Prowlarr, app on AddOnly: no calls.",
+  "prowlarr": "3.1.0.5799",
+  "app": "sonarr",
+  "app_version": "4.0.20.3014",
+  "server": "http://proxy:8080/prowlarr/sonarr",
+  "exchanges": []
+}
