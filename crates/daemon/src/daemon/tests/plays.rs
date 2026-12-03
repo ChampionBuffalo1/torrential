@@ -89,6 +89,22 @@ async fn get_and_a_play_by_hand_download_into_the_downloads_folder() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_get_and_a_play_from_the_command_line_count_for_the_oldest_admin() {
+    let h = Harness::new();
+    let (kept, watched) =
+        (torrent(0xb3, "kept", &[("kept.iso", MIB)]), torrent(0xb4, "watched", &[("watched.mp4", MIB)]));
+    let get = GetRequest { target: h.torrent_file(&kept), dir: None, files: vec![], max_size: None, dry_run: false };
+    assert!(matches!(h.ask_cli(Request::Get(get)).await, Response::Get { .. }));
+    let play = PlayRequest { target: h.torrent_file(&watched), dir: None, files: vec![0] };
+    assert!(matches!(h.ask_cli(Request::Play(play)).await, Response::Play { .. }));
+    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
+    let mut rows = conn.prepare("SELECT user, first FROM job_users").unwrap();
+    let players: Vec<(String, bool)> =
+        rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    assert_eq!(players, [("ada".into(), true), ("ada".into(), true)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rm_deletes_a_plays_folder_and_trashes_the_files_of_a_download_in_the_persons_folder_only_when_asked() {
     let h = Harness::new();
     h.swarm.set_rate(100 * GIB);

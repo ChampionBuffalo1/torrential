@@ -446,6 +446,24 @@ async fn the_command_line_adds_resets_and_removes_accounts_and_keeps_an_admin() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_role_change_ends_the_persons_sessions_and_never_leaves_no_admin() {
+    let h = Harness::new();
+    no_account(&h);
+    let person = |name: &str, role: &str| json!({ "name": name, "password": PASSWORD, "role": role });
+    manage(&h, "add", person("ada", "admin")).await;
+    manage(&h, "add", person("bo", "viewer")).await;
+    let last = manage(&h, "role", json!({ "name": "ada", "role": "viewer" })).await;
+    assert_eq!(last.error(), is((400, "usage", "this is the only admin, so make another person an admin first")));
+    let mut phone = mac_again(h.running.ctx.http_port);
+    phone.sign("/api/login", &[], json!({ "username": "bo", "password": PASSWORD, "remember": true })).await;
+    assert_eq!(phone.get("/api/me").await.json()["user"]["role"], json!("viewer"));
+
+    let made = manage(&h, "role", json!({ "name": "Bo", "role": "admin" })).await;
+    assert_eq!(made.json()["users"][1]["role"], json!("admin"));
+    assert_eq!(phone.get("/api/me").await.error(), is(NOT_SIGNED_IN), "a role change ends their sessions");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_request_from_the_network_must_name_this_mac_and_come_from_its_own_page() {
     let ip = lan();
     let h = Harness::new();

@@ -47,7 +47,7 @@ function useSearchKey() {
 }
 
 /** `current` is the page of the main navigation this one is, if any. */
-export function Header({ current }: { current: "search" | "downloads" | null }) {
+export function Header({ current }: { current: "search" | "downloads" | "admin" | null }) {
   useSearchKey();
   const { jobs, link } = useJobs();
   const brand = useBrand();
@@ -121,6 +121,19 @@ export function Header({ current }: { current: "search" | "downloads" | null }) 
                 {active}
               </span>
             )}
+          </Link>
+        )}
+        {admin && (
+          <Link
+            href="/admin"
+            aria-label="Users and watch time"
+            title="Users and watch time"
+            aria-current={current === "admin" ? "page" : undefined}
+            className={item}
+          >
+            <Icon>
+              <path d="M3 13V9M8 13V4M13 13V7" />
+            </Icon>
           </Link>
         )}
         <span aria-hidden="true" className="mx-1.5 h-5 w-px bg-rule max-sm:hidden" />

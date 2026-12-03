@@ -50,6 +50,25 @@ impl Home {
     fn open(&self, token: &Token, now: i64) -> Option<Session> {
         self.accounts.session(&token.hex(), PHONE, now).unwrap()
     }
+
+    /// A download, started in the incognito session `incognito` if any.
+    fn job(&self, id: &str, incognito: Option<&str>) {
+        let sql = "INSERT INTO jobs (id, info_hash, dir, selection, max_size, intent, added_at, incognito) \
+                   VALUES (?1, 'h', x'', '[]', 0, 'running', 1, ?2)";
+        self.sql().execute(sql, params![id, incognito]).unwrap();
+    }
+
+    /// Each download's players, such as `j1 ada started`.
+    fn players(&self) -> Vec<String> {
+        let sql = self.sql();
+        let mut rows = sql
+            .prepare(
+                "SELECT job || ' ' || users.name || iif(first, ' started', '') FROM job_users \
+                 JOIN users ON users.id = user ORDER BY job, name",
+            )
+            .unwrap();
+        rows.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    }
 }
 
 fn usage(result: Result<impl fmt::Debug, Error>) -> String {
@@ -286,7 +305,7 @@ async fn a_role_change_ends_all_their_sessions() {
     let theo = home.add("theo", Role::Viewer, NOW).await;
     let (session, token) = home.sign_in("theo", PASSWORD, NOW).await.unwrap();
     assert_eq!(session.role, Role::Viewer);
-    home.accounts.set_role(&theo.id, Role::Admin).unwrap();
+    home.accounts.set_role(&theo.id, Role::Admin, NOW).unwrap();
     assert_eq!(home.open(&token, NOW), None);
 }
 
@@ -294,15 +313,15 @@ async fn a_role_change_ends_all_their_sessions() {
 async fn the_only_admin_cannot_be_removed_or_made_a_viewer() {
     let home = Home::new();
     let maya = home.add("maya", Role::Admin, NOW).await;
-    assert_eq!(usage(home.accounts.remove(&maya.id)), ONLY_ADMIN);
-    assert_eq!(usage(home.accounts.set_role(&maya.id, Role::Viewer)), ONLY_ADMIN);
+    assert_eq!(usage(home.accounts.remove(&maya.id, NOW)), ONLY_ADMIN);
+    assert_eq!(usage(home.accounts.set_role(&maya.id, Role::Viewer, NOW)), ONLY_ADMIN);
     let theo = home.add("theo", Role::Viewer, NOW).await;
-    home.accounts.set_role(&theo.id, Role::Admin).unwrap();
-    home.accounts.set_role(&maya.id, Role::Viewer).unwrap();
-    assert_eq!(usage(home.accounts.remove(&theo.id)), ONLY_ADMIN);
-    home.accounts.remove(&maya.id).unwrap();
+    home.accounts.set_role(&theo.id, Role::Admin, NOW).unwrap();
+    home.accounts.set_role(&maya.id, Role::Viewer, NOW).unwrap();
+    assert_eq!(usage(home.accounts.remove(&theo.id, NOW)), ONLY_ADMIN);
+    home.accounts.remove(&maya.id, NOW).unwrap();
     assert_eq!(home.accounts.find("maya").unwrap(), None);
-    assert_eq!(home.accounts.remove(&maya.id).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(home.accounts.remove(&maya.id, NOW).unwrap_err().code, ErrorCode::NotFound);
 }
 
 #[tokio::test]
@@ -313,30 +332,57 @@ async fn the_oldest_admin_is_chosen_by_role_not_by_who_came_first() {
     let maya = home.add("maya", Role::Admin, NOW + 1).await;
     let ines = home.add("ines", Role::Admin, NOW + 2).await;
     assert_eq!(home.accounts.oldest_admin().unwrap(), Some(maya.id.clone()));
-    home.accounts.remove(&maya.id).unwrap();
+    home.accounts.remove(&maya.id, NOW).unwrap();
     assert_eq!(home.accounts.oldest_admin().unwrap(), Some(ines.id));
 }
 
 #[tokio::test]
 async fn making_an_admin_gives_the_downloads_no_one_has_to_the_oldest_admin() {
     let home = Home::new();
-    let job = |id: &str| {
-        let sql = "INSERT INTO jobs (id, info_hash, dir, selection, max_size, intent, added_at) \
-                   VALUES (?1, 'h', x'', '[]', 0, 'running', 1)";
-        home.sql().execute(sql, [id]).unwrap();
-    };
-    let owners = || -> Vec<(String, String, bool)> {
-        let sql = home.sql();
-        let mut rows = sql
-            .prepare("SELECT job, users.name, first FROM job_users JOIN users ON users.id = user ORDER BY job")
-            .unwrap();
-        rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap()
-    };
-    job("j1");
+    home.job("j1", None);
     home.add("ada", Role::Admin, NOW).await;
-    job("j2");
+    home.job("j2", None);
     home.add("bo", Role::Viewer, NOW + 1).await;
-    assert_eq!(owners(), [("j1".into(), "ada".into(), true)], "a viewer is given nothing");
+    assert_eq!(home.players(), ["j1 ada started"], "a viewer is given nothing");
     home.add("cy", Role::Admin, NOW + 2).await;
-    assert_eq!(owners(), [("j1".into(), "ada".into(), true), ("j2".into(), "ada".into(), true)]);
+    assert_eq!(home.players(), ["j1 ada started", "j2 ada started"]);
+}
+
+#[tokio::test]
+async fn making_a_viewer_an_admin_gives_the_downloads_no_one_has_to_the_oldest_admin() {
+    let home = Home::new();
+    let bo = home.add("bo", Role::Viewer, NOW).await;
+    home.job("j1", None);
+    home.job("j2", Some("tab"));
+    home.accounts.set_role(&bo.id, Role::Admin, NOW).unwrap();
+    assert_eq!(home.players(), ["j1 bo started"], "an incognito download stays no one's");
+}
+
+#[tokio::test]
+async fn removing_someone_gives_the_downloads_they_started_to_the_oldest_admin() {
+    let home = Home::new();
+    let ada = home.add("ada", Role::Admin, NOW).await;
+    let bo = home.add("bo", Role::Viewer, NOW).await;
+    let cy = home.add("cy", Role::Viewer, NOW).await;
+    let sql = home.sql();
+    let played = |job: &str, user: &User, first: bool| {
+        sql.execute("INSERT INTO job_users VALUES (?1, ?2, ?3, 0)", params![job, user.id, first]).unwrap();
+    };
+    home.job("j1", None);
+    played("j1", &bo, true);
+    played("j1", &cy, false);
+    home.job("j2", None);
+    played("j2", &bo, true);
+    played("j2", &ada, false);
+    home.job("j3", Some("tab"));
+    played("j3", &bo, true);
+    sql.execute("INSERT INTO watched VALUES (?1, 'tt0063350', 'tt0063350', 1, NULL, NULL, 0)", [&bo.id]).unwrap();
+    let (_, token) = home.sign_in("bo", PASSWORD, NOW).await.unwrap();
+
+    home.accounts.remove(&bo.id, NOW).unwrap();
+    assert_eq!(home.players(), ["j1 ada started", "j1 cy", "j2 ada started"]);
+    assert_eq!(home.open(&token, NOW), None);
+    let left: i64 = sql.query_row("SELECT count(*) FROM watched", [], |r| r.get(0)).unwrap();
+    let jobs: i64 = sql.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0)).unwrap();
+    assert_eq!((left, jobs), (0, 3), "their history goes and every download stays");
 }

@@ -122,11 +122,13 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
 async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Result<Value, Error> {
     let owner = &ctx.owner;
     match (request.method, route) {
-        (Method::Get, "me") => accounts::me(asker),
-        (Method::Get, "admin/users") => users::list(ctx),
+        (Method::Get, "me") => accounts::me(ctx, asker),
+        (Method::Get, "admin/users") => users::list(ctx).await,
         (Method::Post, "admin/users/add") => users::add(ctx, accounts::read(request)?).await,
-        (Method::Post, "admin/users/remove") => users::remove(ctx, body(request)?),
+        (Method::Post, "admin/users/remove") => users::remove(ctx, body(request)?).await,
         (Method::Post, "admin/users/password") => users::password(ctx, accounts::read(request)?).await,
+        (Method::Post, "admin/users/role") => users::role(ctx, body(request)?).await,
+        (Method::Post, "admin/users/rename") => users::rename(ctx, body(request)?).await,
         (Method::Get, "storage") => storage::storage(ctx).await,
         (Method::Get, "tvs") => value(ctx.casts.list()),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,

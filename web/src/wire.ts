@@ -509,7 +509,11 @@ export type User = { id: string, name: string, role: Role,
 /**
  * An admin set the password, so the person chooses their own before anything else.
  */
-must_change: boolean, };
+must_change: boolean,
+/**
+ * Their place in the order people were added, from 0, which picks their colour.
+ */
+color: number, };
 
 export type Me = { user: User, };
 
@@ -530,9 +534,31 @@ seen_at: number | null,
 /**
  * Sessions still open.
  */
-sessions: number, };
+sessions: number,
+/**
+ * Films and episodes they have a place in.
+ */
+in_history: number,
+/**
+ * The bytes of the plays they started.
+ */
+space: number, };
 
-export type People = { users: Array<Person>, };
+export type Reach = { address: string,
+/**
+ * A QR code of `address`, as an SVG document.
+ */
+qr_svg: string, };
+
+export type People = { users: Array<Person>,
+/**
+ * `plays.max` in config.yaml, which everyone's plays share, or `None` for none.
+ */
+max: number | null,
+/**
+ * Where another phone or computer signs in, unless this machine has no address to give.
+ */
+reach: Reach | null, };
 
 export type AddPerson = { name: string,
 /**
@@ -544,6 +570,10 @@ password: string, role: Role, };
 export type RemovePerson = { name: string, };
 
 export type ResetPassword = { name: string, password: string, };
+
+export type SetRole = { name: string, role: Role, };
+
+export type Rename = { name: string, to: string, };
 
 export type Share = { user: string, name: string, bytes: number, };
 

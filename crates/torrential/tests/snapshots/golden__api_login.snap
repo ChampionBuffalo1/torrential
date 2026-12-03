@@ -10,7 +10,8 @@ expression: value
       "id": "[redacted]",
       "name": "ada",
       "role": "admin",
-      "must_change": false
+      "must_change": false,
+      "color": 0
     }
   },
   "set_cookie": "torrential_session=[token]; Path=/; HttpOnly; SameSite=Strict",

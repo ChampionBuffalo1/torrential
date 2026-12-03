@@ -73,6 +73,13 @@ impl Shelf {
         self.read(&sql, params![user, title.as_str()])
     }
 
+    /// How many films and episodes `user` has a place in.
+    pub fn in_history(&self, user: &UserId) -> Result<u32, Error> {
+        self.conn()
+            .query_row("SELECT count(*) FROM watched WHERE user = ?1", [user], |r| r.get(0))
+            .map_err(|e| self.fail(e))
+    }
+
     /// The most recently watched film or episode of each title, the most recent first.
     pub fn recent(&self, user: &UserId, most: usize) -> Result<Vec<Watched>, Error> {
         let sql = "SELECT video, position, duration, release, updated_at FROM (\

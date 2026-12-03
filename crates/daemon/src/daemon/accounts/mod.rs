@@ -35,6 +35,13 @@ const BUSY: Duration = Duration::from_secs(5);
 /// until 12 hours pass with no request.
 const LIVE: &str =
     "CASE sessions.remember WHEN 1 THEN sessions.added_at + 400 * 86400 ELSE sessions.seen_at + 12 * 3600 END > :now";
+/// Makes the oldest admin the one who started each download that has no one, at time `?1`. Incognito
+/// downloads stay no one's.
+const CLAIM: &str = "INSERT INTO job_users (job, user, first, added_at) \
+     SELECT jobs.id, admin.id, 1, ?1 FROM jobs, \
+     (SELECT id FROM users WHERE role = 'admin' ORDER BY added_at, rowid LIMIT 1) AS admin \
+     WHERE jobs.incognito IS NULL AND NOT EXISTS (SELECT 1 FROM job_users WHERE job = jobs.id AND first = 1) \
+     ON CONFLICT (job, user) DO UPDATE SET first = 1";
 /// What `user` reads, then the password's PHC string.
 const USER: &str = "users.id, users.name, users.role, users.added_at, users.password_at, users.must_change, \
                     users.seen_at, users.password";
@@ -190,9 +197,7 @@ impl Accounts {
         now: i64,
         only: &str,
     ) -> Result<User, Error> {
-        if name.trim() != name || !(1..=64).contains(&name.chars().count()) {
-            return Err(Error::new(ErrorCode::Usage, "a username is 1 to 64 characters, with no space at either end"));
-        }
+        check_name(name)?;
         let hash = self.hash(name, password).await?;
         let user = User {
             id: UserId(new_id()?),
@@ -212,23 +217,11 @@ impl Accounts {
             ),
             params![user.id, user.name, hash, role, now, must_change],
         );
-        match added {
-            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) => {
-                return Err(Error::new(ErrorCode::Usage, format!("someone already has the username {name}")));
-            }
-            Ok(0) => return Err(Error::new(ErrorCode::Usage, "torrential is set up already, so sign in")),
-            added => added.map_err(|e| self.fail(e))?,
-        };
-        // Downloads from before there was an admin become the oldest admin's.
+        if added.map_err(|e| self.taken(e, name))? == 0 {
+            return Err(Error::new(ErrorCode::Usage, "torrential is set up already, so sign in"));
+        }
         if role == Role::Admin {
-            tx.execute(
-                "INSERT INTO job_users (job, user, first, added_at) \
-                 SELECT jobs.id, admin.id, 1, ?1 FROM jobs, \
-                 (SELECT id FROM users WHERE role = 'admin' ORDER BY added_at, rowid LIMIT 1) AS admin \
-                 WHERE NOT EXISTS (SELECT 1 FROM job_users WHERE job = jobs.id)",
-                [now],
-            )
-            .map_err(|e| self.fail(e))?;
+            tx.execute(CLAIM, [now]).map_err(|e| self.fail(e))?;
         }
         tx.commit().map_err(|e| self.fail(e))?;
         Ok(user)
@@ -326,8 +319,7 @@ impl Accounts {
         Ok(self.end_others(&session.user, &session.id)?)
     }
 
-    #[cfg_attr(not(test), allow(dead_code, reason = "the admin page calls it"))]
-    pub(crate) fn set_role(&self, id: &UserId, role: Role) -> Result<(), Error> {
+    pub(crate) fn set_role(&self, id: &UserId, role: Role, now: i64) -> Result<(), Error> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(|e| self.fail(e))?;
         if role == Role::Viewer {
@@ -338,17 +330,39 @@ impl Accounts {
         if changed == 0 {
             return Err(gone());
         }
+        if role == Role::Admin {
+            tx.execute(CLAIM, [now]).map_err(|e| self.fail(e))?;
+        }
         tx.execute("DELETE FROM sessions WHERE user = ?1", [id]).map_err(|e| self.fail(e))?;
         tx.commit().map_err(|e| self.fail(e))?;
         self.ended();
         Ok(())
     }
 
-    pub(crate) fn remove(&self, id: &UserId) -> Result<(), Error> {
+    /// Removes an account with its history, sessions and watch time. The downloads it started
+    /// become the oldest admin's.
+    pub(crate) fn rename(&self, id: &UserId, name: &str) -> Result<(), Error> {
+        check_name(name)?;
+        let changed = self
+            .conn()
+            .execute("UPDATE users SET name = ?1 WHERE id = ?2", params![name, id])
+            .map_err(|e| self.taken(e, name))?;
+        if changed == 0 { Err(gone()) } else { Ok(()) }
+    }
+
+    fn taken(&self, e: rusqlite::Error, name: &str) -> Error {
+        if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
+            return Error::new(ErrorCode::Usage, format!("someone already has the username {name}"));
+        }
+        self.fail(e)
+    }
+
+    pub(crate) fn remove(&self, id: &UserId, now: i64) -> Result<(), Error> {
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(|e| self.fail(e))?;
         self.keep_an_admin(&tx, id)?;
         tx.execute("DELETE FROM users WHERE id = ?1", [id]).map_err(|e| self.fail(e))?;
+        tx.execute(CLAIM, [now]).map_err(|e| self.fail(e))?;
         tx.commit().map_err(|e| self.fail(e))?;
         self.ended();
         Ok(())
@@ -529,6 +543,13 @@ fn user(r: &Row) -> rusqlite::Result<User> {
         must_change: r.get(5)?,
         seen_at: r.get(6)?,
     })
+}
+
+fn check_name(name: &str) -> Result<(), Error> {
+    if name.trim() != name || !(1..=64).contains(&name.chars().count()) {
+        return Err(Error::new(ErrorCode::Usage, "a username is 1 to 64 characters, with no space at either end"));
+    }
+    Ok(())
 }
 
 fn gone() -> Error {

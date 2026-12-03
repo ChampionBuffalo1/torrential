@@ -3,6 +3,7 @@ import { type ApiError, asApiError, change, type Job, type Storage, storage } fr
 import { setTitle } from "../lib/brand";
 import { bytes, count, percent, rate, sentence, span } from "../lib/format";
 import { listed, STATE_WORDS, useJobs, waiting } from "../lib/jobs";
+import { personColor } from "../lib/people";
 import { readable } from "../lib/release";
 import { downloadsPath, Link, watchPath } from "../router";
 import { Button, buttonClass } from "../ui/Button";
@@ -38,12 +39,11 @@ interface Person {
   bytes: number;
 }
 
-/** Each person's colour comes from the order they were added, and wraps after four. */
 function people(shared: Storage | null): Person[] {
   return (shared?.by_user ?? []).map((share, at) => ({
     id: share.user,
     name: share.name,
-    color: `var(--color-person-${(at % 4) + 1})`,
+    color: personColor(at),
     bytes: share.bytes,
   }));
 }

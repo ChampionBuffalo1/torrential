@@ -19,6 +19,7 @@ httparse = "1.10"
 ipnet = "2.12"
 libc = "0.2"
 lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "optimization"] }
+qrcodegen = "1.8"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

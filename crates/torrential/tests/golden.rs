@@ -140,6 +140,8 @@ fn redact(value: Value, home: &[String]) -> Value {
                         let value = match (key.as_str(), value) {
                             // Present only on a machine on a tailnet.
                             ("tailnet_address", _) => json!("[redacted]"),
+                            // The machine's own address and its QR code, if it has one.
+                            ("reach", _) => json!("[redacted]"),
                             (_, Value::Null) => Value::Null,
                             (key, _) if VOLATILE.contains(&key) => json!("[redacted]"),
                             ("detail", _) if disk => json!("[redacted]"),
@@ -424,7 +426,9 @@ fn every_api_route_answers_as_it_did() {
             Some(json!({ "name": "Bo", "password": "horse battery staple" })),
         ),
         ("admin_users_remove_last_admin", "POST", "/api/admin/users/remove".into(), Some(json!({ "name": "ADA" }))),
-        ("admin_users_remove", "POST", "/api/admin/users/remove".into(), Some(json!({ "name": "bo" }))),
+        ("admin_users_role", "POST", "/api/admin/users/role".into(), Some(json!({ "name": "bo", "role": "admin" }))),
+        ("admin_users_rename", "POST", "/api/admin/users/rename".into(), Some(json!({ "name": "Bo", "to": "bea" }))),
+        ("admin_users_remove", "POST", "/api/admin/users/remove".into(), Some(json!({ "name": "bea" }))),
         ("password", "POST", "/api/password".into(), password(PASSWORD, "battery staple horse")),
         ("logout", "POST", "/api/logout".into(), Some(json!({}))),
         ("me_signed_out", "GET", "/api/me".into(), None),
@@ -448,7 +452,7 @@ fn every_api_route_answers_as_it_did() {
     let viewer = session(port, "login", "cy", "battery staple horse");
     http(&home, port, &viewer, "POST", "/api/password", password("battery staple horse", "staple horse battery"));
     let refs = || Some(json!({ "refs": [running] }));
-    let admin_only: [(&str, &str, &str, Option<Value>); 9] = [
+    let admin_only: [(&str, &str, &str, Option<Value>); 11] = [
         ("admin_users", "GET", "/api/admin/users", None),
         ("admin_users_add", "POST", "/api/admin/users/add", person("dee", "viewer")),
         (
@@ -458,6 +462,8 @@ fn every_api_route_answers_as_it_did() {
             Some(json!({ "name": "ada", "password": PASSWORD })),
         ),
         ("admin_users_remove", "POST", "/api/admin/users/remove", Some(json!({ "name": "ada" }))),
+        ("admin_users_role", "POST", "/api/admin/users/role", Some(json!({ "name": "cy", "role": "admin" }))),
+        ("admin_users_rename", "POST", "/api/admin/users/rename", Some(json!({ "name": "ada", "to": "eve" }))),
         ("get", "POST", "/api/get", Some(json!({ "ref": ARCHIVE }))),
         ("storage", "GET", "/api/storage", None),
         ("pause", "POST", "/api/pause", refs()),

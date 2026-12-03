@@ -49,10 +49,12 @@
 //
 // The people with an account, for the admin page and `torrential users`, admin only. Usernames match in any case:
 //
-//   GET  /api/admin/users                                  People
+//   GET  /api/admin/users                                  People, with where another device signs in
 //   POST /api/admin/users/add       AddPerson              People, the first an admin's, the rest with a password to change at sign-in
 //   POST /api/admin/users/password  ResetPassword          People, with a password to change at sign-in and their sessions ended
-//   POST /api/admin/users/remove    RemovePerson           People, unless it is the only admin
+//   POST /api/admin/users/remove    RemovePerson           People, unless it is the only admin; their downloads become the oldest admin's
+//   POST /api/admin/users/role      SetRole                People, unless it leaves no admin, and their sessions ended
+//   POST /api/admin/users/rename    Rename                 People
 //
 // The engine:
 //
@@ -67,6 +69,7 @@
 //   POST /api/cast/control     { tv?, ...CastAction }       { cast: Cast }
 
 import type {
+  AddPerson,
   AttemptEvent,
   AudioTrack,
   Branding,
@@ -103,6 +106,8 @@ import type {
   OnlineTitle,
   Decoders,
   Decoding,
+  People,
+  Person,
   PlayInfo,
   Playback,
   PlayingLine,
@@ -111,12 +116,16 @@ import type {
   Progress,
   Quality,
   Release,
+  RemovePerson,
+  Rename,
+  ResetPassword,
   Resolution,
   Role,
   Saved,
   SearchMessage as EngineSearchMessage,
   SearchResult,
   Season,
+  SetRole,
   SignIn,
   Skip,
   SourceReport,
@@ -172,6 +181,8 @@ export type {
   OnlineTitle,
   Decoders,
   Decoding,
+  People,
+  Person,
   PlayInfo,
   Playback,
   PlayTitle,
@@ -559,6 +570,36 @@ export function keepPassword(): Promise<void> {
 
 export function signOut(): Promise<void> {
   return post<object>("/api/logout", {}).then(() => {});
+}
+
+export function people(signal?: AbortSignal): Promise<People> {
+  return request<People>("/api/admin/users", { signal });
+}
+
+export function addPerson(person: AddPerson): Promise<People> {
+  return post("/api/admin/users/add", person);
+}
+
+/** `password` is temporary: the person chooses their own at their next sign-in, and is signed out everywhere until then. */
+export function resetPassword(name: string, password: string): Promise<People> {
+  const body: ResetPassword = { name, password };
+  return post("/api/admin/users/password", body);
+}
+
+export function removePerson(name: string): Promise<People> {
+  const body: RemovePerson = { name };
+  return post("/api/admin/users/remove", body);
+}
+
+/** Signs the person out everywhere. */
+export function setRole(name: string, role: Role): Promise<People> {
+  const body: SetRole = { name, role };
+  return post("/api/admin/users/role", body);
+}
+
+export function rename(name: string, to: string): Promise<People> {
+  const body: Rename = { name, to };
+  return post("/api/admin/users/rename", body);
 }
 
 export function branding(): Promise<Branding> {

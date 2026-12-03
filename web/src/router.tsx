@@ -13,6 +13,7 @@ export type Route =
   | { page: "watch"; ref: string; file: number | null; choose: boolean }
   /** `user` names the person whose downloads are shown, or everyone's. */
   | { page: "downloads"; user: string | null }
+  | { page: "admin" }
   | { page: "missing" };
 
 const CHANGED = "torrential:navigate";
@@ -55,6 +56,7 @@ function parse(href: string): Route {
     return { page: "watch", ref: parts[1]!, file: file === null ? null : Number(file), choose: query.has("choose") };
   }
   if (parts[0] === "downloads" && parts.length === 1) return { page: "downloads", user: query.get("user") };
+  if (parts[0] === "admin" && parts.length === 1) return { page: "admin" };
   return { page: "missing" };
 }
 

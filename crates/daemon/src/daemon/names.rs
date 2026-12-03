@@ -65,6 +65,14 @@ impl Tailnet {
         let name = me.dns_name.trim_end_matches('.').to_ascii_lowercase();
         Some(Self { name: (!name.is_empty()).then_some(name), ip })
     }
+
+    /// The name, or else the address, a browser on the tailnet opens.
+    pub fn host(&self) -> String {
+        self.name.clone().unwrap_or_else(|| match self.ip {
+            IpAddr::V4(ip) => ip.to_string(),
+            IpAddr::V6(ip) => format!("[{ip}]"),
+        })
+    }
 }
 
 /// 100.64.0.0/10, the shared address space Tailscale gives its machines IPv4 addresses from.

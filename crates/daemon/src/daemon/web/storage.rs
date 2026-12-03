@@ -49,12 +49,8 @@ pub(super) async fn storage(ctx: &Ctx) -> Result<Value, Error> {
     let Room { folder, max, free, plays } = ctx.owner.ask(|reply| Command::Room { reply }).await?;
     let played_by = ctx.titles.shelf.players()?;
     let used = plays.iter().map(|(_, bytes, _)| bytes).sum();
-    let started = |user: &UserId| {
-        let theirs = plays.iter().filter(|(id, _, _)| played_by.get(id).and_then(|users| users.first()) == Some(user));
-        theirs.map(|(_, bytes, _)| bytes).sum()
-    };
     let by_user = ctx.accounts.users(now())?.into_iter().map(|(user, _)| Share {
-        bytes: started(&user.id),
+        bytes: started(&plays, &played_by, &user.id),
         user: user.id,
         name: user.name,
     });
@@ -72,4 +68,14 @@ pub(super) async fn storage(ctx: &Ctx) -> Result<Value, Error> {
         incognito: plays.iter().filter(|(_, _, incognito)| *incognito).map(|(_, bytes, _)| bytes).sum(),
         played_by,
     })
+}
+
+/// The bytes of the plays `user` started, of `plays` played by `played_by`.
+pub(super) fn started(
+    plays: &[(TorrentId, u64, bool)],
+    played_by: &BTreeMap<TorrentId, Vec<UserId>>,
+    user: &UserId,
+) -> u64 {
+    let theirs = plays.iter().filter(|(id, _, _)| played_by.get(id).and_then(|users| users.first()) == Some(user));
+    theirs.map(|(_, bytes, _)| bytes).sum()
 }

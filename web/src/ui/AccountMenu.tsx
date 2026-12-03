@@ -1,49 +1,13 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { asApiError, clearHistory, signOut } from "../api";
 import { useUser } from "../lib/account";
 import { sentence } from "../lib/format";
+import { initial, personColor } from "../lib/people";
 import { forgetHistory } from "../lib/storage";
 import { isBack } from "../lib/tv";
 import { Button } from "./Button";
+import { Dialog } from "./Dialog";
 import { PasswordForm } from "./PasswordForm";
-
-/** A dialog of the account menu, which Back closes too. */
-function Dialog({
-  id,
-  title,
-  onClose,
-  children,
-}: {
-  id: string;
-  title: string;
-  onClose: () => void;
-  children: (close: () => void) => ReactNode;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    if (!dialog.current?.open) dialog.current?.showModal();
-  }, []);
-  const close = () => dialog.current?.close();
-  return (
-    <dialog
-      ref={dialog}
-      data-overlay=""
-      aria-labelledby={id}
-      onClose={onClose}
-      onKeyDown={(event) => {
-        if (!isBack(event.nativeEvent)) return;
-        event.preventDefault();
-        close();
-      }}
-      className="m-auto w-[calc(100%-2rem)] max-w-sm animate-pop rounded-2xl bg-neutral-900/90 p-6 text-ink inset-ring inset-ring-white/10 backdrop-blur-xl backdrop:bg-black/60 motion-reduce:animate-none"
-    >
-      <h2 id={id} className="pb-4 text-base font-medium">
-        {title}
-      </h2>
-      {children(close)}
-    </dialog>
-  );
-}
 
 function PasswordDialog({ onClose }: { onClose: () => void }) {
   const [changed, setChanged] = useState(false);
@@ -173,9 +137,10 @@ export function AccountMenu() {
       >
         <span
           aria-hidden="true"
-          className="grid size-7 place-items-center rounded-full bg-incognito text-xs font-semibold text-paper"
+          style={{ backgroundColor: personColor(user.color) }}
+          className="grid size-7 place-items-center rounded-full text-xs font-semibold text-paper"
         >
-          {[...user.name][0]?.toUpperCase()}
+          {initial(user.name)}
         </span>
       </button>
       {open && (

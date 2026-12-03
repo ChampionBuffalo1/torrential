@@ -135,6 +135,21 @@ impl State {
         let casting = self.grants.values().any(|grant| grant.cast);
         if self.accounts || casting || self.exposure.server { Reach::Network } else { Reach::Loopback }
     }
+
+    fn address(&self, port: u16) -> Option<String> {
+        let tailnet_ip = self.tailnet.as_ref().map(|tailnet| tailnet.ip);
+        let lan = self.names.lan.iter().find(|ip| Some(IpAddr::V4(**ip)) != tailnet_ip);
+        let lan_address = lan.map(|ip| format!("http://{ip}:{port}"));
+        let tailnet_address = self.tailnet.as_ref().map(|tailnet| format!("http://{}:{port}", tailnet.host()));
+        // A .local name answers only on a home network, so a server whose best address is a public
+        // one offers that address.
+        let home = lan.is_none_or(|ip| ip.is_private() || ip.is_link_local());
+        let local = self.names.local.as_ref().filter(|_| home).map(|name| format!("http://{name}:{port}"));
+        let public = self.exposure.public_address.as_ref().map(|public| public.origin.clone());
+        // A server is reached through its tailnet, at home and away; a computer at home by its .local name.
+        let tailnet = self.exposure.server.then(|| tailnet_address.clone()).flatten();
+        public.or(tailnet).or(local).or(lan_address).or(tailnet_address)
+    }
 }
 
 /// The local token, the live cast grants, and where the engine listens.
@@ -226,6 +241,11 @@ impl Gate {
         let state = self.state();
         let tailnet = state.tailnet.as_ref().and_then(|tailnet| tailnet.name.clone());
         Addressing { local: state.names.local.clone(), tailnet, exposure: state.exposure.clone() }
+    }
+
+    /// The address another phone or computer opens to sign in, with the engine on `port`.
+    pub fn address(&self, port: u16) -> Option<String> {
+        self.state().address(port)
     }
 
     /// Counts a token from `from` that opened nothing.

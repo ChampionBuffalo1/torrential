@@ -9,6 +9,7 @@ use torrential_core::time::now;
 use torrential_core::{Error, ErrorCode};
 
 use super::super::accounts::{Refused, Role, Session, UserId};
+use super::super::ctx::Ctx;
 use super::super::gate::{Asker, Token};
 use super::super::http::{Connection, Method, Peer, Request};
 use super::{ErrorBody, status, value};
@@ -136,13 +137,16 @@ pub(super) struct User<'a> {
     role: Role,
     /// An admin set the password, so the person chooses their own before anything else.
     must_change: bool,
+    /// Their place in the order people were added, from 0, which picks their colour.
+    color: usize,
 }
 
 impl<'a> Me<'a> {
-    fn of(session: &'a Session) -> Self {
-        Self {
-            user: User { id: &session.user, name: &session.name, role: session.role, must_change: session.must_change },
-        }
+    fn of(ctx: &Ctx, session: &'a Session) -> Result<Self, Error> {
+        let users = ctx.accounts.users(now())?;
+        let color = users.iter().position(|(user, _)| user.id == session.user).unwrap_or_default();
+        let Session { user: id, name, role, must_change, .. } = session;
+        Ok(Self { user: User { id, name, role: *role, must_change: *must_change, color } })
     }
 }
 
@@ -196,7 +200,11 @@ async fn setup(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool>
 /// Answers a new session with its person and its cookie, and drops the cookie of the device this
 /// browser was before accounts.
 async fn signed_in(conn: &mut Connection<'_>, request: &Request, session: &Session, token: &Token) -> io::Result<bool> {
-    let body = serde_json::to_vec(&Me::of(session)).map_err(io::Error::other)?;
+    let me = match Me::of(conn.ctx, session) {
+        Ok(me) => me,
+        Err(error) => return failed(conn, request, &error).await,
+    };
+    let body = serde_json::to_vec(&me).map_err(io::Error::other)?;
     let age = session.remember.then_some(REMEMBER_SECS);
     let mut headers = format!("Cache-Control: no-store\r\n{}", cookie(conn, request, &token.hex(), age));
     if request.paired {
@@ -249,9 +257,9 @@ pub async fn keep_password(conn: &mut Connection<'_>, request: &Request, asker: 
 }
 
 /// `GET /api/me`.
-pub fn me(asker: &Asker) -> Result<Value, Error> {
+pub fn me(ctx: &Ctx, asker: &Asker) -> Result<Value, Error> {
     match asker {
-        Asker::Signed(session) => value(Me::of(session)),
+        Asker::Signed(session) => value(Me::of(ctx, session)?),
         _ => Err(no_account()),
     }
 }
