@@ -1,7 +1,7 @@
 // The engine's JSON, as the Rust types that write it describe it. `cargo test` writes this file
 // from crates/core and crates/daemon/src/daemon/web, and fails when it was out of date.
 
-export type ErrorCode = "usage" | "confirmation_required" | "invalid_ref" | "invalid_torrent" | "not_found" | "ambiguous_ref" | "job_conflict" | "path_conflict" | "providers_unavailable" | "metadata_timeout" | "network_unavailable" | "fetch_failed" | "sandbox_network_blocked" | "sandbox_write_blocked" | "daemon_unavailable" | "daemon_version" | "state_corrupt" | "disk_full" | "too_large" | "no_selection" | "storage_error" | "verification_failed" | "no_source" | "interrupted" | "not_signed_in" | "bad_login" | "local_only" | "admin_only" | "internal";
+export type ErrorCode = "usage" | "confirmation_required" | "invalid_ref" | "invalid_torrent" | "not_found" | "ambiguous_ref" | "job_conflict" | "path_conflict" | "providers_unavailable" | "metadata_timeout" | "network_unavailable" | "fetch_failed" | "sandbox_network_blocked" | "sandbox_write_blocked" | "daemon_unavailable" | "daemon_version" | "state_corrupt" | "disk_full" | "too_large" | "no_selection" | "storage_error" | "verification_failed" | "no_source" | "interrupted" | "not_signed_in" | "bad_login" | "local_only" | "admin_only" | "captcha_failed" | "internal";
 
 export type Details = { "candidates": Array<Candidate> } | { "sources": Array<SourceReport> } | { "space": { required: number, available: number, } } | { "sandbox": { signal: string, harness: string | null, } } | { "versions": { client: string, daemon: string, } } | { "paths": Array<string> } | { "tried": Array<Tried> };
 
@@ -536,7 +536,12 @@ export type SignIn = { username: string, password: string,
  * "Keep me signed in on this device": the cookie lasts 400 days, and the session does not
  * end after 12 hours idle.
  */
-remember: boolean, };
+remember: boolean,
+/**
+ * The Cloudflare Turnstile token, which a sign-in from the network needs when the engine has
+ * Turnstile keys.
+ */
+turnstile?: string, };
 
 export type NewPassword = { current: string, new: string, };
 

@@ -2,11 +2,12 @@
 //! address on the network, so each request arrives from a network peer, as a phone's would.
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 use torrential_core::ErrorCode;
 use torrential_core::protocol::WIRE_VERSION;
 
@@ -17,6 +18,7 @@ use super::super::names::Names;
 use super::super::store::Store;
 use super::{GIB, Harness, MIB, Outside, fake, torrent, written};
 use crate::config::{Exposure, PublicAddress};
+use crate::env::{Env, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY, hooks};
 
 const PASSWORD: &str = "correct horse battery";
 /// What every refused sign-in says.
@@ -959,4 +961,191 @@ async fn loopback_keeps_its_checks() {
 
 fn mac_again(port: u16) -> Browser {
     Browser { ip: IpAddr::V4(Ipv4Addr::LOCALHOST), port, host: format!("127.0.0.1:{port}"), cookie: None }
+}
+
+/// Cloudflare's siteverify as a test runs it: it answers each check with the verdict it holds
+/// then, or never while it holds none, and keeps what each check sent.
+struct Siteverify {
+    url: String,
+    verdict: Arc<Mutex<Option<Value>>>,
+    asked: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Siteverify {
+    async fn new() -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let url = format!("http://{}/siteverify", listener.local_addr().unwrap());
+        let (verdict, asked) = (Arc::new(Mutex::new(None::<Value>)), Arc::new(Mutex::new(Vec::new())));
+        let (answers, kept) = (verdict.clone(), asked.clone());
+        tokio::spawn(async move {
+            let mut unanswered = Vec::new();
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                let body = loop {
+                    let mut buf = [0; 4096];
+                    let read = socket.read(&mut buf).await.unwrap();
+                    assert!(read > 0, "a whole check");
+                    request.extend_from_slice(&buf[..read]);
+                    let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                    let head = String::from_utf8_lossy(&request[..at]).to_ascii_lowercase();
+                    let length: usize =
+                        head.lines().find_map(|line| line.strip_prefix("content-length: ")?.parse().ok()).unwrap();
+                    if request.len() >= at + 4 + length {
+                        break serde_json::from_slice::<Value>(&request[at + 4..]).unwrap();
+                    }
+                };
+                kept.lock().unwrap().push(body);
+                let Some(verdict) = answers.lock().unwrap().clone() else {
+                    unanswered.push(socket);
+                    continue;
+                };
+                let verdict = verdict.to_string();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{verdict}",
+                    verdict.len()
+                );
+                socket.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        Self { url, verdict, asked }
+    }
+
+    fn answer(&self, verdict: Value) {
+        *self.verdict.lock().unwrap() = Some(verdict);
+    }
+
+    fn asked(&self) -> Vec<Value> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+/// An engine with Turnstile keys whose checks go to `siteverify`, set up with the admin `ada`, and
+/// listening on the home network.
+async fn checked(siteverify: &Siteverify) -> Harness {
+    let env = Env::from_pairs([
+        (hooks::ENGINE, "fake"),
+        (hooks::TURNSTILE_ENDPOINT, siteverify.url.as_str()),
+        (TURNSTILE_SITE_KEY, "0x4site"),
+        (TURNSTILE_SECRET_KEY, "0x4secret"),
+    ]);
+    let outside = Outside { turnstile: env.turnstile().unwrap(), ..Outside::default() };
+    let h = Harness::with_outside(fake::Search::new(fake::isos()), outside);
+    set_up(&h).await;
+    listening(&h, lan(), true).await;
+    h
+}
+
+fn signing_in(turnstile: &str) -> Value {
+    json!({ "username": "ada", "password": PASSWORD, "remember": true, "turnstile": turnstile })
+}
+
+const CAPTCHA_FAILED: (u16, &str, &str) = (403, "captcha_failed", "The sign-in check failed, so try again.");
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_signs_in_once_cloudflare_passes_its_token_for_this_page() {
+    let ip = lan();
+    let siteverify = Siteverify::new().await;
+    let h = checked(&siteverify).await;
+    let mut phone = Browser::on(ip, &h);
+    let page = phone.get("/login").await;
+    assert!(
+        page.text().contains(
+            r#"<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"></script>"#
+        ) && page.text().contains(r#"sitekey: "0x4site","#)
+            && page.text().contains("remember: remember, turnstile: token }")
+            && !page.text().contains("{{"),
+        "{}",
+        page.text()
+    );
+    assert_eq!(
+        page.header("content-security-policy"),
+        Some(
+            "default-src 'none'; script-src 'unsafe-inline' https://challenges.cloudflare.com; style-src 'unsafe-inline'; \
+             connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; \
+             img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        )
+    );
+    siteverify.answer(json!({ "success": true, "action": "login", "hostname": ip.to_string(), "error-codes": [] }));
+
+    let signed = phone.sign("/api/login", &[], signing_in("XXXX.DUMMY.TOKEN")).await;
+
+    assert_eq!(signed.status, 200, "{}", signed.text());
+    let [asked] = siteverify.asked().try_into().unwrap();
+    assert_eq!(
+        (&asked["secret"], &asked["response"], &asked["remoteip"]),
+        (&json!("0x4secret"), &json!("XXXX.DUMMY.TOKEN"), &json!(ip.to_string()))
+    );
+    let key = asked["idempotency_key"].as_str().unwrap();
+    assert_eq!(key.split('-').map(str::len).collect::<Vec<_>>(), [8, 4, 4, 4, 12], "a UUID: {key}");
+    assert_eq!(phone.get("/api/me").await.json()["user"]["name"], "ada");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_cloudflare_does_not_pass_for_this_page_is_refused_before_its_password_is_read() {
+    let ip = lan();
+    let siteverify = Siteverify::new().await;
+    let h = checked(&siteverify).await;
+    let mut phone = Browser::on(ip, &h);
+    let refused = phone.sign("/api/login", &[], json!({ "username": "ada", "password": PASSWORD })).await;
+    assert_eq!(refused.error(), is(CAPTCHA_FAILED), "no token");
+    assert!(siteverify.asked().is_empty(), "a sign-in with no token asks Cloudflare nothing");
+
+    let host = ip.to_string();
+    let wrong_password = json!({ "username": "ada", "password": "incorrect", "turnstile": "XXXX.DUMMY.TOKEN" });
+    for (verdict, what) in [
+        (json!({ "success": false, "error-codes": ["invalid-input-response"] }), "a failed check"),
+        (json!({ "success": true, "action": "signup", "hostname": host }), "another action"),
+        (json!({ "success": true, "action": "login", "hostname": "tv.example.com" }), "another site's page"),
+    ] {
+        siteverify.answer(verdict);
+        let refused = phone.sign("/api/login", &[], signing_in("XXXX.DUMMY.TOKEN")).await;
+        assert_eq!(refused.error(), is(CAPTCHA_FAILED), "{what}");
+        let unread = phone.sign("/api/login", &[], wrong_password.clone()).await;
+        assert_eq!(unread.error(), is(CAPTCHA_FAILED), "{what}, before the password is read");
+    }
+    assert_eq!(siteverify.asked().len(), 6);
+    assert_eq!(phone.get("/api/jobs").await.error(), is(NOT_SIGNED_IN));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_fails_closed_when_cloudflare_does_not_answer_within_five_seconds() {
+    let siteverify = Siteverify::new().await;
+    let h = checked(&siteverify).await;
+    let mut phone = Browser::on(lan(), &h);
+    let started = Instant::now();
+
+    let unanswered = phone.sign("/api/login", &[], signing_in("XXXX.DUMMY.TOKEN")).await;
+
+    let message = "The sign-in check could not reach Cloudflare, so try again in a moment.";
+    assert_eq!(unanswered.error(), is((503, "network_unavailable", message)));
+    assert!(started.elapsed() >= Duration::from_secs(5), "{:?}", started.elapsed());
+    assert_eq!(siteverify.asked().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn this_mac_signs_in_with_no_turnstile_so_it_works_with_no_internet() {
+    let siteverify = Siteverify::new().await;
+    let h = checked(&siteverify).await;
+    let mut mac = mac_again(h.running.ctx.http_port);
+    let page = mac.get("/login").await;
+    assert!(!page.text().contains("cloudflare"), "{}", page.text());
+    assert!(!page.header("content-security-policy").unwrap().contains("cloudflare"));
+
+    let signed = mac.login(PASSWORD, true).await;
+
+    assert_eq!(signed.status, 200, "{}", signed.text());
+    assert!(siteverify.asked().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_turnstile_keys_the_sign_in_page_loads_nothing_from_cloudflare() {
+    let ip = lan();
+    let h = Harness::new();
+    set_up(&h).await;
+    listening(&h, ip, true).await;
+    let mut phone = Browser::on(ip, &h);
+    let page = phone.get("/login").await;
+    assert!(!page.text().contains("cloudflare") && !page.text().contains("{{"), "{}", page.text());
+    assert!(!page.header("content-security-policy").unwrap().contains("cloudflare"));
+    assert_eq!(phone.login(PASSWORD, true).await.status, 200);
 }

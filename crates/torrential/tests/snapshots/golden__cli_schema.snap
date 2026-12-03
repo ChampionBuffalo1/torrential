@@ -1116,6 +1116,11 @@ expression: value
         "retryable": false
       },
       {
+        "code": "captcha_failed",
+        "exit": 6,
+        "retryable": false
+      },
+      {
         "code": "internal",
         "exit": 1,
         "retryable": false

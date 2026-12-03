@@ -16,6 +16,8 @@
 #   docker run -d --name torrential --network host --user "$(id -u):$(id -g)" \
 #     -v ~/torrential:/data ghcr.io/nexxeln/torrential
 #   docker exec -it torrential torrential users add <name> --admin
+# To have Cloudflare Turnstile check sign-ins from the network, add both of its keys to docker run:
+#   -e TORRENTIAL_TURNSTILE_SITE_KEY=… -e TORRENTIAL_TURNSTILE_SECRET_KEY=…
 #
 # To upgrade, pull the new image and recreate the container on the same /data. As it starts, the
 # engine copies its database to /data/state/state.v<N>.bak, then migrates it. To roll back, stop

@@ -213,6 +213,7 @@ pub struct Listen<'a> {
     pub news: Option<switch::News>,
     pub branding: crate::config::Branding,
     pub telemetry: crate::config::Telemetry,
+    pub turnstile: Option<crate::env::Turnstile>,
 }
 
 pub fn start(
@@ -229,6 +230,7 @@ pub fn start(
     let news = switch::Board::default();
     news.post(listen.news);
     let accounts = accounts::Accounts::open(db)?;
+    let turnstile = listen.turnstile.map(accounts::turnstile::Checker::new).transpose()?;
     let gate = Arc::new(gate::Gate::open(listen.exposure, accounts.any()?)?);
     // Taken before the bind, so a change while the engine starts reaches the accept loop.
     let mut reach = gate.reach();
@@ -279,6 +281,7 @@ pub fn start(
         news,
         gate,
         accounts,
+        turnstile,
         casts: cast::Casts::new(ctx.clone(), ports.tvs),
         indexers: ports.indexers,
         branding: listen.branding,
@@ -332,6 +335,7 @@ fn fail_start(paths: Option<&Paths>, error: &Error) -> u8 {
 fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server: bool) -> Result<Ended, Startup> {
     let mut settings = Config::load(paths, env)?;
     settings.exposure.server |= server;
+    let turnstile = env.turnstile()?;
     let io = |what: &str, e: std::io::Error| Error::new(ErrorCode::StateCorrupt, format!("cannot {what}: {e}"));
     paths.make_state().map_err(|e| io(&format!("create {}", paths.state.display()), e))?;
     paths::check_state_filesystem(&paths.state)?;
@@ -398,6 +402,7 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             news,
             branding: settings.branding.clone(),
             telemetry: settings.telemetry,
+            turnstile,
         };
         let running = start(&tokio::runtime::Handle::current(), &db, ports, config, timing, version.clone(), listen)?;
         let (pid, players) = (std::process::id(), running.ctx.http_port);

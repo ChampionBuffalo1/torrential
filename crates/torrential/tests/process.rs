@@ -608,6 +608,20 @@ fn engine_run_with_server_runs_a_server_and_leaves_config_yaml_alone() {
 }
 
 #[test]
+fn an_engine_with_one_turnstile_key_refuses_to_start_and_names_the_other() {
+    for (set, missing) in [
+        ("TORRENTIAL_TURNSTILE_SITE_KEY", "TORRENTIAL_TURNSTILE_SECRET_KEY"),
+        ("TORRENTIAL_TURNSTILE_SECRET_KEY", "TORRENTIAL_TURNSTILE_SITE_KEY"),
+    ] {
+        let home = Home::new().with(set, "0x4AAAAAAAkey");
+        let run = home.run(&["engine", "run"]);
+        assert_eq!(run.code, 2, "{}", run.stderr);
+        let said = format!("{missing} is not set, and Turnstile needs both of its keys");
+        assert!(run.stderr.contains(&said) && !run.stderr.contains("0x4AAAAAAAkey"), "{}", run.stderr);
+    }
+}
+
+#[test]
 fn users_manages_accounts_through_the_engine_with_passwords_piped_in() {
     let home = Home::new().with(hooks::ENGINE, "fake");
     let users = |args: &[&str], stdin: &str| {

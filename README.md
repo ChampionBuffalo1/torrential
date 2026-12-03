@@ -69,6 +69,8 @@ tv.example.com {
 }
 ```
 
+Open to the internet, the sign-in page can also have [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) check that each sign-in comes from a person. Add a widget for your domain in Cloudflare, then set both of its keys, `TORRENTIAL_TURNSTILE_SITE_KEY` and `TORRENTIAL_TURNSTILE_SECRET_KEY`, where you run `torrential server install`, which passes them to the service, or add them to `docker run` with `-e TORRENTIAL_TURNSTILE_SITE_KEY=… -e TORRENTIAL_TURNSTILE_SECRET_KEY=…`. Sign-ins on the server itself skip the check. `torrential doctor` says whether it is on.
+
 ## Watch on your computer
 
 ```sh

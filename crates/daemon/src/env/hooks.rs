@@ -41,6 +41,8 @@ pub const ENDPOINTS: &str = "TORRENTIAL_TEST_ENDPOINTS";
 pub const SUBTITLE_ENDPOINTS: &str = "TORRENTIAL_TEST_SUBTITLE_ENDPOINTS";
 /// The address of the title catalog.
 pub const CATALOG_ENDPOINT: &str = "TORRENTIAL_TEST_CATALOG_ENDPOINT";
+/// The address sign-ins are checked at instead of Cloudflare Turnstile's siteverify.
+pub const TURNSTILE_ENDPOINT: &str = "TORRENTIAL_TEST_TURNSTILE_ENDPOINT";
 /// The version torrential reports instead of its own.
 pub const VERSION: &str = "TORRENTIAL_TEST_VERSION";
 /// The machine, as JSON, instead of the one torrential detects.

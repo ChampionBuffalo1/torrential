@@ -45,7 +45,8 @@ pub const fn code(error: ErrorCode) -> u8 {
         | NotSignedIn
         | BadLogin
         | LocalOnly
-        | AdminOnly => ENVIRONMENT,
+        | AdminOnly
+        | CaptchaFailed => ENVIRONMENT,
         DiskFull | TooLarge | NoSelection | StorageError | VerificationFailed | NoSource => DOWNLOAD,
         Interrupted => INTERRUPTED,
     }

@@ -43,6 +43,8 @@ crate::words! {
         LocalOnly = "local_only",
         /// Something only an admin may do, asked by a viewer.
         AdminOnly = "admin_only",
+        /// A sign-in from the network that Cloudflare Turnstile did not pass.
+        CaptchaFailed = "captcha_failed",
         Internal = "internal",
     }
 }

@@ -922,6 +922,7 @@ fn sample(code: ErrorCode) -> Error {
             given(code, "only the computer running torrential can set it up", "open torrential on that computer")
         }
         ErrorCode::AdminOnly => given(code, "only an admin can do this", "ask the admin of this server"),
+        ErrorCode::CaptchaFailed => Error::new(code, "The sign-in check failed, so try again."),
         ErrorCode::Internal => Error::internal("the engine thread stopped"),
     }
 }

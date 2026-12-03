@@ -5,6 +5,7 @@ mod limits;
 mod password;
 #[cfg(test)]
 mod tests;
+pub(crate) mod turnstile;
 
 pub(crate) use limits::Tries;
 

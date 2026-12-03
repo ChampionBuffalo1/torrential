@@ -444,7 +444,7 @@ fn status(code: ErrorCode) -> &'static str {
     match code {
         Usage | ConfirmationRequired => "400 Bad Request",
         NotSignedIn | BadLogin => "401 Unauthorized",
-        LocalOnly | AdminOnly => "403 Forbidden",
+        LocalOnly | AdminOnly | CaptchaFailed => "403 Forbidden",
         InvalidRef | InvalidTorrent | NotFound | NoSelection => "404 Not Found",
         AmbiguousRef | JobConflict | PathConflict => "409 Conflict",
         TooLarge => "413 Content Too Large",

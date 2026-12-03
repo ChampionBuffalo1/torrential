@@ -97,6 +97,8 @@ struct Outside {
     search: Option<Arc<dyn SearchPort>>,
     /// `server` and `public_address` in config.yaml.
     exposure: crate::config::Exposure,
+    /// The Turnstile keys the engine started with: none, unless a test says.
+    turnstile: Option<crate::env::Turnstile>,
 }
 
 impl Default for Outside {
@@ -116,6 +118,7 @@ impl Default for Outside {
             display: None,
             search: None,
             exposure: crate::config::Exposure::default(),
+            turnstile: None,
         }
     }
 }
@@ -242,6 +245,7 @@ impl Harness {
             news: None,
             branding: Default::default(),
             telemetry: Default::default(),
+            turnstile: outside.turnstile.clone(),
         };
         let running =
             start(&handle, &db, ports, config(dir.path(), outside), outside.timing, "0.1.0".into(), listen).unwrap();

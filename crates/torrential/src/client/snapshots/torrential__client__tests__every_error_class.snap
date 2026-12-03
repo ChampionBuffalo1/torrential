@@ -456,6 +456,18 @@ hint: ask the admin of this server
   },
   "next": null
 }
+=== captcha_failed, exit 6
+error[captcha_failed]: The sign-in check failed, so try again.
+--- json
+{
+  "schema": 1,
+  "type": "error",
+  "error": {
+    "code": "captcha_failed",
+    "message": "The sign-in check failed, so try again."
+  },
+  "next": null
+}
 === internal, exit 1
 error[internal]: the engine thread stopped
 --- json

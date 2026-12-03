@@ -65,7 +65,7 @@
   </form>
   <footer>No account? Ask the admin of this server to make one for you.</footer>
 </main>
-<script>
+{{turnstile}}<script>
 (function () {
   var setup = document.body.getAttribute("data-mode") === "setup";
   var form = document.getElementById("form");
@@ -73,7 +73,7 @@
   var password = document.getElementById("password");
   var confirm = document.getElementById("confirm");
   var go = document.getElementById("go");
-  var status = document.getElementById("status");
+  var status = document.getElementById("status");{{render}}
 
   if (setup) {
     go.textContent = "Create admin";
@@ -137,16 +137,16 @@
       try {
         message = JSON.parse(request.responseText).error.message;
       } catch (e) {}
-      go.disabled = false;
+      go.disabled = false;{{reset}}
       say(sentence(message), true);
       password.select();
     };
     request.onerror = function () {
-      go.disabled = false;
+      go.disabled = false;{{reset}}
       say("Cannot reach torrential, so check that the computer running it is awake and on this network.", true);
     };
     var remember = document.getElementById("remember").checked;
-    request.send(JSON.stringify({ username: username.value, password: password.value, remember: remember }));
+    request.send(JSON.stringify({ username: username.value, password: password.value, remember: remember{{token}} }));
   });
 })();
 </script>

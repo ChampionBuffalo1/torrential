@@ -8,10 +8,11 @@ use serde_json::Value;
 use torrential_core::time::now;
 use torrential_core::{Error, ErrorCode};
 
+use super::super::accounts::turnstile::{CLOUDFLARE, Checker};
 use super::super::accounts::{Refused, Role, Session, UserId};
 use super::super::ctx::Ctx;
 use super::super::gate::{Asker, Token};
-use super::super::http::{Connection, Method, Peer, Request};
+use super::super::http::{Connection, Method, Peer, Request, split_host};
 use super::{ErrorBody, status, value};
 use crate::log::log;
 
@@ -90,8 +91,16 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
                 Err(error) => return failed(conn, request, &error).await,
             };
             let (mode, title, lead) = mode.words();
+            let site_key = checker(conn).filter(|_| mode == "sign-in").map(Checker::site_key);
             let page = PAGE.replace("{{mode}}", mode).replace("{{title}}", title).replace("{{lead}}", lead);
-            conn.send("200 OK", "text/html; charset=utf-8", PAGE_HEADERS, page.as_bytes(), request).await
+            let page = checked(page, site_key);
+            let headers = match site_key {
+                Some(_) => PAGE_HEADERS
+                    .replace("script-src 'unsafe-inline'", &format!("script-src 'unsafe-inline' {CLOUDFLARE}"))
+                    .replace("connect-src 'self'", &format!("connect-src 'self' {CLOUDFLARE}; frame-src {CLOUDFLARE}")),
+                None => PAGE_HEADERS.to_string(),
+            };
+            conn.send("200 OK", "text/html; charset=utf-8", &headers, page.as_bytes(), request).await
         }
         (Method::Get | Method::Head, path) => {
             let asked = if request.query.is_empty() { path.to_string() } else { format!("{path}?{}", request.query) };
@@ -119,6 +128,11 @@ pub(super) struct SignIn {
     /// end after 12 hours idle.
     #[serde(default)]
     remember: bool,
+    /// The Cloudflare Turnstile token, which a sign-in from the network needs when the engine has
+    /// Turnstile keys.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    turnstile: Option<String>,
 }
 
 /// `GET /api/me`, and what signing in answers.
@@ -159,11 +173,17 @@ pub(super) struct NewPassword {
 }
 
 async fn login(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool> {
-    let SignIn { username, password, remember } = match read(request) {
+    let SignIn { username, password, remember, turnstile } = match read(request) {
         Ok(body) => body,
         Err(error) => return failed(conn, request, &error).await,
     };
     let (agent, from) = (request.agent.as_deref(), conn.peer.ip());
+    let host = request.host().map_or("", |host| split_host(host).0);
+    if let Some(checker) = checker(conn)
+        && let Err(error) = checker.check(turnstile.as_deref().unwrap_or_default(), from, host).await
+    {
+        return failed(conn, request, &error).await;
+    }
     match conn.ctx.accounts.sign_in(&username, &password, remember, agent, from, now()).await {
         Ok((session, token)) => signed_in(conn, request, &session, &token).await,
         Err(refused) => {
@@ -180,7 +200,7 @@ async fn setup(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool>
             .with_hint("open torrential on that computer");
         return failed(conn, request, &error).await;
     }
-    let SignIn { username, password, remember } = match read(request) {
+    let SignIn { username, password, remember, .. } = match read(request) {
         Ok(body) => body,
         Err(error) => return failed(conn, request, &error).await,
     };
@@ -262,6 +282,53 @@ pub fn me(ctx: &Ctx, asker: &Asker) -> Result<Value, Error> {
         Asker::Signed(session) => value(Me::of(ctx, session)?),
         _ => Err(no_account()),
     }
+}
+
+/// What checks a sign-in on `conn` with Turnstile. Sign-ins from this computer skip it, so they
+/// work with no internet.
+fn checker<'a>(conn: &Connection<'a>) -> Option<&'a Checker> {
+    conn.ctx.turnstile.as_ref().filter(|_| conn.peer != Peer::Loopback)
+}
+
+/// Fills the Turnstile marks of the sign-in page: with a `site_key`, the widget above Sign in,
+/// which stays disabled until the widget gives a token, and with none, nothing.
+fn checked(page: String, site_key: Option<&str>) -> String {
+    let script = format!("<script src=\"{CLOUDFLARE}/turnstile/v0/api.js?render=explicit\"></script>\n");
+    let render = format!(
+        r#"
+  var token = "";
+  var widget = document.createElement("div");
+  // No gap in the form while the widget stays hidden.
+  widget.style.display = "contents";
+  form.insertBefore(widget, go);
+  go.disabled = true;
+  turnstile.render(widget, {{
+    sitekey: {site_key},
+    theme: "dark",
+    action: "login",
+    appearance: "interaction-only",
+    callback: function (given) {{
+      token = given;
+      go.disabled = false;
+    }},
+    "expired-callback": function () {{
+      token = "";
+      go.disabled = true;
+    }},
+  }});"#,
+        site_key = serde_json::Value::from(site_key.unwrap_or_default()),
+    );
+    let reset = r#"
+      token = "";
+      go.disabled = true;
+      turnstile.reset(widget);"#;
+    let parts = [
+        ("{{turnstile}}", script.as_str()),
+        ("{{render}}", &render),
+        ("{{reset}}", reset),
+        ("{{token}}", ", turnstile: token"),
+    ];
+    parts.into_iter().fold(page, |page, (mark, part)| page.replace(mark, if site_key.is_some() { part } else { "" }))
 }
 
 fn no_account() -> Error {

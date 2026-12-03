@@ -43,7 +43,7 @@
 // /login?next= page for every page:
 //
 //   GET  /api/me                                           Me
-//   POST /api/login            SignIn                      { user: User }
+//   POST /api/login            SignIn                      { user: User }, or 403 `captcha_failed` from the network when the engine has Turnstile keys and Cloudflare does not pass `turnstile`
 //   POST /api/setup            SignIn                      { user: User }, only from the computer running torrential while it has no account
 //   POST /api/logout           {}                          {}
 //   POST /api/password         NewPassword                 {}, and ends the person's other sessions

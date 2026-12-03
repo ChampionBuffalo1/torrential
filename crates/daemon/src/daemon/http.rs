@@ -1150,7 +1150,7 @@ fn is_page(path: &str) -> bool {
 }
 
 /// The name and port of a `Host` header, which brackets an IPv6 address.
-fn split_host(host: &str) -> (&str, Option<u16>) {
+pub(super) fn split_host(host: &str) -> (&str, Option<u16>) {
     let (name, port) = match host.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
         Some((name, rest)) => (name, rest.strip_prefix(':')),
         None => match host.rsplit_once(':') {
