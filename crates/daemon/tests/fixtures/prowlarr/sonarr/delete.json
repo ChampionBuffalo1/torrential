@@ -1,0 +1,20 @@
+{
+  "scenario": "The tracker deleted in Prowlarr, app on Full Sync.",
+  "prowlarr": "3.1.0.5799",
+  "app": "sonarr",
+  "app_version": "4.0.20.3014",
+  "server": "http://proxy:8080/prowlarr/sonarr",
+  "exchanges": [
+    {
+      "method": "DELETE",
+      "path": "/api/v3/indexer/1",
+      "query": "",
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "x-application-version": "4.0.20.3014"
+      },
+      "response_body": {}
+    }
+  ]
+}

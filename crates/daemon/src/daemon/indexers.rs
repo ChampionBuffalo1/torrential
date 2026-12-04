@@ -22,8 +22,8 @@ pub struct Indexers {
     paths: Paths,
     env: Env,
     probe: Arc<Probe>,
-    /// One change to config.yaml at a time.
-    writing: Mutex<()>,
+    /// One change to config.yaml, or to Prowlarr's trackers, at a time.
+    pub(super) writing: Mutex<()>,
 }
 
 impl Indexers {
@@ -72,10 +72,15 @@ impl Indexers {
         Ok((url, key))
     }
 
+    /// The sources config.yaml lists now.
+    pub(super) fn search(&self) -> Result<SearchConfig, Error> {
+        Ok(Config::load(&self.paths, &self.env)?.search)
+    }
+
     /// Writes `listed` to config.yaml, and searches it from now on. A config.yaml that fails to
     /// load as a whole keeps the old list.
     fn apply(&self, ctx: &Ctx, listed: &Listed, rerun: &str) -> Result<(), Error> {
-        let before = Config::load(&self.paths, &self.env)?.search;
+        let before = self.search()?;
         let torznab = listed
             .entries
             .iter()
@@ -86,10 +91,10 @@ impl Indexers {
             })
             .collect();
         let after = SearchConfig { torznab, disabled: listed.disabled.clone(), ..before.clone() };
-        ctx.search.reconfigure(&after)?;
+        ctx.search.reconfigure(&ctx.prowlarr.searched(&after)?)?;
         let writes = Writes::new(&self.env, rerun.to_string());
         if let Err(e) = config::save_indexers(&self.paths, listed, &writes) {
-            let _ = ctx.search.reconfigure(&before);
+            let _ = ctx.prowlarr.searched(&before).and_then(|before| ctx.search.reconfigure(&before));
             return Err(e);
         }
         Ok(())
@@ -237,7 +242,7 @@ fn derived(url: &Url) -> String {
 }
 
 /// `name` as a source name: lowercase, with a `-` for each run of other characters.
-fn slug(name: &str) -> String {
+pub(super) fn slug(name: &str) -> String {
     let mut slug = String::new();
     for c in name.trim().chars().flat_map(char::to_lowercase) {
         if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' {

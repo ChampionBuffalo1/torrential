@@ -58,5 +58,7 @@ pub struct Ctx {
     pub casts: super::cast::Casts,
     /// The Torznab indexers in config.yaml.
     pub indexers: super::indexers::Indexers,
+    /// The trackers Prowlarr sends, and its key.
+    pub prowlarr: super::prowlarr::Prowlarr,
     pub branding: crate::config::Branding,
 }

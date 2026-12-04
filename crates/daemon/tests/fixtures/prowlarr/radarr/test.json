@@ -1,0 +1,96 @@
+{
+  "scenario": "Test in Prowlarr's app dialog.",
+  "prowlarr": "3.1.0.5799",
+  "app": "radarr",
+  "app_version": "7.0.3.10918",
+  "server": "http://proxy:8080/prowlarr/radarr",
+  "exchanges": [
+    {
+      "method": "GET",
+      "path": "/api/v3/indexer/schema",
+      "query": "",
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "x-application-version": "7.0.3.10918"
+      },
+      "response_body": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/v3/indexer/test",
+      "query": "",
+      "request_body": {
+        "id": 0,
+        "enableRss": false,
+        "enableAutomaticSearch": false,
+        "enableInteractiveSearch": false,
+        "priority": 25,
+        "name": "Test (Prowlarr)",
+        "implementation": "Newznab",
+        "configContract": "NewznabSettings",
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/0/",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "apiPath",
+            "value": "/api",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "apiKey",
+            "value": "PROWLARR_KEY",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "categories",
+            "value": [
+              2000,
+              2010,
+              2020,
+              2030,
+              2040,
+              2045,
+              2050,
+              2060,
+              2070,
+              2080,
+              2090
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "additionalParameters",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "multiLanguages",
+            "value": [],
+            "type": "select",
+            "advanced": true
+          },
+          {
+            "name": "removeYear",
+            "value": false,
+            "type": "checkbox",
+            "advanced": true
+          }
+        ]
+      },
+      "status": 204,
+      "response_headers": {
+        "x-application-version": "7.0.3.10918"
+      },
+      "response_body": null
+    }
+  ]
+}

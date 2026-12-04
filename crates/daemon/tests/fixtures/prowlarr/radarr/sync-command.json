@@ -1,0 +1,324 @@
+{
+  "scenario": "Sync App Indexers (ApplicationIndexerSync, forceSync), app on Full Sync.",
+  "prowlarr": "3.1.0.5799",
+  "app": "radarr",
+  "app_version": "7.0.3.10918",
+  "server": "http://proxy:8080/prowlarr/radarr",
+  "exchanges": [
+    {
+      "method": "GET",
+      "path": "/api/v3/indexer",
+      "query": "",
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "x-application-version": "7.0.3.10918"
+      },
+      "response_body": [
+        {
+          "id": 1,
+          "name": "Fake Tracker Renamed (Prowlarr)",
+          "implementation": "Torznab",
+          "configContract": "TorznabSettings",
+          "enableRss": true,
+          "enableAutomaticSearch": true,
+          "priority": 20,
+          "tags": [],
+          "fields": [
+            {
+              "name": "baseUrl",
+              "value": "http://prowlarr:9696/1/"
+            },
+            {
+              "name": "apiPath",
+              "value": "/api"
+            },
+            {
+              "name": "apiKey",
+              "value": "********"
+            },
+            {
+              "name": "categories",
+              "value": [
+                2000,
+                2040
+              ]
+            },
+            {
+              "name": "additionalParameters"
+            },
+            {
+              "name": "multiLanguages",
+              "value": []
+            },
+            {
+              "name": "failDownloads",
+              "value": []
+            },
+            {
+              "name": "removeYear",
+              "value": false
+            },
+            {
+              "name": "minimumSeeders",
+              "value": 1
+            },
+            {
+              "name": "seedCriteria.seedRatio"
+            },
+            {
+              "name": "seedCriteria.seedTime"
+            },
+            {
+              "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+              "value": false
+            },
+            {
+              "name": "requiredFlags",
+              "value": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v3/indexer/1",
+      "query": "",
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "x-application-version": "7.0.3.10918"
+      },
+      "response_body": {
+        "id": 1,
+        "name": "Fake Tracker Renamed (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "priority": 20,
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/1/"
+          },
+          {
+            "name": "apiPath",
+            "value": "/api"
+          },
+          {
+            "name": "apiKey",
+            "value": "********"
+          },
+          {
+            "name": "categories",
+            "value": [
+              2000,
+              2040
+            ]
+          },
+          {
+            "name": "additionalParameters"
+          },
+          {
+            "name": "multiLanguages",
+            "value": []
+          },
+          {
+            "name": "failDownloads",
+            "value": []
+          },
+          {
+            "name": "removeYear",
+            "value": false
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1
+          },
+          {
+            "name": "seedCriteria.seedRatio"
+          },
+          {
+            "name": "seedCriteria.seedTime"
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false
+          },
+          {
+            "name": "requiredFlags",
+            "value": []
+          }
+        ]
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v3/indexer/1",
+      "query": "",
+      "request_body": {
+        "id": 1,
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "enableInteractiveSearch": true,
+        "priority": 20,
+        "name": "Fake Tracker Renamed (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "downloadClientId": 0,
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/1/",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "apiPath",
+            "value": "/api",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "apiKey",
+            "value": "PROWLARR_KEY",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "categories",
+            "value": [
+              2000,
+              2040
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1,
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "seedCriteria.seedRatio",
+            "type": "number",
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seedTime",
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false,
+            "type": "checkbox",
+            "advanced": true
+          },
+          {
+            "name": "additionalParameters",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "multiLanguages",
+            "value": [],
+            "type": "select",
+            "advanced": true
+          },
+          {
+            "name": "failDownloads",
+            "value": [],
+            "type": "select",
+            "advanced": true
+          },
+          {
+            "name": "removeYear",
+            "value": false,
+            "type": "checkbox",
+            "advanced": true
+          },
+          {
+            "name": "requiredFlags",
+            "value": [],
+            "type": "select",
+            "advanced": true
+          }
+        ]
+      },
+      "status": 202,
+      "response_headers": {
+        "x-application-version": "7.0.3.10918"
+      },
+      "response_body": {
+        "id": 1,
+        "name": "Fake Tracker Renamed (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "priority": 20,
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/1/"
+          },
+          {
+            "name": "apiPath",
+            "value": "/api"
+          },
+          {
+            "name": "apiKey",
+            "value": "********"
+          },
+          {
+            "name": "categories",
+            "value": [
+              2000,
+              2040
+            ]
+          },
+          {
+            "name": "additionalParameters"
+          },
+          {
+            "name": "multiLanguages",
+            "value": []
+          },
+          {
+            "name": "failDownloads",
+            "value": []
+          },
+          {
+            "name": "removeYear",
+            "value": false
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1
+          },
+          {
+            "name": "seedCriteria.seedRatio"
+          },
+          {
+            "name": "seedCriteria.seedTime"
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false
+          },
+          {
+            "name": "requiredFlags",
+            "value": []
+          }
+        ]
+      }
+    }
+  ]
+}

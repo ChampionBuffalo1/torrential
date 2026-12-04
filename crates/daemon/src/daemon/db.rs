@@ -186,10 +186,28 @@ CREATE TABLE watch_time (
 ) STRICT;
 CREATE INDEX watch_time_by_hour ON watch_time(hour);
 "#,
+    r#"
+CREATE TABLE prowlarr_indexers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, -- the id the app gives the entry, which Prowlarr keeps
+    app TEXT NOT NULL CHECK (app IN ('radarr', 'sonarr')),
+    prowlarr_id INTEGER NOT NULL CHECK (prowlarr_id > 0),
+    source TEXT NOT NULL,               -- the search source, named once and kept through renames
+    name TEXT NOT NULL,                 -- without Prowlarr's " (Prowlarr)"
+    base_url TEXT NOT NULL,
+    api_path TEXT NOT NULL,
+    api_key TEXT,                       -- Prowlarr's own
+    protocol TEXT NOT NULL CHECK (protocol IN ('torrent', 'usenet')),
+    sent TEXT NOT NULL CHECK (json_valid(sent)), -- the entry as Prowlarr sent it, which the app answers with
+    added_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (app, prowlarr_id)
+) STRICT;
+"#,
 ];
 
 /// The engine's database file, checked and migrated to this version's schema. The store, the
 /// shelf and the accounts each open their own connection to it, so none can reach it unmigrated.
+#[derive(Clone)]
 pub struct Db {
     path: PathBuf,
 }

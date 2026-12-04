@@ -1,0 +1,259 @@
+{
+  "scenario": "The app edited to Full Sync after its copy of the tracker was deleted inside the app: GET 404, then POST again. Schema as in minimal-schema.json.",
+  "prowlarr": "3.1.0.5799",
+  "app": "sonarr",
+  "app_version": "4.0.20.3014",
+  "server": "http://proxy:8080/mini/sonarr",
+  "exchanges": [
+    {
+      "method": "POST",
+      "path": "/api/v3/indexer/test",
+      "query": "",
+      "request_body": {
+        "id": 0,
+        "enableRss": false,
+        "enableAutomaticSearch": false,
+        "enableInteractiveSearch": false,
+        "priority": 25,
+        "name": "Test (Prowlarr)",
+        "implementation": "Newznab",
+        "configContract": "NewznabSettings",
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/0/",
+            "advanced": false
+          },
+          {
+            "name": "apiPath",
+            "value": "/api",
+            "advanced": false
+          },
+          {
+            "name": "apiKey",
+            "value": "PROWLARR_KEY",
+            "advanced": false
+          },
+          {
+            "name": "categories",
+            "value": [
+              5000,
+              5010,
+              5020,
+              5030,
+              5040,
+              5045,
+              5050,
+              5090
+            ],
+            "advanced": false
+          },
+          {
+            "name": "animeCategories",
+            "value": [
+              5070
+            ],
+            "advanced": false
+          },
+          {
+            "name": "animeStandardFormatSearch",
+            "value": true,
+            "advanced": false
+          },
+          {
+            "name": "minimumSeeders",
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seedRatio",
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seedTime",
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seasonPackSeedTime",
+            "advanced": false
+          }
+        ]
+      },
+      "status": 200,
+      "response_headers": {
+        "x-application-version": "4.0.20.3014"
+      },
+      "response_body": "{}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v3/indexer",
+      "query": "",
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "x-application-version": "4.0.20.3014"
+      },
+      "response_body": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v3/indexer/3",
+      "query": "",
+      "request_body": null,
+      "status": 404,
+      "response_headers": {
+        "x-application-version": "4.0.20.3014"
+      },
+      "response_body": {
+        "type": "https://tools.ietf.org/html/rfc7231#section-6.5.4",
+        "title": "Not Found",
+        "status": 404,
+        "traceId": "00-9d4e41153c4009cb66e73dd1f55387cf-66845c202d1cc006-00"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v3/indexer",
+      "query": "",
+      "request_body": {
+        "id": 0,
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "enableInteractiveSearch": true,
+        "priority": 25,
+        "name": "Mini Tracker (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/3/",
+            "advanced": false
+          },
+          {
+            "name": "apiPath",
+            "value": "/api",
+            "advanced": false
+          },
+          {
+            "name": "apiKey",
+            "value": "PROWLARR_KEY",
+            "advanced": false
+          },
+          {
+            "name": "categories",
+            "value": [
+              5000,
+              5040
+            ],
+            "advanced": false
+          },
+          {
+            "name": "animeCategories",
+            "value": [
+              5070
+            ],
+            "advanced": false
+          },
+          {
+            "name": "animeStandardFormatSearch",
+            "value": true,
+            "advanced": false
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1,
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seedRatio",
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seedTime",
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seasonPackSeedTime",
+            "advanced": false
+          }
+        ]
+      },
+      "status": 201,
+      "response_headers": {
+        "x-application-version": "4.0.20.3014"
+      },
+      "response_body": {
+        "id": 4,
+        "name": "Mini Tracker (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "priority": 25,
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/3/"
+          },
+          {
+            "name": "apiPath",
+            "value": "/api"
+          },
+          {
+            "name": "apiKey",
+            "value": "********"
+          },
+          {
+            "name": "categories",
+            "value": [
+              5000,
+              5040
+            ]
+          },
+          {
+            "name": "animeCategories",
+            "value": [
+              5070
+            ]
+          },
+          {
+            "name": "animeStandardFormatSearch",
+            "value": true
+          },
+          {
+            "name": "additionalParameters"
+          },
+          {
+            "name": "multiLanguages",
+            "value": []
+          },
+          {
+            "name": "failDownloads",
+            "value": []
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1
+          },
+          {
+            "name": "seedCriteria.seedRatio"
+          },
+          {
+            "name": "seedCriteria.seedTime"
+          },
+          {
+            "name": "seedCriteria.seasonPackSeedTime"
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false
+          }
+        ]
+      }
+    }
+  ]
+}

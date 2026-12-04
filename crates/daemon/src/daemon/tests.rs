@@ -103,6 +103,8 @@ struct Outside {
     turnstile_appearance: crate::config::Appearance,
     /// `branding` in config.yaml.
     branding: crate::config::Branding,
+    /// Prowlarr's key, from the variable `prowlarr.api_key_env` names.
+    prowlarr_key: Option<String>,
 }
 
 impl Default for Outside {
@@ -125,6 +127,7 @@ impl Default for Outside {
             turnstile: None,
             turnstile_appearance: crate::config::Appearance::default(),
             branding: crate::config::Branding::default(),
+            prowlarr_key: None,
         }
     }
 }
@@ -209,6 +212,7 @@ impl Harness {
         search: &fake::Search,
         outside: &Outside,
     ) -> Running {
+        let db = super::db::connect(&dir.path().join("state.db")).unwrap();
         let ports = Ports {
             engine,
             web_seeds: torrential_search::WebSeeds::new(&torrential_search::SearchConfig::default()).unwrap(),
@@ -241,8 +245,11 @@ impl Harness {
             catalog: outside.catalog.clone(),
             tvs: outside.tvs,
             indexers: super::indexers::Indexers::new(Harness::paths(dir), Harness::env(dir)).unwrap(),
+            prowlarr: super::prowlarr::Prowlarr::new(
+                db.clone(),
+                outside.prowlarr_key.as_deref().and_then(torrential_core::indexer::ApiKey::new).as_ref(),
+            ),
         };
-        let db = super::db::connect(&dir.path().join("state.db")).unwrap();
         let handle = tokio::runtime::Handle::current();
         let listen = Listen {
             ports: &[0],
@@ -1922,5 +1929,6 @@ async fn the_other_downloads_keep_trickling_between_ffprobes_read_of_a_film_and_
 mod accounts;
 mod cast;
 mod plays;
+mod prowlarr;
 mod titles;
 mod web;

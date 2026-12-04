@@ -1,0 +1,347 @@
+{
+  "scenario": "Sync App Indexers (ApplicationIndexerSync, forceSync), app on Full Sync.",
+  "prowlarr": "3.1.0.5799",
+  "app": "sonarr",
+  "app_version": "4.0.20.3014",
+  "server": "http://proxy:8080/prowlarr/sonarr",
+  "exchanges": [
+    {
+      "method": "GET",
+      "path": "/api/v3/indexer",
+      "query": "",
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "x-application-version": "4.0.20.3014"
+      },
+      "response_body": [
+        {
+          "id": 1,
+          "name": "Fake Tracker Renamed (Prowlarr)",
+          "implementation": "Torznab",
+          "configContract": "TorznabSettings",
+          "enableRss": true,
+          "enableAutomaticSearch": true,
+          "priority": 20,
+          "tags": [],
+          "fields": [
+            {
+              "name": "baseUrl",
+              "value": "http://prowlarr:9696/1/"
+            },
+            {
+              "name": "apiPath",
+              "value": "/api"
+            },
+            {
+              "name": "apiKey",
+              "value": "********"
+            },
+            {
+              "name": "categories",
+              "value": [
+                5000,
+                5040
+              ]
+            },
+            {
+              "name": "animeCategories",
+              "value": [
+                5070
+              ]
+            },
+            {
+              "name": "animeStandardFormatSearch",
+              "value": true
+            },
+            {
+              "name": "additionalParameters"
+            },
+            {
+              "name": "multiLanguages",
+              "value": []
+            },
+            {
+              "name": "failDownloads",
+              "value": []
+            },
+            {
+              "name": "minimumSeeders",
+              "value": 1
+            },
+            {
+              "name": "seedCriteria.seedRatio"
+            },
+            {
+              "name": "seedCriteria.seedTime"
+            },
+            {
+              "name": "seedCriteria.seasonPackSeedTime"
+            },
+            {
+              "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+              "value": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v3/indexer/1",
+      "query": "",
+      "request_body": null,
+      "status": 200,
+      "response_headers": {
+        "x-application-version": "4.0.20.3014"
+      },
+      "response_body": {
+        "id": 1,
+        "name": "Fake Tracker Renamed (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "priority": 20,
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/1/"
+          },
+          {
+            "name": "apiPath",
+            "value": "/api"
+          },
+          {
+            "name": "apiKey",
+            "value": "********"
+          },
+          {
+            "name": "categories",
+            "value": [
+              5000,
+              5040
+            ]
+          },
+          {
+            "name": "animeCategories",
+            "value": [
+              5070
+            ]
+          },
+          {
+            "name": "animeStandardFormatSearch",
+            "value": true
+          },
+          {
+            "name": "additionalParameters"
+          },
+          {
+            "name": "multiLanguages",
+            "value": []
+          },
+          {
+            "name": "failDownloads",
+            "value": []
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1
+          },
+          {
+            "name": "seedCriteria.seedRatio"
+          },
+          {
+            "name": "seedCriteria.seedTime"
+          },
+          {
+            "name": "seedCriteria.seasonPackSeedTime"
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v3/indexer/1",
+      "query": "",
+      "request_body": {
+        "id": 1,
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "enableInteractiveSearch": true,
+        "priority": 20,
+        "name": "Fake Tracker Renamed (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "downloadClientId": 0,
+        "seasonSearchMaximumSingleEpisodeAge": 0,
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/1/",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "apiPath",
+            "value": "/api",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "apiKey",
+            "value": "PROWLARR_KEY",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "categories",
+            "value": [
+              5000,
+              5040
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "animeCategories",
+            "value": [
+              5070
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "animeStandardFormatSearch",
+            "value": true,
+            "type": "checkbox",
+            "advanced": false
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1,
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "seedCriteria.seedRatio",
+            "type": "number",
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seedTime",
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "seedCriteria.seasonPackSeedTime",
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false,
+            "type": "checkbox",
+            "advanced": true
+          },
+          {
+            "name": "additionalParameters",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "multiLanguages",
+            "value": [],
+            "type": "select",
+            "advanced": true
+          },
+          {
+            "name": "failDownloads",
+            "value": [],
+            "type": "select",
+            "advanced": true
+          }
+        ]
+      },
+      "status": 202,
+      "response_headers": {
+        "x-application-version": "4.0.20.3014"
+      },
+      "response_body": {
+        "id": 1,
+        "name": "Fake Tracker Renamed (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "priority": 20,
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/1/"
+          },
+          {
+            "name": "apiPath",
+            "value": "/api"
+          },
+          {
+            "name": "apiKey",
+            "value": "********"
+          },
+          {
+            "name": "categories",
+            "value": [
+              5000,
+              5040
+            ]
+          },
+          {
+            "name": "animeCategories",
+            "value": [
+              5070
+            ]
+          },
+          {
+            "name": "animeStandardFormatSearch",
+            "value": true
+          },
+          {
+            "name": "additionalParameters"
+          },
+          {
+            "name": "multiLanguages",
+            "value": []
+          },
+          {
+            "name": "failDownloads",
+            "value": []
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1
+          },
+          {
+            "name": "seedCriteria.seedRatio"
+          },
+          {
+            "name": "seedCriteria.seedTime"
+          },
+          {
+            "name": "seedCriteria.seasonPackSeedTime"
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false
+          }
+        ]
+      }
+    }
+  ]
+}

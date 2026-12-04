@@ -32,6 +32,8 @@ pub enum Asker {
     Signed(Session),
     /// A TV playing a cast: the one file its grant names.
     Cast(Granted),
+    /// Prowlarr, with its key: its routes under `/prowlarr/` alone.
+    Prowlarr,
     /// Anyone else: the sign-in page and nothing more. `expired` when it holds the cookie of a
     /// phone or TV paired before accounts.
     Stranger { expired: bool },

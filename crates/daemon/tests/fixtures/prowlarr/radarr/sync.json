@@ -1,0 +1,167 @@
+{
+  "scenario": "A tracker added in Prowlarr, app on AddOnly.",
+  "prowlarr": "3.1.0.5799",
+  "app": "radarr",
+  "app_version": "7.0.3.10918",
+  "server": "http://proxy:8080/prowlarr/radarr",
+  "exchanges": [
+    {
+      "method": "POST",
+      "path": "/api/v3/indexer",
+      "query": "",
+      "request_body": {
+        "id": 0,
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "enableInteractiveSearch": true,
+        "priority": 25,
+        "name": "Fake Tracker (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/1/",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "apiPath",
+            "value": "/api",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "apiKey",
+            "value": "PROWLARR_KEY",
+            "type": "textbox",
+            "advanced": false
+          },
+          {
+            "name": "categories",
+            "value": [
+              2000,
+              2040
+            ],
+            "type": "select",
+            "advanced": false
+          },
+          {
+            "name": "additionalParameters",
+            "type": "textbox",
+            "advanced": true
+          },
+          {
+            "name": "multiLanguages",
+            "value": [],
+            "type": "select",
+            "advanced": true
+          },
+          {
+            "name": "removeYear",
+            "value": false,
+            "type": "checkbox",
+            "advanced": true
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1,
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "seedCriteria.seedRatio",
+            "type": "number",
+            "advanced": false
+          },
+          {
+            "name": "seedCriteria.seedTime",
+            "type": "number",
+            "advanced": true
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false,
+            "type": "checkbox",
+            "advanced": true
+          },
+          {
+            "name": "requiredFlags",
+            "value": [],
+            "type": "select",
+            "advanced": true
+          }
+        ]
+      },
+      "status": 201,
+      "response_headers": {
+        "x-application-version": "7.0.3.10918"
+      },
+      "response_body": {
+        "id": 1,
+        "name": "Fake Tracker (Prowlarr)",
+        "implementation": "Torznab",
+        "configContract": "TorznabSettings",
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "priority": 25,
+        "tags": [],
+        "fields": [
+          {
+            "name": "baseUrl",
+            "value": "http://prowlarr:9696/1/"
+          },
+          {
+            "name": "apiPath",
+            "value": "/api"
+          },
+          {
+            "name": "apiKey",
+            "value": "********"
+          },
+          {
+            "name": "categories",
+            "value": [
+              2000,
+              2040
+            ]
+          },
+          {
+            "name": "additionalParameters"
+          },
+          {
+            "name": "multiLanguages",
+            "value": []
+          },
+          {
+            "name": "failDownloads",
+            "value": []
+          },
+          {
+            "name": "removeYear",
+            "value": false
+          },
+          {
+            "name": "minimumSeeders",
+            "value": 1
+          },
+          {
+            "name": "seedCriteria.seedRatio"
+          },
+          {
+            "name": "seedCriteria.seedTime"
+          },
+          {
+            "name": "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "value": false
+          },
+          {
+            "name": "requiredFlags",
+            "value": []
+          }
+        ]
+      }
+    }
+  ]
+}
