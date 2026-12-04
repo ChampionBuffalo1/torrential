@@ -96,6 +96,7 @@ const LEAST_BUDGET = 8_000_000;
 const LEAST_AHEAD = 4;
 /** Seconds kept behind the playhead for short seeks back. */
 const BUFFER_BEHIND = 10;
+const SLICE_BYTES = 1_000_000;
 /** Appends refused this long while the playhead stands still mean the buffer cannot make room. */
 const FULL_STUCK_MS = 20_000;
 /** A seek this close past the buffered end waits for the running stream instead of starting another. */
@@ -329,19 +330,23 @@ export class RemuxSource implements Source {
       const reader = response.body.getReader();
       const scanner = new Mp4Scanner(this.fragments);
       for (;;) {
-        while (current() && this.saturated()) {
-          await sleep(250);
-          if (current()) await this.trim(buffer);
-        }
-        if (!current()) return void reader.cancel().catch(() => {});
         const { done, value } = await reader.read();
-        if (!current()) return void reader.cancel().catch(() => {});
-        if (done) break;
-        if (!(await this.append(buffer, value, current))) return;
-        scanner.feed(value);
-        this.skipGap();
-        await this.trim(buffer);
         if (!current()) return;
+        if (done) break;
+        // A browser refuses an append larger than its buffer, and one read can be larger.
+        for (let from = 0; from < value.length; from += SLICE_BYTES) {
+          while (current() && this.saturated()) {
+            await sleep(250);
+            if (current()) await this.trim(buffer);
+          }
+          if (!current()) return;
+          const slice = value.subarray(from, from + SLICE_BYTES);
+          if (!(await this.append(buffer, slice, current))) return;
+          scanner.feed(slice);
+          this.skipGap();
+          await this.trim(buffer);
+          if (!current()) return;
+        }
       }
       await this.finish(buffer, at, current);
     } catch (error) {
