@@ -100,13 +100,15 @@ fn get_on_a_search_result_downloads_into_the_configured_folder() {
 
     let found = home.run(&["search", "night", "of", "the", "living", "dead", "--limit", "50", "--json"]).json();
     let get = home.run(&["get", &id[..6]]);
-    let status = home.run(&["status", &id[..6], "--json"]).json();
+    // The download takes the hash of the .torrent the server sends, not the one the search listed.
+    let started = get.stdout.strip_prefix("started ").and_then(|rest| rest.split(' ').next()).unwrap_or_default();
+    let status = home.run(&["status", started, "--json"]).json();
 
     assert!(found["result"]["releases"].as_array().unwrap().iter().any(|r| r["id"] == id), "{found:#}");
     assert_eq!(get.code, 0, "{}{}", get.stdout, get.stderr);
-    assert!(get.stdout.starts_with(&format!("started {} ", &id[..6])), "{}", get.stdout);
+    assert_eq!(started.len(), 6, "{}", get.stdout);
     let job = &status["jobs"][0];
-    assert_eq!((job["id"].as_str(), job["dir"].as_str()), (Some(id), films.to_str()));
+    assert_eq!(job["dir"].as_str(), films.to_str(), "{status:#}");
 }
 
 #[test]
