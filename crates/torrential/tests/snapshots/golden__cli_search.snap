@@ -237,7 +237,7 @@ expression: value
       "hidden_adult": 0,
       "sources": [
         {
-          "source": "archlinux.org",
+          "source": "linuxtracker",
           "outcome": "ok",
           "results": 0,
           "elapsed_ms": "[redacted]"

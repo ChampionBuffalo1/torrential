@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -269,10 +269,18 @@ async fn a_reconfigured_search_asks_the_new_indexers_and_drops_the_old() {
     let found = search.search(&query("ubuntu", &["romania"])).await.unwrap();
     assert_eq!(outcomes(&found), [("romania".into(), SourceOutcome::Ok { results: 3 })]);
 
-    let clash = TorznabConfig { name: "nyaa".into(), url: format!("{}/torznab/api", server.base), api_key: None };
-    let refused = search.reconfigure(&SearchConfig { torznab: vec![clash], ..SearchConfig::default() }).unwrap_err();
-    assert_eq!(refused.message, "source name \"nyaa\" is used twice");
+    let twice = TorznabConfig { name: "romania".into(), url: format!("{}/torznab/api", server.base), api_key: None };
+    let refused = search
+        .reconfigure(&SearchConfig { torznab: vec![twice.clone(), twice], ..SearchConfig::default() })
+        .unwrap_err();
+    assert_eq!(refused.message, "source name \"romania\" is used twice");
     assert!(search.sources().iter().any(|s| s.name == "romania"), "a refused change keeps the sources it had");
+
+    let nyaa = TorznabConfig { name: "nyaa".into(), url: format!("{}/torznab/api", server.base), api_key: None };
+    search.reconfigure(&SearchConfig { torznab: vec![nyaa], ..SearchConfig::default() }).unwrap();
+    let replaced = search.search(&query("ubuntu", &["nyaa"])).await.unwrap();
+    assert_eq!(outcomes(&replaced), [("nyaa".into(), SourceOutcome::Ok { results: 3 })], "the feed takes nyaa's place");
+    assert_eq!(server.hits("/torznab/api"), 2);
 
     search.reconfigure(&SearchConfig::default()).unwrap();
     assert!(search.search(&query("ubuntu", &["romania"])).await.is_err());
@@ -398,129 +406,6 @@ async fn returned_releases_resolve_by_id_prefix() {
 }
 
 #[tokio::test]
-async fn official_torrents_get_their_hash_or_a_locator() {
-    let listing = fixture("debian/debian-cd-current-arm64-bt-cd.html");
-    let torrent = fixture("debian/debian-cd-current-arm64-bt-cd-debian-13.7.0-arm64-netinst.iso.torrent");
-    let dir = "/debian/debian-cd/current/arm64/bt-cd/";
-    let file = "/debian/debian-cd/current/arm64/bt-cd/debian-13.7.0-arm64-netinst.iso.torrent";
-    let hashed = Server::start(vec![(file, vec![ok(torrent)]), (dir, vec![ok(listing.clone())])]).await;
-    let broken = Server::start(vec![(file, vec![status(500)]), (dir, vec![ok(listing)])]).await;
-    let q = query("debian 13 arm64 netinst", &["debian"]);
-
-    let found = Search::new(&hashed.config(&["debian"]), ResultCache::new()).unwrap().search(&q).await.unwrap();
-    let fallback = Search::new(&broken.config(&["debian"]), ResultCache::new()).unwrap().search(&q).await.unwrap();
-
-    let release = &found.releases[0];
-    assert_eq!(release.id.to_ref(), "bf7ed99351f7b08f0916b7b3e49cfa574d206879");
-    assert_eq!(release.name, "debian-13.7.0-arm64-netinst.iso");
-    assert_eq!(release.size, Some(735_358_976));
-    assert_eq!(release.flags.iter().collect::<Vec<_>>(), [&Flag::Official]);
-    assert_eq!(
-        release.magnet.as_deref(),
-        Some(
-            "magnet:?xt=urn:btih:bf7ed99351f7b08f0916b7b3e49cfa574d206879&dn=debian-13.7.0-arm64-netinst.iso\
-             &tr=http%3A%2F%2Fbttracker.debian.org%3A6969%2Fannounce"
-        )
-    );
-    let locator = &fallback.releases[0];
-    assert!(locator.id.to_ref().starts_with('u'));
-    assert_eq!(locator.torrent_url.as_deref(), Some(format!("{}{file}", broken.base).as_str()));
-    assert_eq!(locator.magnet, None);
-}
-
-#[tokio::test]
-async fn a_block_page_is_not_an_empty_listing() {
-    let block = ok(b"<html><title>Access denied</title><body>blocked by policy</body></html>".to_vec());
-    let server = Server::start(vec![("/debian/", vec![block])]).await;
-    let search = Search::new(&server.config(&["debian"]), ResultCache::new()).unwrap();
-
-    let err = search.search(&query("debian 13", &["debian"])).await.unwrap_err();
-
-    assert_eq!(err.code, ErrorCode::ProvidersUnavailable);
-    let Some(Details::Sources(reports)) = err.details else { panic!("no source reports") };
-    assert_eq!(reports[0].outcome, SourceOutcome::BadResponse { reason: "not a directory listing".into() });
-}
-
-const ARM64_CD: &str = "/debian/debian-cd/current/arm64/bt-cd/";
-const NETINST: &str = "/debian/debian-cd/current/arm64/bt-cd/debian-13.7.0-arm64-netinst.iso.torrent";
-
-fn netinst() -> Vec<u8> {
-    fixture("debian/debian-cd-current-arm64-bt-cd-debian-13.7.0-arm64-netinst.iso.torrent")
-}
-
-#[tokio::test]
-async fn a_locator_fallback_is_shown_but_asked_again() {
-    let server = Server::start(vec![
-        (NETINST, vec![status(500), status(500), ok(netinst())]),
-        (ARM64_CD, vec![ok(fixture("debian/debian-cd-current-arm64-bt-cd.html"))]),
-        ("/debian/debian-cd/current/arm64/bt-dvd/", vec![ok(fixture("debian/debian-cd-current-arm64-bt-dvd.html"))]),
-        ("/debian/debian-cd/current/amd64/bt-cd/", vec![ok(fixture("debian/debian-cd-current-amd64-bt-cd.html"))]),
-        ("/debian/debian-cd/current/amd64/bt-dvd/", vec![ok(fixture("debian/debian-cd-current-amd64-bt-dvd.html"))]),
-    ])
-    .await;
-    let search = Search::new(&server.config(&["debian"]), ResultCache::new()).unwrap();
-    let q = query("debian 13 arm64 netinst", &["debian"]);
-
-    let degraded = search.search(&q).await.unwrap();
-    let repaired = search.search(&q).await.unwrap();
-
-    assert!(degraded.releases[0].id.to_ref().starts_with('u'));
-    assert_eq!(outcomes(&repaired), [("debian".into(), SourceOutcome::Ok { results: 1 })]);
-    assert_eq!(repaired.releases[0].id.to_ref(), "bf7ed99351f7b08f0916b7b3e49cfa574d206879");
-}
-
-#[tokio::test]
-async fn an_answer_missing_a_directory_is_asked_again() {
-    let server = Server::start(vec![
-        (NETINST, vec![ok(netinst())]),
-        (ARM64_CD, vec![ok(fixture("debian/debian-cd-current-arm64-bt-cd.html"))]),
-        ("/debian/", vec![status(503)]),
-    ])
-    .await;
-    let search = Search::new(&server.config(&["debian"]), ResultCache::new()).unwrap();
-    let q = query("debian 13 arm64 netinst", &["debian"]);
-
-    let first = search.search(&q).await.unwrap();
-    let again = search.search(&q).await.unwrap();
-
-    assert_eq!(first.releases[0].id.to_ref(), "bf7ed99351f7b08f0916b7b3e49cfa574d206879");
-    assert_eq!(outcomes(&again), [("debian".into(), SourceOutcome::Ok { results: 1 })]);
-    assert_eq!(server.hits(ARM64_CD), 2);
-}
-
-#[tokio::test]
-async fn the_plain_image_outranks_bigger_variants() {
-    let torrents = [
-        "amd64/bt-cd/debian-13.7.0-amd64-netinst.iso.torrent",
-        "amd64/bt-cd/debian-edu-13.7.0-amd64-netinst.iso.torrent",
-        "amd64/bt-cd/debian-mac-13.7.0-amd64-netinst.iso.torrent",
-        "arm64/bt-cd/debian-13.7.0-arm64-netinst.iso.torrent",
-    ];
-    let mut routes = Vec::new();
-    for path in torrents.into_iter().chain(["amd64/bt-cd/", "amd64/bt-dvd/", "arm64/bt-cd/", "arm64/bt-dvd/"]) {
-        let name = path.replace('/', "-");
-        let page = if path.ends_with('/') { format!("{}.html", name.trim_end_matches('-')) } else { name };
-        let route: &'static str = format!("/debian/debian-cd/current/{path}").leak();
-        routes.push((route, vec![ok(fixture(&format!("debian/debian-cd-current-{page}")))]));
-    }
-    let server = Server::start(routes).await;
-    let search = Search::new(&server.config(&["debian"]), ResultCache::new()).unwrap();
-
-    let result = search.search(&query("debian 13.7 netinst", &["debian"])).await.unwrap();
-
-    let listed: Vec<(&str, Option<u64>)> = result.releases.iter().map(|r| (r.name.as_str(), r.size)).collect();
-    assert_eq!(
-        listed,
-        [
-            ("debian-13.7.0-amd64-netinst.iso", Some(792_723_456)),
-            ("debian-13.7.0-arm64-netinst.iso", Some(735_358_976)),
-            ("debian-edu-13.7.0-amd64-netinst.iso", Some(801_112_064)),
-            ("debian-mac-13.7.0-amd64-netinst.iso", Some(793_772_032)),
-        ]
-    );
-}
-
-#[tokio::test]
 async fn a_plain_title_outranks_bigger_remasters() {
     let answer = fixture("archive.org/advancedsearch.php-night-of-the-living-dead-1968.json");
     let server = Server::start(vec![("/archive.org/advancedsearch.php", vec![ok(answer)])]).await;
@@ -539,63 +424,6 @@ async fn a_plain_title_outranks_bigger_remasters() {
             ("Night of the Living Dead (1968)", Some(1_965_163_851)),
         ]
     );
-}
-
-#[tokio::test]
-async fn a_stale_catalog_is_shown_but_asked_again() {
-    let dir = scratch_dir("stale");
-    let up =
-        Server::start(vec![("/academictorrents/database.xml", vec![ok(fixture("academictorrents/database.xml"))])])
-            .await;
-    let down = Server::start(vec![("/academictorrents/", vec![status(503)])]).await;
-    let q = query("stack exchange", &["academictorrents"]);
-    let with_dir =
-        |server: &Server| SearchConfig { cache_dir: Some(dir.clone()), ..server.config(&["academictorrents"]) };
-    Search::new(&with_dir(&up), ResultCache::new()).unwrap().search(&q).await.unwrap();
-    let two_days_ago = std::time::SystemTime::now() - Duration::from_secs(48 * 3600);
-    std::fs::File::options()
-        .write(true)
-        .open(dir.join("academictorrents.xml"))
-        .unwrap()
-        .set_modified(two_days_ago)
-        .unwrap();
-
-    let search = Search::new(&with_dir(&down), ResultCache::new()).unwrap();
-    let stale = search.search(&q).await.unwrap();
-    let again = search.search(&q).await.unwrap();
-
-    assert_eq!(stale.releases[0].name, "Stack Exchange Data Dump (2026-09-30)");
-    assert_eq!(outcomes(&again), [("academictorrents".into(), SourceOutcome::Ok { results: 2 })]);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn the_academic_catalog_survives_a_restart() {
-    let dir = scratch_dir("academic");
-    let up =
-        Server::start(vec![("/academictorrents/database.xml", vec![ok(fixture("academictorrents/database.xml"))])])
-            .await;
-    let down = Server::start(vec![("/academictorrents/", vec![status(503)])]).await;
-    let q = query("stack exchange", &["academictorrents"]);
-    let with_dir =
-        |server: &Server| SearchConfig { cache_dir: Some(dir.clone()), ..server.config(&["academictorrents"]) };
-
-    let first = Search::new(&with_dir(&up), ResultCache::new()).unwrap().search(&q).await.unwrap();
-    let after_restart = Search::new(&with_dir(&down), ResultCache::new()).unwrap().search(&q).await.unwrap();
-
-    let listed = |r: &torrential_core::SearchResult| -> Vec<(String, String)> {
-        r.releases.iter().map(|r| (r.id.to_ref(), r.name.clone())).collect()
-    };
-    assert_eq!(
-        listed(&first),
-        [
-            ("c32cdd0306ee7717cd63f98f8df6486af55f79c8".into(), "Stack Exchange Data Dump (2026-09-30)".into()),
-            ("794176de24c33cc0e8b629b45a746cd870f3e95f".into(), "Stack Exchange Data Dump (2026-06-30)".into()),
-        ]
-    );
-    assert_eq!(listed(&after_restart), listed(&first));
-    assert_eq!(down.hits("/academictorrents/"), 0);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -648,11 +476,9 @@ async fn a_title_searches_each_of_its_queries_and_reports_each_source_that_lists
         ("/apibay/q.php?q=night%20of%20the%20living%20dead%201968&", vec![ok(dated.into_bytes())]),
         ("/apibay/q.php?q=night%20of%20the%20living%20dead&", vec![late(yearless)]),
         ("/knaben/", vec![status(404)]),
-        ("/ubuntu/", vec![status(404)]),
-        ("/academictorrents/", vec![status(404)]),
     ])
     .await;
-    let sources = ["knaben", "apibay", "ubuntu", "academictorrents"];
+    let sources = ["knaben", "apibay"];
     let wanted = Wanted {
         name: "Night of the Living Dead".into(),
         year: Some(1968),
@@ -685,34 +511,6 @@ async fn a_title_searches_each_of_its_queries_and_reports_each_source_that_lists
     assert_eq!(server.hits("/apibay/q.php?q=night%20of%20the%20living%20dead%201968&"), 1);
     assert_eq!(server.hits("/apibay/q.php?q=night%20of%20the%20living%20dead&"), 1);
     assert_eq!(server.hits("/knaben/"), 2);
-    assert_eq!((server.hits("/ubuntu/"), server.hits("/academictorrents/")), (0, 0), "they hold no films");
-}
-
-const UBUNTU_TORRENT: &str = "/ubuntu/24.04/ubuntu-24.04.5-live-server-amd64.iso.torrent";
-const UBUNTU_PAGES: [(&str, &str); 6] = [
-    ("/ubuntu/26.10/", "ubuntu/26.10.html"),
-    ("/ubuntu/26.04/", "ubuntu/26.04.html"),
-    ("/ubuntu/25.10/", "ubuntu/25.10.html"),
-    ("/ubuntu/24.04/", "ubuntu/24.04.html"),
-    ("/ubuntu/22.04/", "ubuntu/22.04.html"),
-    ("/ubuntu/", "ubuntu/index.html"),
-];
-
-async fn ubuntu_server() -> Server {
-    let mut routes = vec![(UBUNTU_TORRENT, vec![ok(netinst())])];
-    for (path, page) in &UBUNTU_PAGES[..5] {
-        let html = String::from_utf8(fixture(page)).unwrap();
-        for file in
-            html.split("href=\"").skip(1).filter_map(|s| s.split('"').next()).filter(|f| f.ends_with(".torrent"))
-        {
-            let route: &'static str = format!("{path}{file}").leak();
-            if !routes.iter().any(|(r, _)| *r == route) {
-                routes.push((route, vec![ok(named_torrent(file))]));
-            }
-        }
-    }
-    routes.extend(UBUNTU_PAGES.map(|(path, page)| (path, vec![ok(fixture(page))])));
-    Server::start(routes).await
 }
 
 fn named_torrent(name: &str) -> Vec<u8> {
@@ -721,139 +519,11 @@ fn named_torrent(name: &str) -> Vec<u8> {
     format!("d4:info{info}e").into_bytes()
 }
 
-fn ubuntu_page_hits(server: &Server) -> [usize; 6] {
-    UBUNTU_PAGES.map(|(path, _)| server.hits(path))
-}
-
-fn listed_with_size(r: &torrential_core::SearchResult) -> Vec<(String, String, Option<u64>)> {
-    r.releases.iter().map(|r| (r.id.to_ref(), r.name.clone(), r.size)).collect()
-}
-
-fn live_server_2404() -> Vec<(String, String, Option<u64>)> {
-    vec![(
-        "bf7ed99351f7b08f0916b7b3e49cfa574d206879".to_string(),
-        "ubuntu-24.04.5-live-server-amd64.iso".to_string(),
-        Some(735_358_976),
-    )]
-}
-
-#[tokio::test]
-async fn a_hashed_torrent_is_not_fetched_again_by_a_later_process() {
-    let dir = scratch_dir("hashes");
-    let server = ubuntu_server().await;
-    let config = SearchConfig { cache_dir: Some(dir.clone()), ..server.config(&["ubuntu"]) };
-    let q = query("ubuntu 24.04.5 live server", &["ubuntu"]);
-
-    let first = Search::new(&config, ResultCache::new()).unwrap().search(&q).await.unwrap();
-    let later = Search::new(&config, ResultCache::new()).unwrap().search(&q).await.unwrap();
-
-    assert_eq!(listed_with_size(&first), live_server_2404());
-    assert_eq!(listed_with_size(&later), live_server_2404());
-    assert_eq!(server.hits(UBUNTU_TORRENT), 1);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn a_later_process_answers_from_the_listing_pages_on_disk_unless_fresh() {
-    let dir = scratch_dir("pages");
-    let server = ubuntu_server().await;
-    let config = SearchConfig { cache_dir: Some(dir.clone()), ..server.config(&["ubuntu"]) };
-    let q = query("ubuntu 24.04.5 live server", &["ubuntu"]);
-    Search::new(&config, ResultCache::new()).unwrap().search(&q).await.unwrap();
-
-    let later = Search::new(&config, ResultCache::new()).unwrap();
-    let from_disk = later.search(&q).await.unwrap();
-    let hits_from_disk = ubuntu_page_hits(&server);
-    let fresh = later.search(&SearchQuery { fresh: true, ..q.clone() }).await.unwrap();
-
-    assert_eq!(listed_with_size(&from_disk), live_server_2404());
-    assert_eq!(outcomes(&from_disk), [("ubuntu".into(), SourceOutcome::Ok { results: 1 })]);
-    assert_eq!(hits_from_disk, [1; 6], "only the first process asked for the pages");
-    assert_eq!(listed_with_size(&fresh), live_server_2404());
-    assert_eq!(ubuntu_page_hits(&server), [2; 6], "a fresh search asked for every page");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn a_search_hashes_the_other_listed_releases_for_the_next_one() {
-    let dir = scratch_dir("hash-later");
-    let server = ubuntu_server().await;
-    let config = SearchConfig { cache_dir: Some(dir.clone()), ..server.config(&["ubuntu"]) };
-    Search::new(&config, ResultCache::new())
-        .unwrap()
-        .search(&query("ubuntu 24.04.5 live server", &["ubuntu"]))
-        .await
-        .unwrap();
-    let saved = || -> usize {
-        let body = std::fs::read(dir.join("torrent-hashes.json")).unwrap_or_default();
-        serde_json::from_slice::<Vec<serde_json::Value>>(&body).map_or(0, |all| all.len())
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while saved() < 10 {
-        assert!(Instant::now() < deadline, "the other releases were not hashed");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
-    let later =
-        Search::new(&config, ResultCache::new()).unwrap().search(&query("ubuntu 22.04", &["ubuntu"])).await.unwrap();
-
-    let mut found: Vec<(bool, String)> =
-        later.releases.iter().map(|r| (r.id.to_ref().starts_with('u'), r.name.clone())).collect();
-    found.sort();
-    assert_eq!(
-        found,
-        [
-            (false, "ubuntu-22.04.5-desktop-amd64.iso".to_string()),
-            (false, "ubuntu-22.04.5-live-server-amd64.iso".to_string())
-        ],
-        "both are hashed, neither is a locator"
-    );
-    let fetched = ["ubuntu-22.04.5-desktop-amd64.iso.torrent", "ubuntu-22.04.5-live-server-amd64.iso.torrent"]
-        .map(|file| server.hits(&format!("/ubuntu/22.04/{file}")));
-    assert_eq!(fetched, [1, 1], "each was fetched once, behind the first search");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn a_stale_listing_page_answers_at_once_and_is_fetched_again_behind_the_search() {
-    let dir = scratch_dir("stale-pages");
-    let server = ubuntu_server().await;
-    let config = SearchConfig { cache_dir: Some(dir.clone()), ..server.config(&["ubuntu"]) };
-    let q = query("ubuntu 24.04.5 live server", &["ubuntu"]);
-    Search::new(&config, ResultCache::new()).unwrap().search(&q).await.unwrap();
-    let two_days_ago = std::time::SystemTime::now() - Duration::from_secs(48 * 3600);
-    let pages: Vec<PathBuf> = std::fs::read_dir(dir.join("pages")).unwrap().map(|e| e.unwrap().path()).collect();
-    for page in &pages {
-        std::fs::File::options().write(true).open(page).unwrap().set_modified(two_days_ago).unwrap();
-    }
-    let renewed = || pages.iter().all(|p| std::fs::metadata(p).unwrap().modified().unwrap() > two_days_ago);
-
-    let later = Search::new(&config, ResultCache::new()).unwrap();
-    let stale = later.search(&q).await.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !renewed() {
-        assert!(Instant::now() < deadline, "the stale pages were not fetched again");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let after_refresh = later.search(&q).await.unwrap();
-    let repeat = later.search(&q).await.unwrap();
-
-    assert_eq!(pages.len(), 6);
-    assert_eq!(listed_with_size(&stale), live_server_2404());
-    assert_eq!(ubuntu_page_hits(&server), [2; 6], "each stale page was fetched once more");
-    assert_eq!(
-        outcomes(&after_refresh),
-        [("ubuntu".into(), SourceOutcome::Ok { results: 1 })],
-        "the stale answer was not cached"
-    );
-    assert_eq!(outcomes(&repeat), [("ubuntu".into(), SourceOutcome::Cached { results: 1 })]);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 #[tokio::test]
 async fn a_disabled_source_is_neither_searched_nor_nameable() {
     let server = Server::start(vec![("/apibay/", vec![ok(fixture("apibay/q.php-ubuntu.json"))])]).await;
-    let config = SearchConfig { disabled: vec!["knaben".into(), "nyaa".into()], ..server.config(&["apibay"]) };
+    let config =
+        SearchConfig { disabled: vec!["knaben".into(), "nyaa".into(), "ubuntu".into()], ..server.config(&["apibay"]) };
     let search = Search::new(&config, ResultCache::new()).unwrap();
 
     let named = search.search(&query("ubuntu", &["apibay", "knaben"])).await.unwrap_err();
@@ -862,7 +532,7 @@ async fn a_disabled_source_is_neither_searched_nor_nameable() {
         .unwrap();
 
     let names: Vec<String> = search.sources().into_iter().map(|s| s.name).collect();
-    assert_eq!(names, ["archlinux", "ubuntu", "debian", "archive.org", "academictorrents", "apibay"]);
+    assert_eq!(names, ["archive.org", "apibay"]);
     assert_eq!((named.code, named.message.as_str()), (ErrorCode::Usage, "source \"knaben\" is disabled"));
     assert_eq!(server.hits("/apibay/"), 0);
     assert_eq!(unknown.message, "sources.disabled lists an unknown source \"1337x\"");
@@ -870,7 +540,7 @@ async fn a_disabled_source_is_neither_searched_nor_nameable() {
 
 #[tokio::test]
 async fn a_torrent_fetch_failure_never_quotes_the_link() {
-    let torrent = netinst();
+    let torrent = named_torrent("big-buck-bunny.mp4");
     let server = Server::start(vec![
         ("/dl/ok", vec![ok(torrent.clone())]),
         ("/dl/huge", vec![Reply { content_length: false, ..ok(vec![b'd'; 17 << 20]) }]),
@@ -899,7 +569,7 @@ async fn a_torrent_fetch_failure_never_quotes_the_link() {
 #[tokio::test]
 async fn a_torrent_link_that_redirects_to_a_magnet_link_fetches_that_link() {
     let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Big%20Buck%20Bunny";
-    let torrent = netinst();
+    let torrent = named_torrent("big-buck-bunny.mp4");
     let server = Server::start(vec![
         ("/dl/magnet", vec![redirect(301, magnet)]),
         ("/dl/moved", vec![redirect(302, "/dl/again?apikey=k3y")]),
@@ -1014,14 +684,6 @@ async fn rejects_unknown_sources_and_queries_without_words() {
     let empty = search.search(&SearchQuery::new(" -- ")).await.unwrap_err();
 
     assert_eq!((unknown.code, unknown.message.as_str()), (ErrorCode::Usage, "unknown source \"1337x\""));
-    assert_eq!(
-        unknown.hint.as_deref(),
-        Some("available sources: archlinux, ubuntu, debian, archive.org, academictorrents, knaben, apibay, nyaa")
-    );
+    assert_eq!(unknown.hint.as_deref(), Some("available sources: archive.org, knaben, apibay, nyaa"));
     assert_eq!((empty.code, empty.message.as_str()), (ErrorCode::Usage, "a search needs at least one word"));
-}
-
-fn scratch_dir(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    std::env::temp_dir().join(format!("torrential-search-{name}-{}-{nanos}", std::process::id()))
 }

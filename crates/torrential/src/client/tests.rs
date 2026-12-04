@@ -95,7 +95,7 @@ fn search_with_a_failed_source() {
         seeders: Some(412),
         published: Some(NOW - 17 * DAY),
         flags: [Flag::Official].into(),
-        sources: vec!["archlinux".into(), "knaben".into()],
+        sources: vec!["archive.org".into(), "knaben".into()],
         magnet: Some(format!("magnet:?xt=urn:btih:{ARCH}")),
         ..release(ReleaseId::Torrent(ARCH.parse().unwrap()), "archlinux-2026.10.01-x86_64.iso")
     };
@@ -119,7 +119,7 @@ fn search_with_a_failed_source() {
         vec![arch, older, unknown, hostile],
         14,
         vec![
-            report("archlinux", SourceOutcome::Ok { results: 1 }),
+            report("archive.org", SourceOutcome::Ok { results: 1 }),
             report("knaben", SourceOutcome::Ok { results: 12 }),
             report("apibay", SourceOutcome::Http { status: 503 }),
             report("nyaa", SourceOutcome::Timeout),

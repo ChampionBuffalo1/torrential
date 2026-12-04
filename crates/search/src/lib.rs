@@ -55,8 +55,8 @@ pub use crate::web_seeds::WebSeeds;
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchConfig {
-    /// Where the Academic Torrents catalog, the official listing pages, and hashed
-    /// `.torrent` files are kept between processes. `None` writes nothing to disk.
+    /// Where archive.org's lists of its items' files are kept between processes. `None` writes
+    /// nothing to disk.
     pub cache_dir: Option<PathBuf>,
     /// Searched after the built-in sources, in this order.
     pub torznab: Vec<TorznabConfig>,
@@ -316,7 +316,6 @@ impl Search {
                 progress(Progress { result, pending });
             }
         }
-        self.inner.stores.save().await;
         let runs: Vec<Run> = runs.into_iter().flatten().collect();
         let checks = &self.inner.checks;
         // Counts move releases into the top, so it is counted again until each there is.
@@ -481,7 +480,6 @@ impl Inner {
             stores: &self.stores,
             terms,
             adult: query.adult,
-            fresh: query.fresh,
             wanted: query.wanted.as_ref(),
             started,
             deadline,
@@ -543,7 +541,6 @@ pub async fn record(config: &SearchConfig, source: &str, query: &str) -> Result<
         stores: &inner.stores,
         terms: &terms,
         adult: false,
-        fresh: true,
         wanted: None,
         started: Instant::now(),
         deadline: Instant::now() + Duration::from_secs(60),

@@ -297,14 +297,17 @@ impl Prowlarr {
     }
 
     /// `search` with each tracker after its feeds, at Prowlarr's Torznab URL with Prowlarr's key.
-    /// `sources.disabled` turns one off by its source name. One whose source a feed or a built-in
-    /// source took goes by `prowlarr-<id>`.
+    /// `sources.disabled` turns one off by its source name. One named like a built-in source, such as
+    /// Knaben, takes that source's name and place. One whose source a feed took goes by
+    /// `prowlarr-<id>`.
     pub fn searched(&self, search: &SearchConfig) -> Result<SearchConfig, Error> {
         let mut search = search.clone();
         for tracker in self.trackers()? {
             let Some(url) = tracker.url else { continue };
             let taken = taken(&search);
-            let mut names = [tracker.source, format!("prowlarr-{}", tracker.prowlarr_id)].into_iter();
+            let named = super::indexers::slug(&tracker.name);
+            let builtin = torrential_search::builtin(&named).then_some(named);
+            let mut names = builtin.into_iter().chain([tracker.source, format!("prowlarr-{}", tracker.prowlarr_id)]);
             let Some(name) = names.find(|name| !taken(name)) else {
                 log(&format!("leaving out the Prowlarr tracker {}, whose name another source uses", tracker.name));
                 continue;
@@ -315,10 +318,11 @@ impl Prowlarr {
     }
 }
 
-/// The names `search` gives sources other than Prowlarr's trackers.
+/// The names `search` gives its Torznab sources. A built-in source's name is free, since the
+/// tracker replaces it.
 fn taken(search: &SearchConfig) -> impl Fn(&str) -> bool + use<> {
     let feeds: BTreeSet<String> = search.torznab.iter().map(|feed| feed.name.clone()).collect();
-    move |name: &str| torrential_search::builtin(name) || feeds.contains(name)
+    move |name: &str| feeds.contains(name)
 }
 
 /// `base`, which Prowlarr ends with its indexer's id, joined to `path`, when that makes an http or

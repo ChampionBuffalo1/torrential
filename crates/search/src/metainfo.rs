@@ -1,57 +1,3 @@
-use sha1::{Digest, Sha1};
-use sha2::Sha256;
-use torrential_core::InfoHash;
-
-use crate::observation::tracker;
-
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) struct Metainfo {
-    pub hash: InfoHash,
-    pub size: Option<u64>,
-    pub trackers: Vec<String>,
-}
-
-pub(crate) fn parse(bytes: &[u8]) -> Result<Metainfo, String> {
-    let mut parser = Parser { bytes, pos: 0, depth: 0 };
-    let root = parser.value()?;
-    if parser.pos != bytes.len() {
-        return Err("trailing bytes after the torrent".into());
-    }
-    let info = root.get(b"info").ok_or("no info dictionary")?;
-    if !matches!(info.kind, Kind::Dict(_)) {
-        return Err("info is not a dictionary".into());
-    }
-    let info_bytes = &bytes[info.span.0..info.span.1];
-    let v2 = info.get(b"meta version").and_then(Value::int) == Some(2);
-    let v1 = info.get(b"pieces").is_some();
-    let sha1 = || -> [u8; 20] { Sha1::digest(info_bytes).into() };
-    let sha256 = || -> [u8; 32] { Sha256::digest(info_bytes).into() };
-    let hash = match (v1, v2) {
-        (true, true) => InfoHash::Hybrid { v1: sha1(), v2: sha256() },
-        (false, true) => InfoHash::V2(sha256()),
-        _ => InfoHash::V1(sha1()),
-    };
-    let size = match (info.get(b"length"), info.get(b"files")) {
-        (Some(length), _) => length.int().and_then(|n| u64::try_from(n).ok()),
-        (None, Some(Value { kind: Kind::List(files), .. })) => files.iter().try_fold(0u64, |total, f| {
-            let length = f.get(b"length").and_then(Value::int).and_then(|n| u64::try_from(n).ok())?;
-            total.checked_add(length)
-        }),
-        _ => None,
-    };
-    let mut trackers: Vec<String> = Vec::new();
-    let announce_list = root.get(b"announce-list").map(Value::list).unwrap_or_default();
-    let announce = root.get(b"announce").into_iter();
-    for url in announce.chain(announce_list.iter().flat_map(|tier| tier.list())) {
-        if let Some(t) = url.text().and_then(tracker)
-            && !trackers.contains(&t)
-        {
-            trackers.push(t);
-        }
-    }
-    Ok(Metainfo { hash, size, trackers })
-}
-
 /// The seeders and leechers an HTTP tracker's scrape reply (BEP 48) gives for `hash`.
 pub(crate) fn scraped(bytes: &[u8], hash: &[u8; 20]) -> Option<(u32, u32)> {
     let root = Parser { bytes, pos: 0, depth: 0 }.value().ok()?;
@@ -62,13 +8,12 @@ pub(crate) fn scraped(bytes: &[u8], hash: &[u8; 20]) -> Option<(u32, u32)> {
 
 struct Value<'a> {
     kind: Kind<'a>,
-    span: (usize, usize),
 }
 
 enum Kind<'a> {
     Int(i64),
-    Bytes(&'a [u8]),
-    List(Vec<Value<'a>>),
+    Bytes,
+    List,
     Dict(Vec<(&'a [u8], Value<'a>)>),
 }
 
@@ -84,20 +29,6 @@ impl<'a> Value<'a> {
         match self.kind {
             Kind::Int(n) => Some(n),
             _ => None,
-        }
-    }
-
-    fn text(&self) -> Option<&'a str> {
-        match self.kind {
-            Kind::Bytes(b) => std::str::from_utf8(b).ok(),
-            _ => None,
-        }
-    }
-
-    fn list(&self) -> &[Value<'a>] {
-        match &self.kind {
-            Kind::List(items) => items,
-            _ => &[],
         }
     }
 }
@@ -125,24 +56,26 @@ impl<'a> Parser<'a> {
                 }
                 let dict = self.peek()? == b'd';
                 self.pos += 1;
-                let mut items = Vec::new();
                 let mut entries = Vec::new();
                 while self.peek()? != b'e' {
                     if dict {
                         let key = self.bytes()?;
                         entries.push((key, self.value()?));
                     } else {
-                        items.push(self.value()?);
+                        self.value()?;
                     }
                 }
                 self.pos += 1;
                 self.depth -= 1;
-                if dict { Kind::Dict(entries) } else { Kind::List(items) }
+                if dict { Kind::Dict(entries) } else { Kind::List }
             }
-            b'0'..=b'9' => Kind::Bytes(self.bytes()?),
+            b'0'..=b'9' => {
+                self.bytes()?;
+                Kind::Bytes
+            }
             other => return Err(format!("unexpected byte {other:#04x} at {start}")),
         };
-        Ok(Value { kind, span: (start, self.pos) })
+        Ok(Value { kind })
     }
 
     fn bytes(&mut self) -> Result<&'a [u8], String> {
@@ -172,17 +105,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hashes_the_info_dictionary_bytes_exactly() {
-        let info = b"d6:lengthi1024e4:name5:a.iso12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae";
-        let torrent = [b"d8:announce39:udp://tracker.example.org:1337/announce4:info".as_slice(), info, b"e"].concat();
-        let meta = parse(&torrent).unwrap();
-        let expected: [u8; 20] = Sha1::digest(info).into();
-        assert_eq!(meta.hash, InfoHash::V1(expected));
-        assert_eq!(meta.size, Some(1024));
-        assert_eq!(meta.trackers, vec!["udp://tracker.example.org:1337/announce".to_string()]);
-    }
-
-    #[test]
     fn reads_a_scrape_reply_for_its_hash() {
         let hash = [7u8; 20];
         let reply =
@@ -190,13 +112,6 @@ mod tests {
         assert_eq!(scraped(&reply, &hash), Some((12, 3)));
         assert_eq!(scraped(&reply, &[8; 20]), None);
         assert_eq!(scraped(b"d14:failure reason4:nopee", &hash), None);
-    }
-
-    #[test]
-    fn rejects_truncated_and_hostile_input() {
-        assert_eq!(parse(b"d4:infod6:lengthi1").unwrap_err(), "unterminated number");
-        assert_eq!(parse(b"d4:info99999999999:x").unwrap_err(), "string runs past the end");
-        assert_eq!(parse(&[vec![b'l'; 100], vec![b'e'; 100]].concat()).unwrap_err(), "nested too deeply");
-        assert_eq!(parse(b"d4:infoi3ee").unwrap_err(), "info is not a dictionary");
+        assert_eq!(scraped(&[vec![b'l'; 100], vec![b'e'; 100]].concat(), &hash), None);
     }
 }

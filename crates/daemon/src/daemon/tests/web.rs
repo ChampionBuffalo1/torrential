@@ -2305,7 +2305,7 @@ async fn a_phone_and_a_tv_on_the_home_network_each_get_the_copy_for_their_screen
     let hd = torrent(0xc2, "Night of the Living Dead 1968 1080p BluRay x264", &[("Night.mp4", MIB)]);
     let sd = torrent(0xc3, "Night Of The Living Dead 1968 720p BRRip x264", &[("Night.mp4", MIB)]);
     let url = indexer(&[(&uhd, 12 * GIB, 50), (&hd, 4 * GIB, 232), (&sd, 1700 * MIB, 22)]).await;
-    let builtin = ["archlinux", "ubuntu", "debian", "archive.org", "academictorrents", "knaben", "apibay", "nyaa"];
+    let builtin = ["archive.org", "knaben", "apibay", "nyaa"];
     let config = torrential_search::SearchConfig {
         cache_dir: None,
         torznab: vec![torrential_search::TorznabConfig { name: "home".into(), url, api_key: None }],

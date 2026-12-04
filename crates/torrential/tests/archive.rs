@@ -94,7 +94,7 @@ impl Home {
         let home = Home::new()
             .with(hooks::DISK, "roomy")
             .with(hooks::ENDPOINTS, &format!("archive.org={}/archive.org/", archive.base));
-        let others = ["archlinux", "ubuntu", "debian", "academictorrents", "knaben", "apibay", "nyaa"];
+        let others = ["knaben", "apibay", "nyaa"];
         home.write_config(&format!("sources:\n  disabled: {others:?}\n"));
         home
     }

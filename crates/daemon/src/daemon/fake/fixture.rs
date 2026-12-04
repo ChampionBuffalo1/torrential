@@ -207,7 +207,7 @@ const ISOS: [Iso; 2] = [
         name: "archlinux-2026.10.01-x86_64.iso",
         size: 1_640_497_152,
         seeders: 412,
-        source: "archlinux.org",
+        source: "linuxtracker",
     },
     Iso {
         id: "e3a1f06d2b1c8a4f5e6d7c8b9a0f1e2d3c4b5a69",
@@ -219,7 +219,7 @@ const ISOS: [Iso; 2] = [
 ];
 
 impl Iso {
-    /// This ISO as `source` lists it. Arch's own site lists Arch's ISO as official.
+    /// This ISO as `source` lists it. linuxtracker lists Arch's ISO as official.
     fn listed_by(&self, source: &str) -> Release {
         let (id, name, size) = (self.id, self.name, self.size);
         Release {
@@ -230,7 +230,7 @@ impl Iso {
             leechers: None,
             published: None,
             category: Some(Category::Software),
-            flags: (source == "archlinux.org").then_some(Flag::Official).into_iter().collect(),
+            flags: (source == "linuxtracker").then_some(Flag::Official).into_iter().collect(),
             sources: vec![source.into()],
             magnet: Some(format!("magnet:?xt=urn:btih:{id}&dn={name}&xl={size}")),
             torrent_url: None,
@@ -289,7 +289,7 @@ pub fn search(now: i64) -> Search {
         });
     }
     let script = vec![
-        Source::answers("archlinux.org", 200),
+        Source::answers("linuxtracker", 200),
         Source::answers("archive.org", 450),
         Source::fails("apibay", 600, SourceOutcome::Http { status: 503 }),
         Source::answers("knaben", 800),

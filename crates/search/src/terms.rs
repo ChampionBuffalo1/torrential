@@ -84,10 +84,6 @@ impl Terms {
         self.words.iter().zip(hits).any(|(word, hit)| hit && (all_stopwords || !STOPWORDS.contains(&word.as_str())))
     }
 
-    pub fn covers(&self, name: &str) -> bool {
-        !self.words.is_empty() && self.matches(name, &tokens(name)).iter().all(|hit| *hit)
-    }
-
     fn matches(&self, name: &str, name_tokens: &[String]) -> Vec<bool> {
         let mut set: HashSet<String> = name_tokens.iter().cloned().collect();
         for run in 2..=3 {
@@ -140,8 +136,6 @@ mod tests {
         let terms = Terms::parse("Arch Linux ISO");
         let r = terms.relevance("archlinux-2026.10.01-x86_64.iso");
         assert_eq!(r, Relevance { matched: 3, year: YearMatch::Absent });
-        assert!(terms.covers("archlinux-2026.10.01-x86_64.iso"));
-        assert!(!terms.covers("ubuntu-24.04.5.1-desktop-amd64.iso"));
     }
 
     #[test]
@@ -189,10 +183,10 @@ mod tests {
     #[test]
     fn joined_name_words_match_one_query_word() {
         let terms = Terms::parse("spiderman");
-        assert!(terms.covers("Spider-Man No Way Home 2021"));
+        assert_eq!(terms.relevance("Spider-Man No Way Home 2021").matched, 1);
         assert_eq!(Terms::parse("wifi driver").relevance("Wi-Fi Driver Pack").matched, 2);
-        assert!(!terms.covers("Spider Monkey Documentary"));
-        assert!(Terms::parse("h264").covers("Movie 2024 1080p H.264"));
+        assert_eq!(terms.relevance("Spider Monkey Documentary").matched, 0);
+        assert_eq!(Terms::parse("h264").relevance("Movie 2024 1080p H.264").matched, 1);
     }
 
     #[test]
@@ -201,7 +195,7 @@ mod tests {
         assert!(!area51.is_relevant("Some Movie 2024 1080p BluRay DTS-HD MA 5.1 x264"));
         assert_eq!(area51.relevance("Area 52 2024 DD 5.1").matched, 1);
         assert_eq!(area51.relevance("Area 51 2015").matched, 2);
-        assert!(!Terms::parse("cifar 10").covers("CIFAR-100 python version 1.0"));
+        assert!(Terms::parse("cifar 10").relevance("CIFAR-100 python version 1.0").matched < 2);
     }
 
     #[test]
@@ -215,7 +209,7 @@ mod tests {
     #[test]
     fn non_latin_words_match_inside_longer_runs() {
         let terms = Terms::parse("進撃の巨人");
-        assert!(terms.covers("[Group] 進撃の巨人 The Final Season 01"));
+        assert_eq!(terms.relevance("[Group] 進撃の巨人 The Final Season 01").matched, 1);
         assert_eq!(Terms::parse("  Ubuntu\t24.04 ").text(), "ubuntu 24.04");
     }
 }

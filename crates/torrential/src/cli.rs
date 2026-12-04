@@ -28,7 +28,7 @@ pub struct Cli {
 pub enum Command {
     /// Search the enabled sources
     #[command(
-        after_help = "Examples:\n  torrential search ubuntu 24.04 desktop --limit 5\n  torrential search night of the living dead --source archive.org"
+        after_help = "Examples:\n  torrential search big buck bunny --limit 5\n  torrential search night of the living dead --source archive.org"
     )]
     Search(SearchArgs),
     /// Find films and series by name
