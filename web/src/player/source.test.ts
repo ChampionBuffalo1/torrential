@@ -22,6 +22,7 @@ interface Scene {
   gop: number;
   quota: number;
   length: number;
+  readBytes?: number;
 }
 
 let scene: Scene;
@@ -178,7 +179,7 @@ class FakeBuffer extends EventTarget {
         throw new DOMException("The SourceBuffer is full", "QuotaExceededError");
     }
     if (scene.browser === "firefox" && over > 0) {
-      if (this.full && this.eviction === "completed" && this.evictable() < over)
+      if (chunk.length > scene.quota || (this.full && this.eviction === "completed" && this.evictable() < over))
         throw new DOMException("MediaSource buffer not sufficient.", "QuotaExceededError");
       this.eviction = "needed";
       queueMicrotask(() => {
@@ -281,9 +282,17 @@ function stream(url: string): { ok: true; body: ReadableStream<Uint8Array> } {
   const body = new ReadableStream<Uint8Array>(
     {
       pull(controller) {
-        const next = pieces.shift();
-        if (next) controller.enqueue(next());
-        else controller.close();
+        const parts: Uint8Array[] = [];
+        let size = 0;
+        while (pieces.length && (size === 0 || size < (scene.readBytes ?? 0))) {
+          const part = pieces.shift()!();
+          parts.push(part);
+          size += part.length;
+        }
+        if (!parts.length) return controller.close();
+        const read = new Uint8Array(size);
+        parts.reduce((at, part) => (read.set(part, at), at + part.length), 0);
+        controller.enqueue(read);
       },
     },
     { highWaterMark: 0 },
@@ -373,6 +382,24 @@ for (const browser of ["firefox", "chrome"] as const) {
     source.destroy();
     expect(failures()).toEqual([]);
     expect(video.currentTime).toBeGreaterThan(280);
+  });
+
+  test(`reads of 160 MB at once in ${browser}, more than it holds, keep playing`, async () => {
+    const { video, source, failures } = await open({
+      ...SCENE,
+      rate: 3 * MB,
+      gop: 10,
+      length: 400,
+      readBytes: 160 * MB,
+    });
+    await pass(video, 90);
+    video.pause();
+    await pass(video, 120);
+    video.paused = false;
+    await pass(video, 120);
+    source.destroy();
+    expect(failures()).toEqual([]);
+    expect(video.currentTime).toBeGreaterThan(200);
   });
 
   test(`a 4K remux in ${browser}, larger than its limit a minute at a time, keeps playing`, async () => {
