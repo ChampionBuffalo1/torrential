@@ -346,45 +346,47 @@ async function open(set: Scene) {
   return { video, source, failures, peak: () => video.buffer?.size() ?? 0 };
 }
 
-const FIREFOX: Scene = { browser: "firefox", rate: 1.5 * MB, gop: 4, quota: 150 * MB, length: 900 };
+for (const browser of ["firefox", "chrome"] as const) {
+  const SCENE: Scene = { browser, rate: 1.5 * MB, gop: 4, quota: 150 * MB, length: 900 };
 
-test("a long session in Firefox stays under its limit and keeps playing", async () => {
-  const { video, source, failures } = await open(FIREFOX);
-  let peak = 0;
-  for (let minute = 0; minute < 6; minute++) {
-    await pass(video, 60);
-    peak = Math.max(peak, video.buffer!.size());
-  }
-  source.destroy();
-  expect(failures()).toEqual([]);
-  expect(video.currentTime).toBeGreaterThan(350);
-  // The budget holds only while the fragments are read: without them it would reach the limit.
-  expect(peak).toBeLessThan(100 * MB);
-});
+  test(`a long session in ${browser} stays under its limit and keeps playing`, async () => {
+    const { video, source, failures } = await open(SCENE);
+    let peak = 0;
+    for (let minute = 0; minute < 6; minute++) {
+      await pass(video, 60);
+      peak = Math.max(peak, video.buffer!.size());
+    }
+    source.destroy();
+    expect(failures()).toEqual([]);
+    expect(video.currentTime).toBeGreaterThan(350);
+    // The budget holds only while the fragments are read: without them it would reach the limit.
+    expect(peak).toBeLessThan(100 * MB);
+  });
 
-test("a long pause in Firefox, after the decoder goes dormant, plays on", async () => {
-  const { video, source, failures } = await open({ ...FIREFOX, rate: 3 * MB, gop: 10 });
-  await pass(video, 150);
-  video.pause();
-  await pass(video, 600);
-  video.paused = false;
-  await pass(video, 150);
-  source.destroy();
-  expect(failures()).toEqual([]);
-  expect(video.currentTime).toBeGreaterThan(280);
-});
+  test(`a long pause in ${browser} plays on`, async () => {
+    const { video, source, failures } = await open({ ...SCENE, rate: 3 * MB, gop: 10 });
+    await pass(video, 150);
+    video.pause();
+    await pass(video, 600);
+    video.paused = false;
+    await pass(video, 150);
+    source.destroy();
+    expect(failures()).toEqual([]);
+    expect(video.currentTime).toBeGreaterThan(280);
+  });
 
-test("a 4K remux in Firefox, larger than its limit a minute at a time, keeps playing", async () => {
-  const { video, source, failures } = await open({ ...FIREFOX, rate: 6 * MB, gop: 5, length: 400 });
-  await pass(video, 120);
-  video.pause();
-  await pass(video, 120);
-  video.paused = false;
-  await pass(video, 120);
-  source.destroy();
-  expect(failures()).toEqual([]);
-  expect(video.currentTime).toBeGreaterThan(220);
-});
+  test(`a 4K remux in ${browser}, larger than its limit a minute at a time, keeps playing`, async () => {
+    const { video, source, failures } = await open({ ...SCENE, rate: 6 * MB, gop: 5, length: 400 });
+    await pass(video, 120);
+    video.pause();
+    await pass(video, 120);
+    video.paused = false;
+    await pass(video, 120);
+    source.destroy();
+    expect(failures()).toEqual([]);
+    expect(video.currentTime).toBeGreaterThan(220);
+  });
+}
 
 test("a buffer smaller than what the player keeps, with long keyframe intervals, keeps playing", async () => {
   const { video, source, failures } = await open({
