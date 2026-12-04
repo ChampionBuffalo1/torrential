@@ -19,6 +19,7 @@ pub(crate) mod metainfo;
 pub(crate) mod names;
 pub(crate) mod owner;
 pub(crate) mod playing;
+pub(crate) mod prowlarr;
 pub mod resolve;
 pub(crate) mod search_port;
 pub(crate) mod server;
@@ -87,10 +88,12 @@ pub struct Ports {
     pub tvs: cast::Find,
     /// config.yaml's indexers, which the engine checks and changes.
     pub indexers: indexers::Indexers,
+    /// The trackers Prowlarr sends, which search uses after the indexers.
+    pub prowlarr: prowlarr::Prowlarr,
 }
 
 impl Ports {
-    fn from_env(env: &Env, paths: &Paths, settings: &Config) -> Result<Self, Error> {
+    fn from_env(env: &Env, paths: &Paths, settings: &Config, prowlarr: prowlarr::Prowlarr) -> Result<Self, Error> {
         let (config, search) = (paths.clone(), env.clone());
         let preferences: Arc<dyn Fn() -> Preferences + Send + Sync> = Arc::new(move || {
             let read = crate::config::preferences(&config);
@@ -141,6 +144,7 @@ impl Ports {
                 catalog,
                 tvs,
                 indexers,
+                prowlarr,
             });
         }
         let network = match test.map(|test| test.loopback_peers()).transpose()?.flatten() {
@@ -151,8 +155,10 @@ impl Ports {
         let disk = || -> Box<dyn Disk> {
             if roomy { Box::new(crate::disk::RoomyDisk) } else { Box::new(crate::disk::RealDisk) }
         };
-        let search =
-            torrential_search::SearchConfig { cache_dir: Some(paths.cache.join("search")), ..settings.search.clone() };
+        let search = torrential_search::SearchConfig {
+            cache_dir: Some(paths.cache.join("search")),
+            ..prowlarr.searched(&settings.search)?
+        };
         let search = torrential_search::Search::new(&search, torrential_search::ResultCache::new())?;
         // The engine's web-seed lookups share the search's, so servers asked for with a `.torrent` are not asked again.
         let web_seeds = search.web_seeds();
@@ -175,6 +181,7 @@ impl Ports {
             catalog,
             tvs,
             indexers,
+            prowlarr,
         })
     }
 }
@@ -288,6 +295,7 @@ pub fn start(
         turnstile,
         casts: cast::Casts::new(ctx.clone(), ports.tvs),
         indexers: ports.indexers,
+        prowlarr: ports.prowlarr,
         branding: listen.branding,
     });
     let http = runtime.spawn(http::accept(ctx.clone(), players, reach));
@@ -391,7 +399,8 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
         .build()
         .map_err(|e| Error::internal(format!("cannot start the async runtime: {e}")))?;
     let version = env.version();
-    let ports = Ports::from_env(env, paths, &settings)?;
+    let ports =
+        Ports::from_env(env, paths, &settings, prowlarr::Prowlarr::new(db.clone(), settings.prowlarr.as_ref()))?;
     let (engine, ended) = runtime.block_on(async {
         let wanted = http_port.or(test.and_then(|test| test.http_port())).unwrap_or(http::PORT);
         // Open pages reconnect to the address they loaded from, so the engine serves where it last did.

@@ -132,7 +132,9 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
             let headers = format!("Location: {location}\r\nCache-Control: no-store\r\n");
             conn.send("303 See Other", "text/plain; charset=utf-8", &headers, b"", request).await
         }
-        (Method::Post, _) => conn.send("405 Method Not Allowed", "text/plain; charset=utf-8", "", b"", request).await,
+        (Method::Post | Method::Put | Method::Delete, _) => {
+            conn.send("405 Method Not Allowed", "text/plain; charset=utf-8", "", b"", request).await
+        }
     }
 }
 

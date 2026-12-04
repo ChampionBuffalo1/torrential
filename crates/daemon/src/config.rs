@@ -43,6 +43,8 @@ pub struct Config {
     pub branding: Branding,
     pub telemetry: Telemetry,
     pub turnstile: TurnstileConfig,
+    /// The key Prowlarr's sync sends torrential. `None` keeps the sync off.
+    pub prowlarr: Option<ApiKey>,
 }
 
 /// `turnstile`: how the sign-in page shows the Cloudflare Turnstile widget.
@@ -225,6 +227,43 @@ struct File {
     branding: BrandingFile,
     telemetry: TelemetryFile,
     turnstile: TurnstileFile,
+    prowlarr: ProwlarrFile,
+}
+
+/// `prowlarr`: the environment variable holding the key Prowlarr's Radarr and Sonarr apps for
+/// torrential send. The key itself never sits in the file.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct ProwlarrFile {
+    /// Named only to refuse it.
+    api_key: Option<Spanned<String>>,
+    api_key_env: Option<Spanned<String>>,
+}
+
+/// The shortest key Prowlarr's sync takes, since it opens routes from the network.
+const PROWLARR_KEY_MIN: usize = 16;
+
+impl ProwlarrFile {
+    fn key(self, env: &Env) -> Result<Option<ApiKey>, Problem> {
+        if let Some(Spanned { referenced, .. }) = self.api_key {
+            let message = "prowlarr's API key cannot sit in config.yaml; set it in an environment variable and name it with api_key_env";
+            return Err((Some(referenced.line()), message.into()));
+        }
+        let Some(Spanned { value: var, referenced, .. }) = self.api_key_env else { return Ok(None) };
+        let line = Some(referenced.line());
+        let Some(key) = env.var(&var) else {
+            return Err((line, format!("prowlarr takes its API key from {var}, which is not set for the engine")));
+        };
+        match ApiKey::new(key) {
+            Some(key) if key.expose().chars().count() >= PROWLARR_KEY_MIN => Ok(Some(key)),
+            _ => Err((
+                line,
+                format!(
+                    "{var} must hold at least {PROWLARR_KEY_MIN} characters for Prowlarr; make a key with openssl rand -hex 16"
+                ),
+            )),
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -984,6 +1023,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
             })?)
         }
     };
+    let prowlarr = file.prowlarr.key(env)?;
     let telemetry = Telemetry {
         watch_time: file.telemetry.watch_time.unwrap_or(true),
         keep,
@@ -1007,6 +1047,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         branding,
         telemetry,
         turnstile: TurnstileConfig { appearance: file.turnstile.appearance.unwrap_or_default() },
+        prowlarr,
     })
 }
 
@@ -1566,6 +1607,36 @@ sources:
         assert!(save(false));
         assert_eq!(folder.text(), "# indexers\nsources:\n  disabled: [nyaa]\n");
         assert!(!server());
+    }
+
+    #[test]
+    fn reads_prowlarrs_key_from_the_environment_alone() {
+        let read = |text: &str, env: &Env| parse(text, env).map(|c| c.prowlarr.map(|key| key.expose().to_string()));
+        let with = Env::from_pairs([("HOME", HOME), ("PROWLARR_SYNC_KEY", "0123456789abcdef0123"), ("SHORT", "short")]);
+        assert_eq!(read("", &env()), Ok(None));
+        assert_eq!(
+            read("prowlarr:\n  api_key_env: PROWLARR_SYNC_KEY\n", &with),
+            Ok(Some("0123456789abcdef0123".into()))
+        );
+        assert_eq!(
+            read("prowlarr:\n  api_key: 0123456789abcdef\n", &with),
+            Err((
+                Some(2),
+                "prowlarr's API key cannot sit in config.yaml; set it in an environment variable and name it with api_key_env"
+                    .into()
+            ))
+        );
+        assert_eq!(
+            read("prowlarr:\n  api_key_env: SHORT\n", &with),
+            Err((
+                Some(2),
+                "SHORT must hold at least 16 characters for Prowlarr; make a key with openssl rand -hex 16".into()
+            ))
+        );
+        assert_eq!(
+            read("prowlarr:\n  api_key_env: NOT_SET\n", &with),
+            Err((Some(2), "prowlarr takes its API key from NOT_SET, which is not set for the engine".into()))
+        );
     }
 
     #[test]

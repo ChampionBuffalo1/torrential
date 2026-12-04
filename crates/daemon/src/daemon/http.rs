@@ -22,8 +22,8 @@ use super::cast::{Dlna, HELLO};
 use super::ctx::Ctx;
 use super::gate::{Addressing, Asker, CAST, Gate, Reach};
 use super::owner::{Command, Lease, StreamFile};
-use super::web;
 use super::web::accounts::{PAIRED, SECURE_SESSION, SESSION};
+use super::{prowlarr, web};
 use crate::log::log;
 use crate::wire;
 
@@ -409,10 +409,13 @@ async fn listen(old: tokio::net::TcpListener, reach: Reach, port: u16, gate: &Ga
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// PUT and DELETE reach Prowlarr's routes alone.
 pub enum Method {
     Get,
     Head,
     Post,
+    Put,
+    Delete,
 }
 
 pub struct Request {
@@ -431,11 +434,13 @@ pub struct Request {
     pub paired: bool,
     /// The token in an `Authorization: Bearer` header, which this user's torrential sends.
     bearer: Option<String>,
+    /// The `X-Api-Key` header, which Prowlarr sends.
+    api_key: Option<String>,
     /// The User-Agent, lowercased.
     pub agent: Option<String>,
     /// Every address across all `X-Forwarded-For` lines, in order, unspecified for an entry that is no address.
     forwarded: Option<Vec<IpAddr>>,
-    keep_alive: bool,
+    pub(super) keep_alive: bool,
     /// HTTP/1.1, which can take a chunked answer.
     chunks: bool,
     length: usize,
@@ -503,7 +508,8 @@ impl Connection<'_> {
                     let now = torrential_core::time::now();
                     let offered = request.session.is_some() || request.secure_session.is_some();
                     // No token from an address that offered too many that opened nothing is checked.
-                    if (offered || request.bearer.is_some()) && ctx.gate.spent(peer.ip(), now) {
+                    let keyed = request.bearer.is_some() || request.api_key.is_some();
+                    if (offered || keyed) && ctx.gate.spent(peer.ip(), now) {
                         self.empty("429 Too Many Requests", "Retry-After: 60\r\n", false).await?;
                         self.linger(request.length).await;
                         return Ok(());
@@ -518,8 +524,9 @@ impl Connection<'_> {
                         return Ok(());
                     }
                     // Before the body, so strangers that come while a slow body arrives cannot
-                    // close a signed-in connection.
-                    if let Ok(Asker::Signed(_) | Asker::Cast(_)) = ask_now(&request)
+                    // close a signed-in connection. Prowlarr's key is neither, so it is checked once.
+                    if !request.path.starts_with(prowlarr::PREFIX)
+                        && let Ok(Asker::Signed(_) | Asker::Cast(_)) = ask_now(&request)
                         && let Some(stranger) = self.stranger.take()
                         && !stranger.trust()
                     {
@@ -532,7 +539,7 @@ impl Connection<'_> {
                     // arrived.
                     let asker = ask_now(&request);
                     if matches!(asker, Ok(Asker::Stranger { .. })) && offered
-                        || matches!(asker, Err(Refusal::Unauthorized)) && request.bearer.is_some()
+                        || matches!(asker, Err(Refusal::Unauthorized)) && keyed
                     {
                         ctx.gate.missed(peer.ip(), now);
                     }
@@ -606,6 +613,7 @@ impl Connection<'_> {
                 let dlna = self.ctx.casts.served(&request.path);
                 return self.file(request, granted.id, granted.index, dlna.as_ref()).await;
             }
+            Asker::Prowlarr => return prowlarr::answer(self, &request).await,
             Asker::Local if request.path == wire::PATH => {
                 if request.method != Method::Post {
                     return self.empty("405 Method Not Allowed", "", false).await;
@@ -803,9 +811,9 @@ impl Connection<'_> {
         }
     }
 
-    pub async fn no_content(&mut self, request: &Request) -> io::Result<bool> {
+    pub async fn no_content(&mut self, request: &Request, extra: &str) -> io::Result<bool> {
         let close = if request.keep_alive { "" } else { "Connection: close\r\n" };
-        let head = format!("HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n{NOSNIFF}{close}\r\n");
+        let head = format!("HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n{NOSNIFF}{extra}{close}\r\n");
         self.wr.write_all(head.as_bytes()).await?;
         Ok(request.keep_alive)
     }
@@ -955,6 +963,8 @@ fn head(parsed: &httparse::Request) -> Head {
         Some("GET") => Method::Get,
         Some("HEAD") => Method::Head,
         Some("POST") => Method::Post,
+        Some("PUT") if path.starts_with(prowlarr::PREFIX) => Method::Put,
+        Some("DELETE") if path.starts_with(prowlarr::PREFIX) => Method::Delete,
         _ => return Head::Refused("405 Method Not Allowed"),
     };
     let page_load = matches!(method, Method::Get | Method::Head)
@@ -963,7 +973,7 @@ fn head(parsed: &httparse::Request) -> Head {
         && is_page(&path);
     let from = Sender { host: header("host"), site: header("sec-fetch-site"), origin: header("origin"), page_load };
     let json = header("content-type").is_some_and(|t| t.split(';').next().unwrap_or_default().trim() == JSON);
-    if method == Method::Post && !json {
+    if matches!(method, Method::Post | Method::Put) && !json {
         return Head::Refused("415 Unsupported Media Type");
     }
     let length = match header("content-length").map(|length| length.parse()) {
@@ -991,6 +1001,7 @@ fn head(parsed: &httparse::Request) -> Head {
         secure_session: cookie(&SECURE_SESSION.to_ascii_lowercase()),
         paired: cookie(PAIRED).is_some(),
         bearer,
+        api_key: header("x-api-key"),
         agent: header("user-agent"),
         forwarded,
         keep_alive,
@@ -1004,7 +1015,8 @@ enum Refusal {
     /// Over loopback, a request another website made, or one that names another host. From the
     /// network, a request another website made to this Mac's own address.
     Forbidden,
-    /// A request for `wire::PATH` without this user's token over loopback.
+    /// A request for `wire::PATH` without this user's token over loopback, or for Prowlarr's
+    /// routes without its key.
     Unauthorized,
     /// From the network, a request that names another host. It holds the address to open instead.
     Elsewhere(String),
@@ -1017,8 +1029,8 @@ enum Refusal {
 
 /// Who sent `request`. Over loopback, a request that names this Mac's .local name moves to
 /// 127.0.0.1 first. This user's token over loopback lets a request in anywhere, and only it opens
-/// `wire::PATH`. A cast URL is let in by its grant alone, and anything else by the cookie of an
-/// open session.
+/// `wire::PATH`. Prowlarr's routes are let in by its key alone, a cast URL by its grant alone, and
+/// anything else by the cookie of an open session.
 fn ask(peer: Peer, request: &Request, ctx: &Ctx, now: i64) -> Result<Asker, Refusal> {
     let port = ctx.http_port;
     let addressing = ctx.gate.addressing();
@@ -1048,6 +1060,10 @@ fn ask(peer: Peer, request: &Request, ctx: &Ctx, now: i64) -> Result<Asker, Refu
         }
         Peer::Loopback => {}
     }
+    if request.path.starts_with(prowlarr::PREFIX) {
+        let admitted = request.api_key.as_deref().is_some_and(|key| ctx.prowlarr.admits(key));
+        return if admitted { Ok(Asker::Prowlarr) } else { Err(Refusal::Unauthorized) };
+    }
     if peer == Peer::Loopback && request.bearer.as_deref().is_some_and(|token| ctx.gate.is_local(token)) {
         return Ok(Asker::Local);
     }
@@ -1074,7 +1090,7 @@ async fn lost(ctx: &Ctx, asker: &Asker) {
     match asker {
         Asker::Signed(session) => ctx.accounts.closed(&session.id).await,
         Asker::Cast(granted) => ctx.gate.dropped(granted).await,
-        Asker::Local | Asker::Stranger { .. } => std::future::pending().await,
+        Asker::Local | Asker::Prowlarr | Asker::Stranger { .. } => std::future::pending().await,
     }
 }
 

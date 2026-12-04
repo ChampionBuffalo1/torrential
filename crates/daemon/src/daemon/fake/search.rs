@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use torrential_core::{
     Error, ErrorCode, HexPrefix, Profile, Release, ReleaseId, SearchQuery, SearchResult, SourceOutcome, SourceReport,
 };
-use torrential_search::rank;
+use torrential_search::{SearchConfig, rank};
 
 use crate::daemon::BoxFuture;
 use crate::daemon::search_port::{Fetched, Progress, RankFor, SavedLink, SearchPort};
@@ -28,6 +28,7 @@ struct State {
     fetched: Vec<String>,
     /// The profile the last answer was ranked for.
     ranked_for: Option<Profile>,
+    reconfigured: Option<SearchConfig>,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +66,7 @@ impl Search {
             searches: 0,
             fetched: Vec::new(),
             ranked_for: None,
+            reconfigured: None,
         })))
     }
 
@@ -81,6 +83,12 @@ impl Search {
     #[cfg(test)]
     pub fn ranked_for(&self) -> Option<Profile> {
         self.0.lock().unwrap().ranked_for.clone()
+    }
+
+    /// The sources the last change set, if any.
+    #[cfg(test)]
+    pub fn reconfigured(&self) -> Option<SearchConfig> {
+        self.0.lock().unwrap().reconfigured.clone()
     }
 
     #[cfg(test)]
@@ -212,5 +220,10 @@ impl SearchPort for Search {
                 state.recent.push(release);
             }
         }
+    }
+
+    fn reconfigure(&self, config: &SearchConfig) -> Result<(), Error> {
+        self.0.lock().unwrap().reconfigured = Some(config.clone());
+        Ok(())
     }
 }
