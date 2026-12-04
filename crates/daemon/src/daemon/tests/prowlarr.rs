@@ -214,6 +214,17 @@ async fn a_tracker_takes_a_free_name_beside_a_feed_and_config_yaml_turns_it_off_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_tracker_named_like_a_built_in_source_takes_its_place() {
+    let (h, key) = keyed();
+    let mut knaben = added("radarr");
+    knaben["name"] = "Knaben (Prowlarr)".into();
+
+    assert_eq!(call(&h, &key, "", "POST", "/prowlarr/radarr/api/v3/indexer", &knaben).await.status, 201);
+
+    assert_eq!(h.search.reconfigured(), Some(with_tracker("knaben", vec![], &[])));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_tracker_the_real_sonarr_refused_is_kept_untested_and_usenet_is_kept_unsearched() {
     let (h, key) = keyed();
     let refused = recorded("sonarr", "sync-rejected");

@@ -242,7 +242,8 @@ pub(crate) fn registry(config: &SearchConfig) -> Result<Vec<Arc<Source>>, Error>
         }
     }
     let mut sources: Vec<Arc<Source>> = Vec::new();
-    for row in BUILTIN {
+    // A Torznab source named like a built-in one, such as Prowlarr's Knaben, takes its place.
+    for row in BUILTIN.into_iter().filter(|row| !config.torznab.iter().any(|feed| feed.name == row.name)) {
         let base = base_url(row.name, config.endpoints.get(row.name).map_or(row.base, String::as_str))?;
         let meta = SourceMeta { name: row.name.into(), authority: row.authority, lawful: row.lawful, public: true };
         let source = Source { meta: Arc::new(meta), video: row.video, base, adapter: row.adapter };

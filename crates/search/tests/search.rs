@@ -269,10 +269,18 @@ async fn a_reconfigured_search_asks_the_new_indexers_and_drops_the_old() {
     let found = search.search(&query("ubuntu", &["romania"])).await.unwrap();
     assert_eq!(outcomes(&found), [("romania".into(), SourceOutcome::Ok { results: 3 })]);
 
-    let clash = TorznabConfig { name: "nyaa".into(), url: format!("{}/torznab/api", server.base), api_key: None };
-    let refused = search.reconfigure(&SearchConfig { torznab: vec![clash], ..SearchConfig::default() }).unwrap_err();
-    assert_eq!(refused.message, "source name \"nyaa\" is used twice");
+    let twice = TorznabConfig { name: "romania".into(), url: format!("{}/torznab/api", server.base), api_key: None };
+    let refused = search
+        .reconfigure(&SearchConfig { torznab: vec![twice.clone(), twice], ..SearchConfig::default() })
+        .unwrap_err();
+    assert_eq!(refused.message, "source name \"romania\" is used twice");
     assert!(search.sources().iter().any(|s| s.name == "romania"), "a refused change keeps the sources it had");
+
+    let nyaa = TorznabConfig { name: "nyaa".into(), url: format!("{}/torznab/api", server.base), api_key: None };
+    search.reconfigure(&SearchConfig { torznab: vec![nyaa], ..SearchConfig::default() }).unwrap();
+    let replaced = search.search(&query("ubuntu", &["nyaa"])).await.unwrap();
+    assert_eq!(outcomes(&replaced), [("nyaa".into(), SourceOutcome::Ok { results: 3 })], "the feed takes nyaa's place");
+    assert_eq!(server.hits("/torznab/api"), 2);
 
     search.reconfigure(&SearchConfig::default()).unwrap();
     assert!(search.search(&query("ubuntu", &["romania"])).await.is_err());
