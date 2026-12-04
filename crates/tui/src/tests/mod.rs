@@ -220,7 +220,7 @@ pub fn result(releases: Vec<Release>, sources: Vec<SourceReport>) -> SearchResul
 
 pub fn final_sources() -> Vec<SourceReport> {
     vec![
-        report("archlinux.org", SourceOutcome::Ok { results: 0 }),
+        report("linuxtracker", SourceOutcome::Ok { results: 0 }),
         report("archive.org", SourceOutcome::Ok { results: 3 }),
         report("apibay", SourceOutcome::Http { status: 503 }),
         report("knaben", SourceOutcome::Ok { results: 3 }),

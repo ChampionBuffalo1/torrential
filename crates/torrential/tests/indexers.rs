@@ -20,9 +20,7 @@ const PAGE: &[u8] = b"<!doctype html><html><head><title>Prowlarr</title></head><
 /// A home whose engine searches no built-in source.
 fn home() -> Home {
     let home = Home::new().with(hooks::DISK, "roomy");
-    home.write_config(
-        "# mine\nsources:\n  disabled: [archlinux, ubuntu, debian, archive.org, academictorrents, knaben, apibay, nyaa]\n",
-    );
+    home.write_config("# mine\nsources:\n  disabled: [archive.org, knaben, apibay, nyaa]\n");
     home
 }
 
@@ -94,7 +92,7 @@ fn an_indexer_is_checked_then_searched_at_once_and_its_key_is_never_printed() {
     );
     assert_eq!(added.json()["added"], json!(["romania"]));
     let config = std::fs::read_to_string(home.path("th/config/config.yaml")).unwrap();
-    assert!(config.starts_with("# mine\nsources:\n  disabled: [archlinux,"), "{config}");
+    assert!(config.starts_with("# mine\nsources:\n  disabled: [archive.org,"), "{config}");
     assert!(
         config.ends_with(&format!("  torznab:\n    - name: romania\n      url: {endpoint}\n      api_key: k3y\n")),
         "{config}"

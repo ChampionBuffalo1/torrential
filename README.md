@@ -133,8 +133,8 @@ torrential titles night of the living dead   # find a film or a show
 torrential get tt0063350                     # download it to keep
 torrential get tt1748166 s01e02              # or one episode
 
-torrential search arch linux iso             # or search every torrent
-torrential get 9b5212 --files '*.iso'        # and download only the files you want
+torrential search big buck bunny            # or search every torrent
+torrential get 9b5212 --files '*.mp4'        # and download only the files you want
 torrential status                            # list your downloads
 ```
 
@@ -157,7 +157,7 @@ Search, titles and Play then use those trackers too, also when the engine runs o
 torrential skill install
 ```
 
-The skill teaches Claude Code, Codex, Gemini CLI, Cursor, and other agents to use torrential. Then ask in plain words, such as "play Night of the Living Dead on the TV" or "download the latest Arch Linux ISO".
+The skill teaches Claude Code, Codex, Gemini CLI, Cursor, and other agents to use torrential. Then ask in plain words, such as "play Night of the Living Dead on the TV" or "download Big Buck Bunny".
 
 ## Settings
 

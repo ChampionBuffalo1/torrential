@@ -4,10 +4,9 @@ use std::time::Duration;
 use serde_json::Value;
 
 mod common;
-use common::{Home, Reply, Run, Server, fixture, hooks, ok, status};
+use common::{Home, Run, Server, fixture, hooks, ok, status};
 
-const BUILTIN: [&str; 8] =
-    ["archlinux", "ubuntu", "debian", "archive.org", "academictorrents", "knaben", "apibay", "nyaa"];
+const BUILTIN: [&str; 4] = ["archive.org", "knaben", "apibay", "nyaa"];
 
 fn torrent(name: &str) -> Vec<u8> {
     let (length, piece) = (1usize << 20, 1usize << 18);
@@ -78,57 +77,36 @@ fn search_ranks_what_the_sources_answered() {
     assert_eq!((server.asked("/knaben/").len(), server.asked("/apibay/").len()), (1, 1));
 }
 
-const NETINST: &str = "/debian/debian-cd/current/arm64/bt-cd/debian-13.7.0-arm64-netinst.iso.torrent";
-
-fn debian(netinst: Vec<Reply>) -> impl FnOnce(&str) -> Vec<(&'static str, Vec<Reply>)> {
-    |_| {
-        vec![
-            (NETINST, netinst),
-            ("/debian/debian-cd/current/arm64/bt-cd/", vec![ok(fixture("debian/debian-cd-current-arm64-bt-cd.html"))]),
-            (
-                "/debian/debian-cd/current/arm64/bt-dvd/",
-                vec![ok(fixture("debian/debian-cd-current-arm64-bt-dvd.html"))],
-            ),
-            ("/debian/debian-cd/current/amd64/bt-cd/", vec![ok(fixture("debian/debian-cd-current-amd64-bt-cd.html"))]),
-            (
-                "/debian/debian-cd/current/amd64/bt-dvd/",
-                vec![ok(fixture("debian/debian-cd-current-amd64-bt-dvd.html"))],
-            ),
-        ]
-    }
-}
-
 #[test]
 fn get_on_a_search_result_downloads_into_the_configured_folder() {
-    let server = Server::start(debian(vec![ok(torrent("debian-13.7.0-arm64-netinst.iso"))]));
-    let home = Home::searching(&server, &["debian"], "");
-    let isos = home.path("isos");
+    let item = "/archive.org/download/night_of_the_living_dead_dvd/night_of_the_living_dead_dvd_archive.torrent";
+    let server = Server::start(|_| {
+        vec![
+            (
+                "/archive.org/advancedsearch.php",
+                vec![ok(fixture("archive.org/advancedsearch.php-night-of-the-living-dead.json"))],
+            ),
+            (item, vec![ok(torrent("night_of_the_living_dead_dvd"))]),
+        ]
+    });
+    let home = Home::searching(&server, &["archive.org"], "");
+    let films = home.path("films");
     home.write_config(&format!(
         "{}downloads:\n  dir: '{}'\n",
         std::fs::read_to_string(home.path("th/config/config.yaml")).unwrap(),
-        isos.display()
+        films.display()
     ));
+    let id = "6bc1af23a17fd62156ab2f0e41d3c86769c2c66c";
 
-    let found = home.run(&["search", "debian", "13", "arm64", "netinst", "--json"]).json();
-    let release = &found["result"]["releases"][0];
-    let id = release["id"].as_str().unwrap();
+    let found = home.run(&["search", "night", "of", "the", "living", "dead", "--limit", "50", "--json"]).json();
     let get = home.run(&["get", &id[..6]]);
     let status = home.run(&["status", &id[..6], "--json"]).json();
 
-    assert_eq!(
-        (release["name"].as_str(), release["flags"].clone()),
-        (Some("debian-13.7.0-arm64-netinst.iso"), serde_json::json!(["official"]))
-    );
+    assert!(found["result"]["releases"].as_array().unwrap().iter().any(|r| r["id"] == id), "{found:#}");
     assert_eq!(get.code, 0, "{}{}", get.stdout, get.stderr);
-    assert!(
-        get.stdout.starts_with(&format!("started {} debian-13.7.0-arm64-netinst.iso\n", &id[..6])),
-        "{}",
-        get.stdout
-    );
+    assert!(get.stdout.starts_with(&format!("started {} ", &id[..6])), "{}", get.stdout);
     let job = &status["jobs"][0];
-    assert_eq!((job["id"].as_str(), job["dir"].as_str()), (Some(id), isos.to_str()));
-    assert_eq!(job["name"], "debian-13.7.0-arm64-netinst.iso");
-    assert_eq!(server.asked(NETINST).len(), 2);
+    assert_eq!((job["id"].as_str(), job["dir"].as_str()), (Some(id), films.to_str()));
 }
 
 #[test]

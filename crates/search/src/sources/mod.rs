@@ -1,16 +1,9 @@
-mod academic;
 mod apibay;
 pub(crate) mod archive_org;
-mod archlinux;
-mod debian;
-mod hashes;
 mod knaben;
-mod listing;
 mod nyaa;
-mod pages;
 mod rss;
 mod torznab;
-mod ubuntu;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -41,50 +34,18 @@ struct Row {
     adapter: Adapter,
 }
 
-const BUILTIN: [Row; 8] = [
-    Row {
-        name: "archlinux",
-        authority: 0,
-        lawful: true,
-        video: false,
-        base: "https://archlinux.org/",
-        adapter: Adapter::Archlinux,
-    },
-    Row {
-        name: "ubuntu",
-        authority: 1,
-        lawful: true,
-        video: false,
-        base: "https://releases.ubuntu.com/",
-        adapter: Adapter::Ubuntu,
-    },
-    Row {
-        name: "debian",
-        authority: 2,
-        lawful: true,
-        video: false,
-        base: "https://cdimage.debian.org/",
-        adapter: Adapter::Debian,
-    },
+const BUILTIN: [Row; 4] = [
     Row {
         name: "archive.org",
-        authority: 3,
+        authority: 0,
         lawful: true,
         video: true,
         base: "https://archive.org/",
         adapter: Adapter::ArchiveOrg,
     },
     Row {
-        name: "academictorrents",
-        authority: 4,
-        lawful: true,
-        video: false,
-        base: "https://academictorrents.com/",
-        adapter: Adapter::AcademicTorrents,
-    },
-    Row {
         name: "knaben",
-        authority: 5,
+        authority: 1,
         lawful: false,
         video: true,
         base: "https://api.knaben.org/",
@@ -92,21 +53,21 @@ const BUILTIN: [Row; 8] = [
     },
     Row {
         name: "apibay",
-        authority: 6,
+        authority: 2,
         lawful: false,
         video: true,
         base: "https://apibay.org/",
         adapter: Adapter::Apibay,
     },
-    Row { name: "nyaa", authority: 7, lawful: false, video: true, base: "https://nyaa.si/", adapter: Adapter::Nyaa },
+    Row { name: "nyaa", authority: 3, lawful: false, video: true, base: "https://nyaa.si/", adapter: Adapter::Nyaa },
 ];
 
+/// Built-in sources torrential no longer has. A config that still names one in `endpoints` or
+/// `disabled` loads as if it did not.
+const REMOVED: [&str; 4] = ["archlinux", "ubuntu", "debian", "academictorrents"];
+
 pub(crate) enum Adapter {
-    Archlinux,
-    Ubuntu,
-    Debian,
     ArchiveOrg,
-    AcademicTorrents,
     Knaben,
     Apibay,
     Nyaa,
@@ -179,25 +140,13 @@ impl From<FetchError> for Failure {
 }
 
 pub(crate) struct Stores {
-    hashes: Arc<hashes::Hashes>,
-    academic: academic::Catalog,
-    pages: pages::Pages,
     lists: archive_org::Lists,
 }
 
 impl Stores {
     pub fn new(cache_dir: Option<PathBuf>) -> Stores {
-        let store = cache_dir.clone().map(|dir| Arc::new(Store::Disk(dir)));
-        Stores {
-            hashes: Arc::new(hashes::Hashes::new(cache_dir, store.clone())),
-            academic: academic::Catalog::new(store.clone()),
-            pages: pages::Pages::new(store.clone()),
-            lists: archive_org::Lists::new(store),
-        }
-    }
-
-    pub async fn save(&self) {
-        self.hashes.save().await;
+        let store = cache_dir.map(|dir| Arc::new(Store::Disk(dir)));
+        Stores { lists: archive_org::Lists::new(store) }
     }
 }
 
@@ -206,7 +155,6 @@ pub(crate) struct Ctx<'a> {
     pub stores: &'a Stores,
     pub terms: &'a Terms,
     pub adult: bool,
-    pub fresh: bool,
     /// The title a title's search is for, which ranks its releases by the files a play would open.
     pub wanted: Option<&'a Wanted>,
     /// When the search began.
@@ -268,11 +216,7 @@ impl Source {
     async fn answer(&self, ctx: &Ctx<'_>) -> Result<Vec<Observation>, Failure> {
         let base = &self.base;
         match &self.adapter {
-            Adapter::Archlinux => archlinux::search(ctx, base).await,
-            Adapter::Ubuntu => ubuntu::search(ctx, base).await,
-            Adapter::Debian => debian::search(ctx, base).await,
             Adapter::ArchiveOrg => archive_org::search(ctx, base).await,
-            Adapter::AcademicTorrents => academic::search(ctx, base).await,
             Adapter::Knaben => knaben::search(ctx, base).await,
             Adapter::Apibay => apibay::search(ctx, base).await,
             Adapter::Nyaa => nyaa::search(ctx, base).await,
@@ -292,7 +236,7 @@ pub fn lawful(name: &str) -> bool {
 }
 
 pub(crate) fn registry(config: &SearchConfig) -> Result<Vec<Arc<Source>>, Error> {
-    for name in config.endpoints.keys() {
+    for name in config.endpoints.keys().filter(|name| !REMOVED.contains(&name.as_str())) {
         if !BUILTIN.iter().any(|row| row.name == name) {
             return Err(config_error(format!("endpoints names an unknown source {name:?}")));
         }
@@ -324,7 +268,7 @@ pub(crate) fn registry(config: &SearchConfig) -> Result<Vec<Arc<Source>>, Error>
         let adapter = Adapter::Torznab(Torznab { api_key: api_key.clone() });
         sources.push(Arc::new(Source { meta: Arc::new(meta), video: true, base, adapter }));
     }
-    for name in &config.disabled {
+    for name in config.disabled.iter().filter(|name| !REMOVED.contains(&name.as_str())) {
         if !sources.iter().any(|s| s.meta.name == *name) {
             return Err(config_error(format!("sources.disabled lists an unknown source {name:?}")));
         }
@@ -375,6 +319,17 @@ mod tests {
         };
         let config = SearchConfig { torznab: vec![torznab], ..SearchConfig::default() };
         registry(&config).unwrap().into_iter().find(|s| s.meta.name == "jackett").unwrap()
+    }
+
+    #[test]
+    fn a_config_naming_a_removed_source_still_loads() {
+        let config = SearchConfig {
+            disabled: vec!["ubuntu".into(), "academictorrents".into()],
+            endpoints: [("debian".to_string(), "https://mirror.example/".to_string())].into(),
+            ..SearchConfig::default()
+        };
+        let names: Vec<String> = registry(&config).unwrap().iter().map(|s| s.meta.name.clone()).collect();
+        assert_eq!(names, ["archive.org", "knaben", "apibay", "nyaa"]);
     }
 
     #[test]

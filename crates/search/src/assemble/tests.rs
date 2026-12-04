@@ -176,15 +176,14 @@ fn a_v2_listing_joins_the_hybrid_listing_of_the_same_torrent() {
     )
     .unwrap();
     let v2_only = row(&v2, "ImageNet 2012 train");
-    let academic = source("academictorrents", 4, true, true);
 
     let result =
-        search(&SearchQuery::new("imagenet"), &[fresh(&academic, vec![hybrid]), fresh(&knaben(), vec![v2_only])]);
+        search(&SearchQuery::new("imagenet"), &[fresh(&archive(), vec![hybrid]), fresh(&knaben(), vec![v2_only])]);
 
     assert_eq!(result.releases.len(), 1);
     let release = &result.releases[0];
     assert_eq!(release.id.to_ref(), v1);
-    assert_eq!(release.sources, ["academictorrents", "knaben"]);
+    assert_eq!(release.sources, ["archive.org", "knaben"]);
     assert_eq!(
         release.magnet.as_deref(),
         Some(format!("magnet:?xt=urn:btih:{v1}&xt=urn:btmh:1220{v2}&dn=ImageNet%202012%20train").as_str())

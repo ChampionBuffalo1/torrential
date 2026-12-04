@@ -3,7 +3,7 @@ source: crates/torrential/src/client/tests.rs
 expression: "both(&doc, &Response::Search { result })"
 ---
 ID	SEEDS	SIZE	QUALITY	AGE	SOURCE	FLAGS	NAME
-9b5212	412	1.5 GiB	-	17d	archlinux+1	official	archlinux-2026.10.01-x86_64.iso
+9b5212	412	1.5 GiB	-	17d	archive.org+1	official	archlinux-2026.10.01-x86_64.iso
 51e0c7	37	1.4 GiB	-	47d	knaben	-	archlinux-2026.09.01-x86_64.iso
 ud4d4d4	?	?	-	?	jackett	-	Arch Linux 2026.10.01 x86_64 ISO + checksums
 9b5213	3	2.0 GiB	-	3y	knaben	-	arch linux ISOgpj.exe
@@ -75,7 +75,7 @@ next: torrential files 9b5212
           "official"
         ],
         "sources": [
-          "archlinux",
+          "archive.org",
           "knaben"
         ],
         "magnet": "magnet:?xt=urn:btih:9b521219bc48550140a666f74a29048ed78e933b",
@@ -150,7 +150,7 @@ next: torrential files 9b5212
     "hidden_adult": 1,
     "sources": [
       {
-        "source": "archlinux",
+        "source": "archive.org",
         "outcome": "ok",
         "results": 1,
         "elapsed_ms": 300
