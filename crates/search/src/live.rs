@@ -1,8 +1,8 @@
 //! Counts a swarm as it is now: its trackers' scrape (BEP 15 over UDP, BEP 48 over HTTP), else the
-//! peers the DHT knows. Also remembers which indexers reported counts far above another's.
+//! peers the DHT knows.
 
+use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
-use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, RwLock};
@@ -33,8 +33,6 @@ const UNREACHABLE_FOR: Duration = Duration::from_secs(5 * 60);
 const MOST_KEPT: usize = 4096;
 /// Trackers asked per torrent.
 const MOST_TRACKERS: usize = 8;
-/// Torrents with a count far above another indexer's before an indexer is doubted.
-const DOUBTED_AFTER: usize = 3;
 
 type Check = Shared<BoxFuture<'static, Live>>;
 
@@ -44,7 +42,6 @@ pub(crate) struct Checks {
     http: Option<Http>,
     dht: RwLock<Option<Dht>>,
     kept: Mutex<HashMap<TorrentId, (Instant, Check)>>,
-    inflated: Mutex<HashMap<String, HashSet<TorrentId>>>,
 }
 
 impl Checks {
@@ -53,7 +50,7 @@ impl Checks {
     }
 
     pub fn off() -> Checks {
-        Checks { top: 0, http: None, dht: RwLock::default(), kept: Mutex::default(), inflated: Mutex::default() }
+        Checks { top: 0, http: None, dht: RwLock::default(), kept: Mutex::default() }
     }
 
     pub fn set_dht(&self, dht: Dht) {
@@ -96,19 +93,6 @@ impl Checks {
         let check = futures_util::future::ready(live).boxed().shared();
         let _ = check.clone().now_or_never();
         self.kept.lock().unwrap().insert(id, (Instant::now(), check));
-    }
-
-    /// Notes that `indexer` reported a count for `id` far above another indexer's.
-    pub fn inflated(&self, indexer: &str, id: TorrentId) {
-        let mut inflated = self.inflated.lock().unwrap_or_else(|e| e.into_inner());
-        inflated.entry(indexer.to_string()).or_default().insert(id);
-    }
-
-    /// Whether `indexer` has reported counts far above others often enough that its counts are
-    /// doubted wherever no other indexer confirms them.
-    pub fn doubted(&self, indexer: &str) -> bool {
-        let inflated = self.inflated.lock().unwrap_or_else(|e| e.into_inner());
-        inflated.get(indexer).is_some_and(|ids| ids.len() >= DOUBTED_AFTER)
     }
 }
 

@@ -18,10 +18,6 @@ use crate::sources::{Failure, SourceMeta};
 use crate::terms::{Relevance, Terms};
 
 const MAX_TRACKERS: usize = 32;
-/// An indexer's count this many times another's for the same torrent is not believed.
-const INFLATED: u32 = 10;
-/// The same, for an indexer that has inflated counts before.
-const INFLATED_BY_DOUBTED: u32 = 2;
 
 #[derive(Clone)]
 pub(crate) struct Run {
@@ -80,7 +76,7 @@ pub(crate) fn merged(
         };
         rows.iter().map(|row| (&*run.source, row))
     });
-    let mut candidates = merge(sightings, terms, checks);
+    let mut candidates = merge(sightings, terms);
     let counted = live(&mut candidates, checks);
     let (mut kept, hidden_adult) = filter(candidates, query, archive_org, counted);
     rank::rank(&mut kept, query.sort, &profile);
@@ -190,7 +186,7 @@ impl Candidate {
 
 type Sighting<'a> = (&'a SourceMeta, &'a Observation);
 
-fn merge<'a>(sightings: impl Iterator<Item = Sighting<'a>>, terms: &Terms, checks: &Checks) -> Vec<Candidate> {
+fn merge<'a>(sightings: impl Iterator<Item = Sighting<'a>>, terms: &Terms) -> Vec<Candidate> {
     let sightings: Vec<Sighting<'a>> = sightings.collect();
     let mut aliases: HashMap<TorrentId, TorrentId> = HashMap::new();
     for (_, o) in &sightings {
@@ -214,37 +210,22 @@ fn merge<'a>(sightings: impl Iterator<Item = Sighting<'a>>, terms: &Terms, check
         };
         groups.entry(id).or_default().push(sighting);
     }
-    groups.into_iter().map(|(id, group)| combine(id, &group, terms, checks)).collect()
+    groups.into_iter().map(|(id, group)| combine(id, &group, terms)).collect()
 }
 
-/// Each indexer's count, the highest it gave, most authoritative first. A count far above the
-/// lowest is doubtful, and so is one only an indexer known to inflate counts gives.
-fn seed_counts(id: ReleaseId, group: &[Sighting<'_>], checks: &Checks) -> Vec<SeedCount> {
+/// Each indexer's count, the highest it gave, most authoritative first.
+fn seed_counts(group: &[Sighting<'_>]) -> Vec<SeedCount> {
     let mut counts: Vec<(u16, SeedCount)> = Vec::new();
     for (s, o) in group {
         let Some(peers) = o.peers else { continue };
         let indexer = o.origin.clone().unwrap_or_else(|| s.name.clone());
         match counts.iter_mut().find(|(_, c)| c.indexer == indexer) {
             Some((_, c)) => c.seeders = c.seeders.max(peers.seeders),
-            None => counts.push((s.authority, SeedCount { indexer, seeders: peers.seeders, doubtful: false })),
+            None => counts.push((s.authority, SeedCount { indexer, seeders: peers.seeders })),
         }
     }
     counts.sort_by_key(|(authority, _)| *authority);
-    let mut counts: Vec<SeedCount> = counts.into_iter().map(|(_, c)| c).collect();
-    let lowest = counts.iter().map(|c| c.seeders).min().unwrap_or(0).max(1);
-    let alone = counts.len() == 1;
-    for c in &mut counts {
-        let doubted = checks.doubted(&c.indexer);
-        let ratio = if doubted { INFLATED_BY_DOUBTED } else { INFLATED };
-        if !alone && c.seeders > lowest.saturating_mul(ratio) {
-            c.doubtful = true;
-            if let ReleaseId::Torrent(id) = id {
-                checks.inflated(&c.indexer, id);
-            }
-        }
-        c.doubtful |= alone && doubted;
-    }
-    counts
+    counts.into_iter().map(|(_, c)| c).collect()
 }
 
 /// Puts each candidate's live count in place of the indexers', once taken. When no swarm in the
@@ -272,7 +253,7 @@ fn live(candidates: &mut [Candidate], checks: &Checks) -> bool {
     true
 }
 
-fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, checks: &Checks) -> Candidate {
+fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms) -> Candidate {
     fn first<T: Ord + Clone>(group: &[Sighting<'_>], field: impl Fn(&Observation) -> Option<T>) -> Option<T> {
         group.iter().filter_map(|(s, o)| field(o).map(|v| (s.authority, v))).min().map(|(_, v)| v)
     }
@@ -289,9 +270,8 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, checks: &Checks
         .map(|(.., name)| name.to_string())
         .unwrap_or_default();
     let category = first(group, |o| o.category);
-    let seeds = seed_counts(id, group, checks);
-    let believed = |seeders: u32| seeds.iter().any(|c| c.seeders >= seeders && !c.doubtful) || seeds.len() == 1;
-    let peers = group.iter().filter_map(|(_, o)| o.peers).filter(|p| believed(p.seeders)).max();
+    let seeds = seed_counts(group);
+    let peers = group.iter().filter_map(|(_, o)| o.peers).max();
     let mut flags: BTreeSet<Flag> = group.iter().flat_map(|(_, o)| o.flags.iter().copied()).collect();
     if group.iter().any(|(_, o)| classify::is_cam(o.name(), category)) {
         flags.insert(Flag::Cam);
@@ -426,13 +406,11 @@ fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg, counted: b
                 (!public && archive_org == ArchiveOrg::Last).then_some(Demoted { why, rejected: false })
             });
     }
-    let doubted = !c.release.seeds.is_empty() && c.release.seeds.iter().all(|s| s.doubtful);
     let uncountable = counted && c.hash.is_none() && !c.lawful;
     let swarm = match c.release.live {
         Some(Live::Unreachable) => rank::swarm(c.release.seeders, c.lawful)?.max(Swarm::Weak),
         Some(_) => rank::swarm(c.release.seeders, c.lawful).unwrap_or(Swarm::Unknown),
         None if uncountable => rank::swarm(c.release.seeders, c.lawful)?.max(Swarm::Unknown),
-        None if doubted => rank::swarm(c.release.seeders, c.lawful)?.max(Swarm::Fair),
         None => rank::swarm(c.release.seeders, c.lawful)?,
     };
     let bitrate = rank::bitrate(c.release.size, reading.span, wanted);

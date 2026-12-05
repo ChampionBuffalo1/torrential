@@ -43,13 +43,13 @@ describe("seeds", () => {
     torrent_url: null,
     info_url: null,
     seeds: [
-      { indexer: "kickasstorrents", seeders: 1105, doubtful: true },
+      { indexer: "kickasstorrents", seeders: 1105 },
       { indexer: "apibay", seeders: 1 },
     ],
     ...extra,
   });
 
-  test("a live count is counted, and an indexer's count is reported or doubted", () => {
+  test("a live count is counted, and an indexer's count is reported", () => {
     expect(seedCount(release({ live: { from: "trackers", seeders: 12, leechers: 3 }, seeders: 12 }))).toEqual({
       kind: "counted",
       count: "12",
@@ -59,9 +59,6 @@ describe("seeds", () => {
       count: "40",
     });
     expect(seedCount(release({ seeders: 1105 }))).toEqual({ kind: "reported", count: "1,105" });
-    expect(
-      seedCount(release({ seeds: [{ indexer: "knaben", seeders: 1105, doubtful: true }], seeders: 1105 })),
-    ).toEqual({ kind: "doubted", count: "1,105" });
     expect(seedCount(release({ live: { from: "unreachable" }, seeders: 9 }))).toEqual({ kind: "silent", count: "9" });
     expect(seedCount(release({ seeds: undefined, seeders: 7 }))).toEqual({ kind: "reported", count: "7" });
     expect(seedCount(release({ seeds: undefined, seeders: null }))).toEqual({ kind: "reported", count: "–" });
@@ -69,7 +66,7 @@ describe("seeds", () => {
 
   test("each count names where it came from", () => {
     expect(seedSources(release({ live: { from: "trackers", seeders: 1, leechers: 0 } }))).toBe(
-      "1 live from its trackers\n1105 by kickasstorrents, doubted\n1 by apibay",
+      "1 live from its trackers\n1105 by kickasstorrents\n1 by apibay",
     );
   });
 });
