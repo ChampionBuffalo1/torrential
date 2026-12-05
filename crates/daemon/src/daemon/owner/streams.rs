@@ -1,4 +1,5 @@
-//! The downloads someone is streaming now, and how fast the other downloads may go meanwhile.
+//! The downloads someone is streaming now, what of each comes first, and how fast the other
+//! downloads may go meanwhile.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -94,8 +95,12 @@ impl Lease {
     }
 
     /// Measures how far the film on disk runs ahead of the answer, at once and then each second
-    /// for as long as it runs. `runtime` is how long file `file` of `id` plays, once something has
-    /// read it.
+    /// for as long as it runs, and has the engine fetch the next `FREE_OVER` of it first. `runtime`
+    /// is how long file `file` of `id` plays, once something has read it.
+    ///
+    /// The engine fetches the bytes the answer waits for itself, but only once it gets there, and a
+    /// player that has buffered enough stops taking bytes. Without this the film ahead would come
+    /// only as fast as the player reads it, in step with it, never building a lead.
     pub async fn follow(
         &self,
         engine: &EngineHandle,
@@ -104,6 +109,7 @@ impl Lease {
         size: u64,
         runtime: impl Fn() -> Option<Duration>,
     ) -> Infallible {
+        let mut ahead = Ahead { engine: engine.clone(), id, file, range: None };
         loop {
             let at = self.reading.lock().expect("no holder panics").at;
             let rate = bitrate(size, runtime());
@@ -115,8 +121,43 @@ impl Lease {
                 Err(_) => Duration::MAX,
             };
             self.reading.lock().expect("no holder panics").lead = Some(measured);
+            if window > 0 && measured != Duration::MAX {
+                ahead.fetch(at, window, rate);
+            }
             tokio::time::sleep(DECIDE_EVERY).await;
         }
+    }
+}
+
+/// The part of a file the engine fetches first for one answer, from the next byte the answer sends.
+struct Ahead {
+    engine: EngineHandle,
+    id: TorrentId,
+    file: u32,
+    /// The bytes last asked for, as (offset, length).
+    range: Option<(u64, u64)>,
+}
+
+impl Ahead {
+    /// Has the engine fetch `length` bytes from `at` first, each by when a player taking `rate`
+    /// bytes a second reaches it.
+    fn fetch(&mut self, at: u64, length: u64, rate: u64) {
+        let (id, file) = (self.id, self.file);
+        self.engine.run(move |e| {
+            let _ = e.fetch_ahead(id, file, at, length, rate);
+        });
+        self.range = Some((at, length));
+    }
+}
+
+impl Drop for Ahead {
+    /// The answer ended, as when the player seeks elsewhere, so its old place stops coming first.
+    fn drop(&mut self) {
+        let Some((at, length)) = self.range else { return };
+        let (id, file) = (self.id, self.file);
+        self.engine.run(move |e| {
+            let _ = e.forget_ahead(id, file, at, length);
+        });
     }
 }
 

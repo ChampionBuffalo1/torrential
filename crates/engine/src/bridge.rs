@@ -223,6 +223,15 @@ pub(crate) mod ffi {
             length: u64,
             runs: u32,
         ) -> Result<Vec<PieceCounts>>;
+        fn fetch_ahead(
+            self: Pin<&mut Session>,
+            id: &[u8],
+            file: u32,
+            offset: u64,
+            length: u64,
+            bytes_per_second: u64,
+        ) -> Result<()>;
+        fn forget_ahead(self: Pin<&mut Session>, id: &[u8], file: u32, offset: u64, length: u64) -> Result<()>;
         fn download_in_order(self: Pin<&mut Session>, id: &[u8]) -> Result<()>;
         fn set_download_limit(self: Pin<&mut Session>, id: &[u8], bytes_per_second: u32) -> Result<()>;
         fn save_state(self: &Session) -> Result<Vec<u8>>;

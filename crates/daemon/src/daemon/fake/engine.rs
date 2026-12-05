@@ -49,6 +49,9 @@ struct SwarmState {
     streamed: BTreeSet<TorrentId>,
     /// The file ranges the engine was asked to fetch first, as (file, offset, length).
     wanted: BTreeMap<TorrentId, Vec<(u32, u64, u64)>>,
+    /// The file range the engine fetches ahead of a reader for each torrent, as (file, offset,
+    /// length), until it is forgotten.
+    ahead: BTreeMap<TorrentId, (u32, u64, u64)>,
     /// The network interface torrents are bound to, and whether it is up, until the engine says so.
     interface: Option<(String, bool)>,
 }
@@ -105,6 +108,12 @@ impl Swarm {
     #[cfg(test)]
     pub fn wanted(&self, id: TorrentId) -> Vec<(u32, u64, u64)> {
         self.0.lock().unwrap().wanted.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// The file range the engine fetches ahead of a reader of `id` now, as (file, offset, length).
+    #[cfg(test)]
+    pub fn ahead(&self, id: TorrentId) -> Option<(u32, u64, u64)> {
+        self.0.lock().unwrap().ahead.get(&id).copied()
     }
 
     #[cfg(test)]
@@ -334,6 +343,20 @@ impl EnginePort for Engine {
     fn want_range(&mut self, id: TorrentId, file: u32, offset: u64, length: u64) -> Result<u64, Error> {
         self.swarm.0.lock().unwrap().wanted.entry(id).or_default().push((file, offset, length));
         self.torrent(id)?.arrived(file, offset, length)
+    }
+
+    fn fetch_ahead(&mut self, id: TorrentId, file: u32, offset: u64, length: u64, _: u64) -> Result<(), Error> {
+        self.torrent(id)?.runs(file, offset, length, 1)?;
+        self.swarm.0.lock().unwrap().ahead.insert(id, (file, offset, length));
+        Ok(())
+    }
+
+    fn forget_ahead(&mut self, id: TorrentId, file: u32, offset: u64, length: u64) -> Result<(), Error> {
+        let mut swarm = self.swarm.0.lock().unwrap();
+        if swarm.ahead.get(&id) == Some(&(file, offset, length)) {
+            swarm.ahead.remove(&id);
+        }
+        Ok(())
     }
 
     fn written(&mut self, id: TorrentId, file: u32, offset: u64, length: u64, runs: u32) -> Result<Vec<Slice>, Error> {

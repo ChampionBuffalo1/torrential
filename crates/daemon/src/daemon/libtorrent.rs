@@ -597,6 +597,18 @@ impl EnginePort for Libtorrent {
         self.session.want_range(id, index, offset, length).map_err(engine_error)
     }
 
+    fn fetch_ahead(&mut self, id: TorrentId, file: u32, offset: u64, length: u64, rate: u64) -> Result<(), Error> {
+        let index = self.torrents.get(&id).and_then(|t| t.files.as_ref()?.get(file as usize).copied());
+        let index = index.ok_or_else(|| Error::internal(format!("the engine has no file {file} in torrent {id}")))?;
+        self.session.fetch_ahead(id, index, offset, length, rate).map_err(engine_error)
+    }
+
+    fn forget_ahead(&mut self, id: TorrentId, file: u32, offset: u64, length: u64) -> Result<(), Error> {
+        let index = self.torrents.get(&id).and_then(|t| t.files.as_ref()?.get(file as usize).copied());
+        let index = index.ok_or_else(|| Error::internal(format!("the engine has no file {file} in torrent {id}")))?;
+        self.session.forget_ahead(id, index, offset, length).map_err(engine_error)
+    }
+
     fn written(&mut self, id: TorrentId, file: u32, offset: u64, length: u64, runs: u32) -> Result<Vec<Slice>, Error> {
         let index = self.torrents.get(&id).and_then(|t| t.files.as_ref()?.get(file as usize).copied());
         let index = index.ok_or_else(|| Error::internal(format!("the engine has no file {file} in torrent {id}")))?;
