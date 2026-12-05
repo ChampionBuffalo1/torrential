@@ -7,7 +7,7 @@ import { useTitle } from "../titles/useTitle";
 import { episodeCode, episodeName, findEpisode, playingOrder } from "../titles/words";
 import { Button } from "../ui/Button";
 import { Spinner } from "../ui/Spinner";
-import { FfmpegReadout, type Heading, PlayingReadout, Readout, TopBar } from "./Chrome";
+import { FfmpegReadout, type Heading, PlayingReadout, TopBar } from "./Chrome";
 import { usePlayer } from "./context";
 import { readMedia } from "./ffmpeg";
 import { type Memory, type Neighbor, Playback, type Shown } from "./Playback";
@@ -267,7 +267,6 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
   usePlayerPage(name && `${name}${episode ? ` ${episodeCode(episode)}` : ""}`, shown !== null, back);
 
   const reading = session.stage === "reading" ? session.started.play : null;
-  const readingJob = useJob(reading?.id ?? null) ?? reading?.job ?? null;
 
   return (
     <main className="fixed inset-0 bg-black text-soft">
@@ -312,7 +311,7 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
                 session.stage === "reading" && session.ffmpeg ? (
                   <FfmpegReadout fetching={session.ffmpeg} />
                 ) : (
-                  readingJob && <Readout job={readingJob} />
+                  reading && <PlayingReadout play={reading} />
                 )
               }
             />

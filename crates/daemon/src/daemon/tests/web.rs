@@ -1319,6 +1319,9 @@ async fn the_player_sees_which_parts_of_a_file_have_arrived_and_gets_pictures_on
     let (arrived, missing): (Vec<usize>, Vec<usize>) = (0..200).partition(|&run| map.as_bytes()[run] == b'8');
     assert!(arrived.len() > 150 && !missing.is_empty(), "{map}");
     assert!(map.starts_with('8') && map.ends_with('8'), "{map}");
+    let (_, body) = get(&h, &format!("/api/pieces?id={id}&file=1")).await;
+    let verified = body["verified"].as_u64().unwrap();
+    assert!(verified > 0 && verified < 20 * GIB, "part of the film has arrived, not all of it: {body}");
 
     // A picture needs the bytes around its second, with room for a bitrate that varies.
     let whole_around =
@@ -1376,7 +1379,10 @@ async fn a_finished_file_has_every_part_without_asking_the_engine() {
     post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
     written(&h.play_folder(&film).join("film/film.mkv"), 4 * super::MIB);
     h.until("done", |jobs| jobs[0].status.name() == "done").await;
-    assert_eq!(get(&h, &format!("/api/pieces?id={id}&file=0")).await, (200, json!({ "pieces": "8".repeat(200) })));
+    assert_eq!(
+        get(&h, &format!("/api/pieces?id={id}&file=0")).await,
+        (200, json!({ "pieces": "8".repeat(200), "verified": 4 * super::MIB }))
+    );
 }
 
 fn lines(body: &[u8]) -> Vec<Value> {

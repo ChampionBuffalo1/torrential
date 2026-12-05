@@ -395,21 +395,28 @@ pub(super) async fn listed(ctx: &Ctx, info: &FilesInfo) -> Vec<TorrentFile> {
 /// How many runs `pieces` cuts a file into. The player's seek bar draws one mark for each.
 pub(super) const PIECE_RUNS: u32 = 200;
 
-/// Which parts of one file are on disk, as `PIECE_PIECE_RUNS` characters of `0` to `8`.
-pub async fn pieces(ctx: &Ctx, id: TorrentId, index: u32) -> Result<String, Error> {
+/// Which parts of one file are on disk, as `PIECE_RUNS` characters of `0` to `8`, and the bytes of
+/// the file in pieces that passed their hash check.
+pub async fn pieces(ctx: &Ctx, id: TorrentId, index: u32) -> Result<(String, u64), Error> {
     let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
+    let whole = ("8".repeat(PIECE_RUNS as usize), file.size);
     if file.complete || file.size == 0 {
-        return Ok("8".repeat(PIECE_RUNS as usize));
+        return Ok(whole);
     }
     let size = file.size;
-    let runs = match ctx.engine.ask(move |e| e.written(id, index, 0, size, PIECE_RUNS)).await {
-        Ok(runs) => runs,
+    let asked = ctx.engine.ask(move |e| {
+        let runs = e.written(id, index, 0, size, PIECE_RUNS)?;
+        let verified = e.file_progress(id)?.get(index as usize).copied().unwrap_or(0);
+        Ok((runs, verified))
+    });
+    let (runs, verified) = match asked.await {
+        Ok(asked) => asked,
         // The engine does not hold a download that just finished, one that is stopped, or one that
         // has not started yet.
         Err(_) => {
             let jobs = ctx.owner.ask(|reply| Command::Status { refs: vec![id.to_hex()], reply }).await?;
             if jobs.first().is_some_and(|job| matches!(job.status, JobStatus::Done { .. })) {
-                return Ok("8".repeat(PIECE_RUNS as usize));
+                return Ok(whole);
             }
             if jobs.first().is_none_or(|job| job.status.is_stopped()) {
                 let name = super::media::name(&file);
@@ -419,10 +426,10 @@ pub async fn pieces(ctx: &Ctx, id: TorrentId, index: u32) -> Result<String, Erro
                 )
                 .with_hint("resume the download, or play the file again"));
             }
-            return Ok("0".repeat(PIECE_RUNS as usize));
+            return Ok(("0".repeat(PIECE_RUNS as usize), 0));
         }
     };
-    Ok(runs.into_iter().map(|run| run.symbol()).collect())
+    Ok((runs.into_iter().map(|run| run.symbol()).collect(), verified))
 }
 
 /// The torrent `target` names, its files, and the video to watch in it with its subtitles: file

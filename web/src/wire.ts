@@ -417,7 +417,11 @@ title: OnlineTitle | null, subtitles: Array<OnlineSubtitle>,
  */
 hashed: boolean, };
 
-export type FilePieces = { pieces: string, };
+export type FilePieces = { pieces: string,
+/**
+ * Bytes of the file in pieces that passed their hash check.
+ */
+verified: number, };
 
 export type Version = { version: string,
 /**

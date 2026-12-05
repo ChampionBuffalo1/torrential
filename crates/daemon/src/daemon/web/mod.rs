@@ -160,7 +160,8 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         }
         (Method::Get, "pieces") => {
             let (id, file) = file_of(request)?;
-            value(Pieces { pieces: downloads::pieces(ctx, id, file).await? })
+            let (pieces, verified) = downloads::pieces(ctx, id, file).await?;
+            value(Pieces { pieces, verified })
         }
         (Method::Get, "jobs") => {
             let mut jobs = owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
@@ -300,6 +301,8 @@ async fn image_file(file: Option<&std::path::PathBuf>) -> Result<Arc<Vec<u8>>, E
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "FilePieces"))]
 struct Pieces {
     pieces: String,
+    /// Bytes of the file in pieces that passed their hash check.
+    verified: u64,
 }
 
 /// `GET /api/jobs`.
