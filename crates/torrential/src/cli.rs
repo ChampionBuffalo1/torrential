@@ -669,7 +669,7 @@ mod tests {
 
         let plays = gib(torrential_daemon::config::PlaysMax::default().0);
         assert!(readme.contains(&format!("capped at {plays}")), "README.md names the {plays} plays cap");
-        assert!(readme.contains(&format!("default {}", plays.replace(' ', ""))), "README.md's example says {plays}");
+        assert!(readme.contains(&format!("Default: `{}`", plays.replace(' ', ""))), "README.md's table says {plays}");
 
         let search = torrential_core::SearchQuery::DEFAULT_TIMEOUT_MS / 1000;
         assert_eq!(arg("search", "timeout").get_default_values(), [format!("{search}s").as_str()]);
