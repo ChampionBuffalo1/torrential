@@ -92,6 +92,12 @@ const BUFFER_AHEAD = 60;
  */
 const BUDGET = 80_000_000;
 const LEAST_BUDGET = 8_000_000;
+/**
+ * The budget grows back by this share of each accepted append. A refusal can be brief, as while
+ * the browser frees what was played, and a budget that only shrank would hold a few seconds for
+ * the rest of the session.
+ */
+const REGROW = 1 / 2;
 /** Seconds ahead that are read even over budget, so playback never waits on it. */
 const LEAST_AHEAD = 4;
 /** Seconds kept behind the playhead for short seeks back. */
@@ -387,6 +393,7 @@ export class RemuxSource implements Source {
       try {
         buffer.appendBuffer(chunk);
         await this.idle(buffer);
+        this.budget = Math.min(BUDGET, this.budget + chunk.length * REGROW);
         return current();
       } catch (error) {
         if (!(error instanceof DOMException && error.name === "QuotaExceededError")) throw error;

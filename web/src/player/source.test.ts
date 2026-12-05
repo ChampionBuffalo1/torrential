@@ -428,3 +428,21 @@ test("a buffer smaller than what the player keeps, with long keyframe intervals,
   expect(failures()).toEqual([]);
   expect(video.currentTime).toBeGreaterThan(220);
 });
+
+test("after the browser refuses for a while, the player buffers far ahead again", async () => {
+  const { video, source, failures } = await open({
+    browser: "chrome",
+    rate: 2 * MB,
+    gop: 4,
+    quota: 20 * MB,
+    length: 600,
+  });
+  await pass(video, 60);
+  scene.quota = 150 * MB;
+  await pass(video, 120);
+  const { buffered } = video.buffer!;
+  const ahead = buffered.end(buffered.length - 1) - video.currentTime;
+  source.destroy();
+  expect(failures()).toEqual([]);
+  expect(ahead).toBeGreaterThan(20);
+});

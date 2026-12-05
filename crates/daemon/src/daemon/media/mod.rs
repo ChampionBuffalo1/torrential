@@ -19,7 +19,7 @@ use super::gate::CastGrant;
 use super::http;
 use super::owner::{Command, StreamFile};
 use crate::ffmpeg::fetch::{Ffmpeg, Found};
-use ffmpeg::{Encoder, Picture};
+use ffmpeg::{Encoder, Pacing, Picture};
 pub use tracks::Media;
 
 /// Files whose tracks are kept. Each is about a kilobyte.
@@ -45,8 +45,8 @@ pub struct State {
     /// Thumbnails, by file and the start of the seconds each stands for.
     thumbnails: Mutex<Kept<(TorrentId, u32, u32), Made>>,
     thumbnailing: tokio::sync::Semaphore,
-    /// Whether each ffmpeg run here can pace its reading.
-    paces: Mutex<HashMap<PathBuf, bool>>,
+    /// How each ffmpeg run here can pace its reading.
+    paces: Mutex<HashMap<PathBuf, Pacing>>,
 }
 
 impl State {
@@ -60,21 +60,30 @@ impl State {
         }
     }
 
-    /// Whether the ffmpeg at `program` paces its reading. Each program is asked until it answers.
-    async fn paces(&self, program: &Path) -> bool {
+    /// How the ffmpeg at `program` paces its reading. Each program is asked until it answers.
+    async fn paces(&self, program: &Path) -> Pacing {
         if let Some(known) = self.paces.lock().expect("no holder panics").get(program) {
             return *known;
         }
-        let version =
-            tokio::process::Command::new(program).arg("-version").stdin(Stdio::null()).kill_on_drop(true).output();
-        let paces = match tokio::time::timeout(VERSION_WITHIN, version).await {
-            Ok(Ok(output)) => ffmpeg::paces(&String::from_utf8_lossy(&output.stdout)),
-            Ok(Err(_)) => false,
-            Err(_) => return false,
+        let Some(version) = ask(program, &["-version"]).await else { return Pacing::Unpaced };
+        let pacing = match version {
+            Ok(version) if ffmpeg::paces(&version) => match ask(program, &["-hide_banner", "-h", "long"]).await {
+                Some(Ok(help)) if ffmpeg::catches_up(&help) => Pacing::CatchesUp,
+                Some(_) => Pacing::Paced,
+                None => return Pacing::Paced,
+            },
+            _ => Pacing::Unpaced,
         };
-        self.paces.lock().expect("no holder panics").insert(program.to_path_buf(), paces);
-        paces
+        self.paces.lock().expect("no holder panics").insert(program.to_path_buf(), pacing);
+        pacing
     }
+}
+
+/// What `program` prints to stdout for `args`, or nothing when it does not answer in time.
+async fn ask(program: &Path, args: &[&str]) -> Option<std::io::Result<String>> {
+    let output = tokio::process::Command::new(program).args(args).stdin(Stdio::null()).kill_on_drop(true).output();
+    let output = tokio::time::timeout(VERSION_WITHIN, output).await.ok()?;
+    Some(output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
 /// The last `most` values put in, by key. Putting one more drops the oldest.
@@ -171,8 +180,8 @@ pub async fn stream(
         ));
     }
     let (url, grant) = lent(ctx, id, index, &name)?;
-    let paced = ctx.media.paces(&program).await;
-    Ok((program, ffmpeg::stream(&url, &media, t, audio, picture, Encoder::of_host(), paced), None, Some(grant)))
+    let pacing = ctx.media.paces(&program).await;
+    Ok((program, ffmpeg::stream(&url, &media, t, audio, picture, Encoder::of_host(), pacing), None, Some(grant)))
 }
 
 /// The command that writes WebVTT of the subtitle track at `stream` inside file `index` of a
@@ -203,8 +212,8 @@ pub async fn subtitles(ctx: &Ctx, id: TorrentId, index: u32, stream: Option<u32>
         Some(_) => {}
     }
     let (url, grant) = lent(ctx, id, index, &name)?;
-    let paced = ctx.media.paces(&program).await;
-    Ok((program, ffmpeg::embedded_subtitles(&url, stream, t, paced), None, Some(grant)))
+    let pacing = ctx.media.paces(&program).await;
+    Ok((program, ffmpeg::embedded_subtitles(&url, stream, t, pacing), None, Some(grant)))
 }
 
 /// The URL ffmpeg reads file `index` of a download at, which works while the grant lives.

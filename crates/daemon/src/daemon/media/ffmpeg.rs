@@ -19,7 +19,20 @@ const KEYFRAME_EVERY: f64 = 2.0;
 const READ_RATE: &str = "1.5";
 /// Seconds of the file ffmpeg reads at full speed first: as much as the web player keeps ahead.
 const READ_BURST: &str = "60";
+/// How fast ffmpeg reads after the player held the stream back, until it is back on its pace. ffmpeg
+/// 8 otherwise resumes at about `READ_RATE`, and a fragment runs from one keyframe to the next, so
+/// the next one arrives seconds later and a player holding a few seconds runs dry.
+const CATCH_UP: &str = "100";
 const HIGHEST: (u32, u32) = (1920, 1080);
+
+/// How an ffmpeg can pace its reading.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pacing {
+    Unpaced,
+    Paced,
+    /// Paced, and reads at `CATCH_UP` after it was held back.
+    CatchesUp,
+}
 
 /// The video the stream carries.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,7 +90,7 @@ pub fn paces(version: &str) -> bool {
 }
 
 /// A fragmented MP4 of the file at `url` from `t` seconds on, written to stdout: its video, and
-/// `audio` as AAC. With `paced`, ffmpeg reads no faster than the video plays, past a burst.
+/// `audio` as AAC. With `pacing`, ffmpeg reads no faster than the video plays, past a burst.
 pub fn stream(
     url: &str,
     media: &Media,
@@ -85,11 +98,11 @@ pub fn stream(
     audio: Option<u32>,
     picture: Picture,
     encoder: Encoder,
-    paced: bool,
+    pacing: Pacing,
 ) -> Vec<String> {
     let mut args = strings(&["-v", "error", "-nostdin"]);
     args.extend(from(t));
-    args.extend(pacing(paced));
+    args.extend(pace(pacing));
     args.extend(strings(&["-copyts", "-i", url]));
     let mut add = |more: &[&str]| args.extend(strings(more));
     if let Some(video) = &media.video {
@@ -129,11 +142,11 @@ pub fn stream(
 }
 
 /// WebVTT of the subtitle track `stream` of the file at `url` from `t` seconds on, on the file's
-/// own timeline. With `paced`, ffmpeg reads no faster than the video plays, past a burst.
-pub fn embedded_subtitles(url: &str, stream: u32, t: f64, paced: bool) -> Vec<String> {
+/// own timeline. With `pacing`, ffmpeg reads no faster than the video plays, past a burst.
+pub fn embedded_subtitles(url: &str, stream: u32, t: f64, pacing: Pacing) -> Vec<String> {
     let mut args = strings(&["-v", "error", "-nostdin"]);
     args.extend(from(t));
-    args.extend(pacing(paced));
+    args.extend(pace(pacing));
     args.extend(strings(&["-copyts", "-i", url]));
     args.extend(strings(&["-map", &format!("0:{stream}"), "-c:s", "webvtt", "-avoid_negative_ts", "disabled"]));
     args.extend(strings(&["-flush_packets", "1", "-f", "webvtt", "pipe:1"]));
@@ -156,8 +169,20 @@ pub fn subtitle_format(name: &str) -> Option<&'static str> {
     FileType::of(name).filter(|t| t.kind == Some(Kind::Subtitle))?.ffmpeg
 }
 
-fn pacing(paced: bool) -> Vec<String> {
-    if paced { strings(&["-readrate", READ_RATE, "-readrate_initial_burst", READ_BURST]) } else { Vec::new() }
+fn pace(pacing: Pacing) -> Vec<String> {
+    let mut args = Vec::new();
+    if pacing != Pacing::Unpaced {
+        args.extend(strings(&["-readrate", READ_RATE, "-readrate_initial_burst", READ_BURST]));
+    }
+    if pacing == Pacing::CatchesUp {
+        args.extend(strings(&["-readrate_catchup", CATCH_UP]));
+    }
+    args
+}
+
+/// Whether the ffmpeg whose `-h long` printed `help` can catch up after it was held back.
+pub fn catches_up(help: &str) -> bool {
+    help.lines().any(|line| line.starts_with("-readrate_catchup "))
 }
 
 fn bitrate(height: u32) -> &'static str {
@@ -232,26 +257,42 @@ mod tests {
         let tail = "-map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -movflags \
                     frag_keyframe+empty_moov+default_base_moof+frag_discont -f mp4 pipe:1";
         assert_eq!(
-            line(stream(URL, &film, 3000.5, None, Picture::Copy, Encoder::X264, false)),
+            line(stream(URL, &film, 3000.5, None, Picture::Copy, Encoder::X264, Pacing::Unpaced)),
             format!(
                 "-v error -nostdin -ss 3000.500 -copyts -i {URL} -map 0:0 -c:v copy -tag:v hvc1 -map 0:2 -c:a copy {tail}"
             )
         );
         assert_eq!(
-            line(stream(URL, &media("h264", &[("ac3", false)]), 0.0, Some(1), Picture::Copy, Encoder::X264, false)),
+            line(stream(
+                URL,
+                &media("h264", &[("ac3", false)]),
+                0.0,
+                Some(1),
+                Picture::Copy,
+                Encoder::X264,
+                Pacing::Unpaced
+            )),
             format!("-v error -nostdin -copyts -i {URL} -map 0:0 -c:v copy -map 0:1 -c:a aac -ac 2 -b:a 192k {tail}")
         );
         let fit = "-vf scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:\
                    force_divisible_by=2,format=yuv420p -g 48";
         assert_eq!(
-            line(stream(URL, &media("mpeg4", &[]), -4.0, Some(7), Picture::H264, Encoder::VideoToolbox, false)),
+            line(stream(
+                URL,
+                &media("mpeg4", &[]),
+                -4.0,
+                Some(7),
+                Picture::H264,
+                Encoder::VideoToolbox,
+                Pacing::Unpaced
+            )),
             format!(
                 "-v error -nostdin -copyts -i {URL} -map 0:0 {fit} -c:v h264_videotoolbox -profile:v high \
                  -b:v 8M {tail}"
             )
         );
         assert!(
-            line(stream(URL, &film, 1.0, None, Picture::H264, Encoder::X264, false))
+            line(stream(URL, &film, 1.0, None, Picture::H264, Encoder::X264, Pacing::Unpaced))
                 .contains(&format!("{fit} -c:v libx264 -preset veryfast -crf 21 -profile:v high -map 0:2"))
         );
     }
@@ -259,7 +300,7 @@ mod tests {
     #[test]
     fn a_paced_conversion_reads_at_one_and_a_half_times_its_speed_after_a_minute() {
         let film = media("h264", &[("aac", true)]);
-        let paced = stream(URL, &film, 600.0, None, Picture::Copy, Encoder::X264, true).join(" ");
+        let paced = stream(URL, &film, 600.0, None, Picture::Copy, Encoder::X264, Pacing::Paced).join(" ");
         assert!(
             paced.starts_with(&format!(
                 "-v error -nostdin -ss 600.000 -readrate 1.5 -readrate_initial_burst 60 -copyts -i {URL}"
@@ -267,12 +308,29 @@ mod tests {
             "{paced}"
         );
         assert_eq!(
-            embedded_subtitles(URL, 3, 0.0, true).join(" "),
+            embedded_subtitles(URL, 3, 0.0, Pacing::Paced).join(" "),
             format!(
                 "-v error -nostdin -readrate 1.5 -readrate_initial_burst 60 -copyts -i {URL} -map 0:3 -c:s webvtt \
                  -avoid_negative_ts disabled -flush_packets 1 -f webvtt pipe:1"
             )
         );
+    }
+
+    #[test]
+    fn an_ffmpeg_that_catches_up_reads_fast_after_the_player_held_it_back() {
+        let film = media("h264", &[("aac", true)]);
+        let paced = stream(URL, &film, 600.0, None, Picture::Copy, Encoder::X264, Pacing::CatchesUp).join(" ");
+        assert!(
+            paced.starts_with(&format!(
+                "-v error -nostdin -ss 600.000 -readrate 1.5 -readrate_initial_burst 60 -readrate_catchup 100 \
+                 -copyts -i {URL}"
+            )),
+            "{paced}"
+        );
+        let help = "-readrate <speed>   read input at specified rate\n\
+                    -readrate_catchup <speed>  Temporary readrate used to catch up if an input lags behind\n";
+        assert!(catches_up(help));
+        assert!(!catches_up("-readrate <speed>   read input at specified rate\n"));
     }
 
     #[test]
