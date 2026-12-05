@@ -370,7 +370,13 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
         Some(wait) => titles::Timing { file_list: wait, first_bytes: wait, ..titles::Timing::default() },
         None => {
             let default = titles::Timing::default();
-            titles::Timing { file_list: settings.file_list_wait.unwrap_or(default.file_list), ..default }
+            titles::Timing {
+                file_list: settings.file_list_wait.unwrap_or(default.file_list),
+                first_bytes: settings.first_bytes_wait.unwrap_or(default.first_bytes),
+                budget: settings.play_wait.unwrap_or(default.budget),
+                tries: settings.tries.unwrap_or(default.tries),
+                ..default
+            }
         }
     };
     let pause = |hook| test.map_or(Duration::ZERO, |test| test.pause(hook));

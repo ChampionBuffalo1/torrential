@@ -31,7 +31,7 @@ use catalog_port::CatalogPort;
 /// How long a release that failed stays at the back of the line.
 const FAILED_FOR: Duration = Duration::from_secs(6 * 60 * 60);
 /// Ranked releases a play looks at. The rest rarely play better than these.
-const MOST_CONSIDERED: usize = 12;
+pub const MOST_CONSIDERED: usize = 12;
 /// Titles listed under Continue on the home screens.
 const CONTINUE_MOST: usize = 20;
 
@@ -50,7 +50,8 @@ pub struct Titles {
     contents: Mutex<HashMap<ReleaseId, Option<String>>>,
 }
 
-/// Every deadline of a title play, and of the home lists. Tests shrink them.
+/// Every deadline of a title play, how many sources it tries, and the home lists' deadline.
+/// Tests shrink them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Timing {
     /// For a source's file list.
@@ -59,6 +60,8 @@ pub struct Timing {
     pub first_bytes: Duration,
     /// For the whole play.
     pub budget: Duration,
+    /// Sources a play tries, best first, before it gives up. At most [`MOST_CONSIDERED`].
+    pub tries: usize,
     /// For the catalog lookups of the home lists, all together. Past it, the copies kept on this
     /// machine answer.
     pub home: Duration,
@@ -70,6 +73,7 @@ impl Default for Timing {
             file_list: Duration::from_secs(20),
             first_bytes: Duration::from_secs(30),
             budget: Duration::from_secs(180),
+            tries: 6,
             home: Duration::from_secs(3),
         }
     }
@@ -336,7 +340,11 @@ pub(super) async fn sources(ctx: &Ctx, video: VideoRef, user: Option<&UserId>) -
         }
     }
     let here: BTreeSet<TorrentId> = jobs.iter().map(|job| job.id).collect();
-    attempt::fetch_early(ctx, &here, &result.releases[..result.releases.len().min(attempt::RACED)]);
+    attempt::fetch_early(
+        ctx,
+        &here,
+        &result.releases[..result.releases.len().min(attempt::RACED.min(ctx.titles.timing.tries))],
+    );
     Ok(TitleSources { video: title.video, title: title.details.card, episode: title.episode, result })
 }
 

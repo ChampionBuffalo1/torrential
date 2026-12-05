@@ -29,7 +29,6 @@ use super::super::search_port::Progress;
 use super::{Resolved, contents};
 use crate::log::log;
 
-const MOST_TRIED: usize = 6;
 /// Sources whose file lists are asked for at once, so a play starts with the first that answers
 /// and dead swarms in a row cost one wait.
 pub const RACED: usize = 3;
@@ -169,7 +168,8 @@ pub async fn run(ctx: &Ctx, ask: PlayTitle, mut report: impl FnMut(AttemptEvent)
         error: None,
     };
     let line_up = |search: &Searching, tried: &[Tried]| {
-        next_up(&ask, ctx.titles.line(&jobs, &title.video, search.releases.clone(), ask.player, ffmpeg), tried)
+        let line = ctx.titles.line(&jobs, &title.video, search.releases.clone(), ask.player, ffmpeg);
+        next_up(&ask, line, tried, ctx.titles.timing.tries)
     };
     loop {
         let ran = search.started.elapsed();
@@ -415,11 +415,11 @@ pub fn fetch_early(ctx: &Ctx, here: &BTreeSet<TorrentId>, releases: &[Release]) 
 }
 
 /// The sources `ask` tries next, in the order of its `line`: those it may try and has not
-/// `tried`, as many as it has tries left.
-fn next_up(ask: &PlayTitle, line: Vec<Release>, tried: &[Tried]) -> Vec<Release> {
+/// `tried`, as many as it has left of its `tries`.
+fn next_up(ask: &PlayTitle, line: Vec<Release>, tried: &[Tried], tries: usize) -> Vec<Release> {
     let tried_ids: HashSet<ReleaseId> = tried.iter().map(|t| t.release).collect();
     let next = line.into_iter().filter(|r| !tried_ids.contains(&r.id) && ask.may_try(r));
-    next.take(MOST_TRIED.saturating_sub(tried.len())).collect()
+    next.take(tries.saturating_sub(tried.len())).collect()
 }
 
 /// The source under test. Dropped before it plays, it gives the source up.
@@ -656,6 +656,9 @@ mod tests {
     use crate::daemon::fake;
     use torrential_core::InfoHash;
 
+    /// What a play tries unless config.yaml says.
+    const TRIES: usize = 6;
+
     fn release(n: u8) -> Release {
         Release {
             id: ReleaseId::Torrent(TorrentId::from_bytes([n; 20])),
@@ -708,7 +711,7 @@ mod tests {
         for (replace, pin, tried, expected) in table {
             let tried: Vec<Tried> =
                 tried.iter().map(|n| Tried { release: release(*n).id, reason: Skip::NoVideo }).collect();
-            let next = numbers(next_up(&ask(replace, pin), line.clone(), &tried));
+            let next = numbers(next_up(&ask(replace, pin), line.clone(), &tried, TRIES));
             assert_eq!(next, expected, "replacing {replace:?}, pinned to {pin:?}, {} tried", tried.len());
         }
     }
@@ -730,8 +733,8 @@ mod tests {
             ..release(n)
         };
         let line = vec![release(1), demoted(2, false), demoted(3, true)];
-        assert_eq!(numbers(next_up(&ask(None), line.clone(), &[])), [1, 2]);
-        assert_eq!(numbers(next_up(&ask(Some(3)), line, &[])), [3]);
+        assert_eq!(numbers(next_up(&ask(None), line.clone(), &[], TRIES)), [1, 2]);
+        assert_eq!(numbers(next_up(&ask(Some(3)), line, &[], TRIES)), [3]);
     }
 
     #[test]

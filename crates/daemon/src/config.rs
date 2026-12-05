@@ -40,6 +40,13 @@ pub struct Config {
     pub torrent_port: Option<NonZeroU16>,
     /// How long a play waits for a source's file list. `None` waits the default.
     pub file_list_wait: Option<Duration>,
+    /// How long a play waits for the first bytes of a source's video once its download starts.
+    /// `None` waits the default.
+    pub first_bytes_wait: Option<Duration>,
+    /// How long a play goes on trying sources before it gives up. `None` tries for the default.
+    pub play_wait: Option<Duration>,
+    /// How many of a title's sources a play tries, best first. `None` tries the default.
+    pub tries: Option<usize>,
     pub branding: Branding,
     pub telemetry: Telemetry,
     pub turnstile: TurnstileConfig,
@@ -242,13 +249,16 @@ struct TelemetryFile {
     incognito: Option<Incognito>,
 }
 
-/// `torrent`: how torrents reach peers, and how long a play waits for them.
+/// `torrent`: how torrents reach peers, how long a play waits for them, and how many it tries.
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Torrent {
     interface: Option<Spanned<String>>,
     port: Option<Spanned<i64>>,
     file_list_wait: Option<Spanned<String>>,
+    first_bytes_wait: Option<Spanned<String>>,
+    play_wait: Option<Spanned<String>>,
+    tries: Option<Spanned<i64>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -960,12 +970,25 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
                 })
             })
             .transpose()?;
-    let file_list_wait = file
+    let wait = |key: &str, example: &str, spanned: Option<Spanned<String>>| {
+        spanned
+            .map(|Spanned { value, referenced, .. }| {
+                units::parse_duration(&value).filter(|wait| !wait.is_zero()).ok_or_else(|| {
+                    (Some(referenced.line()), format!("torrent.{key} {value:?} is not a wait such as {example}"))
+                })
+            })
+            .transpose()
+    };
+    let file_list_wait = wait("file_list_wait", "20s", file.torrent.file_list_wait)?;
+    let first_bytes_wait = wait("first_bytes_wait", "30s", file.torrent.first_bytes_wait)?;
+    let play_wait = wait("play_wait", "3m", file.torrent.play_wait)?;
+    let most = crate::daemon::titles::MOST_CONSIDERED;
+    let tries = file
         .torrent
-        .file_list_wait
+        .tries
         .map(|Spanned { value, referenced, .. }| {
-            units::parse_duration(&value).filter(|wait| !wait.is_zero()).ok_or_else(|| {
-                (Some(referenced.line()), format!("torrent.file_list_wait {value:?} is not a wait such as 20s"))
+            usize::try_from(value).ok().filter(|tries| (1..=most).contains(tries)).ok_or_else(|| {
+                (Some(referenced.line()), format!("torrent.tries {value} is not a number from 1 to {most}"))
             })
         })
         .transpose()?;
@@ -1004,6 +1027,9 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         torrent_interface: torrent_interface.transpose()?,
         torrent_port,
         file_list_wait,
+        first_bytes_wait,
+        play_wait,
+        tries,
         branding,
         telemetry,
         turnstile: TurnstileConfig { appearance: file.turnstile.appearance.unwrap_or_default() },
@@ -1255,6 +1281,38 @@ sources:
             assert_eq!(read(&format!("torrent:\n  file_list_wait: {bad}\n")), Err((Some(2), refused)));
         }
         assert_eq!(crate::daemon::titles::Timing::default().file_list, Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_play_waits_30s_for_first_bytes_and_3m_in_all_unless_set() {
+        let read = |text: &str| parse(text, &env()).map(|c| (c.first_bytes_wait, c.play_wait));
+        assert_eq!(read(""), Ok((None, None)));
+        assert_eq!(
+            read("torrent:\n  first_bytes_wait: 1m\n  play_wait: 5m\n"),
+            Ok((Some(Duration::from_secs(60)), Some(Duration::from_secs(300))))
+        );
+        for (key, example) in [("first_bytes_wait", "30s"), ("play_wait", "3m")] {
+            for bad in ["0s", "soon"] {
+                let refused = format!("torrent.{key} {bad:?} is not a wait such as {example}");
+                assert_eq!(read(&format!("torrent:\n  {key}: {bad}\n")), Err((Some(2), refused)));
+            }
+        }
+        let default = crate::daemon::titles::Timing::default();
+        assert_eq!((default.first_bytes, default.budget), (Duration::from_secs(30), Duration::from_secs(180)));
+    }
+
+    #[test]
+    fn a_play_tries_six_sources_unless_set_from_one_to_twelve() {
+        let read = |text: &str| parse(text, &env()).map(|c| c.tries);
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(read("torrent:\n  tries: 1\n"), Ok(Some(1)));
+        assert_eq!(read("torrent:\n  tries: 12\n"), Ok(Some(12)));
+        for bad in ["0", "13", "-1"] {
+            let refused = format!("torrent.tries {bad} is not a number from 1 to 12");
+            assert_eq!(read(&format!("torrent:\n  tries: {bad}\n")), Err((Some(2), refused)));
+        }
+        assert!(read("torrent:\n  tries: many\n").is_err());
+        assert_eq!(crate::daemon::titles::Timing::default().tries, 6);
     }
 
     #[test]

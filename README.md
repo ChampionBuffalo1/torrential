@@ -182,6 +182,9 @@ torrent:
   interface: wg0 # Linux and macOS: peers, trackers and the DHT use only this network interface, such as a VPN's, and wait while it is down
   port: 25418 # the port peers connect in on, such as one a VPN forwards; no fallback to another port if it is taken
   file_list_wait: 20s # how long a play waits for a source's file list, default 20s
+  first_bytes_wait: 30s # how long a play waits for a source's first video bytes once it starts downloading, default 30s
+  play_wait: 3m # how long a play goes on trying sources before it gives up, default 3m
+  tries: 6 # how many sources a play tries, best first, before it gives up: 1 to 12, default 6
 public_address: https://tv.example.com # the address people reach a server at, such as a domain in front of it
 trusted_proxies: [172.17.0.1, 10.0.0.0/8] # reverse proxies, by address or CIDR range, whose `X-Forwarded-For` counts
 branding:
