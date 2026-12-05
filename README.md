@@ -161,44 +161,178 @@ The skill teaches Claude Code, Codex, Gemini CLI, Cursor, and other agents to us
 
 ## Settings
 
-`torrential setup` shows the screen and language torrential found on your computer and lets you change them. Film and show details come from Cinemeta and IMDb. Set everything else in `~/.config/torrential/config.yaml`, or `%LOCALAPPDATA%\torrential\config\config.yaml` on Windows:
+`torrential setup` shows the screen and language torrential found on your computer and lets you change them. Set everything else in one YAML file:
+
+| System | Where the file is |
+|---|---|
+| Linux and macOS | `~/.config/torrential/config.yaml` (or `config.yml`, but not both) |
+| Windows | `%LOCALAPPDATA%\torrential\config\config.yaml` |
+
+Every key is optional, so leave out what you don't want to change. An unknown key or a bad value stops the engine with the line number and what it expected. Restart the engine after you edit the file.
+
+### What the file looks like
+
+This example sets every key. Most files need only a few of them.
 
 ```yaml
 downloads:
-  dir: ~/Downloads/torrents # default: a torrential folder in Downloads
+  dir: ~/Downloads/torrents
+
 plays:
-  max: 50GiB # what plays may take up, default 20GiB
-subtitles:
-  online: false # do not look for subtitles online
-catalog:
-  online: false # do not look up films and shows online
-ffmpeg:
-  fetch: false # do not fetch ffmpeg when it is not installed
-updates: notify # say when a new version is out instead of installing it, or off
+  max: 50GiB
+
+preferences:
+  screen: tv-4k
+  playback: hevc-hdr
+  max_size: 8GB
+
+player: mpv
+
+updates: notify
+
 sources:
-  live_checks: 5 # top results whose trackers and the DHT are asked how many seed now, default 5; 0 ranks by the indexers' counts alone
-  archive_org: last # where archive.org's uploads of a film not in the public domain rank: on (with the torrents), last (the default), or off
+  disabled: [nyaa, apibay]
+  live_checks: 5
+  archive_org: last
+  torznab:
+    - name: prowlarr
+      url: http://localhost:9696/1/api
+      api_key_env: PROWLARR_KEY
+
+catalog:
+  online: true
+  endpoint: https://v3-cinemeta.strem.io/
+
+subtitles:
+  online: true
+
+ffmpeg:
+  fetch: true
+
 torrent:
-  interface: wg0 # Linux and macOS: peers, trackers and the DHT use only this network interface, such as a VPN's, and wait while it is down
-  port: 25418 # the port peers connect in on, such as one a VPN forwards; no fallback to another port if it is taken
-  file_list_wait: 20s # how long a play waits for a source's file list, default 20s
-  first_bytes_wait: 30s # how long a play waits for a source's first video bytes once it starts downloading, default 30s
-  play_wait: 3m # how long a play goes on trying sources before it gives up, default 3m
-  tries: 6 # how many sources a play tries, best first, before it gives up: 1 to 12, default 6
-public_address: https://tv.example.com # the address people reach a server at, such as a domain in front of it
-trusted_proxies: [172.17.0.1, 10.0.0.0/8] # reverse proxies, by address or CIDR range, whose `X-Forwarded-For` counts
+  interface: wg0
+  port: 25418
+  file_list_wait: 20s
+  first_bytes_wait: 30s
+  play_wait: 3m
+  tries: 6
+
+server: true
+public_address: https://tv.example.com
+trusted_proxies: [172.17.0.1, 10.0.0.0/8]
+
+prowlarr:
+  api_key_env: PROWLARR_SYNC_KEY
+
 branding:
-  name: Cinema # the web app's name in its header and browser tab, default torrential
-  favicon: ~/icon.png # the browser tab's icon: a file on the engine's machine, or a URL
-  icon: ~/logo.svg # the icon beside the name in the header, the same way
-  background: ~/wall.jpg # a picture behind the sign-in page, darkened, with the form on a card over it; a file or a URL
+  name: Cinema
+  favicon: ~/icon.png
+  icon: ~/logo.svg
+  background: ~/wall.jpg
+
 turnstile:
-  appearance: interaction-only # when the sign-in page shows the Turnstile box: always (the default), execute (while it checks), or interaction-only (when Cloudflare asks for a click)
-telemetry: # watch time for the admin page, which never leaves this machine
-  watch_time: false # record none
-  keep: 90 days # how long the hourly watch time is kept, default 400 days, or forever
-  incognito: none # leave incognito out, instead of counting its hours with no title
+  appearance: interaction-only
+
+telemetry:
+  watch_time: true
+  keep: 90 days
+  incognito: hours
 ```
+
+### Every key
+
+#### Downloads and storage
+
+| Name | Example | Description |
+|---|---|---|
+| `downloads.dir` | `~/Downloads/torrents` | Where `torrential download` saves finished files. Default: a `torrential` folder in Downloads. |
+| `plays.max` | `50GiB` | How much space plays may take up. When it's full, the plays watched longest ago are removed first. `none` keeps every play. Default: `20GiB`. |
+
+#### What gets picked and played
+
+| Name | Example | Description |
+|---|---|---|
+| `preferences.screen` | `tv-4k` | The resolution search aims for: `phone` (720p), `laptop` (1080p), `tv` (1080p) or `tv-4k` (2160p). Default: this machine's largest display. |
+| `preferences.playback` | `hevc-hdr` | The video formats your player handles: `hevc-hdr`, `hevc` or `h264`. Use `h264` for a player that can't play HEVC. Default: HEVC, plus HDR if the display supports it. |
+| `preferences.max_size` | `8GB` | Leaves out sources larger than this. Default: `none`, no limit. |
+| `player` | `mpv` | The player `torrential play` opens: `iina`, `mpv`, `vlc`, or an absolute path to a program, which gets the video's URL as its last argument. Default: the first one installed. |
+| `ffmpeg.fetch` | `false` | `false` stops the engine from downloading ffmpeg when none is installed and a file needs converting. Default: `true`. |
+
+#### Where results come from
+
+| Name | Example | Description |
+|---|---|---|
+| `sources.disabled` | `[nyaa, apibay]` | Sources that are never searched. Built-in names: `archive.org`, `knaben`, `apibay`, `nyaa`. A Torznab indexer's or a Prowlarr tracker's name works too. Default: none. |
+| `sources.live_checks` | `5` | How many top results get their seed count checked live, with their trackers and the DHT. `0` ranks by the indexers' counts alone. Default: `5`. |
+| `sources.archive_org` | `last` | Where archive.org's uploads of a film that isn't in the public domain rank: `on` (alongside the torrents), `last` (after every other source) or `off`. Default: `last`. |
+| `sources.torznab[].name` | `prowlarr` | The indexer's name in results, in `torrential indexers`, and in `sources.disabled`. An indexer named like a built-in source, such as `knaben`, replaces that source. |
+| `sources.torznab[].url` | `http://localhost:9696/1/api` | The indexer's Torznab address, from Prowlarr, Jackett or any Torznab feed. `torrential indexers add` fills this in. |
+| `sources.torznab[].api_key` | `0123abcd…` | The indexer's API key, stored in this file. |
+| `sources.torznab[].api_key_env` | `PROWLARR_KEY` | The name of an environment variable that holds the API key, to keep the key out of this file. Use either this or `api_key`, not both. |
+
+#### Film and show details
+
+| Name | Example | Description |
+|---|---|---|
+| `catalog.online` | `false` | `false` keeps title lookups and their pictures off the network. Titles already looked up are still shown. Default: `true`. |
+| `catalog.endpoint` | `https://v3-cinemeta.strem.io/` | Where film and series details are fetched from: Cinemeta, or a mirror that answers the same way. Default: `https://v3-cinemeta.strem.io/`. |
+| `subtitles.online` | `false` | `false` stops the web player from looking for subtitles online. Default: `true`. |
+
+Search results come from Cinemeta and IMDb. A title's details, such as its seasons and episodes, come from `catalog.endpoint`. The engine keeps them for 30 days for a film and 1 day for a series, then fetches them again.
+
+#### Network and torrents
+
+| Name | Example | Description |
+|---|---|---|
+| `torrent.interface` | `wg0` | Linux and macOS only. Peers, trackers and the DHT use only this network interface, such as a VPN's, and wait while it's down. The web app and casting still use every network. Default: every interface. |
+| `torrent.port` | `25418` | The port peers connect to, from 1 to 65535, such as one your VPN forwards. If it's taken, the engine doesn't fall back to another one. Default: picked automatically. |
+| `torrent.file_list_wait` | `45s` | How long a play waits for a source's file list. Default: `20s`. |
+| `torrent.first_bytes_wait` | `1m` | How long a play waits for a source's first video bytes once it starts downloading. Default: `30s`. |
+| `torrent.play_wait` | `5m` | How long a play goes on trying sources before it gives up. Default: `3m`. |
+| `torrent.tries` | `8` | How many sources a play tries, best first, before it gives up: 1 to 12. Default: `6`. |
+
+#### Server and remote access
+
+| Name | Example | Description |
+|---|---|---|
+| `server` | `true` | `true` makes the engine listen on the network even before any account exists. `install.sh --server` sets this. Default: `false`. |
+| `public_address` | `https://tv.example.com` | The `http://` or `https://` address, with no path, that people use to reach the server, such as a domain behind Caddy or a tailnet name with a port. |
+| `trusted_proxies` | `[172.17.0.1, 10.0.0.0/8]` | IP addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` header is trusted. Loopback is always trusted. Default: none. |
+| `prowlarr.api_key_env` | `PROWLARR_SYNC_KEY` | Turns on Prowlarr's sync: Prowlarr adds torrential as a Radarr app at `/prowlarr/radarr` and a Sonarr app at `/prowlarr/sonarr`, and pushes its trackers to it. Names an environment variable that holds the key Prowlarr sends, at least 16 characters (make one with `openssl rand -hex 16`). The key itself can't be written in this file. Default: off. |
+| `turnstile.appearance` | `interaction-only` | When the sign-in page shows the Turnstile box: `always`, `execute` (only while it checks) or `interaction-only` (only when Cloudflare asks for a click). Default: `always`. |
+| `updates` | `notify` | `auto` installs new versions and switches to them when nothing is playing. `notify` only tells you a new version is out. `off` never checks. Default: `auto`. |
+
+#### Look of the web app
+
+| Name | Example | Description |
+|---|---|---|
+| `branding.name` | `Cinema` | The name in the header and the browser tab. Default: `torrential`. |
+| `branding.favicon` | `~/icon.png` | The browser tab's icon: a URL, an absolute path, or a path starting with `~/`. A path is a file on the engine's machine. Default: the torrential icon. |
+| `branding.icon` | `~/logo.svg` | The icon beside the name in the header, given the same way as `branding.favicon`. Default: the torrential icon. |
+| `branding.background` | `~/wall.jpg` | A darkened picture behind the sign-in page, with the form on a card over it, given the same way as `branding.favicon`. Default: none. |
+
+#### Watch time
+
+| Name | Example | Description |
+|---|---|---|
+| `telemetry.watch_time` | `false` | Records hourly watch time for the admin page. It never leaves this machine. `false` records nothing. Default: `true`. |
+| `telemetry.keep` | `90 days` | How long hourly watch time is kept, or `forever`. Default: `400 days`. |
+| `telemetry.incognito` | `none` | `hours` counts incognito watching without the title. `none` doesn't count it at all. Default: `hours`. |
+
+### Fixing common problems
+
+| Problem | What to change |
+|---|---|
+| Torrents should go only through the VPN | Set `torrent.interface` to the VPN's interface, and `torrent.port` to the port it forwards. |
+| A source is slow or gives bad results | Add it to `sources.disabled`. |
+| A tracker you need isn't built in | Add it in Prowlarr or Jackett, then run `torrential indexers add`, which writes a `sources.torznab` entry. Or set `prowlarr.api_key_env` and let Prowlarr push its trackers. |
+| Plays give up too early, or take too long to give up | Change `torrent.tries`, `torrent.play_wait` and `torrent.first_bytes_wait`. |
+| Picks are too large for your connection or disk | Set `preferences.max_size`, or lower `preferences.screen`. |
+| A TV or player can't play the video | Set `preferences.playback: h264`. |
+| Plays fill the disk | Lower `plays.max`. |
+| Plays give up on slow sources too soon | Raise `torrent.file_list_wait`. |
+| A series is missing new episodes | Point `catalog.endpoint` at a Cinemeta mirror you trust and restart. The public Cinemeta addresses are behind Cloudflare, which can keep a copy for up to 14 days. Changing one public address for another, such as `https://cinemeta-live.strem.io/`, can still return the same old copy. |
+| The machine has no internet, or you don't want lookups | Set `catalog.online: false` and `subtitles.online: false`. |
 
 ## It never seeds
 
