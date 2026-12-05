@@ -9,6 +9,7 @@ import { Button } from "../ui/Button";
 import { MagnetIcon } from "../ui/MagnetIcon";
 import { Spinner } from "../ui/Spinner";
 import { usePlayer } from "./context";
+import { useFileShare } from "./downloaded";
 import type { Fetching } from "./ffmpeg";
 import { useVideo } from "./video";
 
@@ -31,9 +32,13 @@ export function releaseHeading(name: string, file: string | null): Heading {
   return { title: release.title, detail: episode || release.tags || null };
 }
 
-/** How the download is doing, in a few words. Nothing once it is done. */
-export function Readout({ job }: { job: Job }) {
+/**
+ * How the download is doing, in a few words. Nothing once it is done. `share` is how much of the
+ * playing file has downloaded, shown in place of the whole torrent's share.
+ */
+export function Readout({ job, share }: { job: Job; share?: number | null }) {
   const { progress } = job;
+  const shown = share !== undefined ? share : progress.size ? progress.verified / progress.size : null;
   const waits = waiting(job);
   if (waits) return <div>{waits}</div>;
   switch (job.state) {
@@ -42,7 +47,7 @@ export function Readout({ job }: { job: Job }) {
         <div className="flex items-center gap-1 tabular-nums">
           <ArrowDownIcon className="size-4 shrink-0 fill-action" />
           {rate(progress.down_rate)} · {count(progress.peers, "peer")}
-          {progress.size ? ` · ${percent(progress.verified / progress.size)}` : ""}
+          {shown !== null ? ` · ${percent(shown)}` : ""}
         </div>
       );
     case "metadata":
@@ -65,9 +70,10 @@ export function usePlayingJob(play: PlayInfo): Job {
   return useJob(play.id) ?? play.job;
 }
 
-/** The readout of the playing video's own download. */
+/** The readout of the playing video's own download, with how much of the video itself has arrived. */
 export function PlayingReadout({ play }: { play: PlayInfo }) {
-  return <Readout job={usePlayingJob(play)} />;
+  const job = usePlayingJob(play);
+  return <Readout job={job} share={useFileShare(job, play.video)} />;
 }
 
 interface TopBarProps {

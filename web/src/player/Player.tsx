@@ -364,7 +364,7 @@ function TorrentPlayer({ shown, target, link, file, onBack }: TorrentPlayerProps
                 ) : session.stage === "starting" ? (
                   <FindingReadout job={job} />
                 ) : (
-                  job && <Readout job={job} />
+                  <PlayingReadout play={session.started.play} />
                 )
               }
             />

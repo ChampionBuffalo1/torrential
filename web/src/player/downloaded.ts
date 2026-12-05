@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { type Job, pieces, type StreamedFile } from "../api";
+import { type FilePieces, type Job, pieces, type StreamedFile } from "../api";
 import { arrived } from "../lib/pieces";
 import { PIECE_RUNS } from "../wire";
 
@@ -18,39 +18,89 @@ function fromTorrentMap(job: Job, file: StreamedFile, totalSize: number): Downlo
   });
 }
 
+/** One poll of a file's piece map, shared by every part of the player that shows it. */
+interface Poll {
+  listeners: Set<(own: FilePieces | null) => void>;
+  last: FilePieces | null;
+  stop: AbortController;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+const polls = new Map<string, Poll>();
+
+/** Calls `listener` with each answer for file `index` of `id` until the returned function is called. */
+function watchPieces(id: string, index: number, listener: (own: FilePieces | null) => void): () => void {
+  const key = `${id}:${index}`;
+  let poll = polls.get(key);
+  if (poll) {
+    listener(poll.last);
+  } else {
+    const started: Poll = { listeners: new Set(), last: null, stop: new AbortController() };
+    const tell = (own: FilePieces | null) => {
+      started.last = own;
+      for (const listen of started.listeners) listen(own);
+    };
+    const ask = () =>
+      pieces(id, index, started.stop.signal)
+        .then(tell)
+        .catch(() => tell(null))
+        .finally(() => {
+          if (!started.stop.signal.aborted) started.timer = setTimeout(ask, POLL_MS);
+        });
+    polls.set(key, (poll = started));
+    void ask();
+  }
+  const watching = poll;
+  watching.listeners.add(listener);
+  return () => {
+    watching.listeners.delete(listener);
+    if (watching.listeners.size) return;
+    watching.stop.abort();
+    clearTimeout(watching.timer);
+    polls.delete(key);
+  };
+}
+
 /**
- * Which parts of the playing file have downloaded. Asks the engine for the file's own piece map
- * about once a second while the download runs, and reads the job's torrent-wide map while the
- * engine does not answer.
+ * What the engine says has arrived of the playing file, asked about once a second while the
+ * download runs. Nothing while the engine does not answer, and once the download is done.
  */
-export function useDownloaded(job: Job, file: StreamedFile, totalSize: number): Downloaded {
-  const [own, setOwn] = useState<Downloaded | null>(null);
+function usePieces(job: Job, file: StreamedFile): FilePieces | null {
+  const [own, setOwn] = useState<FilePieces | null>(null);
   const done = job.state === "done";
   const { id } = job;
 
   useEffect(() => {
     if (done) return;
-    const stop = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = () =>
-      pieces(id, file.index, stop.signal)
-        .then((map) => setOwn([...map.pieces].map((eighths) => (Number(eighths) || 0) / 8)))
-        .catch(() => setOwn(null))
-        .finally(() => {
-          if (!stop.signal.aborted) timer = setTimeout(poll, POLL_MS);
-        });
-    void poll();
-    return () => {
-      stop.abort();
-      clearTimeout(timer);
-    };
+    return watchPieces(id, file.index, setOwn);
   }, [id, file.index, done]);
 
+  return done ? null : own;
+}
+
+/**
+ * Which parts of the playing file have downloaded. Reads the file's own piece map from the engine,
+ * and the job's torrent-wide map while the engine does not answer.
+ */
+export function useDownloaded(job: Job, file: StreamedFile, totalSize: number): Downloaded {
+  const own = usePieces(job, file);
+  const done = job.state === "done";
+  const runs = useMemo(() => own && [...own.pieces].map((eighths) => (Number(eighths) || 0) / 8), [own]);
   const coarse = useMemo(
-    () => (own || done ? null : fromTorrentMap(job, file, totalSize)),
-    [own, done, job, file, totalSize],
+    () => (runs || done ? null : fromTorrentMap(job, file, totalSize)),
+    [runs, done, job, file, totalSize],
   );
-  return done ? WHOLE : (own ?? coarse ?? WHOLE);
+  return done ? WHOLE : (runs ?? coarse ?? WHOLE);
+}
+
+/**
+ * How much of the playing file has downloaded, from 0 to 1, as the engine says about once a
+ * second. Null until it answers.
+ */
+export function useFileShare(job: Job, file: StreamedFile): number | null {
+  const own = usePieces(job, file);
+  if (job.state === "done" || file.size === 0) return 1;
+  return own && own.verified / file.size;
 }
 
 /**
