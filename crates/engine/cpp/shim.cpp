@@ -672,6 +672,56 @@ rust::Vec<PieceCounts> Session::written_pieces(rust::Slice<const std::uint8_t> i
   return out;
 }
 
+// A reader at `offset` that takes `bytes_per_second` reaches each piece under the range when
+// its bytes play, which is the deadline the piece gets. libtorrent asks its fastest peers for the
+// pieces due soonest and fetches the rest of the range before any other piece, however long the
+// reader waits on its player. Asked again as the reader moves, the deadlines move with it.
+void Session::fetch_ahead(rust::Slice<const std::uint8_t> id, std::uint32_t file, std::uint64_t offset,
+                          std::uint64_t length, std::uint64_t bytes_per_second) {
+  lt::torrent_handle const h = find_with_metadata(id);
+  auto const ti = h.torrent_file();
+  lt::file_storage const& fs = ti->layout();
+  lt::file_index_t const f = file_at(fs, file);
+  std::uint64_t const end = range_end(fs, f, offset, length);
+  lt::piece_index_t const first = fs.map_file(f, static_cast<std::int64_t>(offset), 0).piece;
+  lt::piece_index_t const last = fs.map_file(f, static_cast<std::int64_t>(end - 1), 0).piece;
+  lt::piece_index_t const file_last = fs.map_file(f, fs.file_size(f) - 1, 0).piece;
+  std::uint64_t const rate = std::max<std::uint64_t>(bytes_per_second, 1);
+  Written const written(h);
+  for (lt::piece_index_t p = first; p <= last; ++p) {
+    if (written(p)) continue;
+    std::int64_t const piece_start =
+        static_cast<std::int64_t>(static_cast<int>(p)) * fs.piece_length() - fs.file_offset(f);
+    std::uint64_t const ahead = static_cast<std::uint64_t>(std::max<std::int64_t>(piece_start, 0));
+    std::uint64_t const ms = ahead > offset ? (ahead - offset) * 1000 / rate : 0;
+    h.set_piece_deadline(p, static_cast<int>(std::min<std::uint64_t>(ms, std::numeric_limits<int>::max())));
+  }
+  // As in want_range: past the range, the rest of the file comes in order.
+  if (last < file_last) h.set_sequential_range(first, file_last);
+}
+
+// Drops the deadlines fetch_ahead gave the pieces under a range, for a reader that left it, so a
+// place the player no longer plays stops coming first. libtorrent lowers a piece it drops to the
+// lowest priority, so each goes back to its file's. A piece another reader still waits for gets
+// its deadline again with that reader's next call.
+void Session::forget_ahead(rust::Slice<const std::uint8_t> id, std::uint32_t file, std::uint64_t offset,
+                           std::uint64_t length) {
+  lt::torrent_handle const h = find_with_metadata(id);
+  auto const ti = h.torrent_file();
+  lt::file_storage const& fs = ti->layout();
+  lt::file_index_t const f = file_at(fs, file);
+  std::uint64_t const end = range_end(fs, f, offset, length);
+  lt::piece_index_t const first = fs.map_file(f, static_cast<std::int64_t>(offset), 0).piece;
+  lt::piece_index_t const last = fs.map_file(f, static_cast<std::int64_t>(end - 1), 0).piece;
+  lt::download_priority_t const priority = h.file_priority(f);
+  Written const written(h);
+  for (lt::piece_index_t p = first; p <= last; ++p) {
+    if (written(p)) continue;
+    h.reset_piece_deadline(p);
+    h.piece_priority(p, priority);
+  }
+}
+
 void Session::download_in_order(rust::Slice<const std::uint8_t> id) {
   find(id).set_flags(lt::torrent_flags::sequential_download);
 }

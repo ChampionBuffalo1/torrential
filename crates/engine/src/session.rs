@@ -223,6 +223,35 @@ impl Session {
         Ok(counts.into_iter().map(|c| WrittenPieces { pieces: c.selected, written: c.verified }).collect())
     }
 
+    /// Needs metadata. Asks peers for the pieces under `length` bytes of `file` from `offset` before
+    /// any other piece, each due when a reader at `offset` that takes `bytes_per_second` reaches
+    /// it, then for the rest of the file in order. Unlike `want_range`, it answers nothing, and it
+    /// keeps asking until `forget_ahead`. Asking again moves the deadlines.
+    pub fn fetch_ahead(
+        &mut self,
+        id: TorrentId,
+        file: FileIndex,
+        offset: u64,
+        length: u64,
+        bytes_per_second: u64,
+    ) -> Result<(), EngineError> {
+        let r = self.native.pin_mut().fetch_ahead(id.as_bytes(), file.get(), offset, length, bytes_per_second);
+        r.map_err(|e| with_id(e, id))
+    }
+
+    /// Needs metadata. Stops putting the pieces under this byte range of `file` first, as
+    /// `fetch_ahead` did, and gives them their file's priority again.
+    pub fn forget_ahead(
+        &mut self,
+        id: TorrentId,
+        file: FileIndex,
+        offset: u64,
+        length: u64,
+    ) -> Result<(), EngineError> {
+        let r = self.native.pin_mut().forget_ahead(id.as_bytes(), file.get(), offset, length);
+        r.map_err(|e| with_id(e, id))
+    }
+
     /// Picks pieces in file order instead of rarest first, for a torrent read while it downloads.
     pub fn download_in_order(&mut self, id: TorrentId) -> Result<(), EngineError> {
         let r = self.native.pin_mut().download_in_order(id.as_bytes());

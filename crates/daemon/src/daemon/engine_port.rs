@@ -111,6 +111,12 @@ pub trait EnginePort: Send {
     /// Fetches the pieces under this byte range of a file first. Answers how many bytes from
     /// `offset` on are verified and on disk: `length` once all of them are.
     fn want_range(&mut self, id: TorrentId, file: u32, offset: u64, length: u64) -> Result<u64, Error>;
+    /// Fetches the pieces under this byte range of a file before any other, each by when a reader
+    /// at `offset` that takes `rate` bytes a second reaches it, until `forget_ahead`. Asking
+    /// again moves the deadlines with the reader.
+    fn fetch_ahead(&mut self, id: TorrentId, file: u32, offset: u64, length: u64, rate: u64) -> Result<(), Error>;
+    /// Stops fetching first what `fetch_ahead` asked for this byte range of a file.
+    fn forget_ahead(&mut self, id: TorrentId, file: u32, offset: u64, length: u64) -> Result<(), Error>;
     /// How much of each of `runs` equal runs of this byte range of a file is verified and on disk,
     /// in order. Unlike `want_range`, this asks peers for nothing.
     fn written(&mut self, id: TorrentId, file: u32, offset: u64, length: u64, runs: u32) -> Result<Vec<Slice>, Error>;

@@ -211,6 +211,36 @@ async fn a_play_no_one_streams_pauses_and_streaming_it_again_resumes_it_but_a_sa
     h.until("streaming the film again resumes it", |jobs| jobs[1].status.name() == "downloading").await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_has_the_film_ahead_of_its_reader_fetched_first_until_it_closes() {
+    let h = Harness::new();
+    h.swarm.set_rate(MIB);
+    let film = torrent(0xf3, "film", &[("film.mkv", 2 * GIB)]);
+    h.play_web(&film).await;
+    let id = film.info_hash.id();
+    let path = format!("/{}/0/film.mkv", id.to_hex());
+    // A range far past what has arrived keeps the stream open, as a player waiting for it does.
+    let mut player = Player::connect(&h).await;
+    let watching = tokio::spawn(async move { player.get(&path, "bytes=1000000000-1000000099").await });
+    let at = 1_000_000_000;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while h.swarm.ahead(id).is_none_or(|(_, offset, _)| offset != at) {
+        assert!(std::time::Instant::now() < deadline, "the engine was never asked for the film ahead of the reader");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (file, _, length) = h.swarm.ahead(id).unwrap();
+    assert_eq!(file, 0);
+    assert!(length > MIB, "minutes of the film come first, not only the megabyte the reader waits for: {length}");
+
+    // A seek, or a closed tab.
+    watching.abort();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while h.swarm.ahead(id).is_some() {
+        assert!(std::time::Instant::now() < deadline, "the place the reader left still comes first");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 // Windows makes links only for an administrator or in Developer Mode.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]

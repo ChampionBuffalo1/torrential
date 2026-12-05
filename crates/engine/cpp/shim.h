@@ -71,6 +71,10 @@ class Session {
                                         std::uint64_t offset, std::uint64_t length, std::uint32_t runs) const;
   std::uint64_t want_range(rust::Slice<const std::uint8_t> id, std::uint32_t file, std::uint64_t offset,
                            std::uint64_t length);
+  void fetch_ahead(rust::Slice<const std::uint8_t> id, std::uint32_t file, std::uint64_t offset,
+                   std::uint64_t length, std::uint64_t bytes_per_second);
+  void forget_ahead(rust::Slice<const std::uint8_t> id, std::uint32_t file, std::uint64_t offset,
+                    std::uint64_t length);
   void download_in_order(rust::Slice<const std::uint8_t> id);
   void set_download_limit(rust::Slice<const std::uint8_t> id, std::uint32_t bytes_per_second);
   rust::Vec<std::uint8_t> save_state() const;
