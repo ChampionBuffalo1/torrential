@@ -36,11 +36,7 @@ export type SeedCount = {
 /**
  * The indexer, or for a meta-index such as Knaben, the index it read the count from.
  */
-indexer: string, seeders: number,
-/**
- * Far above another indexer's count for the same torrent, so the release ranks by the lower.
- */
-doubtful?: boolean, };
+indexer: string, seeders: number, };
 
 export type Live = { "from": "trackers", seeders: number, leechers: number, } | { "from": "dht", peers: number, } | { "from": "unreachable" };
 

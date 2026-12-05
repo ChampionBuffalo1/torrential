@@ -248,7 +248,7 @@ fn seeds(release: &Release) -> String {
     }
 }
 
-/// Where a release's seed counts come from, when more than one says or one is in doubt.
+/// Where a release's seed counts come from, when more than one says.
 fn counted(release: &Release) -> Option<String> {
     let live = match release.live {
         Some(Live::Trackers { seeders, .. }) => Some(format!("{seeders} live from its trackers")),
@@ -256,12 +256,9 @@ fn counted(release: &Release) -> Option<String> {
         Some(Live::Unreachable) => Some("no tracker or DHT answered just now".to_string()),
         None => None,
     };
-    let reported = release.seeds.iter().map(|count| {
-        let doubt = if count.doubtful { ", doubted" } else { "" };
-        format!("{} by {}{doubt}", count.seeders, sanitize(&count.indexer))
-    });
+    let reported = release.seeds.iter().map(|count| format!("{} by {}", count.seeders, sanitize(&count.indexer)));
     let all: Vec<String> = live.into_iter().chain(reported).collect();
-    (all.len() > 1 || release.seeds.iter().any(|count| count.doubtful)).then(|| all.join(", "))
+    (all.len() > 1).then(|| all.join(", "))
 }
 
 /// A title play's step as a line, or `None` for a step a person need not see. `started` names
@@ -312,9 +309,9 @@ mod tests {
                 "name": "Avengers Endgame.2019.1080p.HDRip.X264.AC3-EVO",
                 "flags": [],
                 "sources": ["knaben", "apibay"],
-                "seeders": 1,
+                "seeders": 1105,
                 "seeds": [
-                    { "indexer": "kickasstorrents", "seeders": 1105, "doubtful": true },
+                    { "indexer": "kickasstorrents", "seeders": 1105 },
                     { "indexer": "apibay", "seeders": 1 },
                 ],
             });
@@ -322,16 +319,13 @@ mod tests {
             serde_json::from_value(json).unwrap()
         };
         let reported = release(serde_json::json!({}));
-        assert_eq!(seeds(&reported), "1?");
-        assert_eq!(counted(&reported).as_deref(), Some("1105 by kickasstorrents, doubted, 1 by apibay"));
+        assert_eq!(seeds(&reported), "1105?");
+        assert_eq!(counted(&reported).as_deref(), Some("1105 by kickasstorrents, 1 by apibay"));
         let live = release(serde_json::json!({ "live": { "from": "trackers", "seeders": 1, "leechers": 0 } }));
         assert_eq!(seeds(&live), "1 live");
-        assert_eq!(
-            counted(&live).as_deref(),
-            Some("1 live from its trackers, 1105 by kickasstorrents, doubted, 1 by apibay")
-        );
+        assert_eq!(counted(&live).as_deref(), Some("1 live from its trackers, 1105 by kickasstorrents, 1 by apibay"));
         let alone = release(serde_json::json!({ "seeds": [{ "indexer": "apibay", "seeders": 13 }] }));
-        assert_eq!(counted(&alone), None, "one count, not in doubt, needs no line");
+        assert_eq!(counted(&alone), None, "one count needs no line");
     }
 
     #[test]

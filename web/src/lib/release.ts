@@ -42,9 +42,9 @@ export function fileName(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
-/** How far a seed count can be trusted: counted from the swarm just now, listed by the sites, doubted by every site that
- * listed it, or listed but silent when counted. */
-export type SeedKind = "counted" | "reported" | "doubted" | "silent";
+/** How far a seed count can be trusted: counted from the swarm just now, listed by the sites, or listed but silent when
+ * counted. */
+export type SeedKind = "counted" | "reported" | "silent";
 
 /** A release's seeders and how they were learned. A dash when nobody knows. */
 export function seedCount(release: Release): { kind: SeedKind; count: string } {
@@ -53,9 +53,7 @@ export function seedCount(release: Release): { kind: SeedKind; count: string } {
   if (live !== null) return { kind: "counted", count: live.toLocaleString("en") };
   const count = release.seeders === null ? "–" : release.seeders.toLocaleString("en");
   if (release.live?.from === "unreachable") return { kind: "silent", count };
-  const seeds = release.seeds ?? [];
-  const doubted = release.seeders !== null && seeds.length > 0 && seeds.every((s) => s.doubtful);
-  return { kind: doubted ? "doubted" : "reported", count };
+  return { kind: "reported", count };
 }
 
 /** Where a release's seed counts come from, one per line. */
@@ -72,7 +70,7 @@ export function seedSources(release: Release): string {
         return null;
     }
   })();
-  const reported = (release.seeds ?? []).map((c) => `${c.seeders} by ${c.indexer}${c.doubtful ? ", doubted" : ""}`);
+  const reported = (release.seeds ?? []).map((c) => `${c.seeders} by ${c.indexer}`);
   const lines = [live, ...reported].filter((line) => line !== null);
   return lines.length ? lines.join("\n") : "Seeders: peers that have the whole torrent";
 }

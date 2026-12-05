@@ -109,8 +109,8 @@ fn merges_one_torrent_listed_by_two_sources() {
             swarm: None,
             failed: None,
             seeds: vec![
-                SeedCount { indexer: "knaben".into(), seeders: 50, doubtful: false },
-                SeedCount { indexer: "apibay".into(), seeders: 80, doubtful: false },
+                SeedCount { indexer: "knaben".into(), seeders: 50 },
+                SeedCount { indexer: "apibay".into(), seeders: 80 },
             ],
             live: None,
             mismatch: None,
@@ -121,8 +121,7 @@ fn merges_one_torrent_listed_by_two_sources() {
 }
 
 #[test]
-fn a_count_far_above_another_indexers_is_doubted_and_the_lower_one_ranks() {
-    let checks = Checks::off();
+fn a_count_far_above_another_indexers_still_stands() {
     let endgame = |hash: u8, seeders: u32, origin: Option<&str>| {
         let mut o = row(&h(hash), "Avengers Endgame.2019.1080p.HDRip.X264.AC3-EVO");
         o.peers = Some(Peers { seeders, leechers: None });
@@ -137,26 +136,16 @@ fn a_count_far_above_another_indexers_is_doubted_and_the_lower_one_ranks() {
     };
     let q = SearchQuery::new("avengers endgame");
     let terms = Terms::parse(&q.text);
-    let (result, _) = assemble(&q, Profile::default(), &terms, &runs(0x37), 0, &checks, ArchiveOrg::On).unwrap();
+    let (result, _) = assemble(&q, Profile::default(), &terms, &runs(0x37), 0, &Checks::off(), ArchiveOrg::On).unwrap();
     let release = &result.releases[0];
-    assert_eq!(release.seeders, Some(1));
+    assert_eq!(release.seeders, Some(1105), "the highest count ranks");
     assert_eq!(
         release.seeds,
         [
-            SeedCount { indexer: "kickasstorrents".into(), seeders: 1105, doubtful: true },
-            SeedCount { indexer: "apibay".into(), seeders: 1, doubtful: false },
+            SeedCount { indexer: "kickasstorrents".into(), seeders: 1105 },
+            SeedCount { indexer: "apibay".into(), seeders: 1 },
         ]
     );
-    assert!(!checks.doubted("kickasstorrents"), "once is not yet a habit");
-
-    for hash in [0x38, 0x39] {
-        assemble(&q, Profile::default(), &terms, &runs(hash), 0, &checks, ArchiveOrg::On).unwrap();
-    }
-    assert!(checks.doubted("kickasstorrents"));
-    let alone = [fresh(&knaben(), vec![endgame(0x40, 900, Some("kickasstorrents"))])];
-    let (result, _) = assemble(&q, Profile::default(), &terms, &alone, 0, &checks, ArchiveOrg::On).unwrap();
-    assert_eq!(result.releases[0].seeders, Some(900), "a lone count still stands");
-    assert!(result.releases[0].seeds[0].doubtful, "but is marked as doubted");
 }
 
 #[test]

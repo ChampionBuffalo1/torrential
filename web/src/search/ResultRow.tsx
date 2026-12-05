@@ -22,7 +22,6 @@ const FLAGS: Record<Flag, { label: string; tone: "good" | "bad" | "plain"; title
 const SEED_BADGES: Record<SeedKind, { badge: string; icon: string }> = {
   counted: { badge: "border-solid border-action/45 bg-action/15 font-semibold text-ink", icon: "fill-action" },
   reported: { badge: "border-dashed border-white/25 text-soft", icon: "fill-pencil" },
-  doubted: { badge: "border-dashed border-white/25 text-pencil line-through", icon: "fill-pencil/60" },
   silent: { badge: "border-solid border-rule text-pencil", icon: "fill-pencil/60" },
 };
 

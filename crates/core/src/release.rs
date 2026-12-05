@@ -75,9 +75,6 @@ pub struct SeedCount {
     /// The indexer, or for a meta-index such as Knaben, the index it read the count from.
     pub indexer: String,
     pub seeders: u32,
-    /// Far above another indexer's count for the same torrent, so the release ranks by the lower.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub doubtful: bool,
 }
 
 /// A count of a swarm taken from its trackers and the DHT.
