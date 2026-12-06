@@ -19,10 +19,6 @@ use common::{Home, alive, hooks, kill};
 
 const PIECE: u32 = 16 * 1024;
 const SLOW: Option<NonZeroU32> = NonZeroU32::new(256 * 1024);
-/// libtorrent waits `min_reconnect_time`, 60 seconds, before it dials a peer again after
-/// disconnecting it, as on pause or a refused connection. With one seeder, nothing else fills
-/// that gap.
-const RECONNECT: &str = "4m";
 
 impl Home {
     fn seeded_by(seeders: &[&Seeder]) -> Self {
@@ -394,7 +390,7 @@ fn pause_stops_writes_and_resume_finishes() {
     let share = verified(&paused) as f64 / fixture.total() as f64;
     assert!((filled - share).abs() < 0.07, "{map} fills {filled:.2}, but {share:.2} is verified");
     assert_eq!(home.ok(&["resume", &fixture.short()])["changes"][0]["result"], "resumed");
-    let wait = home.run(&["wait", &fixture.short(), "--timeout", RECONNECT]);
+    let wait = home.run(&["wait", &fixture.short(), "--timeout", "1m"]);
     assert_eq!(wait.code, 0, "{}{}", wait.stdout, wait.stderr);
     assert_eq!(home.job(&fixture.id())["progress"].get("piece_map"), None, "a done download has no map");
     for file in fixture.files.keys() {

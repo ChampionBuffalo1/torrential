@@ -295,6 +295,10 @@ lt::session_params make_params(SessionSettings const& s) {
   // waits until libtorrent retries those seeds, min_reconnect_time (60 s) or
   // more later.
   p.set_bool(lt::settings_pack::close_redundant_connections, false);
+  if (s.min_reconnect_time > 0) {
+    p.set_int(lt::settings_pack::min_reconnect_time,
+              static_cast<int>(std::min<std::uint32_t>(s.min_reconnect_time, std::numeric_limits<int>::max())));
+  }
   // libtorrent counts interesting web seeds in order, including connected ones,
   // so redirected seeds can fill the slots. 0 raises the limit from 3 to 100.
   p.set_int(lt::settings_pack::max_web_seed_connections, 0);

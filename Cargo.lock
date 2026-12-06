@@ -3341,7 +3341,7 @@ dependencies = [
 
 [[package]]
 name = "torrential"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anstream",
  "anstyle",
@@ -3372,7 +3372,7 @@ dependencies = [
 
 [[package]]
 name = "torrential-core"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3381,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "torrential-daemon"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "argon2",
  "clap",
@@ -3421,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "torrential-engine"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cmake",
  "cxx",
@@ -3436,7 +3436,7 @@ dependencies = [
 
 [[package]]
 name = "torrential-search"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "futures-util",
  "percent-encoding",
@@ -3453,7 +3453,7 @@ dependencies = [
 
 [[package]]
 name = "torrential-tui"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "crossterm",
  "insta",
