@@ -10,6 +10,7 @@ use super::accounts::{Me, NewPassword, SignIn, User};
 use super::cast::Start;
 use super::online::{Listed, Named, Online};
 use super::play::Playing;
+use super::segments::{Segment, Segments};
 use super::storage::{Share, Storage};
 use super::titles::{Beat, Forget, Found, Measured, Play, PlayingLine, Position, Saved};
 use super::users::{AddPerson, People, Person, Reach, RemovePerson, Rename, ResetPassword, SetRole};
@@ -40,6 +41,8 @@ fn declarations(cfg: &Config) -> Vec<String> {
         Named::decl(cfg),
         Listed::decl(cfg),
         Online::decl(cfg),
+        Segment::decl(cfg),
+        Segments::decl(cfg),
         Pieces::decl(cfg),
         VersionReply::decl(cfg),
         SearchLine::decl(cfg),

@@ -8,6 +8,8 @@ export type Command =
   | { kind: "seekTo"; fraction: number }
   | { kind: "step"; direction: 1 | -1 }
   | { kind: "chapter"; direction: 1 | -1 }
+  /** Past the recap or intro playing. */
+  | { kind: "skip" }
   | { kind: "file"; direction: 1 | -1 }
   | { kind: "volumeBy"; amount: number }
   | { kind: "mute" }
@@ -42,6 +44,7 @@ export const shortcuts = (episodes: boolean): { title: string; keys: Key[] }[] =
       { keys: ",  .", does: "One frame back or forward, while paused" },
       { keys: "<  >", does: "Slower or faster" },
       { keys: "Page Up  Page Down", does: "Previous or next chapter" },
+      { keys: "S", does: "Skip the intro or recap" },
       { keys: "P  N", does: episodes ? "Previous or next episode" : "Previous or next video in the torrent" },
     ],
   },
@@ -78,6 +81,7 @@ const LETTERS: Record<string, Command | ((shift: boolean) => Command)> = {
   a: { kind: "audio" },
   i: { kind: "stats" },
   e: { kind: "episodes" },
+  s: { kind: "skip" },
   n: { kind: "file", direction: 1 },
   p: { kind: "file", direction: -1 },
   g: (shift) => ({ kind: "subtitleDelay", seconds: shift ? -0.5 : -0.1 }),

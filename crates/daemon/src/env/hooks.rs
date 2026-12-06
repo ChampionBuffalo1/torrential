@@ -13,6 +13,8 @@ pub const FAKE_RATE: &str = "TORRENTIAL_TEST_FAKE_RATE";
 pub const DEAD: &str = "TORRENTIAL_TEST_DEAD";
 /// `live` gives the fake engine the real subtitle sources.
 pub const SUBTITLES: &str = "TORRENTIAL_TEST_SUBTITLES";
+/// `live` gives the fake engine IntroDB's segments.
+pub const SEGMENTS: &str = "TORRENTIAL_TEST_SEGMENTS";
 /// `live` gives the fake engine the real title catalog.
 pub const CATALOG: &str = "TORRENTIAL_TEST_CATALOG";
 /// The address TV searches go to instead of the multicast group.

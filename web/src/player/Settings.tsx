@@ -2,19 +2,24 @@ import { MinusIcon, PlusIcon } from "@heroicons/react/16/solid";
 import type { CSSProperties } from "react";
 import type { AudioTrack } from "../api";
 import { languageCode, languageName, preferredLanguages } from "../lib/language";
-import { preferences, type SubtitleBacking, type SubtitleStyle } from "../lib/storage";
+import { preferences, type SkipMode, type SubtitleBacking, type SubtitleStyle } from "../lib/storage";
 import { SPEEDS } from "./actions";
 import { Menu, MenuButton, MenuChoice, MenuLink, MenuNote, MenuRow, MenuSection } from "./Menu";
 import type { SubtitleOption, Subtitles } from "./tracks";
 
 /** The pages of the settings popover. `subtitles` also opens straight from its own button. */
-export type SettingsPage = "main" | "subtitles" | "languages" | "versions" | "style" | "audio" | "speed";
+export type SettingsPage = "main" | "subtitles" | "languages" | "versions" | "style" | "audio" | "speed" | "skip";
 
 const SIZES: [short: string, label: string, scale: number][] = [
   ["S", "Small", 0.8],
   ["M", "Medium", 1],
   ["L", "Large", 1.3],
   ["XL", "Extra large", 1.65],
+];
+const SKIP_MODES: [mode: SkipMode, short: string, label: string, detail: string][] = [
+  ["auto", "Automatic", "Skip automatically", "Jumps past intros and recaps, with Undo"],
+  ["button", "Button", "Shows skip button", "One press, or S, jumps past it"],
+  ["off", "Off", "Off", "Plays everything, no button"],
 ];
 const BACKINGS: [label: string, backing: SubtitleBacking][] = [
   ["Shadow", "shadow"],
@@ -66,9 +71,11 @@ interface Props {
   onAudio: (stream: number) => void;
   speed: number;
   onSpeed: (speed: number) => void;
+  skip: SkipMode;
+  onSkip: (mode: SkipMode) => void;
 }
 
-/** The player's settings: subtitles and their timing and look, the audio track, and the speed. */
+/** The player's settings: subtitles and their timing and look, the audio track, the speed, and skipping intros. */
 export function Settings(props: Props) {
   const { path, onOpen, onClose, subtitles, audioTracks } = props;
   const page = path.at(-1)!;
@@ -115,6 +122,11 @@ export function Settings(props: Props) {
             label="Speed"
             value={props.speed === 1 ? "Normal" : `${props.speed}×`}
             onOpen={() => onOpen("speed")}
+          />
+          <MenuLink
+            label="Skip intros"
+            value={SKIP_MODES.find(([mode]) => mode === props.skip)![1]}
+            onOpen={() => onOpen("skip")}
           />
           <MenuLink label="Subtitle style" onOpen={() => onOpen("style")} />
         </Menu>
@@ -254,6 +266,18 @@ export function Settings(props: Props) {
               {speed === 1 ? "Normal" : `${speed}×`}
             </MenuChoice>
           ))}
+        </Menu>
+      );
+
+    case "skip":
+      return (
+        <Menu page={page} title="Skip intros and recaps" onBack={onBack} onClose={onClose}>
+          {SKIP_MODES.map(([mode, , label, detail]) => (
+            <MenuChoice key={mode} checked={mode === props.skip} detail={detail} onSelect={() => props.onSkip(mode)}>
+              {label}
+            </MenuChoice>
+          ))}
+          <MenuNote>Times come from IntroDB, for episodes and films played by title.</MenuNote>
         </Menu>
       );
   }

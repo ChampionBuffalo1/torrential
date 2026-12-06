@@ -18,6 +18,7 @@ mod metainfo;
 mod observation;
 pub mod rank;
 mod redirect;
+pub mod segments;
 mod sources;
 mod store;
 pub mod subtitles;

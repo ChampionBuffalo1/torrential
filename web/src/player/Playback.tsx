@@ -14,7 +14,14 @@ import {
 } from "react";
 import { artUrl, type MediaInfo, mediaErrorCode, type PlayInfo, played, type TorrentFile } from "../api";
 import { clock } from "../lib/format";
-import { preferences, savePreferences, saveSubtitleOffset, subtitleOffset, type SubtitleStyle } from "../lib/storage";
+import {
+  preferences,
+  savePreferences,
+  saveSubtitleOffset,
+  type SkipMode,
+  subtitleOffset,
+  type SubtitleStyle,
+} from "../lib/storage";
 import { isIncognito } from "../lib/incognito";
 import { isTv } from "../lib/tv";
 import { videoOf } from "../lib/video";
@@ -32,6 +39,8 @@ import {
   type NextUp,
   PlayingReadout,
   Problem,
+  SkipButton,
+  SkippedNote,
   TopBar,
   UpNextCard,
 } from "./Chrome";
@@ -47,6 +56,7 @@ import { defaultAudio, plan } from "./plan";
 import { SeekBar } from "./SeekBar";
 import { audioLabel, offsetText, Settings, type SettingsPage } from "./Settings";
 import { Shortcuts } from "./Shortcuts";
+import { fitting, type Part, useSegments, useSkipping } from "./skip";
 import { DirectSource, RemuxSource, type SourceState } from "./source";
 import { Unsaved } from "./saving";
 import { Stats } from "./Stats";
@@ -64,6 +74,7 @@ const DOUBLE_MS = 220;
 /** Scroll-wheel distance for one 5% step of volume. */
 const WHEEL_STEP = 60;
 const HINT_MS = 12000;
+const NO_PARTS: Part[] = [];
 /** What N and P say when nothing plays after or before, as `[after, before]`. */
 const ENDS = {
   episode: ["This is the last episode", "This is the first episode"],
@@ -404,6 +415,23 @@ function Stage({
     return () => clearTimeout(timer);
   }, [hint, offset]);
 
+  const [skipMode, setSkipMode] = useState<SkipMode>(() => preferences().skip);
+  const segments = useSegments(shown.kind === "torrent" ? null : shown.video, started);
+  const segmentParts = useMemo(
+    () => (segments && duration ? fitting(segments, duration) : NO_PARTS),
+    [segments, duration],
+  );
+  const skipping = useSkipping(video, segmentParts, skipMode, actions.seekTo);
+  const { skip: skipNow, dismiss: dismissSkipped } = skipping;
+  const chooseSkip = useCallback(
+    (mode: SkipMode) => {
+      setSkipMode(mode);
+      savePreferences({ skip: mode });
+      dismissSkipped();
+    },
+    [dismissSkipped],
+  );
+
   // What is open over the picture.
   const [menu, setMenu] = useState<SettingsPage[]>([]);
   const [filesOpen, setFilesOpen] = useState(false);
@@ -457,6 +485,9 @@ function Stage({
           return actions.step(action.direction);
         case "chapter":
           return actions.chapter(action.direction);
+        case "skip":
+          if (!skipNow()) feedback.note(skipMode === "off" ? "Skipping intros is off" : "Nothing to skip here");
+          return;
         case "volumeBy":
           return actions.volumeBy(action.amount);
         case "mute":
@@ -508,6 +539,8 @@ function Stage({
     [
       actions,
       feedback,
+      skipNow,
+      skipMode,
       subtitles,
       offset,
       setOffset,
@@ -600,6 +633,7 @@ function Stage({
   /** The shortcuts dialog, or on a TV the files panel, covers the bars, so a remote cannot reach them. */
   const overlaid = sheet || (filesOpen && isTv());
   const offered = nextUp && upNext && goNext && !dismissed && !ended && !stuck && !starting;
+  const skipShown = !ended && !stuck && !starting && (skipping.skipped !== null || skipping.offered !== null);
 
   return (
     <PlayerContext value={parts}>
@@ -709,7 +743,7 @@ function Stage({
           </Problem>
         )}
 
-        {hint && hint === chosenKey && !stuck && menu.length === 0 && !offered && (
+        {hint && hint === chosenKey && !stuck && menu.length === 0 && !offered && !skipShown && (
           <div
             role="group"
             aria-label="Subtitle timing"
@@ -787,6 +821,7 @@ function Stage({
                 play={play}
                 duration={duration}
                 chapters={media.chapters}
+                parts={skipMode === "off" ? NO_PARTS : segmentParts}
                 frames={converts}
                 aspect={media.video && media.video.height > 0 ? media.video.width / media.video.height : 16 / 9}
                 onSeek={actions.seekTo}
@@ -813,6 +848,8 @@ function Stage({
                   }}
                   speed={speed}
                   onSpeed={actions.setSpeed}
+                  skip={skipMode}
+                  onSkip={chooseSkip}
                 />
               )
             }
@@ -828,6 +865,23 @@ function Stage({
             onClose={() => setDismissed(true)}
           />
         )}
+        {skipShown &&
+          (skipping.skipped ? (
+            <SkippedNote
+              what={skipping.skipped.passed.map((part) => `the ${part.kind}`).join(" and ")}
+              lifted={showControls}
+              inert={overlaid}
+              onUndo={skipping.undo}
+              onDone={dismissSkipped}
+            />
+          ) : (
+            <SkipButton
+              label={`Skip ${skipping.offered!.kind}`}
+              lifted={showControls}
+              inert={overlaid}
+              onSkip={skipNow}
+            />
+          ))}
         {filesOpen &&
           (show ? (
             <EpisodesPanel show={show} duration={duration} onClose={() => setFilesOpen(false)} />
