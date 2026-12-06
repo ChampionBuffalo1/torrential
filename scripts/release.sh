@@ -45,7 +45,7 @@ case "$target" in
     # nextest runs every test binary's tests in one pool, not one binary after another. It skips
     # doc tests, so cargo test --doc runs them after.
     if [ "$mode" = test ]; then
-      cargo="cargo nextest run --workspace --locked --no-fail-fast"
+      cargo="cargo nextest run --workspace --locked"
     else
       cargo="cargo build --release --locked -p torrential"
     fi
