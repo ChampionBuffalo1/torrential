@@ -81,6 +81,7 @@ struct Outside {
     /// What the engine does with none. It fetches nothing, unless a test says where from.
     fetch: Fetch,
     subtitles: super::subtitle_port::Fake,
+    segments: super::segment_port::Fake,
     catalog: Arc<dyn CatalogPort>,
     timing: Timing,
     /// Where searches for TVs go: nowhere that answers, unless a test runs a fake TV.
@@ -116,6 +117,7 @@ impl Default for Outside {
             tools: Arc::default(),
             fetch: Fetch::Unavailable,
             subtitles: super::subtitle_port::Fake::default(),
+            segments: super::segment_port::Fake::default(),
             catalog: Arc::new(catalog_port::Fake::default()),
             timing: TIMING,
             tvs: super::cast::Find::At(std::net::SocketAddr::from(([127, 0, 0, 1], 9))),
@@ -245,6 +247,7 @@ impl Harness {
                 outside.fetch.clone(),
             ),
             subtitles: Arc::new(outside.subtitles.clone()),
+            segments: Arc::new(outside.segments.clone()),
             catalog: outside.catalog.clone(),
             tvs: outside.tvs,
             indexers: super::indexers::Indexers::new(Harness::paths(dir), Harness::env(dir)).unwrap(),

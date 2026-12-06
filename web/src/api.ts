@@ -30,6 +30,7 @@
 //   GET  /api/titles?q=                                    TitleSearch
 //   GET  /api/title?id=                                    TitlePage
 //   GET  /api/title/art?id=&kind=[&season=&episode=]       an image, see artUrl
+//   GET  /api/segments?video=                              Segments, from IntroDB, each null where it knows none
 //   GET  /api/title/sources?video=[&width=&height=&scale=&playback=]   NDJSON stream of SearchMessage
 //   POST /api/title/play     PlayTitle                     NDJSON stream of PlayMessage
 //   POST /api/watched        Position                      Saved
@@ -129,6 +130,8 @@ import type {
   SearchMessage as EngineSearchMessage,
   SearchResult,
   Season,
+  Segment,
+  Segments,
   SetRole,
   SignIn,
   Skip,
@@ -200,6 +203,8 @@ export type {
   Role,
   SearchResult,
   Season,
+  Segment,
+  Segments,
   SignIn,
   Skip,
   SourceReport,
@@ -420,6 +425,11 @@ export function subtitleUrl(id: string, file: number, embedded?: { stream: numbe
 
 export function onlineSubtitles(id: string, file: number, signal?: AbortSignal): Promise<OnlineSubtitles> {
   return request<OnlineSubtitles>(`/api/subtitles/online?id=${id}&file=${file}`, { signal });
+}
+
+/** Where a film's or an episode's recap, intro and credits are. */
+export function segments(video: string, signal?: AbortSignal): Promise<Segments> {
+  return request<Segments>(`/api/segments?${new URLSearchParams({ video })}`, { signal });
 }
 
 /** WebVTT of one OnlineSubtitle of video `file`, whole. */

@@ -22,6 +22,7 @@ pub(crate) mod playing;
 pub(crate) mod prowlarr;
 pub mod resolve;
 pub(crate) mod search_port;
+pub(crate) mod segment_port;
 pub(crate) mod server;
 pub(crate) mod shelf;
 pub(crate) mod store;
@@ -83,6 +84,7 @@ pub struct Ports {
     /// ffmpeg and ffprobe, installed or fetched.
     pub ffmpeg: crate::ffmpeg::fetch::Ffmpeg,
     pub subtitles: Arc<dyn subtitle_port::SubtitlePort>,
+    pub segments: Arc<dyn segment_port::SegmentPort>,
     pub catalog: Arc<dyn titles::catalog_port::CatalogPort>,
     /// Where searches for TVs go.
     pub tvs: cast::Find,
@@ -109,6 +111,13 @@ impl Ports {
             Arc::new(subtitle_port::Fake::default())
         } else {
             Arc::new(torrential_search::subtitles::Online::new(&settings.subtitles)?)
+        };
+        let segments: Arc<dyn segment_port::SegmentPort> = match settings.segments {
+            crate::config::SegmentSource::None => Arc::new(segment_port::Off),
+            _ if fake(hooks::SEGMENTS) => Arc::new(segment_port::Fake::default()),
+            crate::config::SegmentSource::Introdb => {
+                Arc::new(torrential_search::segments::IntroDb::new(torrential_search::segments::INTRODB)?)
+            }
         };
         let catalog: Arc<dyn titles::catalog_port::CatalogPort> = if fake(hooks::CATALOG) {
             Arc::new(titles::catalog_port::Fake::default())
@@ -141,6 +150,7 @@ impl Ports {
                 preferences,
                 ffmpeg,
                 subtitles,
+                segments,
                 catalog,
                 tvs,
                 indexers,
@@ -178,6 +188,7 @@ impl Ports {
             preferences,
             ffmpeg,
             subtitles,
+            segments,
             catalog,
             tvs,
             indexers,
@@ -286,7 +297,7 @@ pub fn start(
         version,
         preferences: ports.preferences,
         http_port,
-        web: web::State::new(ports.subtitles),
+        web: web::State::new(ports.subtitles, ports.segments),
         media: media::State::new(ports.ffmpeg),
         titles: titles::Titles::new(ports.catalog, shelf, watch_time, timing, ctx.clone()),
         playing,

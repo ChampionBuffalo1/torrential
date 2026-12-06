@@ -1,6 +1,7 @@
 import { ArrowDownIcon, ArrowLeftIcon, CheckIcon, XMarkIcon } from "@heroicons/react/16/solid";
+import { ForwardIcon } from "@heroicons/react/20/solid";
 import { PlayIcon } from "@heroicons/react/24/solid";
-import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 import type { ApiError, Job, PlayInfo, UpNext } from "../api";
 import { bytes, count, day, percent, rate, sentence } from "../lib/format";
 import { useJob, waiting } from "../lib/jobs";
@@ -450,6 +451,92 @@ export function UpNextCard({ next, lifted, inert, onPlay, onClose }: UpNextCardP
         <XMarkIcon className="size-4 fill-soft" />
       </button>
     </section>
+  );
+}
+
+/** How long the Undo of an automatic skip stays. */
+const UNDO_MS = 3000;
+
+/** The corner the Skip button and the Undo share with Up next, above the controls while they show. */
+const CORNER =
+  "absolute right-(--edge-right) bottom-(--edge-bottom) z-10 animate-appear shadow-lg shadow-black/40 transition-[bottom] duration-300 data-lifted:bottom-28 motion-reduce:animate-none motion-reduce:transition-none";
+
+interface SkipButtonProps {
+  label: string;
+  lifted: boolean;
+  inert: boolean;
+  onSkip: () => void;
+}
+
+/** Jumps past the recap or intro playing, as S does. */
+export function SkipButton({ label, lifted, inert, onSkip }: SkipButtonProps) {
+  return (
+    <button
+      type="button"
+      aria-keyshortcuts="S"
+      autoFocus={isTv()}
+      inert={inert}
+      data-lifted={lifted ? "" : undefined}
+      onClick={onSkip}
+      className={`${CORNER} inline-flex h-9 items-center gap-2 rounded-lg bg-ink pr-2 pl-3 text-sm font-medium text-paper hover:brightness-110 pointer-coarse:h-11`}
+    >
+      <ForwardIcon className="size-4 fill-paper" />
+      {label}
+      <KeyChip className="bg-paper/15 text-paper">S</KeyChip>
+    </button>
+  );
+}
+
+interface SkippedNoteProps {
+  /** `the intro`, `the recap`, or `the recap and the intro`. */
+  what: string;
+  lifted: boolean;
+  inert: boolean;
+  onUndo: () => void;
+  onDone: () => void;
+}
+
+/** Says what was skipped by itself, with the way back, for a few seconds. On a TV it holds focus while it shows. */
+export function SkippedNote({ what, lifted, inert, onUndo, onDone }: SkippedNoteProps) {
+  const undo = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const timer = setTimeout(onDone, UNDO_MS);
+    return () => clearTimeout(timer);
+  }, [onDone]);
+  useEffect(() => {
+    if (!isTv()) return;
+    const before = document.activeElement as HTMLElement | null;
+    undo.current?.focus();
+    return () => {
+      if (document.activeElement === undo.current || document.activeElement === document.body) before?.focus();
+    };
+  }, []);
+  return (
+    <div
+      role="status"
+      inert={inert}
+      data-lifted={lifted ? "" : undefined}
+      className={`${CORNER} flex flex-col overflow-hidden rounded-xl bg-raised/95 inset-ring inset-ring-white/10 backdrop-blur-md`}
+    >
+      <div className="flex items-center gap-3 py-2 pr-2 pl-3.5">
+        <ForwardIcon className="size-4 fill-action" />
+        <span className="text-sm font-medium text-ink">Skipped {what}</span>
+        <button
+          ref={undo}
+          type="button"
+          onClick={onUndo}
+          className="h-8 rounded-lg px-3 text-sm font-medium text-ink inset-ring inset-ring-white/10 hover:bg-white/10 pointer-coarse:h-11"
+        >
+          Undo
+        </button>
+      </div>
+      <div className="h-0.75 bg-white/15">
+        <div
+          className="h-full origin-left animate-drain bg-ink motion-reduce:animate-none"
+          style={{ animationDuration: `${UNDO_MS}ms` } as CSSProperties}
+        />
+      </div>
+    </div>
   );
 }
 

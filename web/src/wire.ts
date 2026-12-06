@@ -417,6 +417,10 @@ title: OnlineTitle | null, subtitles: Array<OnlineSubtitle>,
  */
 hashed: boolean, };
 
+export type Segment = { start: number, end: number, };
+
+export type Segments = { recap: Segment | null, intro: Segment | null, credits: Segment | null, };
+
 export type FilePieces = { pieces: string,
 /**
  * Bytes of the file in pieces that passed their hash check.

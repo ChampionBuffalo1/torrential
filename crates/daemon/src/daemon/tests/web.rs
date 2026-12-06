@@ -1274,6 +1274,22 @@ async fn a_video_without_subtitles_gets_them_from_online_sources() {
     assert_eq!(h.outside.subtitles.asked().len(), 3);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_videos_recap_intro_and_credits_are_asked_for_once() {
+    let h = Harness::new();
+    let span = |start: u32, end: u32| json!({ "start": start, "end": end });
+    let segments = json!({ "recap": span(0, 30), "intro": span(60, 120), "credits": span(540, 600) });
+    assert_eq!(get(&h, "/api/segments?video=tt0903747:1:1").await, (200, segments.clone()));
+    assert_eq!(get(&h, "/api/segments?video=tt0903747:1:1").await, (200, segments));
+    get(&h, "/api/segments?video=tt1727587").await;
+    let asked: Vec<String> = h.outside.segments.asked().iter().map(ToString::to_string).collect();
+    assert_eq!(asked, ["tt0903747:1:1", "tt1727587"], "an answer is kept");
+
+    let refused = [get(&h, "/api/segments").await, get(&h, "/api/segments?video=breaking-bad").await];
+    let refused: Vec<(u16, &str)> = refused.iter().map(error).map(|(status, code, _)| (status, code)).collect();
+    assert_eq!(refused, [(400, "usage"), (404, "invalid_ref")]);
+}
+
 /// What has arrived of file 1 of a download.
 async fn pieces(h: &Harness, id: &str) -> String {
     let (status, body) = get(h, &format!("/api/pieces?id={id}&file=1")).await;

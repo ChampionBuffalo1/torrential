@@ -10,6 +10,7 @@ pub mod assets;
 mod cast;
 mod online;
 pub mod play;
+mod segments;
 mod storage;
 pub(super) mod titles;
 mod users;
@@ -40,6 +41,7 @@ use super::media::{self, Kept, Made};
 use super::owner::Command;
 use super::owner::deleter::Disposal;
 use super::search_port::Progress;
+use super::segment_port::{Cached, SegmentPort};
 use super::subtitle_port::SubtitlePort;
 use crate::config::{Branding, Image};
 use crate::ffmpeg::fetch::{Fetching, Stage};
@@ -59,6 +61,7 @@ const ADMIN_ROUTES: [&str; 5] = ["get", "storage", "pause", "resume", "remove"];
 /// What the API reads from outside the engine, and what it remembers between requests.
 pub struct State {
     pub subtitles: Arc<dyn SubtitlePort>,
+    pub segments: Cached,
     /// What the online sources have for each file asked about, with where each subtitle is.
     found: Mutex<Kept<(TorrentId, u32), Arc<online::Searched>>>,
     /// Online subtitles as WebVTT, by file and subtitle ID.
@@ -66,8 +69,13 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(subtitles: Arc<dyn SubtitlePort>) -> Self {
-        Self { subtitles, found: Mutex::new(Kept::new(FOUND_KEPT)), converted: Mutex::new(Kept::new(SUBTITLES_KEPT)) }
+    pub fn new(subtitles: Arc<dyn SubtitlePort>, segments: Arc<dyn SegmentPort>) -> Self {
+        Self {
+            subtitles,
+            segments: Cached::new(segments),
+            found: Mutex::new(Kept::new(FOUND_KEPT)),
+            converted: Mutex::new(Kept::new(SUBTITLES_KEPT)),
+        }
     }
 }
 
@@ -158,6 +166,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
             let (id, file) = file_of(request)?;
             online::list(ctx, id, file).await
         }
+        (Method::Get, "segments") => segments::find(ctx, request).await,
         (Method::Get, "pieces") => {
             let (id, file) = file_of(request)?;
             let (pieces, verified) = downloads::pieces(ctx, id, file).await?;

@@ -83,6 +83,8 @@ What you play goes to a folder that only torrential uses, capped at 20 GiB. When
 
 When an episode nears its end, an Up next card shows the next one, and the end screen plays it after a countdown. The Episodes button (`E`) lists the show's episodes by season. Set `plays.prefetch_next` and torrential fetches the start of the next episode while you watch, so it starts at once.
 
+During a recap or an intro, a Skip button (`S`) jumps past it. In the player's settings, Skip intros changes it to skip by itself, with an Undo, or turns it off. The times come from [IntroDB](https://introdb.app), which gets the title's IMDb ID and the episode number, and nothing about you. They are only for films and episodes you play by title.
+
 torrential converts MKV files and surround sound for the browser with [ffmpeg](https://ffmpeg.org), and fetches ffmpeg the first time a file needs it.
 
 ## Sign in on a phone or a TV
@@ -212,6 +214,7 @@ updates: notify
 | `catalog.online` | `false` | `false` keeps title lookups and their pictures off the network. Titles already looked up are still shown. Default: `true`. |
 | `catalog.endpoint` | `https://v3-cinemeta.strem.io/` | Where film and series details are fetched from: Cinemeta, or a mirror that answers the same way. Default: `https://v3-cinemeta.strem.io/`. |
 | `subtitles.online` | `false` | `false` stops the web player from looking for subtitles online. Default: `true`. |
+| `segments` | `none` | Where the web player gets the times of recaps, intros and credits: `introdb`, or `none` to ask nothing, which turns skipping off. Default: `introdb`. |
 | `torrent.interface` | `wg0` | Linux and macOS only. Peers, trackers and the DHT use only this network interface, such as a VPN's, and wait while it's down. The web app and casting still use every network. Default: every interface. |
 | `torrent.port` | `25418` | The port peers connect to, from 1 to 65535, such as one your VPN forwards. If it's taken, the engine doesn't fall back to another one. Default: picked automatically. |
 | `torrent.file_list_wait` | `45s` | How long a play waits for a source's file list. Default: `20s`. |

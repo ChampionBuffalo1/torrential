@@ -29,6 +29,7 @@ pub struct Config {
     pub updates: Policy,
     pub player: Option<Choice>,
     pub subtitles: SubtitleConfig,
+    pub segments: SegmentSource,
     pub catalog: CatalogConfig,
     pub ffmpeg: FfmpegConfig,
     pub plays_max: PlaysMax,
@@ -228,6 +229,7 @@ struct File {
     updates: Option<Policy>,
     player: Option<Spanned<String>>,
     subtitles: Subtitles,
+    segments: Option<SegmentSource>,
     catalog: Catalog,
     ffmpeg: Ffmpeg,
     plays: Plays,
@@ -518,6 +520,16 @@ pub fn save_preferences(paths: &Paths, preferences: &Preferences, writes: &Write
         };
         (read_preferences(&edited).ok() == Some(*preferences)).then_some(edited)
     })
+}
+
+/// `segments`: where the web player learns when a video's recap, intro and credits are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentSource {
+    #[default]
+    Introdb,
+    /// Nothing is asked, so no video can be skipped through.
+    None,
 }
 
 /// What `updates:` in config.yaml asks for.
@@ -1096,6 +1108,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         updates,
         player,
         subtitles,
+        segments: file.segments.unwrap_or_default(),
         catalog,
         ffmpeg,
         plays_max,
@@ -1645,6 +1658,18 @@ sources:
         assert!(error.message.starts_with("$TORRENTIAL_HOME/config/config.yaml line 2: "), "{}", error.message);
         let error = load("subtitles:\n  offline: true\n").unwrap_err();
         assert!(error.message.contains("unknown field `offline`"), "{}", error.message);
+    }
+
+    #[test]
+    fn segments_come_from_introdb_unless_the_file_says_none() {
+        let source = |text: &str| parse(text, &env()).unwrap().segments;
+        assert_eq!(
+            [source(""), source("segments: introdb\n"), source("segments: none\n")],
+            [SegmentSource::Introdb, SegmentSource::Introdb, SegmentSource::None]
+        );
+        let error = load("sources: {}\nsegments: tvdb\n").unwrap_err();
+        assert!(error.message.starts_with("$TORRENTIAL_HOME/config/config.yaml line 2: "), "{}", error.message);
+        assert!(error.message.contains("unknown variant `tvdb`"), "{}", error.message);
     }
 
     #[test]

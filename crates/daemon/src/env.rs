@@ -174,7 +174,7 @@ impl<'a> TestHooks<'a> {
         self.var(hooks::ENGINE) == Some("fake")
     }
 
-    /// Whether the fake engine uses the real source named by `hook`, `SUBTITLES` or `CATALOG`.
+    /// Whether the fake engine uses the real source named by `hook`, `SUBTITLES`, `SEGMENTS` or `CATALOG`.
     pub fn live(&self, hook: &str) -> bool {
         self.var(hook) == Some("live")
     }

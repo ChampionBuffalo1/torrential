@@ -5,6 +5,7 @@ import { usePlayingJob } from "./Chrome";
 import { usePlayer } from "./context";
 import { type Downloaded, isDownloaded, useDownloaded } from "./downloaded";
 import { useFrame } from "./frame";
+import type { Part } from "./skip";
 import { useThumbnail } from "./thumbnails";
 import { PIECE_RUNS, THUMBNAIL_MARGIN_BYTES, THUMBNAIL_MARGIN_SHARE } from "../wire";
 
@@ -13,6 +14,8 @@ interface Props {
   /** Null while the video's length is unknown, which disables the bar. */
   duration: number | null;
   chapters: Chapter[];
+  /** The recap, intro and credits, drawn as bands. */
+  parts: Part[];
   /** The engine can make preview frames of this file. */
   frames: boolean;
   /** Width over height of the picture, for the preview's shape. */
@@ -61,6 +64,9 @@ function chapterMask(chapters: Chapter[], duration: number): string | undefined 
   return `linear-gradient(to right, #000 0, ${stops.join(", ")}, #000 100%)`;
 }
 
+const PART_NAMES = { recap: "Recap", intro: "Intro", credits: "Credits" } as const;
+const PART_COLOR = "color-mix(in srgb, var(--color-person-3) 60%, transparent)";
+
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 const at = (fraction: number) => ({ "--at": `${fraction * 100}%` }) as CSSProperties;
 
@@ -69,7 +75,7 @@ const at = (fraction: number) => ({ "--at": `${fraction * 100}%` }) as CSSProper
  * what the browser has buffered, and what has played. The playhead is drawn every frame straight
  * to the DOM, so playing renders nothing in React.
  */
-export function SeekBar({ play, duration, chapters, frames, aspect, onSeek }: Props) {
+export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSeek }: Props) {
   const { element, scrub } = usePlayer();
   const downloaded = useDownloaded(usePlayingJob(play), play.video, play.total_size);
   const bar = useRef<HTMLDivElement>(null);
@@ -140,8 +146,17 @@ export function SeekBar({ play, duration, chapters, frames, aspect, onSeek }: Pr
 
   const downloadedLayer = useMemo(() => downloadedPaint(downloaded), [downloaded]);
   const mask = useMemo(() => (length ? chapterMask(chapters, length) : undefined), [chapters, length]);
+  const partsLayer = useMemo(
+    () =>
+      length
+        ? paint(parts.map((part): Range => [(part.start / length) * 100, (part.end / length) * 100, PART_COLOR]))
+        : "none",
+    [parts, length],
+  );
   const time = pointed === null ? null : pointed * length;
   const chapter = time === null ? null : (chapters.find((c) => c.start <= time && time < c.end) ?? null);
+  const part = time === null ? null : (parts.find((p) => p.start <= time && time < p.end) ?? null);
+  const label = part ? `${PART_NAMES[part.kind]} · ${clock(part.start)}–${clock(part.end)}` : (chapter?.title ?? null);
   // The engine draws the frame at the ten seconds below, and only where the file around it is on disk.
   const frameAt = time === null || length <= 0 ? null : (Math.floor(time / 10) * 10) / length;
   const framed = frames && frameAt !== null && isDownloaded(downloaded, frameAt, frameMargin(play.video.size));
@@ -171,6 +186,7 @@ export function SeekBar({ play, duration, chapters, frames, aspect, onSeek }: Pr
         <div className="absolute inset-0 bg-white/15" />
         <div className="absolute inset-0" style={{ background: downloadedLayer }} />
         <div ref={buffered} className="absolute inset-0" />
+        <div className="absolute inset-0" style={{ background: partsLayer }} />
         {pointed !== null && <div className="absolute inset-y-0 left-0 w-(--at) bg-white/25" style={at(pointed)} />}
         <div ref={played} className="absolute inset-0 origin-left scale-x-0 bg-action" />
       </div>
@@ -182,7 +198,7 @@ export function SeekBar({ play, duration, chapters, frames, aspect, onSeek }: Pr
         <Preview
           at={pointed}
           time={time}
-          chapter={chapter?.title ?? null}
+          label={label}
           id={play.id}
           file={play.video.index}
           framed={framed}
@@ -197,7 +213,8 @@ interface PreviewProps {
   /** Along the bar, from 0 to 1. */
   at: number;
   time: number;
-  chapter: string | null;
+  /** The recap, intro or credits there with their times, else the chapter's title. */
+  label: string | null;
   id: string;
   file: number;
   /** This part of the file has downloaded, so a frame of it can be shown. */
@@ -213,8 +230,8 @@ function frameMargin(size: number): number {
   return Math.max(THUMBNAIL_MARGIN_BYTES / size, THUMBNAIL_MARGIN_SHARE) + 1 / PIECE_RUNS;
 }
 
-/** What is under the pointer: the time, the chapter, and the picture where the file has it. */
-function Preview({ at: fraction, time, chapter, id, file, framed, aspect }: PreviewProps) {
+/** What is under the pointer: the time, the part or chapter, and the picture where the file has it. */
+function Preview({ at: fraction, time, label, id, file, framed, aspect }: PreviewProps) {
   const frame = useThumbnail(id, file, framed ? time : null);
   // The last picture stays while the next one loads, so moving along the bar does not flicker.
   const held = useRef<string | null>(null);
@@ -236,7 +253,7 @@ function Preview({ at: fraction, time, chapter, id, file, framed, aspect }: Prev
         />
       )}
       <div className="flex max-w-52 flex-col items-center text-center text-over-video">
-        {chapter && <div className="max-w-full truncate text-xs font-medium text-ink/85">{chapter}</div>}
+        {label && <div className="max-w-full truncate text-xs font-medium text-ink/85">{label}</div>}
         <div className="text-sm font-semibold text-ink tabular-nums">{clock(time)}</div>
       </div>
     </div>

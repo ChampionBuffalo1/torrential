@@ -29,6 +29,9 @@ export interface SubtitleStyle {
   lift: number;
 }
 
+/** What the player does in a title's recap and intro: offer a Skip button, skip by itself with Undo, or nothing. */
+export type SkipMode = "button" | "auto" | "off";
+
 export interface Preferences {
   volume: number;
   muted: boolean;
@@ -38,6 +41,7 @@ export interface Preferences {
   subtitleStyle: SubtitleStyle;
   /** The time readout counts down to the end instead of showing the length. */
   showRemaining: boolean;
+  skip: SkipMode;
 }
 
 const POSITIONS = "torrential:positions";
@@ -54,6 +58,7 @@ const DEFAULTS: Preferences = {
   subtitles: null,
   subtitleStyle: SUBTITLE_STYLE,
   showRemaining: false,
+  skip: "button",
 };
 
 function read<T>(key: string, fallback: T): T {

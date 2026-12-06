@@ -31,6 +31,7 @@
   --animate-bezel: bezel 500ms ease-out forwards;
   --animate-pop: pop 180ms ease-out;
   --animate-countdown: countdown linear forwards;
+  --animate-drain: drain linear forwards;
 
   @keyframes appear {
     from {
@@ -66,6 +67,12 @@
 
   @keyframes countdown {
     from {
+      scale: 0 1;
+    }
+  }
+
+  @keyframes drain {
+    to {
       scale: 0 1;
     }
   }
