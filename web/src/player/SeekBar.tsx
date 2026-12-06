@@ -148,13 +148,6 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
   const readyLayer = useMemo(() => runsPaint(downloaded, (share) => share >= 1, READY), [downloaded]);
   const partlyMask = useMemo(() => runsPaint(downloaded, (share) => share > 0 && share < 1, "#000"), [downloaded]);
   const mask = useMemo(() => (length ? chapterMask(chapters, length) : undefined), [chapters, length]);
-  const partsLayer = useMemo(
-    () =>
-      length
-        ? paint(parts.map((part): Range => [(part.start / length) * 100, (part.end / length) * 100, PART_COLOR]))
-        : "none",
-    [parts, length],
-  );
   const time = pointed === null ? null : pointed * length;
   const chapter = time === null ? null : (chapters.find((c) => c.start <= time && time < c.end) ?? null);
   const part = time === null ? null : (parts.find((p) => p.start <= time && time < p.end) ?? null);
@@ -196,7 +189,18 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
         <div ref={buffered} className="absolute inset-0" />
         {pointed !== null && <div className="absolute inset-y-0 left-0 w-(--at) bg-white/25" style={at(pointed)} />}
         <div className="absolute inset-0 origin-left bg-blue-500" style={{ scale: "var(--played, 0) 1" }} />
-        <div className="absolute inset-0" style={{ background: partsLayer }} />
+        {length > 0 &&
+          parts.map((part) => (
+            <div
+              key={part.kind}
+              className="absolute inset-y-0 rounded-full"
+              style={{
+                left: `${(part.start / length) * 100}%`,
+                width: `${((part.end - part.start) / length) * 100}%`,
+                background: PART_COLOR,
+              }}
+            />
+          ))}
       </div>
       <div
         style={{ left: "calc(var(--played, 0) * 100%)" }}
