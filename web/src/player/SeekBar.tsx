@@ -187,7 +187,7 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
           parts.map((part) => (
             <div
               key={part.kind}
-              className="absolute inset-y-0 rounded-full"
+              className="absolute inset-y-0"
               style={{
                 left: `${(part.start / length) * 100}%`,
                 width: `${((part.end - part.start) / length) * 100}%`,
