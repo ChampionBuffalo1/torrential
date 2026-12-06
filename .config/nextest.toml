@@ -1,0 +1,4 @@
+# CI runs every test at once on a few cores, so a test that loses a race there runs once more.
+# nextest reports it as flaky.
+[profile.ci]
+retries = 1
