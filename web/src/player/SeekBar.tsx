@@ -75,7 +75,7 @@ const at = (fraction: number) => ({ "--at": `${fraction * 100}%` }) as CSSProper
 
 /**
  * The timeline: dark gray where nothing has downloaded, amber stripes where some has, light gray where
- * the file is on disk or buffered, and green where it has played, with the recap, intro and credits
+ * the file is on disk or buffered, and dark green where it has played, with the recap, intro and credits
  * marked above it. The playhead is drawn every frame straight to the DOM, so playing renders nothing
  * in React.
  */
@@ -198,7 +198,7 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
         <div className="absolute inset-0" style={{ background: readyLayer }} />
         <div ref={buffered} className="absolute inset-0" />
         {pointed !== null && <div className="absolute inset-y-0 left-0 w-(--at) bg-white/25" style={at(pointed)} />}
-        <div ref={played} className="absolute inset-0 origin-left scale-x-0 bg-green-500" />
+        <div ref={played} className="absolute inset-0 origin-left scale-x-0 bg-green-700" />
       </div>
       <div
         className="pointer-events-none absolute inset-x-0 top-[calc(50%-0.6875rem)] h-0.75 rounded-full"
