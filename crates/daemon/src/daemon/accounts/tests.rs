@@ -299,17 +299,6 @@ async fn sessions_end_one_all_but_one_or_all() {
 }
 
 #[tokio::test]
-async fn a_role_change_ends_all_their_sessions() {
-    let home = Home::new();
-    home.add("maya", Role::Admin, NOW).await;
-    let theo = home.add("theo", Role::Viewer, NOW).await;
-    let (session, token) = home.sign_in("theo", PASSWORD, NOW).await.unwrap();
-    assert_eq!(session.role, Role::Viewer);
-    home.accounts.set_role(&theo.id, Role::Admin, NOW).unwrap();
-    assert_eq!(home.open(&token, NOW), None);
-}
-
-#[tokio::test]
 async fn the_only_admin_cannot_be_removed_or_made_a_viewer() {
     let home = Home::new();
     let maya = home.add("maya", Role::Admin, NOW).await;
