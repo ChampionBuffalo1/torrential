@@ -1824,13 +1824,24 @@ impl Owner {
         }
         if finishing {
             job.observed = Observed::InEngine(Phase::Paused);
+            let short = id.to_hex()[..6].to_string();
+            // Finishing short again with nothing new on disk means the selection given again did
+            // not help, so it stops rather than finishing and resuming in a loop.
+            if job.short_at.replace(verified) == Some(verified) {
+                job.short_at = None;
+                let error = Error::new(
+                    ErrorCode::Internal,
+                    format!("the engine finished {short} without all of its selected files"),
+                )
+                .with_hint(format!("run torrential resume {short} to try again"))
+                .with_next(format!("torrential resume {short}"));
+                self.fail(id, error);
+                return;
+            }
             // The engine finished pieces the selection does not cover, so it gets the selection
             // again; otherwise each resume finishes at once and pauses it.
             if let Some(wanted) = job.wanted() {
-                log(&format!(
-                    "{} finished short of its selected files, so the engine gets them again",
-                    &id.to_hex()[..6]
-                ));
+                log(&format!("{short} finished short of its selected files, so the engine gets them again"));
                 self.engine.send(id, move |e| e.select(id, &wanted));
             }
         } else if job.held_for_save() {

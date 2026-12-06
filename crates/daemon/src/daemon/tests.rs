@@ -937,6 +937,20 @@ async fn an_engine_that_finishes_short_of_the_selection_gets_it_again_and_finish
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_keeps_finishing_short_of_the_selection_stops_the_download() {
+    let h = Harness::new();
+    h.swarm.set_rate(100 * GIB);
+    let show = torrent(54, "show", &[("e01.mkv", GIB), ("e02.mkv", GIB)]);
+    h.swarm.add_with_stale_selection(show.info_hash.id(), &[true, false]);
+    h.swarm.ignore_selections(show.info_hash.id());
+    h.get(h.torrent_file(&show), &[]).await.unwrap();
+    let jobs = h.until("stopped", |jobs| jobs[0].status.name() == "error").await;
+    let JobStatus::Error { error } = &jobs[0].status else { unreachable!() };
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(jobs[0].progress.verified, GIB);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_download_cannot_take_files_another_download_claims_whatever_their_case() {
     let h = Harness::new();
     h.swarm.set_rate(100 * GIB);

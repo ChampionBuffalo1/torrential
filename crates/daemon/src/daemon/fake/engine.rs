@@ -57,6 +57,8 @@ struct SwarmState {
     /// The files a torrent wants when added, whatever the add asks, as libtorrent does with the
     /// piece priorities in old resume data, until it is selected again.
     stale: BTreeMap<TorrentId, Vec<bool>>,
+    /// Torrents whose selection stays as it was added, however it is selected again.
+    deaf: BTreeSet<TorrentId>,
 }
 
 impl Swarm {
@@ -99,6 +101,11 @@ impl Swarm {
     #[cfg(test)]
     pub fn add_with_stale_selection(&self, id: TorrentId, wanted: &[bool]) {
         self.0.lock().unwrap().stale.insert(id, wanted.to_vec());
+    }
+
+    #[cfg(test)]
+    pub fn ignore_selections(&self, id: TorrentId) {
+        self.0.lock().unwrap().deaf.insert(id);
     }
 
     #[cfg(test)]
@@ -279,8 +286,11 @@ impl EnginePort for Engine {
     }
 
     fn select(&mut self, id: TorrentId, wanted: &[bool]) -> Result<(), Error> {
+        let deaf = self.swarm.0.lock().unwrap().deaf.contains(&id);
         let t = self.torrent(id)?;
-        t.wanted = Some(wanted.to_vec());
+        if !deaf {
+            t.wanted = Some(wanted.to_vec());
+        }
         t.stop_downloading();
         Ok(())
     }

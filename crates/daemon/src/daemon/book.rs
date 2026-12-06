@@ -153,6 +153,8 @@ pub struct JobEntry {
     unsourced: Duration,
     unsourced_at: Option<Instant>,
     pub verify: Option<Verify>,
+    /// The verified bytes when the engine last finished short of the selection.
+    pub short_at: Option<u64>,
 }
 
 impl JobEntry {
@@ -167,6 +169,7 @@ impl JobEntry {
             unsourced: Duration::ZERO,
             unsourced_at: None,
             verify: None,
+            short_at: None,
         }
     }
 
