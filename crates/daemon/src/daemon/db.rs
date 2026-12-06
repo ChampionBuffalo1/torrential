@@ -205,6 +205,9 @@ CREATE TABLE prowlarr_indexers (
 "#,
 ];
 
+/// How long a statement waits for another connection's lock before it fails.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The engine's database file, checked and migrated to this version's schema. The store, the
 /// shelf and the accounts each open their own connection to it, so none can reach it unmigrated.
 #[derive(Clone)]
@@ -222,6 +225,9 @@ pub(super) fn connect_with(path: &Path, migrations: &[&str]) -> Result<Db, Error
     let existed = path.exists();
     let db = Db { path: path.to_path_buf() };
     let conn = Connection::open(path).map_err(|e| corrupt(path, &e.to_string()))?;
+    // Set before the first statement: switching to WAL and checking the file wait on other
+    // connections like everything else.
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(|e| db.fail(e))?;
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0)).map_err(|e| db.fail(e))?;
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(corrupt(path, &format!("SQLite could not switch to WAL mode and is in {mode} mode")));
@@ -255,7 +261,7 @@ impl Db {
 
     fn configure(&self, conn: &Connection) -> Result<(), Error> {
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;").map_err(|e| self.fail(e))?;
-        conn.busy_timeout(Duration::from_secs(1)).map_err(|e| self.fail(e))
+        conn.busy_timeout(BUSY_TIMEOUT).map_err(|e| self.fail(e))
     }
 
     fn migrate(&self, conn: &Connection, migrations: &[&str]) -> Result<(), Error> {

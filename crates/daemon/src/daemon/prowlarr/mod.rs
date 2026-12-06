@@ -8,7 +8,7 @@ mod routes;
 
 use std::collections::BTreeSet;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use torrential_core::Error;
@@ -189,7 +189,7 @@ impl Prowlarr {
     ) -> Result<Option<(i64, String)>, Error> {
         let fail = |e| self.db.fail(e);
         let mut conn = self.db.open()?;
-        let tx = conn.transaction().map_err(fail)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(fail)?;
         let held: Option<i64> = match id {
             Some(id) => {
                 let sql = "SELECT id FROM prowlarr_indexers WHERE app = ?1 AND id = ?2";
