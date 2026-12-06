@@ -310,6 +310,46 @@ async fn a_trial_given_up_with_nothing_on_disk_leaves_the_list_and_the_download_
     assert_eq!(std::fs::read(&theirs).unwrap(), b"the person's own film");
 }
 
+/// Gives a trial up with `left` on disk and nothing of it verified: it stays on the list, paused,
+/// with what is on disk as it was, and is the person's from then on.
+async fn given_up_with(left: &[&str]) {
+    let film = torrent(73, "film", &[("film.mp4", GIB), ("film.srt", 10)]);
+    let h = Harness::new();
+    let (_, hold) = h.play_for(&film, &[0], Some("tt0063350")).await.unwrap();
+    h.until("the trial runs", |jobs| jobs[0].status.name() == "downloading").await;
+    let last = h.downloads().join(left[left.len() - 1]);
+    std::fs::create_dir_all(last.parent().unwrap()).unwrap();
+    match last.extension() {
+        Some(_) => std::fs::write(&last, b"what the engine wrote").unwrap(),
+        None => std::fs::create_dir(&last).unwrap(),
+    }
+    h.give_up(hold).await;
+    let jobs = h.until("the trial is paused", |jobs| jobs[0].status.name() == "paused").await;
+    h.settled().await;
+    assert_eq!((h.states().await, titles(&jobs)), (vec!["paused"], vec![Some("tt0063350".to_string())]));
+    assert_eq!(tree(&h.downloads()), left);
+    if last.is_file() {
+        assert_eq!(std::fs::read(&last).unwrap(), b"what the engine wrote");
+    }
+    let resume = Request::Resume { refs: vec![prefix(&film)], all: false };
+    assert_eq!(h.changes(resume).await.unwrap(), [(prefix(&film), "resumed".into())], "it is the person's now");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trial_given_up_with_a_written_file_stays_on_the_list_paused_and_nothing_is_deleted() {
+    given_up_with(&["film", "film/film.mp4"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trial_given_up_with_a_folder_of_its_own_stays_on_the_list_paused_and_nothing_is_deleted() {
+    given_up_with(&["film", "film/extras"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trial_given_up_with_its_parts_file_stays_on_the_list_paused_and_nothing_is_deleted() {
+    given_up_with(&[parts(73).as_str()]).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_trial_given_up_after_the_engine_verified_bytes_of_it_stays_on_the_list_paused() {
     let h = Harness::new();
