@@ -64,10 +64,11 @@ case "$target" in
       export PATH="$CARGO_HOME/bin:$PATH"
       nextest=0.9.152
       if [ "$MODE" = test ] && ! cargo-nextest nextest --version 2>/dev/null | grep -qF "$nextest"; then
-        asset=cargo-nextest-$nextest-$(uname -m)-unknown-linux-musl.tar.gz
+        name=cargo-nextest-$nextest-$(uname -m)-unknown-linux-musl
+        asset=$name.tar.gz
         (cd /tmp && curl -sSfLO "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$nextest/$asset" \
-          -O "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$nextest/$asset.sha256" \
-          && sha256sum -c "$asset.sha256" >/dev/null && tar -xzf "$asset" -C "$CARGO_HOME/bin")
+          -O "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$nextest/$name.sha256" \
+          && sha256sum -c "$name.sha256" >/dev/null && tar -xzf "$asset" -C "$CARGO_HOME/bin")
       fi
       # sccache reuses what earlier runs compiled, by content, for Rust and for libtorrent. It
       # cannot cache incremental builds, so they are off.
