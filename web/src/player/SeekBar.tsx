@@ -68,15 +68,15 @@ function chapterMask(chapters: Chapter[], duration: number): string | undefined 
 }
 
 const PART_NAMES = { recap: "Recap", intro: "Intro", credits: "Credits" } as const;
-const PART_COLOR = "var(--color-person-2)";
+const PART_COLORS = { recap: "#8b5cf6", intro: "#8b5cf6", credits: "#0ea5e9" } as const;
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 const at = (fraction: number) => ({ "--at": `${fraction * 100}%` }) as CSSProperties;
 
 /**
  * The timeline: dark gray where nothing has downloaded, amber stripes where some has, light gray where
- * the file is on disk or buffered, and dark green where it has played, with the recap, intro and credits
- * marked above it. The playhead is drawn every frame straight to the DOM, so playing renders nothing
+ * the file is on disk or buffered, and dark green where it has played, with the recap and intro in violet
+ * and the credits in blue over all of it. The playhead is drawn every frame straight to the DOM, so playing renders nothing
  * in React.
  */
 export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSeek }: Props) {
@@ -154,7 +154,13 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
   const partsLayer = useMemo(
     () =>
       length
-        ? paint(parts.map((part): Range => [(part.start / length) * 100, (part.end / length) * 100, PART_COLOR]))
+        ? paint(
+            parts.map((part): Range => [
+              (part.start / length) * 100,
+              (part.end / length) * 100,
+              PART_COLORS[part.kind],
+            ]),
+          )
         : "none",
     [parts, length],
   );
@@ -199,11 +205,8 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
         <div ref={buffered} className="absolute inset-0" />
         {pointed !== null && <div className="absolute inset-y-0 left-0 w-(--at) bg-white/25" style={at(pointed)} />}
         <div ref={played} className="absolute inset-0 origin-left scale-x-0 bg-green-700" />
+        <div className="absolute inset-0" style={{ background: partsLayer }} />
       </div>
-      <div
-        className="pointer-events-none absolute inset-x-0 top-[calc(50%-0.6875rem)] h-0.75 rounded-full"
-        style={{ background: partsLayer }}
-      />
       <div
         ref={thumb}
         className="pointer-events-none absolute top-1/2 size-3.5 -translate-1/2 scale-0 rounded-full bg-ink ring-1 ring-black/20 transition-transform duration-150 group-hover/seek:scale-100 group-focus-visible/seek:scale-100 group-data-dragging/seek:scale-110 motion-reduce:transition-none pointer-coarse:scale-100 tv:group-focus/seek:scale-100"
