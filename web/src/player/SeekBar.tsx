@@ -39,7 +39,6 @@ function paint(ranges: Range[]): string {
 }
 
 const READY = "#d4d4d4";
-const PARTLY = "#f59e0b";
 
 /** The runs of the file `pick` keeps by their share on disk, painted `color` and merged where they touch. */
 function runsPaint(downloaded: Downloaded, pick: (share: number) => boolean, color: string): string {
@@ -68,15 +67,14 @@ function chapterMask(chapters: Chapter[], duration: number): string | undefined 
 }
 
 const PART_NAMES = { recap: "Recap", intro: "Intro", credits: "Credits" } as const;
-const PART_COLOR = PARTLY;
+const PART_COLOR = "#ffff00";
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 const at = (fraction: number) => ({ "--at": `${fraction * 100}%` }) as CSSProperties;
 
 /**
- * The timeline: gray where nothing has downloaded, amber where some has, light gray where the file is
- * on disk or buffered, and green where it has played, with the recap, intro and credits in the same amber over
- * all of it. The playhead is drawn every frame straight to the DOM, so playing renders nothing
+ * The timeline: gray where the file is not here yet, light gray where it is on disk or buffered, and
+ * the played part over that, with the recap, intro and credits marked over all of it. The playhead is drawn every frame straight to the DOM, so playing renders nothing
  * in React.
  */
 export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSeek }: Props) {
@@ -146,7 +144,6 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
   };
 
   const readyLayer = useMemo(() => runsPaint(downloaded, (share) => share >= 1, READY), [downloaded]);
-  const partlyLayer = useMemo(() => runsPaint(downloaded, (share) => share > 0 && share < 1, PARTLY), [downloaded]);
   const mask = useMemo(() => (length ? chapterMask(chapters, length) : undefined), [chapters, length]);
   const time = pointed === null ? null : pointed * length;
   const chapter = time === null ? null : (chapters.find((c) => c.start <= time && time < c.end) ?? null);
@@ -178,11 +175,10 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
         className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 overflow-hidden rounded-full bg-[#8a8a8a] transition-[height] duration-150 group-hover/seek:h-2 group-focus-visible/seek:h-2 group-data-dragging/seek:h-2 motion-reduce:transition-none pointer-coarse:h-1.5"
         style={{ maskImage: mask, WebkitMaskImage: mask }}
       >
-        <div className="absolute inset-0" style={{ background: partlyLayer }} />
         <div className="absolute inset-0" style={{ background: readyLayer }} />
         <div ref={buffered} className="absolute inset-0" />
         {pointed !== null && <div className="absolute inset-y-0 left-0 w-(--at) bg-white/25" style={at(pointed)} />}
-        <div className="absolute inset-0 origin-left bg-green-500" style={{ scale: "var(--played, 0) 1" }} />
+        <div className="absolute inset-0 origin-left bg-[#ff0033]" style={{ scale: "var(--played, 0) 1" }} />
         {length > 0 &&
           parts.map((part) => (
             <div
