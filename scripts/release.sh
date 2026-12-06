@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build the release tarball for this machine, or run the tests the same way.
 #   scripts/release.sh        build dist/torrential-<target>.tar.gz and its .sha256
-#   scripts/release.sh test   run cargo test --workspace with the same toolchain
+#   scripts/release.sh test   run the workspace's tests with the same toolchain: nextest on Linux
 set -eu
 cd "$(dirname "$0")/.."
 mode=${1:-build}
@@ -42,8 +42,10 @@ case "$target" in
     fi
     ;;
   *-linux-musl)
+    # nextest runs every test binary's tests in one pool, not one binary after another. It skips
+    # doc tests, so cargo test --doc runs them after.
     if [ "$mode" = test ]; then
-      cargo="cargo test --workspace --locked --no-fail-fast"
+      cargo="cargo nextest run --workspace --locked"
     else
       cargo="cargo build --release --locked -p torrential"
     fi
@@ -54,18 +56,29 @@ case "$target" in
     fi
     (cd web && bun install --frozen-lockfile && bun run build --outDir ../target/linux/web --emptyOutDir)
     # A UTF-8 LANG, as on the host, so libtorrent in the tests keeps names outside ASCII as they are.
-    docker run --rm --init -v "$PWD:/src" -w /src -e OWNER="$(id -u):$(id -g)" -e CARGO="$cargo" -e LANG=C.UTF-8 \
+    docker run --rm --init -v "$PWD:/src" -w /src -e OWNER="$(id -u):$(id -g)" -e MODE="$mode" -e CARGO="$cargo" -e LANG=C.UTF-8 \
       -e TORRENTIAL_WEB_DIST=/src/target/linux/web \
       -e RUSTUP_HOME=/src/target/linux/rustup -e CARGO_HOME=/src/target/linux/cargo alpine:3.24 sh -euc '
       apk add --no-cache build-base cmake samurai boost-dev openssl-dev openssl-libs-static linux-headers curl file sccache >/dev/null
       [ -x "$CARGO_HOME/bin/cargo" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path >/dev/null 2>&1
       export PATH="$CARGO_HOME/bin:$PATH"
+      nextest=0.9.152
+      if [ "$MODE" = test ] && ! cargo-nextest nextest --version 2>/dev/null | grep -qF "$nextest"; then
+        name=cargo-nextest-$nextest-$(uname -m)-unknown-linux-musl
+        asset=$name.tar.gz
+        (cd /tmp && curl -sSfLO "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$nextest/$asset" \
+          -O "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$nextest/$name.sha256" \
+          && sha256sum -c "$name.sha256" >/dev/null && tar -xzf "$asset" -C "$CARGO_HOME/bin")
+      fi
       # sccache reuses what earlier runs compiled, by content, for Rust and for libtorrent. It
       # cannot cache incremental builds, so they are off.
       export RUSTC_WRAPPER=sccache SCCACHE_DIR=/src/target/linux/sccache SCCACHE_CACHE_SIZE=2G CARGO_INCREMENTAL=0 \
         CMAKE_C_COMPILER_LAUNCHER=sccache CMAKE_CXX_COMPILER_LAUNCHER=sccache
       status=0
       BOOST_ROOT=/usr OPENSSL_INCLUDE_DIR=/usr/include OPENSSL_LIB_DIR=/usr/lib $CARGO --target-dir target/linux || status=$?
+      if [ "$MODE" = test ]; then
+        BOOST_ROOT=/usr OPENSSL_INCLUDE_DIR=/usr/include OPENSSL_LIB_DIR=/usr/lib cargo test --doc --workspace --locked --target-dir target/linux || status=$?
+      fi
       sccache --show-stats || true
       chown -R "$OWNER" target/linux
       exit $status

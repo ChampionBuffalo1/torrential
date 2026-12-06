@@ -12,20 +12,34 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type MediaInfo, mediaErrorCode, type PlayInfo, played, type TorrentFile } from "../api";
+import { artUrl, type MediaInfo, mediaErrorCode, type PlayInfo, played, type TorrentFile } from "../api";
 import { CastButton } from "../cast/CastButton";
 import { clock } from "../lib/format";
 import { preferences, savePreferences, saveSubtitleOffset, subtitleOffset, type SubtitleStyle } from "../lib/storage";
 import { isIncognito } from "../lib/incognito";
 import { isTv } from "../lib/tv";
+import { videoOf } from "../lib/video";
+import { episodeCode, episodeName } from "../titles/words";
 import { SAVE_EVERY_MS } from "../wire";
 import { Button } from "../ui/Button";
 import { ControlButton } from "../ui/ControlButton";
 import { PlayerActions } from "./actions";
-import { Buffering, Ended, type Heading, PlayingReadout, Problem, TopBar } from "./Chrome";
+import { attended } from "./autoplay";
+import {
+  Buffering,
+  Ended,
+  type Heading,
+  NextStatus,
+  type NextUp,
+  PlayingReadout,
+  Problem,
+  TopBar,
+  UpNextCard,
+} from "./Chrome";
 import { Controls } from "./Controls";
 import { type PlayerParts, PlayerContext, Scrub } from "./context";
 import { CueTrack } from "./cues";
+import { EpisodesPanel } from "./EpisodesPanel";
 import { FeedbackLayer } from "./FeedbackLayer";
 import { FeedbackStore } from "./feedback";
 import { FilesPanel } from "./FilesPanel";
@@ -40,6 +54,7 @@ import { Stats } from "./Stats";
 import { SubtitleLayer } from "./SubtitleLayer";
 import { useAirPlay, useMediaSession, useWakeLock } from "./system";
 import { useSubtitleTracks } from "./tracks";
+import { type Show, useUpNext } from "./upNext";
 import { useVideo, VideoStore } from "./video";
 
 /** The controls hide after this long without input while the video plays. */
@@ -87,6 +102,8 @@ export interface Shown {
   next: Neighbor | null;
   /** The torrent's videos, which the files panel lists when there are several. Empty for a title. */
   videos: TorrentFile[];
+  /** For an episode: the show's episodes, which the Episodes panel lists, and the next one's card. */
+  show: Show | null;
   memory: Memory;
   /** Shown before the first frame. */
   cover: ReactNode;
@@ -412,6 +429,20 @@ function Stage({
   const goPrevious = previous?.go ?? null;
   const multiple = videos.length > 1;
   const ends = ENDS[shown.kind];
+  const { show } = shown;
+  const following = show?.next ?? null;
+  const upNext = useUpNext(show, show && following ? videoOf(show.page.id, following) : null);
+  const [dismissed, setDismissed] = useState(false);
+  const nextUp: NextUp | null =
+    show && following
+      ? {
+          name: episodeName(following),
+          code: episodeCode(following),
+          still: following.thumbnail ? artUrl(show.page.id, following) : null,
+          overview: following.overview,
+          runtime: show.page.runtime_min,
+        }
+      : null;
   /** A title's player goes back to its page, and a torrent's to wherever it came from. */
   const back = shown.kind === "torrent" ? undefined : "Back";
 
@@ -460,6 +491,9 @@ function Stage({
         }
         case "stats":
           return setStats((open) => !open);
+        case "episodes":
+          if (!show && !multiple) return feedback.note("This video has no episodes");
+          return setFilesOpen((open) => !open);
         case "shortcuts":
           return setSheet((open) => !open);
         case "controls":
@@ -484,6 +518,8 @@ function Stage({
       goNext,
       goPrevious,
       ends,
+      show,
+      multiple,
       toggleFullscreen,
       wake,
       frame,
@@ -494,6 +530,12 @@ function Stage({
       onBack,
     ],
   );
+  useEffect(() => {
+    const stop = new AbortController();
+    for (const name of ["keydown", "pointerdown"])
+      addEventListener(name, attended, { capture: true, signal: stop.signal });
+    return () => stop.abort();
+  }, []);
   useEffect(() => {
     // Every key shows the controls, also one that a menu or a remote's focus keeps to itself.
     addEventListener("keydown", wake, true);
@@ -560,6 +602,7 @@ function Stage({
   const hidden = showControls || stuck || starting ? undefined : "";
   /** The shortcuts dialog, or on a TV the files panel, covers the bars, so a remote cannot reach them. */
   const overlaid = sheet || (filesOpen && isTv());
+  const offered = nextUp && upNext && goNext && !dismissed && !ended && !stuck && !starting;
 
   return (
     <PlayerContext value={parts}>
@@ -610,7 +653,21 @@ function Stage({
         )}
         {!stuck && ended && (
           <Ended
-            next={next?.name ?? null}
+            next={
+              nextUp
+                ? {
+                    ...nextUp,
+                    status: (
+                      <NextStatus
+                        upNext={upNext}
+                        aired={following!.aired}
+                        runtime={nextUp.runtime}
+                        className="text-sm"
+                      />
+                    ),
+                  }
+                : next && { name: next.name }
+            }
             onNext={goNext ?? onBack}
             onReplay={() => (actions.seekTo(0), actions.play())}
             onBack={onBack}
@@ -655,7 +712,7 @@ function Stage({
           </Problem>
         )}
 
-        {hint && hint === chosenKey && !stuck && menu.length === 0 && (
+        {hint && hint === chosenKey && !stuck && menu.length === 0 && !offered && (
           <div
             role="group"
             aria-label="Subtitle timing"
@@ -720,6 +777,7 @@ function Stage({
             menu={menu[0] === "subtitles" || menu[0] === "main" ? menu[0] : null}
             filesOpen={filesOpen}
             hasFiles={multiple}
+            hasEpisodes={show !== null}
             hasNext={next !== null}
             nextLabel={shown.kind === "torrent" ? "Next video (N)" : "Next episode (N)"}
             airPlay={airPlay}
@@ -781,8 +839,22 @@ function Stage({
           />
         </div>
 
-        {filesOpen && <FilesPanel id={id} videos={videos} current={file.index} onClose={() => setFilesOpen(false)} />}
-        {sheet && <Shortcuts onClose={() => setSheet(false)} />}
+        {offered && (
+          <UpNextCard
+            next={{ ...nextUp, status: <NextStatus upNext={upNext} aired={following!.aired} /> }}
+            lifted={showControls}
+            inert={overlaid}
+            onPlay={goNext}
+            onClose={() => setDismissed(true)}
+          />
+        )}
+        {filesOpen &&
+          (show ? (
+            <EpisodesPanel show={show} duration={duration} onClose={() => setFilesOpen(false)} />
+          ) : (
+            <FilesPanel id={id} videos={videos} current={file.index} onClose={() => setFilesOpen(false)} />
+          ))}
+        {sheet && <Shortcuts episodes={shown.kind !== "torrent"} onClose={() => setSheet(false)} />}
       </div>
     </PlayerContext>
   );

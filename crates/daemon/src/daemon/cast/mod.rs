@@ -792,6 +792,7 @@ impl Run {
         if let Err(error) = self.ctx.titles.watching.save(user, &Screen::Cast(self.id), &watched) {
             log(&format!("cannot keep where {} stopped: {error}", found.name));
         }
+        self.ctx.titles.prefetch.saved(user, &watched);
     }
 }
 

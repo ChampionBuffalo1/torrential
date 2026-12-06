@@ -5,6 +5,7 @@ pub mod attempt;
 pub mod catalog_port;
 pub mod contents;
 pub mod follow;
+pub mod prefetch;
 pub mod watch_time;
 pub mod watching;
 
@@ -42,6 +43,7 @@ pub struct Titles {
     pub watching: Arc<watching::Watching>,
     pub watch_time: Arc<watch_time::WatchTime>,
     pub timing: Timing,
+    pub prefetch: Arc<prefetch::Prefetch>,
     /// When each release last failed to play, and why. In memory, so a restart gives every one a
     /// chance.
     failed: Mutex<HashMap<ReleaseId, (Instant, Skip)>>,
@@ -65,6 +67,10 @@ pub struct Timing {
     /// For the catalog lookups of the home lists, all together. Past it, the copies kept on this
     /// machine answer.
     pub home: Duration,
+    /// The percent of an episode played after which the next one starts downloading, or `None`.
+    pub prefetch_at: Option<u8>,
+    /// How long before an episode ends the player shows Up next.
+    pub up_next_before: Duration,
 }
 
 impl Default for Timing {
@@ -75,6 +81,8 @@ impl Default for Timing {
             budget: Duration::from_secs(180),
             tries: 6,
             home: Duration::from_secs(3),
+            prefetch_at: None,
+            up_next_before: Duration::from_secs(60),
         }
     }
 }
@@ -85,8 +93,10 @@ impl Titles {
         shelf: Arc<Shelf>,
         watch_time: Arc<watch_time::WatchTime>,
         timing: Timing,
+        ctx: std::sync::Weak<Ctx>,
     ) -> Self {
         Self {
+            prefetch: Arc::new(prefetch::Prefetch::new(ctx, timing.prefetch_at, timing.up_next_before)),
             catalog,
             watching: Arc::new(watching::Watching::new(shelf.clone())),
             shelf,
@@ -403,7 +413,13 @@ mod tests {
             .unwrap();
         let shelf = Shelf::open(&db).unwrap();
         let watch_time = watch_time::WatchTime::open(&db, Default::default()).unwrap();
-        Titles::new(Arc::new(catalog_port::Fake::default()), Arc::new(shelf), Arc::new(watch_time), Timing::default())
+        Titles::new(
+            Arc::new(catalog_port::Fake::default()),
+            Arc::new(shelf),
+            Arc::new(watch_time),
+            Timing::default(),
+            std::sync::Weak::new(),
+        )
     }
 
     #[test]

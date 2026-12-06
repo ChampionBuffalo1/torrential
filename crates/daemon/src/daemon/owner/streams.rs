@@ -293,6 +293,11 @@ impl Owner {
         closed
     }
 
+    /// Whether `id` is held to a trickle for a film being watched.
+    pub(super) fn trickled(&self, id: TorrentId) -> bool {
+        self.streams.held.contains(&id)
+    }
+
     /// Holds every download no one is watching to a trickle, from when a film being watched is
     /// less than `HOLD_UNDER` ahead of its player until every one is `FREE_OVER` ahead.
     pub(super) fn prioritize(&mut self, now: Instant) {

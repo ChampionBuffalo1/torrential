@@ -1,13 +1,16 @@
-import { ArrowDownIcon, ArrowLeftIcon, CheckIcon } from "@heroicons/react/16/solid";
+import { ArrowDownIcon, ArrowLeftIcon, CheckIcon, XMarkIcon } from "@heroicons/react/16/solid";
+import { PlayIcon } from "@heroicons/react/24/solid";
 import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
-import type { ApiError, Job, PlayInfo } from "../api";
-import { bytes, count, percent, rate, sentence } from "../lib/format";
+import type { ApiError, Job, PlayInfo, UpNext } from "../api";
+import { bytes, count, day, percent, rate, sentence } from "../lib/format";
 import { useJob, waiting } from "../lib/jobs";
 import { readable } from "../lib/release";
 import { isTv } from "../lib/tv";
+import { Blank, Picture } from "../titles/Picture";
 import { Button } from "../ui/Button";
 import { MagnetIcon } from "../ui/MagnetIcon";
 import { Spinner } from "../ui/Spinner";
+import { startedByItself, stillWatching } from "./autoplay";
 import { usePlayer } from "./context";
 import { useFileShare } from "./downloaded";
 import type { Fetching } from "./ffmpeg";
@@ -101,7 +104,11 @@ export function TopBar({ heading, readout, onBack }: TopBarProps) {
       </button>
       <div className="flex min-w-0 flex-1 flex-col py-0.5 text-over-video">
         {title && <h1 className="truncate text-base font-medium text-ink">{title}</h1>}
-        {under && <p className="truncate text-sm text-ink/60">{under}</p>}
+        {under && (
+          <p title={under} className="truncate text-sm text-ink/60">
+            {under}
+          </p>
+        )}
       </div>
       {readout && <div className="shrink-0 py-2.5 text-sm text-ink/75 text-over-video max-sm:hidden">{readout}</div>}
     </header>
@@ -267,9 +274,200 @@ export function Buffering({ play, quiet = false }: { play: PlayInfo; quiet?: boo
 
 const UP_NEXT_SECONDS = 10;
 
+/** The video after this one. A torrent's next video has only its name. */
+export interface NextUp {
+  name: string;
+  /** `S1 E4`, for an episode. */
+  code?: string;
+  /** The episode's still, or null when the catalog has none. */
+  still?: string | null;
+  overview?: string | null;
+  /** Minutes. */
+  runtime?: number | null;
+  /** How ready it is, as `NextStatus` says. */
+  status?: ReactNode;
+}
+
+/** A key that does what its button does. Screen readers hear it from the button's `aria-keyshortcuts`. */
+export function KeyChip({ children, className = "bg-white/15 text-ink" }: { children: string; className?: string }) {
+  return (
+    <kbd aria-hidden="true" className={`rounded px-1.5 font-sans text-xs/5 font-semibold ${className}`}>
+      {children}
+    </kbd>
+  );
+}
+
+/** The button that plays the next episode, as N does. */
+export function PlayNext({
+  label = "Play next",
+  icon = false,
+  className = "",
+  autoFocus,
+  onClick,
+}: {
+  label?: string;
+  icon?: boolean;
+  className?: string;
+  autoFocus?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-keyshortcuts="N"
+      autoFocus={autoFocus}
+      onClick={onClick}
+      className={`inline-flex items-center justify-center gap-2 rounded-lg bg-action font-medium text-paper hover:brightness-110 ${className}`}
+    >
+      {icon && <PlayIcon className="size-4 fill-paper" />}
+      {label}
+      <KeyChip className="bg-paper/15 text-paper">N</KeyChip>
+    </button>
+  );
+}
+
+/** The next episode's still, which plays it, with its runtime and anything drawn along its bottom edge. */
+export function NextStill({
+  next,
+  large = false,
+  onPlay,
+  children,
+}: {
+  next: NextUp;
+  /** The end screen's, rather than the card's. */
+  large?: boolean;
+  onPlay: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={`Play ${next.code ?? ""} ${next.name}`.trim()}
+      tabIndex={-1}
+      onClick={onPlay}
+      className={`group/still relative shrink-0 overflow-hidden bg-raised outline-1 -outline-offset-1 outline-white/10 ${large ? "aspect-video w-120 max-w-full rounded-xl" : "h-18 w-32 rounded-lg"}`}
+    >
+      <Picture
+        src={next.still ?? null}
+        alt=""
+        className="absolute inset-0 size-full object-cover"
+        fallback={<Blank kind="series" />}
+      />
+      <span
+        className={`absolute top-1/2 left-1/2 flex -translate-1/2 items-center justify-center rounded-full bg-black/60 group-hover/still:bg-black/80 ${large ? "size-16" : "size-8"}`}
+      >
+        <PlayIcon className={`fill-ink ${large ? "size-6" : "size-3.5"}`} />
+      </span>
+      {!large && next.runtime ? (
+        <span className="absolute right-1 bottom-1 rounded bg-black/75 px-1 text-[0.6875rem]/4 font-medium text-ink tabular-nums">
+          {next.runtime} min
+        </span>
+      ) : null}
+      {children}
+    </button>
+  );
+}
+
+/** How ready the next episode is: on disk, on its way, or when it aired. `upNext` is null before the engine says. */
+export function nextStatusText(upNext: UpNext | null, aired: number | null): string | null {
+  switch (upNext?.state) {
+    case "ready":
+      return "Ready to play";
+    case "fetching":
+      return `Getting ready${upNext.rate > 0 ? ` · ${rate(upNext.rate)}` : ""}`;
+    default:
+      return aired === null ? null : day(aired);
+  }
+}
+
+/** `nextStatusText`, with a green dot once it is ready and a spinner while it comes. */
+export function NextStatus({
+  upNext,
+  aired,
+  runtime = null,
+  className = "text-xs",
+}: {
+  upNext: UpNext | null;
+  /** Unix seconds. */
+  aired: number | null;
+  /** Minutes, said after the rest. */
+  runtime?: number | null;
+  className?: string;
+}) {
+  const state = upNext?.state ?? "none";
+  const line = [nextStatusText(upNext, aired), runtime ? `${runtime} min` : null].filter(Boolean).join(" · ");
+  if (!line) return null;
+  return (
+    <p className={`flex items-center gap-1.5 text-soft tabular-nums ${className}`}>
+      {state === "ready" && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-action" />}
+      {state === "fetching" && (
+        <span
+          aria-hidden="true"
+          className="size-3 shrink-0 animate-spin rounded-full border-2 border-current/20 border-t-current motion-reduce:animate-[spin_3s_linear_infinite]"
+        />
+      )}
+      {line}
+    </p>
+  );
+}
+
+interface UpNextCardProps {
+  next: NextUp;
+  /** Above the controls while they show, in the corner while they hide. */
+  lifted: boolean;
+  inert: boolean;
+  onPlay: () => void;
+  onClose: () => void;
+}
+
+/** The next episode near the end of this one, with the way to play it now. */
+export function UpNextCard({ next, lifted, inert, onPlay, onClose }: UpNextCardProps) {
+  return (
+    <section
+      aria-label="Up next"
+      inert={inert}
+      data-lifted={lifted ? "" : undefined}
+      className="absolute right-(--edge-right) bottom-(--edge-bottom) z-10 flex w-85 max-w-[calc(100%-var(--edge-left)-var(--edge-right))] animate-appear flex-col gap-3 rounded-xl bg-raised/95 p-3 shadow-lg shadow-black/40 inset-ring inset-ring-white/10 backdrop-blur-md transition-[bottom] duration-300 data-lifted:bottom-28 motion-reduce:animate-none motion-reduce:transition-none"
+    >
+      <div className="flex items-start gap-3">
+        <NextStill next={next} onPlay={onPlay} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5 pr-5">
+          <p className="text-xs text-soft">Up next · {next.code}</p>
+          <h2 title={next.name} className="line-clamp-2 text-sm font-semibold wrap-anywhere text-ink">
+            {next.name}
+          </h2>
+          {next.status}
+        </div>
+      </div>
+      <PlayNext icon onClick={onPlay} className="h-10 w-full text-sm" />
+      <button
+        type="button"
+        aria-label="Hide Up next"
+        title="Hide"
+        onClick={onClose}
+        className="absolute top-2 right-2 hit-area flex size-7 items-center justify-center rounded-lg hover:bg-white/10"
+      >
+        <XMarkIcon className="size-4 fill-soft" />
+      </button>
+    </section>
+  );
+}
+
+/** The countdown to the next video, as a bar that fills. */
+function Countdown({ className }: { className: string }) {
+  return (
+    <div className={`overflow-hidden bg-white/15 ${className}`}>
+      <div
+        className="h-full origin-left animate-countdown bg-ink motion-reduce:animate-none"
+        style={{ animationDuration: `${UP_NEXT_SECONDS}s` } as CSSProperties}
+      />
+    </div>
+  );
+}
+
 interface EndedProps {
-  /** The next video of the torrent, as a title, when there is one. */
-  next: string | null;
+  /** The next video, when there is one. */
+  next: NextUp | null;
   onNext: () => void;
   onReplay: () => void;
   onBack: () => void;
@@ -277,48 +475,92 @@ interface EndedProps {
   back?: string;
 }
 
-/** The end of a video. A season goes on to its next episode after a countdown that can be cancelled. */
+/**
+ * The end of a video. A season goes on to its next episode after a countdown that can be cancelled, unless the last few
+ * started by themselves, when it asks whether anyone is still watching.
+ */
 export function Ended({ next, onNext, onReplay, onBack, back = "Back to search" }: EndedProps) {
-  const [left, setLeft] = useState(next ? UP_NEXT_SECONDS : null);
+  const [asking] = useState(() => next !== null && stillWatching());
+  const [left, setLeft] = useState(next && !asking ? UP_NEXT_SECONDS : null);
   useEffect(() => {
     if (left === null) return;
-    if (left === 0) return onNext();
+    if (left === 0) {
+      startedByItself();
+      return onNext();
+    }
     const timer = setTimeout(() => setLeft(left - 1), 1000);
     return () => clearTimeout(timer);
   }, [left, onNext]);
+
+  const heading = next
+    ? [left === null ? "Up next" : `Up next in ${left}`, next.code].filter(Boolean).join(" · ")
+    : null;
+  const size = next?.code ? "large" : "medium";
+  const buttons = (
+    <>
+      {next && (
+        <PlayNext
+          label={asking ? "Play next" : "Play now"}
+          autoFocus={isTv()}
+          onClick={onNext}
+          className={`pointer-coarse:min-h-11 ${size === "large" ? "px-4 py-2.5 text-base sm:py-2 sm:text-sm" : "px-3 py-1.5 text-sm"}`}
+        />
+      )}
+      {left !== null && (
+        <Button size={size} onClick={() => setLeft(null)}>
+          Cancel
+        </Button>
+      )}
+      <Button size={size} variant={next ? "secondary" : "primary"} autoFocus={isTv() && !next} onClick={onReplay}>
+        Watch again
+      </Button>
+      {left === null && (
+        <Button size={size} onClick={onBack}>
+          {back}
+        </Button>
+      )}
+    </>
+  );
+
+  if (next?.code) {
+    return (
+      <div className="absolute inset-0 flex items-center justify-center overflow-y-auto bg-black/80 p-6">
+        <div className="flex w-full max-w-5xl animate-appear flex-col items-center gap-6 motion-reduce:animate-none sm:flex-row sm:gap-12">
+          <NextStill next={next} large onPlay={onNext}>
+            {left !== null && <Countdown className="absolute inset-x-0 bottom-0 h-1" />}
+          </NextStill>
+          <div className="flex w-full min-w-0 flex-1 flex-col gap-2 sm:max-w-md">
+            {asking && <p className="text-lg font-medium text-ink">Still watching?</p>}
+            <p className="text-sm text-soft tabular-nums" aria-live="polite">
+              {heading}
+            </p>
+            <h2 title={next.name} className="line-clamp-3 text-3xl font-semibold tracking-tight wrap-anywhere text-ink">
+              {next.name}
+            </h2>
+            {next.overview && <p className="line-clamp-3 text-sm text-pretty text-soft">{next.overview}</p>}
+            {next.status}
+            <div className="flex flex-wrap gap-2 pt-3">{buttons}</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-6 bg-black/70 p-6 text-center">
       {next ? (
         <div className="flex max-w-[52ch] flex-col gap-1">
+          {asking && <p className="pb-2 text-lg font-medium text-ink">Still watching?</p>}
           <p className="text-sm text-soft tabular-nums" aria-live="polite">
-            {left === null ? "Up next" : `Up next in ${left}`}
+            {heading}
           </p>
-          <h2 className="text-2xl font-semibold tracking-tight text-balance text-ink">{next}</h2>
+          <h2 className="text-2xl font-semibold tracking-tight text-balance wrap-anywhere text-ink">{next.name}</h2>
         </div>
       ) : (
         <h2 className="text-lg font-medium text-ink">The end</h2>
       )}
-      {left !== null && (
-        <div className="h-0.5 w-48 overflow-hidden rounded-full bg-white/15">
-          <div
-            className="h-full origin-left animate-countdown bg-ink motion-reduce:animate-none"
-            style={{ animationDuration: `${UP_NEXT_SECONDS}s` } as CSSProperties}
-          />
-        </div>
-      )}
-      <div className="flex flex-wrap justify-center gap-2">
-        {next && (
-          <Button variant="primary" autoFocus={isTv()} onClick={onNext}>
-            Play now
-          </Button>
-        )}
-        {left !== null && <Button onClick={() => setLeft(null)}>Cancel</Button>}
-        <Button variant={next ? "secondary" : "primary"} autoFocus={isTv() && !next} onClick={onReplay}>
-          Watch again
-        </Button>
-        {left === null && <Button onClick={onBack}>{back}</Button>}
-      </div>
+      {left !== null && <Countdown className="h-0.5 w-48 rounded-full" />}
+      <div className="flex flex-wrap justify-center gap-2">{buttons}</div>
     </div>
   );
 }

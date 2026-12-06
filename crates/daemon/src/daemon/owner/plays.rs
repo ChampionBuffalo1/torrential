@@ -194,6 +194,9 @@ impl Owner {
     /// Someone pressed play on `id`. A play is watched now, and one played to keep is the
     /// person's.
     pub(super) fn pressed_play(&mut self, id: TorrentId, finish: Finish) -> Result<(), Error> {
+        if finish == Finish::Prefetch {
+            return Ok(());
+        }
         self.watched_now(id);
         if finish == Finish::Keep {
             return self.keep_play(id);
@@ -421,8 +424,25 @@ impl Owner {
         !play.by_hand && !in_library && !self.leaving(job.id())
     }
 
+    /// Pauses a download a prefetch started once its first bytes are here. While someone plays
+    /// it, answers false and leaves it running.
+    pub(super) fn prefetched(&mut self, id: TorrentId) -> bool {
+        if !self.prefetching.contains(&id) {
+            return true;
+        }
+        if self.playing(id) {
+            return false;
+        }
+        self.prefetching.remove(&id);
+        if self.jobs.get(&id).is_some_and(|job| job.record.intent == Intent::Running) {
+            log(&format!("{} paused, for the start of the next episode is here", self.named(id)));
+            self.pause(vec![id], oneshot::channel().0);
+        }
+        true
+    }
+
     /// Someone streams `id`, or a title play is testing it.
-    fn playing(&self, id: TorrentId) -> bool {
+    pub(super) fn playing(&self, id: TorrentId) -> bool {
         self.streamed_now(id) || self.holds.testing(id)
     }
 

@@ -186,9 +186,10 @@ impl Ports {
     }
 }
 
-/// How long a play no one streams keeps downloading. A test engine may ask for less.
-fn plays_idle(test: Option<TestHooks>) -> Duration {
-    test.and_then(|test| test.duration(hooks::PLAYS_IDLE)).unwrap_or(owner::plays::IDLE_AFTER)
+/// How long a play no one streams keeps downloading: what config.yaml says, else the default. A
+/// test engine may ask for less.
+fn plays_idle(test: Option<TestHooks>, configured: Option<Duration>) -> Duration {
+    test.and_then(|test| test.duration(hooks::PLAYS_IDLE)).or(configured).unwrap_or(owner::plays::IDLE_AFTER)
 }
 
 /// Where the files of a download in a folder the person chose go when they delete them. A test
@@ -287,7 +288,7 @@ pub fn start(
         http_port,
         web: web::State::new(ports.subtitles),
         media: media::State::new(ports.ffmpeg),
-        titles: titles::Titles::new(ports.catalog, shelf, watch_time, timing),
+        titles: titles::Titles::new(ports.catalog, shelf, watch_time, timing, ctx.clone()),
         playing,
         news,
         gate,
@@ -375,7 +376,13 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
     }
     let asked = |hook| test.and_then(|test| test.duration(hook));
     let timing = match asked(hooks::TITLE_WAIT) {
-        Some(wait) => titles::Timing { file_list: wait, first_bytes: wait, ..titles::Timing::default() },
+        Some(wait) => titles::Timing {
+            file_list: wait,
+            first_bytes: wait,
+            prefetch_at: settings.prefetch_next,
+            up_next_before: settings.up_next_before.unwrap_or(titles::Timing::default().up_next_before),
+            ..titles::Timing::default()
+        },
         None => {
             let default = titles::Timing::default();
             titles::Timing {
@@ -383,6 +390,8 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
                 first_bytes: settings.first_bytes_wait.unwrap_or(default.first_bytes),
                 budget: settings.play_wait.unwrap_or(default.budget),
                 tries: settings.tries.unwrap_or(default.tries),
+                prefetch_at: settings.prefetch_next,
+                up_next_before: settings.up_next_before.unwrap_or(default.up_next_before),
                 ..default
             }
         }
@@ -395,7 +404,11 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
         save_resume_every: asked(hooks::SAVE_RESUME_EVERY).unwrap_or(SAVE_RESUME_EVERY),
         stall_after: asked(hooks::STALL_AFTER).unwrap_or(STALL_AFTER),
         writes_stop_within: WRITES_STOP_WITHIN,
-        plays: owner::plays::Plays { root: paths.plays(), max: settings.plays_max.0, idle_after: plays_idle(test) },
+        plays: owner::plays::Plays {
+            root: paths.plays(),
+            max: settings.plays_max.0,
+            idle_after: plays_idle(test, settings.plays_idle_after),
+        },
         trash: trash(env, paths),
         deletion_pause: pause(hooks::DELETION_PAUSE),
         trash_pause: owner::deleter::TrashPause::sleep(pause(hooks::TRASH_PAUSE)),

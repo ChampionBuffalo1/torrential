@@ -120,6 +120,23 @@ pub fn first_aired(details: &TitleDetails, now: i64) -> Option<Episode> {
     regular.flat_map(|season| &season.episodes).filter(|e| e.aired_by(now)).map(|e| e.episode).min()
 }
 
+/// The aired episode that plays after `episode`: the next of its season, or the first of the next
+/// season. A special is followed by the next special, and a regular episode never by one. `None`
+/// after the last aired episode.
+pub fn following(details: &TitleDetails, episode: Episode, now: i64) -> Option<Episode> {
+    let specials = episode.season == 0;
+    let order: Vec<Episode> = details
+        .seasons
+        .iter()
+        .filter(|season| (season.number == 0) == specials)
+        .flat_map(|season| &season.episodes)
+        .filter(|e| e.aired_by(now))
+        .map(|e| e.episode)
+        .collect();
+    let at = order.iter().position(|e| *e == episode)?;
+    order.get(at + 1).copied()
+}
+
 /// What of a title to play: an unfinished film or episode to resume, or else the first aired
 /// episode after the one finished last that is not finished too. `None` when the film is
 /// finished or the series is caught up. Specials, in season 0, never come next. An episode the
@@ -343,6 +360,17 @@ mod tests {
             card("tt0903747", Kind::Series, "Breaking Bad", 2008),
             vec![season(0, &[aired]), season(1, &[aired, aired]), season(2, &[aired, Some(NOW + 86_400), None])],
         )
+    }
+
+    #[test]
+    fn the_episode_after_one_is_the_next_aired_in_playing_order() {
+        let series = breaking_bad();
+        let after = |season, episode| following(&series, Episode { season, episode }, NOW);
+        assert_eq!(after(1, 1), Some(Episode { season: 1, episode: 2 }));
+        assert_eq!(after(1, 2), Some(Episode { season: 2, episode: 1 }), "a season's last goes on to the next");
+        assert_eq!(after(2, 1), None, "2x2 has not aired");
+        assert_eq!(after(0, 1), None, "a special is followed only by a special");
+        assert_eq!(after(3, 1), None, "the catalog does not list it");
     }
 
     #[test]

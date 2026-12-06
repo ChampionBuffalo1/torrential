@@ -175,6 +175,10 @@ pub enum Finish {
     Stream,
     /// Keeps it, so it downloads as `get` downloads.
     Keep,
+    /// Gets its first bytes ready for a play to come. A new download downloads in playing order
+    /// and pauses at `Command::Prefetched`. A download here gets no file selected that was not
+    /// already, so only what the title play asks of the engine comes.
+    Prefetch,
 }
 
 /// A selected file of a download, for the HTTP server.
@@ -206,6 +210,8 @@ pub enum Command {
     Get { get: Box<GetCommand>, reply: Reply<GetReply> },
     Play { play: Box<PlayCommand>, reply: Reply<(Job, Arc<Metainfo>)> },
     Played { id: TorrentId, reply: Reply<()> },
+    Prefetched { id: TorrentId, reply: Reply<bool> },
+    Trickled { id: TorrentId, reply: Reply<bool> },
     Release { hold: Hold, reply: Reply<()> },
     Metadata { target: MetaTarget, deadline: Instant, reply: Reply<FilesInfo> },
     Cache { metainfo: Metainfo },
@@ -282,6 +288,9 @@ pub struct Owner {
     draining: BTreeSet<TorrentId>,
     /// Played downloads, which run in order and take no download slot until the engine exits.
     streamed: BTreeSet<TorrentId>,
+    /// Downloads a prefetch started, or found here with its file selected, which pause once the
+    /// prefetch has its bytes. A play that is not a prefetch takes its download out.
+    prefetching: BTreeSet<TorrentId>,
     /// Who streams which download now, and how far ahead of each player its film is.
     streams: Streams,
     holds: Holds,
@@ -346,6 +355,7 @@ impl Owner {
             probes: BTreeSet::new(),
             draining: BTreeSet::new(),
             streamed: BTreeSet::new(),
+            prefetching: BTreeSet::new(),
             streams: Streams::new(playing),
             holds: Holds::default(),
             metadata_waiters: Vec::new(),
@@ -446,6 +456,12 @@ impl Owner {
             }
             Command::Played { id, reply } => {
                 let _ = reply.send(self.played(id));
+            }
+            Command::Prefetched { id, reply } => {
+                let _ = reply.send(Ok(self.prefetched(id)));
+            }
+            Command::Trickled { id, reply } => {
+                let _ = reply.send(Ok(self.trickled(id)));
             }
             Command::Release { hold, reply } => {
                 self.release(hold);
@@ -1047,13 +1063,19 @@ impl Owner {
                 Selection::Patterns(chosen) => (chosen.clone(), job.wanted().unwrap_or_else(|| vec![false; count])),
             },
         };
+        let absent = matches!(before, Before::Absent);
+        let prefetch = finish == Finish::Prefetch;
+        let selected = files.iter().all(|&i| wanted[i as usize]);
+        let done = job.is_some_and(|job| matches!(job.record.intent, Intent::Done { .. }));
+        // A finished download is paused in the engine, so a prefetch can only fetch from it by
+        // selecting the file, as a new download does.
+        let selects = absent || done || !prefetch;
         for &i in &files {
             let pattern = globset::escape(&torrential_core::text::sanitize(&metainfo.files[i as usize].path));
-            if !wanted[i as usize] && !patterns.contains(&pattern) {
+            if !wanted[i as usize] && !patterns.contains(&pattern) && selects {
                 patterns.push(pattern);
             }
         }
-        let absent = matches!(before, Before::Absent);
         let (dir, home) = if absent { self.destination(id, to)? } else { (None, Home::Folder) };
         let free = match &title {
             Some(_) if absent => {
@@ -1080,6 +1102,7 @@ impl Owner {
                 return Err(error);
             }
         };
+        let watched_elsewhere = self.playing(id);
         self.pressed_play(id, finish)?;
         match (&title, &self.jobs[&id].record.title) {
             // A download played by hand is being watched, so no title play puts it back.
@@ -1098,7 +1121,12 @@ impl Owner {
         if let Some(play) = title {
             self.holds.test(id, play.hold, before);
         }
-        if finish == Finish::Stream {
+        if !prefetch {
+            self.prefetching.remove(&id);
+        } else if pauses_once_here(selects, selected, watched_elsewhere) {
+            self.prefetching.insert(id);
+        }
+        if finish == Finish::Stream || (prefetch && absent) {
             self.streamed.insert(id);
             if self.jobs[&id].observed.in_engine() {
                 self.engine.send(id, move |e| e.stream(id));
@@ -2149,6 +2177,12 @@ fn refuse(command: Command, error: Error) {
         }
         _ => {}
     }
+}
+
+/// Whether a prefetch's download pauses once its bytes are here: one whose file it selected, or
+/// one already fetching that file for no one.
+fn pauses_once_here(selects: bool, selected: bool, watched_elsewhere: bool) -> bool {
+    selects || (selected && !watched_elsewhere)
 }
 
 // Default macOS filesystems ignore case.

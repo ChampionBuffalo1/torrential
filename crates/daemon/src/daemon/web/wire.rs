@@ -19,6 +19,7 @@ use crate::daemon::accounts::Role;
 use crate::daemon::downloads::{PIECE_RUNS, Served};
 use crate::daemon::media::thumbnail;
 use crate::daemon::media::tracks::{Audio, Chapter, Media, Subtitle, Video};
+use crate::daemon::titles::prefetch::{NextState, UpNext};
 use crate::ffmpeg::fetch::Readiness;
 
 const HEADER: &str = "// The engine's JSON, as the Rust types that write it describe it. `cargo test` writes this file\n\
@@ -48,6 +49,8 @@ fn declarations(cfg: &Config) -> Vec<String> {
         Play::decl(cfg),
         PlayingLine::decl(cfg),
         Position::decl(cfg),
+        NextState::decl(cfg),
+        UpNext::decl(cfg),
         Saved::decl(cfg),
         Beat::decl(cfg),
         Forget::decl(cfg),

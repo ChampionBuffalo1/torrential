@@ -26,6 +26,7 @@ use super::super::metainfo::Metainfo;
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
 use super::super::search_port::Progress;
+use super::prefetch::{self, Seed};
 use super::{Resolved, contents};
 use crate::log::log;
 
@@ -110,8 +111,25 @@ fn ended(report: &mut impl FnMut(AttemptEvent), outcome: Outcome) -> Outcome {
 /// tried once the search so far holds one that could lead, while slower indexes go on answering,
 /// and each next source is the best of what has been found by then. Dropping the future stops the
 /// play and gives up the source under test.
-pub async fn run(ctx: &Ctx, ask: PlayTitle, mut report: impl FnMut(AttemptEvent) + Send) -> Outcome {
-    let end = Instant::now() + ctx.titles.timing.budget;
+pub async fn run(ctx: &Ctx, ask: PlayTitle, report: impl FnMut(AttemptEvent) + Send) -> Outcome {
+    walk(ctx, ask, None, report).await
+}
+
+/// Plays `ask` as a prefetch of the episode after the one `beside` plays: its first bytes and its
+/// end come, and nothing more of its file. A source held back for the play on screen is not
+/// judged by the time that takes, and a pack's next file waits until the file on screen is here.
+pub async fn prefetch(ctx: &Ctx, ask: PlayTitle, beside: (TorrentId, u32)) -> Outcome {
+    walk(ctx, ask, Some(beside), |_| {}).await
+}
+
+async fn walk(
+    ctx: &Ctx,
+    ask: PlayTitle,
+    beside: Option<(TorrentId, u32)>,
+    mut report: impl FnMut(AttemptEvent) + Send,
+) -> Outcome {
+    let budget = if beside.is_some() { prefetch::BUDGET } else { ctx.titles.timing.budget };
+    let end = Instant::now() + budget;
     if let Some(id) = ask.replace {
         ctx.titles.failed(ReleaseId::Torrent(id), Skip::Stalled);
     }
@@ -119,6 +137,11 @@ pub async fn run(ctx: &Ctx, ask: PlayTitle, mut report: impl FnMut(AttemptEvent)
         Ok(title) => title,
         Err(error) => return ended(&mut report, Outcome::Failed { error, tried: Vec::new() }),
     };
+    if beside.is_none()
+        && let Some(user) = &ask.user
+    {
+        ctx.titles.prefetch.cancel(user, &title.video);
+    }
     report(AttemptEvent::Resolved {
         video: title.video.clone(),
         title: title.details.card.clone(),
@@ -133,7 +156,8 @@ pub async fn run(ctx: &Ctx, ask: PlayTitle, mut report: impl FnMut(AttemptEvent)
         Err(error) => return ended(&mut report, Outcome::Failed { error, tried: Vec::new() }),
     };
     let here: BTreeSet<TorrentId> = jobs.iter().map(|j| j.id).collect();
-    let mut walk = Walk { ctx, ask: &ask, title: &title, here: &here, end, tried: Vec::new(), asked: HashMap::new() };
+    let mut walk =
+        Walk { ctx, ask: &ask, title: &title, here: &here, end, beside, tried: Vec::new(), asked: HashMap::new() };
     // While no peer can be reached, only a finished download plays.
     let healthy: Vec<Job> = jobs
         .iter()
@@ -293,6 +317,8 @@ struct Walk<'a> {
     /// The downloads on this machine.
     here: &'a BTreeSet<TorrentId>,
     end: Instant,
+    /// For a prefetch, the download and file of the play on screen.
+    beside: Option<(TorrentId, u32)>,
     /// The sources that did not play, in the order they were tried.
     tried: Vec<Tried>,
     /// When the play first asked for each source's file list.
@@ -346,15 +372,27 @@ impl Walk<'_> {
             Ok((job, file)) => {
                 let id = job.id;
                 let user = self.ask.user.as_ref();
+                let prefetch = self.beside.is_some();
                 let played = async {
                     ctx.owner.ask(|reply| Command::Played { id, reply }).await?;
-                    user.map_or(Ok(()), |user| ctx.titles.shelf.join(user, id, torrential_core::time::now()))
+                    match user.filter(|_| !prefetch) {
+                        Some(user) => ctx.titles.shelf.join(user, id, torrential_core::time::now()),
+                        None => Ok(()),
+                    }
                 };
                 if let Err(error) = played.await {
                     return Some(ended(report, Outcome::Failed { error, tried: std::mem::take(&mut self.tried) }));
                 }
                 trial.hold = None;
                 let video = self.title.video.clone();
+                if let Some(user) = user.filter(|_| !prefetch)
+                    && matches!(self.ask.to, Destination::Plays)
+                    && self.ask.hidden.incognito.is_none()
+                {
+                    let ask = self.ask;
+                    let seed = Seed { player: ask.player, plays: ask.plays, hidden: ask.hidden.clone(), job: id, file };
+                    ctx.titles.prefetch.seed(user, &video, seed);
+                }
                 let resume_at = resume_at(ctx, user, &video);
                 let tried = std::mem::take(&mut self.tried);
                 let played = Played { name: self.title.name(), video, release, job: id, file, resume_at, tried };
@@ -457,6 +495,19 @@ impl Trial<'_> {
         }
         let remux = ctx.media.ffmpeg.converts();
         let playable = video_of(&metainfo, title.video.episode, ask.plays, remux)?;
+        let size = metainfo.files[playable.video as usize].size;
+        let head = walk.beside.map(|_| prefetch::head_bytes(size, title.details.runtime_min));
+        if let (Some((current, file)), Some(head), Source::Download(id)) = (walk.beside, head, &source) {
+            if *id == current {
+                prefetch::after(ctx, current, file, metainfo.files[file as usize].size).await;
+            }
+            if prefetch::here(ctx, *id, playable.video, head, size).await
+                && let Ok(mut jobs) = ctx.owner.ask(|reply| Command::Status { refs: vec![id.to_hex()], reply }).await
+                && !jobs.is_empty()
+            {
+                return Ok((jobs.remove(0), playable.video));
+            }
+        }
         // ffmpeg comes while the download starts, when the screen cannot read this file itself.
         if !ask.plays.opens(&metainfo.files[playable.video as usize].path, false) {
             let _ = ctx.media.ffmpeg.fetch();
@@ -468,9 +519,10 @@ impl Trial<'_> {
         let hold = Hold::fresh();
         // Held before the owner is asked, so a play that goes away at any point after gives it up.
         self.hold = Some(hold);
-        let finish = match ask.to {
-            Destination::Plays => Finish::Stream,
-            Destination::Folder(_) => Finish::Keep,
+        let finish = match (&ask.to, head) {
+            (_, Some(_)) => Finish::Prefetch,
+            (Destination::Plays, None) => Finish::Stream,
+            (Destination::Folder(_), None) => Finish::Keep,
         };
         let play = PlayCommand {
             source,
@@ -488,15 +540,27 @@ impl Trial<'_> {
                     _ => Skip::Failed { error },
                 },
             )?;
-        downloads::fetch_end(ctx, job.id, playable.video, metainfo.files[playable.video as usize].size);
+        match head {
+            Some(head) => prefetch::fetch_head(ctx, job.id, playable.video, head, size),
+            None => downloads::fetch_end(ctx, job.id, playable.video, size),
+        }
 
         report(AttemptEvent::Check { check: Check::FirstBytes });
         let begun = Instant::now();
-        let within = timing.first_bytes.min(end.saturating_duration_since(begun));
+        let within = match head {
+            Some(_) => timing.first_bytes,
+            None => timing.first_bytes.min(end.saturating_duration_since(begun)),
+        };
+        let (mut unheld, mut looked) = (Duration::ZERO, begun);
         let mut look = tokio::time::interval(LOOK_EVERY);
         loop {
             look.tick().await;
             let id = job.id;
+            let tick = looked.elapsed();
+            looked = Instant::now();
+            if head.is_none() || !ctx.owner.ask(|reply| Command::Trickled { id, reply }).await.unwrap_or(false) {
+                unheld += tick;
+            }
             let now = match ctx.owner.ask(|reply| Command::Status { refs: vec![id.to_hex()], reply }).await {
                 Ok(mut jobs) if !jobs.is_empty() => jobs.remove(0),
                 Ok(_) => {
@@ -511,7 +575,7 @@ impl Trial<'_> {
                 .await
                 .ok()
                 .and_then(|f| f.get(playable.video as usize).copied());
-            if let Some(outcome) = first_bytes(&now.status, bytes.unwrap_or(0), begun.elapsed(), within) {
+            if let Some(outcome) = first_bytes(&now.status, bytes.unwrap_or(0), unheld, within) {
                 return outcome.map(|()| (now, playable.video)).map_err(Box::new);
             }
         }

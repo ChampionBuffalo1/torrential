@@ -405,6 +405,7 @@ function torrentShown(play: PlayInfo): Shown {
     previous: neighbor(here - 1),
     next: neighbor(here + 1),
     videos,
+    show: null,
     memory: torrentMemory(play),
     cover: <Starting step={2} name={name} readout={<PlayingReadout play={play} />} />,
     poster: null,
