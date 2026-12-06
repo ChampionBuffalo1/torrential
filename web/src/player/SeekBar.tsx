@@ -68,23 +68,21 @@ function chapterMask(chapters: Chapter[], duration: number): string | undefined 
 }
 
 const PART_NAMES = { recap: "Recap", intro: "Intro", credits: "Credits" } as const;
-const PART_COLORS = { recap: "#8b5cf6", intro: "#8b5cf6", credits: "#0ea5e9" } as const;
+const PART_COLOR = "#f472b6";
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 const at = (fraction: number) => ({ "--at": `${fraction * 100}%` }) as CSSProperties;
 
 /**
  * The timeline: dark gray where nothing has downloaded, amber stripes where some has, light gray where
- * the file is on disk or buffered, and dark green where it has played, with the recap and intro in violet
- * and the credits in blue over all of it. The playhead is drawn every frame straight to the DOM, so playing renders nothing
+ * the file is on disk or buffered, and blue where it has played, with the recap, intro and credits in
+ * pink over all of it. The playhead is drawn every frame straight to the DOM, so playing renders nothing
  * in React.
  */
 export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSeek }: Props) {
   const { element, scrub } = usePlayer();
   const downloaded = useDownloaded(usePlayingJob(play), play.video, play.total_size);
   const bar = useRef<HTMLDivElement>(null);
-  const played = useRef<HTMLDivElement>(null);
-  const thumb = useRef<HTMLDivElement>(null);
   const buffered = useRef<HTMLDivElement>(null);
   const drawn = useRef({ fraction: -1, buffered: "", second: -1 });
   /** Where the pointer is along the bar, from 0 to 1. */
@@ -98,8 +96,7 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
     const fraction = clamp(time / length);
     if (Math.abs(fraction - drawn.current.fraction) > 0.00002) {
       drawn.current.fraction = fraction;
-      played.current!.style.scale = `${fraction} 1`;
-      thumb.current!.style.left = `${fraction * 100}%`;
+      bar.current.style.setProperty("--played", String(fraction));
     }
     const ranges: Range[] = [];
     for (let i = 0; i < element.buffered.length; i++) {
@@ -154,13 +151,7 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
   const partsLayer = useMemo(
     () =>
       length
-        ? paint(
-            parts.map((part): Range => [
-              (part.start / length) * 100,
-              (part.end / length) * 100,
-              PART_COLORS[part.kind],
-            ]),
-          )
+        ? paint(parts.map((part): Range => [(part.start / length) * 100, (part.end / length) * 100, PART_COLOR]))
         : "none",
     [parts, length],
   );
@@ -204,11 +195,11 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
         <div className="absolute inset-0" style={{ background: readyLayer }} />
         <div ref={buffered} className="absolute inset-0" />
         {pointed !== null && <div className="absolute inset-y-0 left-0 w-(--at) bg-white/25" style={at(pointed)} />}
-        <div ref={played} className="absolute inset-0 origin-left scale-x-0 bg-green-700" />
+        <div className="absolute inset-0 origin-left bg-blue-500" style={{ scale: "var(--played, 0) 1" }} />
         <div className="absolute inset-0" style={{ background: partsLayer }} />
       </div>
       <div
-        ref={thumb}
+        style={{ left: "calc(var(--played, 0) * 100%)" }}
         className="pointer-events-none absolute top-1/2 size-3.5 -translate-1/2 scale-0 rounded-full bg-ink ring-1 ring-black/20 transition-transform duration-150 group-hover/seek:scale-100 group-focus-visible/seek:scale-100 group-data-dragging/seek:scale-110 motion-reduce:transition-none pointer-coarse:scale-100 tv:group-focus/seek:scale-100"
       />
       {pointed !== null && time !== null && length > 0 && (
