@@ -926,6 +926,17 @@ async fn a_symbolic_link_stops_a_download_when_its_file_list_arrives_or_before_i
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_finishes_short_of_the_selection_gets_it_again_and_finishes_it() {
+    let h = Harness::new();
+    h.swarm.set_rate(100 * GIB);
+    let show = torrent(53, "show", &[("e01.mkv", GIB), ("e02.mkv", GIB)]);
+    h.swarm.add_with_stale_selection(show.info_hash.id(), &[true, false]);
+    h.get(h.torrent_file(&show), &[]).await.unwrap();
+    let jobs = h.until("done", |jobs| jobs[0].status.name() == "done").await;
+    assert_eq!(jobs[0].progress.verified, 2 * GIB);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_download_cannot_take_files_another_download_claims_whatever_their_case() {
     let h = Harness::new();
     h.swarm.set_rate(100 * GIB);

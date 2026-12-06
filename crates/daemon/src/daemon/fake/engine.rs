@@ -54,6 +54,9 @@ struct SwarmState {
     ahead: BTreeMap<TorrentId, (u32, u64, u64)>,
     /// The network interface torrents are bound to, and whether it is up, until the engine says so.
     interface: Option<(String, bool)>,
+    /// The files a torrent wants when added, whatever the add asks, as libtorrent does with the
+    /// piece priorities in old resume data, until it is selected again.
+    stale: BTreeMap<TorrentId, Vec<bool>>,
 }
 
 impl Swarm {
@@ -91,6 +94,11 @@ impl Swarm {
 
     pub fn withhold(&self, id: TorrentId, pieces: u32) {
         self.0.lock().unwrap().unavailable.insert(id, pieces);
+    }
+
+    #[cfg(test)]
+    pub fn add_with_stale_selection(&self, id: TorrentId, wanted: &[bool]) {
+        self.0.lock().unwrap().stale.insert(id, wanted.to_vec());
     }
 
     #[cfg(test)]
@@ -258,7 +266,7 @@ impl EnginePort for Engine {
             swarm: self.swarm.clone(),
             magnet,
             metainfo,
-            wanted: torrent.wanted,
+            wanted: self.swarm.0.lock().unwrap().stale.remove(&torrent.id).or(torrent.wanted),
             arrived,
             saved: arrived,
             paused: torrent.paused,

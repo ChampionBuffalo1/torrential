@@ -1,5 +1,7 @@
 use tempfile::TempDir;
-use torrential_engine::{AddTorrent, Alert, Config, TorrentFormat, TorrentSource, TorrentState};
+use torrential_engine::{
+    AddTorrent, Alert, Config, FileIndex, FileSelection, TorrentFormat, TorrentSource, TorrentState,
+};
 
 use crate::support::{Fixture, Node, PIECE, bencode, sha256_file, total_size};
 
@@ -87,4 +89,37 @@ fn recorded_bytes(resume: &[u8], total: u64) -> u64 {
         .filter(|&i| bits[(i / 8) as usize] & (0x80 >> (i % 8)) != 0)
         .map(|i| if i == count - 1 { total - i * piece } else { piece })
         .sum()
+}
+
+#[test]
+fn a_file_selected_after_the_resume_data_was_saved_still_downloads() {
+    let fixture = Fixture::new("grown", &[("a.bin", 40_000), ("b.bin", 30_000), ("c.bin", 50_000)], 31);
+    let torrent = fixture.torrent(TorrentFormat::V1);
+    let mut seeder = Node::new(Config::loopback());
+    seeder.seed(&torrent, fixture.save_path());
+    let download = TempDir::new().unwrap();
+    let only = |files: &[u32]| FileSelection::Only(files.iter().map(|&i| FileIndex::new(i)).collect());
+
+    let mut first = Node::new(Config::loopback());
+    let mut add = AddTorrent::new(TorrentSource::Metainfo(torrent.clone()), download.path());
+    add.files = only(&[0]);
+    add.peers = vec![seeder.addr()];
+    let id = first.add(add);
+    first.finish(id);
+    first.session.save_resume_data(id).unwrap();
+    let Alert::ResumeDataSaved { data, .. } =
+        first.wait_for("resume data", |a| matches!(a, Alert::ResumeDataSaved { .. }))
+    else {
+        unreachable!()
+    };
+    drop(first);
+
+    let mut second = Node::new(Config::loopback());
+    let mut add = AddTorrent::new(TorrentSource::Resume(data), download.path());
+    add.files = only(&[0, 2]);
+    add.peers = vec![seeder.addr()];
+    assert_eq!(second.add(add), id);
+    second.finish(id);
+    assert_eq!(sha256_file(&fixture.path_in(download.path(), "c.bin")), Some(fixture.sha256("c.bin")));
+    assert_eq!(second.status(id).progress.verified_selected_bytes(), 90_000);
 }

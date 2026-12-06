@@ -422,7 +422,10 @@ AddResult Session::add_torrent(AddParams const& p) {
                  lt::torrent_flags::paused | lt::torrent_flags::default_dont_download);
   if (p.paused) atp.flags |= lt::torrent_flags::paused;
 
+  // Resume data saved under a partial selection lists every piece's priority, and libtorrent
+  // applies those over the file priorities, so a file selected since would stay skipped.
   atp.file_priorities.clear();
+  atp.piece_priorities.clear();
   if (!p.all_files) {
     atp.flags |= lt::torrent_flags::default_dont_download;
     int const known = atp.ti && atp.ti->is_valid() ? atp.ti->num_files() : -1;
