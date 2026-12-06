@@ -92,6 +92,7 @@ pub async fn handle(ctx: &Ctx, request: Request) -> Response {
                 follow::follow(
                     ctx.titles.watching.clone(),
                     ctx.titles.watch_time.clone(),
+                    ctx.titles.prefetch.clone(),
                     user,
                     video,
                     release,

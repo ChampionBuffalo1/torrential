@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { leaveOnBack } from "./keys";
+import { leaveOnBack, shortcuts } from "./keys";
 
 /** A key press as the starting player hears it, which records whether it was cancelled. */
 function press(key: string, { keyCode = 0, metaKey = false } = {}) {
@@ -40,4 +40,13 @@ test("Escape with Command held is left to the browser", () => {
   const event = press("Escape", { metaKey: true });
   expect(leave(event)).toEqual([]);
   expect(event.cancelled).toBe(false);
+});
+
+test("The shortcut sheet says N and P move between episodes for a title, and between videos for a torrent", () => {
+  const said = (episodes: boolean) =>
+    shortcuts(episodes)
+      .flatMap((group) => group.keys)
+      .find((key) => key.keys === "P  N")?.does;
+  expect(said(true)).toBe("Previous or next episode");
+  expect(said(false)).toBe("Previous or next video in the torrent");
 });

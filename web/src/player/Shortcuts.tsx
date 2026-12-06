@@ -1,9 +1,9 @@
 import { XMarkIcon } from "@heroicons/react/16/solid";
 import { useEffect, useRef } from "react";
-import { SHORTCUTS } from "./keys";
+import { shortcuts } from "./keys";
 
-/** Every keyboard shortcut of the player, behind `?`. */
-export function Shortcuts({ onClose }: { onClose: () => void }) {
+/** Every keyboard shortcut of the player, behind `?`. `episodes` for a title. */
+export function Shortcuts({ episodes, onClose }: { episodes: boolean; onClose: () => void }) {
   const close = useRef<HTMLButtonElement>(null);
   useEffect(() => close.current?.focus(), []);
 
@@ -35,7 +35,7 @@ export function Shortcuts({ onClose }: { onClose: () => void }) {
           </button>
         </div>
         <div className="grid gap-x-10 gap-y-6 overflow-y-auto px-6 pb-6 sm:grid-cols-2">
-          {SHORTCUTS.map((group) => (
+          {shortcuts(episodes).map((group) => (
             <section key={group.title} aria-label={group.title} className="flex flex-col gap-1 first:row-span-2">
               <h3 className="pb-1 text-xs font-medium text-pencil">{group.title}</h3>
               <dl className="flex flex-col">

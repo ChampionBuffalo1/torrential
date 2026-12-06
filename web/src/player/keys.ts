@@ -18,6 +18,8 @@ export type Command =
   | { kind: "subtitleDelay"; seconds: number }
   | { kind: "audio" }
   | { kind: "stats" }
+  /** Opens or closes the list of episodes, or of the torrent's videos. */
+  | { kind: "episodes" }
   | { kind: "shortcuts" }
   /** Shows the controls with focus on the timeline, for a remote that has no other way to reach them. */
   | { kind: "controls" }
@@ -26,8 +28,8 @@ export type Command =
 
 type Key = { keys: string; does: string };
 
-/** The shortcuts, as the sheet behind `?` lists them. */
-export const SHORTCUTS: { title: string; keys: Key[] }[] = [
+/** The shortcuts, as the sheet behind `?` lists them. `episodes` for a title, whose N and P move between episodes. */
+export const shortcuts = (episodes: boolean): { title: string; keys: Key[] }[] => [
   {
     title: "Playback",
     keys: [
@@ -40,7 +42,7 @@ export const SHORTCUTS: { title: string; keys: Key[] }[] = [
       { keys: ",  .", does: "One frame back or forward, while paused" },
       { keys: "<  >", does: "Slower or faster" },
       { keys: "Page Up  Page Down", does: "Previous or next chapter" },
-      { keys: "P  N", does: "Previous or next video in the torrent" },
+      { keys: "P  N", does: episodes ? "Previous or next episode" : "Previous or next video in the torrent" },
     ],
   },
   {
@@ -58,6 +60,7 @@ export const SHORTCUTS: { title: string; keys: Key[] }[] = [
     title: "Window",
     keys: [
       { keys: "F", does: "Fullscreen" },
+      { keys: "E", does: "Episodes" },
       { keys: "I", does: "Playback details" },
       { keys: "?", does: "This list" },
       { keys: "Esc", does: "Close, or go back" },
@@ -74,6 +77,7 @@ const LETTERS: Record<string, Command | ((shift: boolean) => Command)> = {
   c: { kind: "subtitles" },
   a: { kind: "audio" },
   i: { kind: "stats" },
+  e: { kind: "episodes" },
   n: { kind: "file", direction: 1 },
   p: { kind: "file", direction: -1 },
   g: (shift) => ({ kind: "subtitleDelay", seconds: shift ? -0.5 : -0.1 }),

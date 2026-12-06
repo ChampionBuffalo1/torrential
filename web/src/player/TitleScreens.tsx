@@ -39,7 +39,11 @@ function Name({ naming }: { naming: Naming }) {
   return (
     <div className="flex flex-col gap-2">
       <h1 className="text-3xl font-semibold tracking-tight text-balance text-ink sm:text-4xl">{naming.title}</h1>
-      {naming.detail && <p className="text-base text-soft">{naming.detail}</p>}
+      {naming.detail && (
+        <p title={naming.detail} className="line-clamp-1 text-base wrap-anywhere text-soft">
+          {naming.detail}
+        </p>
+      )}
     </div>
   );
 }

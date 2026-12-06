@@ -32,6 +32,11 @@ pub struct Config {
     pub catalog: CatalogConfig,
     pub ffmpeg: FfmpegConfig,
     pub plays_max: PlaysMax,
+    /// How long a play no one streams keeps downloading. `None` waits the default.
+    pub plays_idle_after: Option<Duration>,
+    /// The percent of a show's episode played after which the next one starts downloading.
+    /// `None` waits until it is played.
+    pub prefetch_next: Option<u8>,
     pub exposure: Exposure,
     /// The network interface, such as a VPN's `wg0`, that every torrent socket is bound to. The web
     /// app and casting stay on every network.
@@ -305,6 +310,9 @@ struct Torrent {
 struct Plays {
     /// A size, or none to keep every play.
     max: Option<Spanned<String>>,
+    idle_after: Option<Spanned<String>>,
+    /// A share such as 90%, or off.
+    prefetch_next: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -943,6 +951,22 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
             (Some(referenced.line()), format!("plays.max {value:?} is not a size; use a form like 20GiB, or none"))
         })?),
     };
+    let plays_idle_after = file
+        .plays
+        .idle_after
+        .map(|Spanned { value, referenced, .. }| {
+            units::parse_duration(&value).filter(|wait| !wait.is_zero()).ok_or_else(|| {
+                (Some(referenced.line()), format!("plays.idle_after {value:?} is not a wait such as 10m"))
+            })
+        })
+        .transpose()?;
+    let prefetch_next = match file.plays.prefetch_next {
+        None => None,
+        Some(Spanned { value, .. }) if value.trim() == "off" => None,
+        Some(Spanned { value, referenced, .. }) => Some(share(&value).ok_or_else(|| {
+            (Some(referenced.line()), format!("plays.prefetch_next {value:?} is not a share from 50% to 99%, or off"))
+        })?),
+    };
     let public_address = file
         .public_address
         .map(|Spanned { value, referenced, .. }| {
@@ -1063,6 +1087,8 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         catalog,
         ffmpeg,
         plays_max,
+        plays_idle_after,
+        prefetch_next,
         exposure,
         torrent_interface: torrent_interface.transpose()?,
         torrent_port,
@@ -1075,6 +1101,12 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         turnstile: TurnstileConfig { appearance: file.turnstile.appearance.unwrap_or_default() },
         prowlarr,
     })
+}
+
+/// A whole percent from 50% to 99%.
+fn share(text: &str) -> Option<u8> {
+    let percent: u8 = text.trim().strip_suffix('%')?.trim().parse().ok()?;
+    (50..=99).contains(&percent).then_some(percent)
 }
 
 #[cfg(unix)]
@@ -1309,6 +1341,31 @@ sources:
             assert_eq!(read(&format!("updates: auto\ntorrent:\n  port: {text}\n")), Err((Some(3), refused)));
         }
         assert!(read("torrent:\n  port: tun0\n").is_err());
+    }
+
+    #[test]
+    fn a_play_no_one_streams_pauses_after_10m_unless_config_yaml_says_otherwise() {
+        let read = |text: &str| parse(text, &env()).map(|c| c.plays_idle_after);
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(read("plays:\n  idle_after: 2m\n"), Ok(Some(Duration::from_secs(120))));
+        assert_eq!(read("plays: { max: 8GiB, idle_after: 1h }\n"), Ok(Some(Duration::from_secs(3600))));
+        for bad in ["0s", "soon"] {
+            let refused = format!("plays.idle_after {bad:?} is not a wait such as 10m");
+            assert_eq!(read(&format!("plays:\n  idle_after: {bad}\n")), Err((Some(2), refused)));
+        }
+        assert_eq!(crate::daemon::owner::plays::IDLE_AFTER, Duration::from_secs(600));
+    }
+
+    #[test]
+    fn the_next_episode_downloads_early_only_when_config_yaml_gives_a_share() {
+        let read = |text: &str| parse(text, &env()).map(|c| c.prefetch_next);
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(read("plays:\n  prefetch_next: off\n"), Ok(None));
+        assert_eq!(read("plays:\n  prefetch_next: 90%\n"), Ok(Some(90)));
+        for bad in ["150%", "40%", "0.9", "soon"] {
+            let refused = format!("plays.prefetch_next {bad:?} is not a share from 50% to 99%, or off");
+            assert_eq!(read(&format!("plays:\n  prefetch_next: {bad}\n")), Err((Some(2), refused)));
+        }
     }
 
     #[test]

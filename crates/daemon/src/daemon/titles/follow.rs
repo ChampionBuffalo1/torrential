@@ -13,6 +13,7 @@ use torrential_core::watching::SAVE_EVERY;
 use torrential_core::{ReleaseId, VideoRef, Watched};
 
 use super::super::accounts::UserId;
+use super::prefetch::Prefetch;
 use super::watch_time::{Watch, WatchTime};
 use super::watching::{Screen, Watching};
 use crate::log::log;
@@ -32,6 +33,7 @@ static PLAYERS: AtomicU64 = AtomicU64::new(0);
 pub fn follow(
     watching: Arc<Watching>,
     watch_time: Arc<WatchTime>,
+    prefetch: Arc<Prefetch>,
     user: UserId,
     video: VideoRef,
     release: Option<ReleaseId>,
@@ -47,6 +49,7 @@ pub fn follow(
         let player = Follower {
             watching: &watching,
             watch_time: &watch_time,
+            prefetch: &prefetch,
             user: &user,
             screen: &screen,
             video: &video,
@@ -88,6 +91,7 @@ async fn connect(path: &Path) -> std::io::Result<tokio::net::windows::named_pipe
 struct Follower<'a> {
     watching: &'a Watching,
     watch_time: &'a WatchTime,
+    prefetch: &'a Prefetch,
     user: &'a UserId,
     screen: &'a Screen,
     video: &'a VideoRef,
@@ -177,6 +181,7 @@ impl Follower<'_> {
         if let Err(error) = self.watching.save(self.user, self.screen, &watched) {
             log(&format!("cannot keep where {} stopped: {error}", self.video));
         }
+        self.prefetch.saved(self.user, &watched);
     }
 }
 

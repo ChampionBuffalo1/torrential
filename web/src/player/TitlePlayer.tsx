@@ -1,5 +1,14 @@
 import { type Dispatch, type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { artUrl, asApiError, forgetWatched, type MediaInfo, type PlayInfo, saveWatched, type TitlePage } from "../api";
+import {
+  artUrl,
+  asApiError,
+  type EpisodeInfo,
+  forgetWatched,
+  type MediaInfo,
+  type PlayInfo,
+  saveWatched,
+  type TitlePage,
+} from "../api";
 import { useJob } from "../lib/jobs";
 import { episodeOf, titleOf, videoOf } from "../lib/video";
 import { goBack, navigate, playPath, titlePath } from "../router";
@@ -15,6 +24,7 @@ import { usePlayerPage } from "./page";
 import { type Recovery, type RecoveryEvent, recover, WATCHING } from "./recovery";
 import { type Naming, TitleFailed, TitleStarting } from "./TitleScreens";
 import { attempt, type Started, useTitleSession } from "./titleSession";
+import { type Show, UpNextStore } from "./upNext";
 import { bufferedAround } from "./video";
 
 /** How long the player says it moved to another source. */
@@ -44,21 +54,37 @@ function still(element: HTMLVideoElement | null): string | null {
   }
 }
 
-/** The aired episodes on either side of `video`, in playing order. */
-function neighbors(page: TitlePage | null, video: string): { previous: Neighbor | null; next: Neighbor | null } {
-  const here = page && findEpisode(page, video);
-  if (!page || !here) return { previous: null, next: null };
+/** The episode `video` names, and the aired episodes on either side of it in playing order, across seasons. */
+function around(
+  page: TitlePage,
+  video: string,
+): { playing: EpisodeInfo; previous: EpisodeInfo | null; next: EpisodeInfo | null } | null {
+  const here = findEpisode(page, video);
+  if (!here) return null;
   const order = playingOrder(page, here.season === 0);
   const at = order.findIndex((episode) => episode.season === here.season && episode.episode === here.episode);
-  const neighbor = (at: number): Neighbor | null => {
-    const episode = order[at];
-    if (!episode) return null;
-    return {
+  if (at === -1) return { playing: here, previous: null, next: null };
+  return { playing: here, previous: order[at - 1] ?? null, next: order[at + 1] ?? null };
+}
+
+/** The neighbors N and P go to, and the show's episodes around `video`. */
+function neighbors(
+  page: TitlePage | null,
+  video: string,
+  upNext: UpNextStore,
+): { previous: Neighbor | null; next: Neighbor | null; show: Show | null } {
+  const here = page && around(page, video);
+  if (!page || !here) return { previous: null, next: null, show: null };
+  const neighbor = (episode: EpisodeInfo | null): Neighbor | null =>
+    episode && {
       name: `${episodeCode(episode)} · ${episodeName(episode)}`,
       go: () => navigate(playPath(videoOf(page.id, episode)), { replace: true }),
     };
+  return {
+    previous: neighbor(here.previous),
+    next: neighbor(here.next),
+    show: { page, playing: here.playing, next: here.next, upNext },
   };
-  return at === -1 ? { previous: null, next: null } : { previous: neighbor(at - 1), next: neighbor(at + 1) };
 }
 
 /** Tells the recovery what the player sees, once a second. */
@@ -181,6 +207,7 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
   const [switched, setSwitched] = useState(false);
   /** This tab, to the engine, which keeps a video's place for the screen that started or resumed it last. */
   const [tab] = useState(() => Math.random().toString(36).slice(2, 10));
+  const [upNext] = useState(() => new UpNextStore());
   const element = useRef<HTMLVideoElement | null>(null);
   const first = useMemo<Current | null>(
     () =>
@@ -232,7 +259,8 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
       start: current.start,
       resumed: current.resumed,
       save: (time, length, starts, playing) =>
-        void saveWatched({ video, position: time, duration: length, release: release.id, tab, starts, playing }).catch(
+        void saveWatched({ video, position: time, duration: length, release: release.id, tab, starts, playing }).then(
+          (saved) => upNext.set(saved.next),
           () => {},
         ),
       forget: () => void forgetWatched(video).catch(() => {}),
@@ -246,7 +274,7 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
       video: started.video,
       heading,
       nowPlaying,
-      ...neighbors(page, started.video),
+      ...neighbors(page, started.video, upNext),
       videos: [],
       memory,
       cover: current.poster ? null : (
@@ -262,7 +290,7 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
       overlay: <StallWatch play={started.play} element={element} dispatch={dispatch} />,
       replacing: switching,
     };
-  }, [current, naming, kind, page, heard, backdrop, switching, tab]);
+  }, [current, naming, kind, page, heard, backdrop, switching, tab, upNext]);
 
   usePlayerPage(name && `${name}${episode ? ` ${episodeCode(episode)}` : ""}`, shown !== null, back);
 

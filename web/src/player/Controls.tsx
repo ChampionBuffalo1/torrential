@@ -6,6 +6,7 @@ import {
   Cog6ToothIcon,
   ForwardIcon,
   QueueListIcon,
+  RectangleStackIcon,
   SpeakerWaveIcon,
   SpeakerXMarkIcon,
   TvIcon,
@@ -16,6 +17,7 @@ import type { Chapter } from "../api";
 import { preferences, savePreferences } from "../lib/storage";
 import { ControlButton } from "../ui/ControlButton";
 import type { PlayerActions } from "./actions";
+import { KeyChip } from "./Chrome";
 import { usePlayer } from "./context";
 import { TimeLabel, useChapter } from "./TimeLabel";
 import { useVideo } from "./video";
@@ -66,6 +68,8 @@ interface Props {
   filesOpen: boolean;
   /** More than one video in the torrent. */
   hasFiles: boolean;
+  /** A show's episode, whose panel lists the show's episodes in place of the torrent's videos. */
+  hasEpisodes: boolean;
   hasNext: boolean;
   nextLabel: string;
   /** Safari can send this video to an AirPlay screen. */
@@ -122,7 +126,21 @@ export function Controls(props: Props) {
         <ChapterName chapters={props.chapters} />
         <div className="min-w-0 flex-1" />
 
-        {props.hasFiles && (
+        {props.hasEpisodes && (
+          <button
+            type="button"
+            title="Episodes (E)"
+            aria-keyshortcuts="E"
+            aria-expanded={props.filesOpen}
+            onClick={props.onFiles}
+            className="relative flex h-10 shrink-0 items-center gap-2 rounded-full px-3 text-sm font-medium text-ink hover:bg-white/15 aria-expanded:bg-white/15 pointer-coarse:h-11 max-sm:w-10 max-sm:justify-center max-sm:px-0 pointer-coarse:max-sm:w-11"
+          >
+            <RectangleStackIcon className="size-5 shrink-0 fill-ink" />
+            <span className="max-sm:sr-only">Episodes</span>
+            <KeyChip className="bg-white/15 text-ink max-sm:hidden tv:hidden">E</KeyChip>
+          </button>
+        )}
+        {!props.hasEpisodes && props.hasFiles && (
           <ControlButton label="Videos in this torrent" aria-expanded={props.filesOpen} onClick={props.onFiles}>
             <QueueListIcon />
           </ControlButton>

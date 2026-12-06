@@ -22,6 +22,7 @@ use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Shelving};
 use super::super::titles;
 use super::super::titles::attempt::{self, Outcome, PlayTitle, Played};
+use super::super::titles::prefetch::UpNext;
 use super::super::titles::watch_time::Watch;
 use super::super::titles::watching::Screen;
 use super::{NDJSON, fail, line, number, required, value};
@@ -357,7 +358,9 @@ pub async fn watched(ctx: &Ctx, request: Position, user: &UserId) -> Result<Valu
     }
     let watched = Watched { video, position, duration, release, at: now };
     let kept = ctx.titles.watching.save(user, &screen, &watched)?;
-    value(Saved { watched, kept })
+    ctx.titles.prefetch.saved(user, &watched);
+    let next = ctx.titles.prefetch.up_next(ctx, user, &watched).await;
+    value(Saved { watched, kept, next })
 }
 
 /// What `POST /api/watched` answers.
@@ -367,6 +370,8 @@ pub(super) struct Saved {
     watched: Watched,
     /// False while another screen keeps the place.
     kept: bool,
+    /// The episode that plays next, from the share of this one on which the player shows it.
+    next: Option<UpNext>,
 }
 
 /// What `POST /api/played` takes: a beat of a link play, or of any play in incognito.

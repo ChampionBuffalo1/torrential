@@ -495,11 +495,23 @@ tab: string,
  */
 starts: boolean, playing: boolean, };
 
+export type NextState = "fetching" | "ready" | "none";
+
+export type UpNext = { video: string, state: NextState,
+/**
+ * Bytes a second, while fetching.
+ */
+rate: number, };
+
 export type Saved = { watched: Watched,
 /**
  * False while another screen keeps the place.
  */
-kept: boolean, };
+kept: boolean,
+/**
+ * The episode that plays next, from the share of this one on which the player shows it.
+ */
+next: UpNext | null, };
 
 export type Beat = { ref: string,
 /**
