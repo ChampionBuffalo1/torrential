@@ -1824,6 +1824,15 @@ impl Owner {
         }
         if finishing {
             job.observed = Observed::InEngine(Phase::Paused);
+            // The engine finished pieces the selection does not cover, so it gets the selection
+            // again; otherwise each resume finishes at once and pauses it.
+            if let Some(wanted) = job.wanted() {
+                log(&format!(
+                    "{} finished short of its selected files, so the engine gets them again",
+                    &id.to_hex()[..6]
+                ));
+                self.engine.send(id, move |e| e.select(id, &wanted));
+            }
         } else if job.held_for_save() {
             job.observed = Observed::Absent;
             job.forget_sources();

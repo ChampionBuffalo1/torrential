@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use torrential_core::{Error, ErrorCode, Kind, ReleaseId, TitleCard, TitleId, TorrentId, VideoRef, Watched};
 
 use super::accounts::UserId;
@@ -224,7 +224,7 @@ impl Shelf {
     /// started stay theirs, and the library stays.
     pub fn clear(&self, user: &UserId) -> Result<(), Error> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|e| self.fail(e))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| self.fail(e))?;
         tx.execute("DELETE FROM watched WHERE user = ?1", [user]).map_err(|e| self.fail(e))?;
         tx.execute("DELETE FROM job_users WHERE user = ?1 AND first = 0", [user]).map_err(|e| self.fail(e))?;
         tx.commit().map_err(|e| self.fail(e))

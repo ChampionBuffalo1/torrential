@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use torrential_core::{Error, InfoHash, PieceMap, Release, Selection, TitleLink, TorrentId};
 
 use super::admission::Cap;
@@ -56,7 +56,7 @@ impl Store {
 
     fn write<T>(&mut self, f: impl FnOnce(&Transaction) -> rusqlite::Result<T>) -> Result<T, Error> {
         let Self { conn, path } = self;
-        let tx = conn.transaction().map_err(|e| sql_error(path, e))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| sql_error(path, e))?;
         let value = f(&tx).map_err(|e| sql_error(path, e))?;
         tx.commit().map_err(|e| sql_error(path, e))?;
         Ok(value)

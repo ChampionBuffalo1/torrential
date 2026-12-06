@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use torrential_core::watching::SAVE_EVERY;
 use torrential_core::{Error, TorrentId, VideoRef};
 
@@ -117,7 +117,7 @@ impl WatchTime {
         }
         let fail = |e| sql_error(&self.path, e);
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(fail)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(fail)?;
         {
             let mut add = tx.prepare(ADD).map_err(fail)?;
             for ((user, hour, video), (kind, seconds)) in seconds {

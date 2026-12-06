@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef};
-use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, named_params, params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior, named_params, params};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, watch};
 use torrential_core::{Error, ErrorCode};
@@ -210,7 +210,7 @@ impl Accounts {
             seen_at: None,
         };
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|e| self.fail(e))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| self.fail(e))?;
         let added = tx.execute(
             &format!(
                 "INSERT INTO users (id, name, password, role, added_at, password_at, must_change) \
@@ -322,7 +322,7 @@ impl Accounts {
 
     pub(crate) fn set_role(&self, id: &UserId, role: Role, now: i64) -> Result<(), Error> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|e| self.fail(e))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| self.fail(e))?;
         if role == Role::Viewer {
             self.keep_an_admin(&tx, id)?;
         }
@@ -360,7 +360,7 @@ impl Accounts {
 
     pub(crate) fn remove(&self, id: &UserId, now: i64) -> Result<(), Error> {
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(|e| self.fail(e))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| self.fail(e))?;
         self.keep_an_admin(&tx, id)?;
         tx.execute("DELETE FROM users WHERE id = ?1", [id]).map_err(|e| self.fail(e))?;
         tx.execute(CLAIM, [now]).map_err(|e| self.fail(e))?;
