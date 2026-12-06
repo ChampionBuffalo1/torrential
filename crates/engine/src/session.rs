@@ -19,17 +19,17 @@ use crate::torrent::{
 /// One thread owns a `Session`. It is `Send`, so it can be created and moved
 /// to that thread, and not `Sync`, so no two threads call it at once.
 ///
-/// ```compile_fail
-/// fn shared<T: Sync>() {}
-/// shared::<torrential_engine::Session>();
-/// ```
-///
 /// Calls that change a torrent return once libtorrent has queued the change,
 /// and most post a confirming alert. Dropping the session blocks until
 /// libtorrent has shut down.
 pub struct Session {
     native: cxx::UniquePtr<ffi::Session>,
 }
+
+#[cfg(test)]
+static_assertions::assert_impl_all!(Session: Send);
+#[cfg(test)]
+static_assertions::assert_not_impl_any!(Session: Sync);
 
 impl Session {
     pub fn new(config: Config) -> Result<Session, EngineError> {

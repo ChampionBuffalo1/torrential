@@ -43,9 +43,9 @@ case "$target" in
     ;;
   *-linux-musl)
     # nextest runs every test binary's tests in one pool, not one binary after another. It skips
-    # doc tests, so cargo test --doc runs them after.
+    # doc tests, and the workspace has none.
     if [ "$mode" = test ]; then
-      cargo="cargo nextest run --workspace --locked"
+      cargo="cargo nextest run --workspace --locked --profile ci"
     else
       cargo="cargo build --release --locked -p torrential"
     fi
@@ -76,9 +76,6 @@ case "$target" in
         CMAKE_C_COMPILER_LAUNCHER=sccache CMAKE_CXX_COMPILER_LAUNCHER=sccache
       status=0
       BOOST_ROOT=/usr OPENSSL_INCLUDE_DIR=/usr/include OPENSSL_LIB_DIR=/usr/lib $CARGO --target-dir target/linux || status=$?
-      if [ "$MODE" = test ]; then
-        BOOST_ROOT=/usr OPENSSL_INCLUDE_DIR=/usr/include OPENSSL_LIB_DIR=/usr/lib cargo test --doc --workspace --locked --target-dir target/linux || status=$?
-      fi
       sccache --show-stats || true
       chown -R "$OWNER" target/linux
       exit $status
