@@ -93,7 +93,7 @@ impl Cached {
 impl Store {
     async fn find(&self, video: &VideoRef) -> Option<Segments> {
         let kept = self.kept.lock().expect("no holder panics").get(video);
-        if let Some((until, segments)) = kept.filter(|(until, _)| Instant::now() < *until) {
+        if let Some((_, segments)) = kept.filter(|(until, _)| Instant::now() < *until) {
             return Some(segments);
         }
         let segments = self.port.find(video).await?;

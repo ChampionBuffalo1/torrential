@@ -1277,8 +1277,8 @@ async fn a_video_without_subtitles_gets_them_from_online_sources() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_videos_recap_intro_and_credits_are_asked_for_once() {
     let h = Harness::new();
-    let span = |start: u32, end: u32| json!({ "start": start, "end": end });
-    let segments = json!({ "recap": span(0, 30), "intro": span(60, 120), "credits": span(540, 600) });
+    let span = |start: f64, end: f64| json!({ "start": start, "end": end });
+    let segments = json!({ "recap": span(0.0, 30.0), "intro": span(60.0, 120.0), "credits": span(540.0, 600.0) });
     assert_eq!(get(&h, "/api/segments?video=tt0903747:1:1").await, (200, segments.clone()));
     assert_eq!(get(&h, "/api/segments?video=tt0903747:1:1").await, (200, segments));
     get(&h, "/api/segments?video=tt1727587").await;
