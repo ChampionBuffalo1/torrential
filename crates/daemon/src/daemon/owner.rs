@@ -1216,6 +1216,10 @@ impl Owner {
 
     fn metadata(&mut self, target: MetaTarget, deadline: Instant, reply: Reply<FilesInfo>) {
         let id = match target {
+            MetaTarget::Job(id) if !self.jobs.contains_key(&id) => {
+                let _ = reply.send(Err(Error::new(ErrorCode::NotFound, "the download is gone")));
+                return;
+            }
             MetaTarget::Job(id) => id,
             MetaTarget::Magnet(magnet) => match self.find_job(&magnet.info_hash) {
                 Ok(Some(id)) => id,
