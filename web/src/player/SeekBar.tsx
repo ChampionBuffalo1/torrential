@@ -178,7 +178,7 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
         <div className="absolute inset-0" style={{ background: readyLayer }} />
         <div ref={buffered} className="absolute inset-0" />
         {pointed !== null && <div className="absolute inset-y-0 left-0 w-(--at) bg-white/25" style={at(pointed)} />}
-        <div className="absolute inset-0 origin-left bg-[#ff0033]" style={{ scale: "var(--played, 0) 1" }} />
+        <div className="absolute inset-0 origin-left bg-emerald-500" style={{ scale: "var(--played, 0) 1" }} />
         {length > 0 &&
           parts.map((part) => (
             <div
