@@ -273,6 +273,9 @@ async fn a_phone_reaches_nothing_until_it_signs_in_and_nothing_once_it_signs_out
     assert_eq!(phone.get("/api/jobs").await.json()["jobs"][0]["name"], "film");
     assert_eq!(phone.get("/api/me").await.json()["user"]["name"], "ada", "a username matches without case");
     assert_eq!(phone.get("/pair").await.header("location"), Some("/"), "the old pairing page opens the app");
+    assert_eq!(phone.get("/login").await.header("location"), Some("/"), "the sign-in page opens the app");
+    let again = phone.login(PASSWORD, false).await;
+    assert_eq!(again.status, 200, "a sign-in page left open still signs in: {}", again.text());
     let bytes = phone.send("GET", &file, &["Range: bytes=0-99"], "").await;
     assert_eq!((bytes.status, bytes.body.len()), (206, 100));
 

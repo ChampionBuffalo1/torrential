@@ -19,6 +19,7 @@ use crate::log::log;
 
 /// The sign-in page.
 pub const LOGIN: &str = "/login";
+pub const LOGIN_API: &str = "/api/login";
 /// The picture file behind the sign-in page, which a browser loads before it signs in.
 const BACKGROUND: &str = "/login/background";
 /// The cookie that holds a session's token over plain HTTP.
@@ -88,7 +89,7 @@ impl Mode {
 /// in and set torrential up.
 pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: bool) -> io::Result<bool> {
     match (request.method, request.path.as_str()) {
-        (Method::Post, "/api/login") => login(conn, request).await,
+        (Method::Post, LOGIN_API) => login(conn, request).await,
         (Method::Post, "/api/setup") => setup(conn, request).await,
         (Method::Get | Method::Head, BACKGROUND) => {
             let ctx = conn.ctx;
@@ -192,7 +193,7 @@ pub(super) struct NewPassword {
     new: String,
 }
 
-async fn login(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool> {
+pub async fn login(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool> {
     let SignIn { username, password, remember, turnstile } = match read(request) {
         Ok(body) => body,
         Err(error) => return failed(conn, request, &error).await,
