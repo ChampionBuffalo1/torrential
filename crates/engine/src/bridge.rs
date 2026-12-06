@@ -1,4 +1,5 @@
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use torrential_core::InfoHash;
@@ -48,6 +49,8 @@ pub(crate) mod ffi {
         peer_fingerprint: String,
         user_agent: String,
         state: Vec<u8>,
+        /// 0 keeps libtorrent's own.
+        min_reconnect_time: u32,
     }
 
     enum SourceKind {
@@ -364,6 +367,7 @@ pub(crate) fn settings(config: &Config) -> ffi::SessionSettings {
         peer_fingerprint: config.client.peer_id_prefix.clone(),
         user_agent: config.client.user_agent.clone(),
         state: config.dht_state.as_ref().map_or_else(Vec::new, |s| s.as_bytes().to_vec()),
+        min_reconnect_time: config.reconnect_wait.map_or(0, NonZeroU32::get),
     }
 }
 

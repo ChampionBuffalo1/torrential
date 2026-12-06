@@ -716,6 +716,7 @@ fn config(network: &Network, port: u16, interface: Option<lt::InterfaceName>) ->
             // bound session stays off.
             local_network: interface.is_none(),
             connections: lt::ConnectionLimits::default(),
+            reconnect_wait: None,
             ..off
         },
     }

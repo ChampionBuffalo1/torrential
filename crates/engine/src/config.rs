@@ -17,6 +17,9 @@ pub struct Config {
     pub client: ClientIdentity,
     /// Routing table and node ids from an earlier `Session::save_state`.
     pub dht_state: Option<DhtState>,
+    /// How long the session waits before it dials a peer again after a disconnect, in whole
+    /// seconds. `None` keeps libtorrent's 60 s, which spares peers that refuse or drop us.
+    pub reconnect_wait: Option<NonZeroU32>,
 }
 
 impl Listen {
@@ -30,7 +33,8 @@ impl Listen {
 
 impl Config {
     /// Peers on this machine only: 127.0.0.1 on a port the OS chooses, no DHT, nothing on the
-    /// local network, and any number of connections from 127.0.0.1.
+    /// local network, any number of connections from 127.0.0.1, and a dropped peer dialled again
+    /// after 1 s.
     pub fn loopback() -> Self {
         Config {
             listen: Listen::Addresses(vec![SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0)]),
@@ -41,6 +45,7 @@ impl Config {
             connections: ConnectionLimits { multiple_per_ip: true, ..ConnectionLimits::default() },
             client: ClientIdentity::default(),
             dht_state: None,
+            reconnect_wait: NonZeroU32::new(1),
         }
     }
 }
