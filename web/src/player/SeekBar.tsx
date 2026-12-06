@@ -38,14 +38,17 @@ function paint(ranges: Range[]): string {
   return `linear-gradient(to right, ${stops.join(", ")})`;
 }
 
-function downloadedPaint(downloaded: Downloaded): string {
+const READY = "rgb(255 255 255 / 0.6)";
+const PARTLY_STRIPES = "repeating-linear-gradient(135deg, var(--color-person-3) 0 3px, rgb(0 0 0 / 0.35) 3px 6px)";
+
+/** The runs of the file `pick` keeps by their share on disk, painted `color` and merged where they touch. */
+function runsPaint(downloaded: Downloaded, pick: (share: number) => boolean, color: string): string {
   const ranges: Range[] = [];
   const run = 100 / downloaded.length;
   downloaded.forEach((share, i) => {
-    if (share <= 0) return;
-    const color = `rgb(255 255 255 / ${(0.1 + share * 0.22).toFixed(2)})`;
+    if (!pick(share)) return;
     const last = ranges.at(-1);
-    if (last && last[2] === color && Math.abs(last[1] - i * run) < 0.001) last[1] = (i + 1) * run;
+    if (last && Math.abs(last[1] - i * run) < 0.001) last[1] = (i + 1) * run;
     else ranges.push([i * run, (i + 1) * run, color]);
   });
   return paint(ranges);
@@ -65,15 +68,16 @@ function chapterMask(chapters: Chapter[], duration: number): string | undefined 
 }
 
 const PART_NAMES = { recap: "Recap", intro: "Intro", credits: "Credits" } as const;
-const PART_COLOR = "color-mix(in srgb, var(--color-person-3) 60%, transparent)";
+const PART_COLOR = "var(--color-person-2)";
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 const at = (fraction: number) => ({ "--at": `${fraction * 100}%` }) as CSSProperties;
 
 /**
- * The timeline. From dim to bright it shows what has not downloaded, what the torrent has on disk,
- * what the browser has buffered, and what has played. The playhead is drawn every frame straight
- * to the DOM, so playing renders nothing in React.
+ * The timeline: dark gray where nothing has downloaded, amber stripes where some has, light gray where
+ * the file is on disk or buffered, and green where it has played, with the recap, intro and credits
+ * marked above it. The playhead is drawn every frame straight to the DOM, so playing renders nothing
+ * in React.
  */
 export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSeek }: Props) {
   const { element, scrub } = usePlayer();
@@ -101,7 +105,7 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
     for (let i = 0; i < element.buffered.length; i++) {
       const from = clamp(element.buffered.start(i) / length) * 100;
       const to = clamp(element.buffered.end(i) / length) * 100;
-      ranges.push([Math.round(from * 20) / 20, Math.round(to * 20) / 20, "rgb(255 255 255 / 0.5)"]);
+      ranges.push([Math.round(from * 20) / 20, Math.round(to * 20) / 20, READY]);
     }
     const signature = ranges.join(";");
     if (signature !== drawn.current.buffered) {
@@ -144,7 +148,8 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
     setPointed(null);
   };
 
-  const downloadedLayer = useMemo(() => downloadedPaint(downloaded), [downloaded]);
+  const readyLayer = useMemo(() => runsPaint(downloaded, (share) => share >= 1, READY), [downloaded]);
+  const partlyMask = useMemo(() => runsPaint(downloaded, (share) => share > 0 && share < 1, "#000"), [downloaded]);
   const mask = useMemo(() => (length ? chapterMask(chapters, length) : undefined), [chapters, length]);
   const partsLayer = useMemo(
     () =>
@@ -180,16 +185,25 @@ export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSee
       onPointerLeave={() => !dragging && setPointed(null)}
     >
       <div
-        className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 overflow-hidden rounded-full bg-black/35 transition-[height] duration-150 group-hover/seek:h-1.75 group-focus-visible/seek:h-1.75 group-data-dragging/seek:h-1.75 motion-reduce:transition-none pointer-coarse:h-1.5"
+        className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-black/35 transition-[height] duration-150 group-hover/seek:h-2 group-focus-visible/seek:h-2 group-data-dragging/seek:h-2 motion-reduce:transition-none pointer-coarse:h-2"
         style={{ maskImage: mask, WebkitMaskImage: mask }}
       >
-        <div className="absolute inset-0 bg-white/15" />
-        <div className="absolute inset-0" style={{ background: downloadedLayer }} />
+        <div className="absolute inset-0 bg-white/20" />
+        {partlyMask !== "none" && (
+          <div
+            className="absolute inset-0"
+            style={{ background: PARTLY_STRIPES, maskImage: partlyMask, WebkitMaskImage: partlyMask }}
+          />
+        )}
+        <div className="absolute inset-0" style={{ background: readyLayer }} />
         <div ref={buffered} className="absolute inset-0" />
-        <div className="absolute inset-0" style={{ background: partsLayer }} />
         {pointed !== null && <div className="absolute inset-y-0 left-0 w-(--at) bg-white/25" style={at(pointed)} />}
-        <div ref={played} className="absolute inset-0 origin-left scale-x-0 bg-action" />
+        <div ref={played} className="absolute inset-0 origin-left scale-x-0 bg-green-500" />
       </div>
+      <div
+        className="pointer-events-none absolute inset-x-0 top-[calc(50%-0.6875rem)] h-0.75 rounded-full"
+        style={{ background: partsLayer }}
+      />
       <div
         ref={thumb}
         className="pointer-events-none absolute top-1/2 size-3.5 -translate-1/2 scale-0 rounded-full bg-ink ring-1 ring-black/20 transition-transform duration-150 group-hover/seek:scale-100 group-focus-visible/seek:scale-100 group-data-dragging/seek:scale-110 motion-reduce:transition-none pointer-coarse:scale-100 tv:group-focus/seek:scale-100"

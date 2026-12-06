@@ -58,7 +58,7 @@ const DEFAULTS: Preferences = {
   subtitles: null,
   subtitleStyle: SUBTITLE_STYLE,
   showRemaining: false,
-  skip: "button",
+  skip: "auto",
 };
 
 function read<T>(key: string, fallback: T): T {

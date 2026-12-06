@@ -17,8 +17,8 @@ const SIZES: [short: string, label: string, scale: number][] = [
   ["XL", "Extra large", 1.65],
 ];
 const SKIP_MODES: [mode: SkipMode, short: string, label: string, detail: string][] = [
-  ["button", "Button", "Show a Skip button", "One press, or S, jumps past it"],
   ["auto", "Automatic", "Skip automatically", "Jumps past intros and recaps, with Undo"],
+  ["button", "Button", "Shows skip button", "One press, or S, jumps past it"],
   ["off", "Off", "Off", "Plays everything, no button"],
 ];
 const BACKINGS: [label: string, backing: SubtitleBacking][] = [
