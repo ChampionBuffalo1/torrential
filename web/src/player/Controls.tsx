@@ -1,7 +1,6 @@
 import {
   ArrowsPointingInIcon,
   ArrowsPointingOutIcon,
-  ArrowTopRightOnSquareIcon,
   ChatBubbleBottomCenterTextIcon,
   Cog6ToothIcon,
   ForwardIcon,
@@ -17,7 +16,6 @@ import type { Chapter } from "../api";
 import { preferences, savePreferences } from "../lib/storage";
 import { ControlButton } from "../ui/ControlButton";
 import type { PlayerActions } from "./actions";
-import { KeyChip } from "./Chrome";
 import { usePlayer } from "./context";
 import { TimeLabel, useChapter } from "./TimeLabel";
 import { useVideo } from "./video";
@@ -74,7 +72,6 @@ interface Props {
   nextLabel: string;
   /** Safari can send this video to an AirPlay screen. */
   airPlay: (() => void) | null;
-  cast: ReactNode;
   /** The timeline, above the buttons. */
   seekBar: ReactNode;
   /** The settings popover, when open. */
@@ -127,18 +124,14 @@ export function Controls(props: Props) {
         <div className="min-w-0 flex-1" />
 
         {props.hasEpisodes && (
-          <button
-            type="button"
-            title="Episodes (E)"
+          <ControlButton
+            label="Episodes (E)"
             aria-keyshortcuts="E"
             aria-expanded={props.filesOpen}
             onClick={props.onFiles}
-            className="relative flex h-10 shrink-0 items-center gap-2 rounded-full px-3 text-sm font-medium text-ink hover:bg-white/15 aria-expanded:bg-white/15 pointer-coarse:h-11 max-sm:w-10 max-sm:justify-center max-sm:px-0 pointer-coarse:max-sm:w-11"
           >
-            <RectangleStackIcon className="size-5 shrink-0 fill-ink" />
-            <span className="max-sm:sr-only">Episodes</span>
-            <KeyChip className="bg-white/15 text-ink max-sm:hidden tv:hidden">E</KeyChip>
-          </button>
+            <RectangleStackIcon />
+          </ControlButton>
         )}
         {!props.hasEpisodes && props.hasFiles && (
           <ControlButton label="Videos in this torrent" aria-expanded={props.filesOpen} onClick={props.onFiles}>
@@ -166,7 +159,6 @@ export function Controls(props: Props) {
           </ControlButton>
           {props.settings}
         </div>
-        {props.cast}
         {props.airPlay && (
           <ControlButton label="AirPlay" onClick={props.airPlay}>
             <TvIcon />
@@ -174,7 +166,7 @@ export function Controls(props: Props) {
         )}
         {document.pictureInPictureEnabled && (
           <ControlButton label="Picture in picture" onClick={actions.togglePictureInPicture} className="max-sm:hidden">
-            <ArrowTopRightOnSquareIcon />
+            <PictureInPictureIcon />
           </ControlButton>
         )}
         {props.onFullscreen && (
@@ -187,5 +179,18 @@ export function Controls(props: Props) {
         )}
       </div>
     </div>
+  );
+}
+
+/** A screen with a small window in its corner. Heroicons has no picture-in-picture icon. */
+function PictureInPictureIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fillRule="evenodd"
+        d="M4.5 4h15A2.5 2.5 0 0 1 22 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 17.5v-11A2.5 2.5 0 0 1 4.5 4Zm0 1.75a.75.75 0 0 0-.75.75v11c0 .414.336.75.75.75h15a.75.75 0 0 0 .75-.75v-11a.75.75 0 0 0-.75-.75Z"
+      />
+      <rect x="11.5" y="11" width="7" height="5.25" rx="1" />
+    </svg>
   );
 }
