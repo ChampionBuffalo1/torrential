@@ -13,6 +13,7 @@ expression: value
       "finished": false,
       "at": "[redacted]"
     },
-    "kept": true
+    "kept": true,
+    "next": null
   }
 }
