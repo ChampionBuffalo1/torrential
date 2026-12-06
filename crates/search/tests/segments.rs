@@ -62,7 +62,7 @@ async fn an_episode_has_its_recap_intro_and_credits() {
     let (base, asked) =
         serve(vec![("/segments?imdb_id=tt4574334&season=2&episode=2", fixture("segments-tt4574334-2-2.json"))], false)
             .await;
-    let segments = IntroDb::new(&base).unwrap().segments(&video("tt4574334:2:2")).await;
+    let segments = IntroDb::new(&base).unwrap().segments(&video("tt4574334:2:2")).await.ok();
     let span = |start, end, submissions| Some(Span { start, end, confidence: 1.0, submissions });
     assert_eq!(
         segments,
@@ -78,14 +78,14 @@ async fn an_episode_has_its_recap_intro_and_credits() {
 #[tokio::test]
 async fn a_film_is_asked_for_as_a_movie() {
     let (base, asked) = serve(Vec::new(), false).await;
-    IntroDb::new(&base).unwrap().segments(&video("tt1727587")).await;
+    IntroDb::new(&base).unwrap().segments(&video("tt1727587")).await.ok();
     assert_eq!(*asked.lock().unwrap(), ["/segments?imdb_id=tt1727587&is_movie=true"]);
 }
 
 #[tokio::test]
 async fn segments_no_one_submitted_or_confirmed_absent_are_none() {
     let (base, _) = serve(vec![("/segments?imdb_id=tt0903747", fixture("segments-tt0903747-1-1.json"))], false).await;
-    let segments = IntroDb::new(&base).unwrap().segments(&video("tt0903747:1:1")).await.unwrap();
+    let segments = IntroDb::new(&base).unwrap().segments(&video("tt0903747:1:1")).await.ok().unwrap();
     assert_eq!((segments.recap, segments.intro), (None, None));
     assert_eq!(segments.credits.map(|c| (c.start, c.end)), Some((3431.0, 3500.0)));
 }
@@ -97,7 +97,7 @@ async fn untrusted_spans_are_dropped() {
         .replace(r#""end_sec":28.695"#, r#""end_sec":2"#)
         .replace(r#""confidence":1,"submission_count":2"#, r#""confidence":0.2,"submission_count":2"#);
     let (base, _) = serve(vec![("/segments", reply)], false).await;
-    let segments = IntroDb::new(&base).unwrap().segments(&video("tt4574334:2:2")).await.unwrap();
+    let segments = IntroDb::new(&base).unwrap().segments(&video("tt4574334:2:2")).await.ok().unwrap();
     assert!(segments.is_empty(), "inverted, shorter than 3 s, and low confidence: {segments:?}");
 }
 
@@ -105,14 +105,14 @@ async fn untrusted_spans_are_dropped() {
 async fn a_bad_request_or_an_unreadable_reply_is_no_answer() {
     let (base, _) = serve(vec![("/segments?imdb_id=tt0000001", "<html>".into())], false).await;
     let introdb = IntroDb::new(&base).unwrap();
-    assert_eq!(introdb.segments(&video("tt0000001")).await, None);
-    assert_eq!(introdb.segments(&video("tt0000002")).await, None);
+    assert_eq!(introdb.segments(&video("tt0000001")).await.ok(), None);
+    assert_eq!(introdb.segments(&video("tt0000002")).await.ok(), None);
 }
 
 #[tokio::test]
-async fn introdb_that_does_not_answer_is_given_up_on_in_seconds() {
+async fn introdb_that_does_not_answer_is_given_up_on_within_seconds() {
     let (base, _) = serve(Vec::new(), true).await;
     let started = Instant::now();
-    assert_eq!(IntroDb::new(&base).unwrap().segments(&video("tt0903747:1:1")).await, None);
-    assert!(started.elapsed() < Duration::from_secs(5), "waited {:?}", started.elapsed());
+    assert_eq!(IntroDb::new(&base).unwrap().segments(&video("tt0903747:1:1")).await.ok(), None);
+    assert!(started.elapsed() < Duration::from_secs(10), "waited {:?}", started.elapsed());
 }

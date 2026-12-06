@@ -55,19 +55,31 @@ export function buttonShows(mode: SkipMode, part: Part | null, time: number, spa
   return mode === "button" || (mode === "auto" && spared.has(part.kind));
 }
 
+/** How long the player waits to ask again when IntroDB did not answer, and how many times it asks. */
+const ASK_AGAIN_MS = 10_000;
+const ASKS = 3;
+
 /** Where a title's recap, intro and credits are, asked for once it plays. Null until IntroDB answers, and for a torrent. */
 export function useSegments(video: string | null, started: boolean): Segments | null {
   const [found, setFound] = useState<{ video: string; segments: Segments } | null>(null);
-  const asking = video !== null && started && found?.video !== video;
+  const [failed, setFailed] = useState(0);
+  const asking = video !== null && started && found?.video !== video && failed < ASKS;
   useEffect(() => {
     if (!asking) return;
     const stop = new AbortController();
-    askSegments(video, stop.signal).then(
-      (segments) => setFound({ video, segments }),
-      () => {},
+    const timer = setTimeout(
+      () =>
+        askSegments(video, stop.signal).then(
+          (segments) => setFound({ video, segments }),
+          () => !stop.signal.aborted && setFailed((n) => n + 1),
+        ),
+      failed === 0 ? 0 : ASK_AGAIN_MS,
     );
-    return () => stop.abort();
-  }, [asking, video]);
+    return () => {
+      clearTimeout(timer);
+      stop.abort();
+    };
+  }, [asking, video, failed]);
   return found?.video === video ? found.segments : null;
 }
 

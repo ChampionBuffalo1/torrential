@@ -3,8 +3,8 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use torrential_core::Error;
 use torrential_core::catalog::VideoRef;
+use torrential_core::{Error, ErrorCode};
 use torrential_search::segments::Span;
 
 use super::super::ctx::Ctx;
@@ -13,7 +13,9 @@ use super::required;
 
 pub async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let video: VideoRef = required(request, "video")?.parse()?;
-    let found = ctx.web.segments.find(&video).await;
+    let found = ctx.web.segments.find(&video).await.ok_or_else(|| {
+        Error::new(ErrorCode::FetchFailed, "IntroDB did not answer").with_hint("the player asks again in a moment")
+    })?;
     super::value(Segments { recap: found.recap.map(of), intro: found.intro.map(of), credits: found.credits.map(of) })
 }
 

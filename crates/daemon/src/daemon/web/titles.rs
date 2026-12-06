@@ -244,6 +244,7 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
         Ok(ask) => ask,
         Err(error) => return fail(conn, request, &error).await,
     };
+    ctx.web.segments.warm(ask.video.clone());
     let viewer = super::viewer(asker);
     conn.begin(NDJSON, request).await?;
     let (events_tx, mut events) = mpsc::unbounded_channel();

@@ -264,6 +264,7 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
     let video = VideoRef { title: from.title.clone(), episode: Some(next) };
     let name = title_name(&details.card, Some(next));
     prefetch.note(&user, |running| running.next = Some(video.clone()));
+    ctx.web.segments.warm(video.clone());
     log(&format!("fetching the start of {name} ahead"));
     let ask = PlayTitle {
         video,
