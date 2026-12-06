@@ -68,7 +68,7 @@ function chapterMask(chapters: Chapter[], duration: number): string | undefined 
 }
 
 const PART_NAMES = { recap: "Recap", intro: "Intro", credits: "Credits" } as const;
-const PART_COLOR = "#f43f5e";
+const PART_COLOR = "#ca8a04";
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 const at = (fraction: number) => ({ "--at": `${fraction * 100}%` }) as CSSProperties;
@@ -76,7 +76,7 @@ const at = (fraction: number) => ({ "--at": `${fraction * 100}%` }) as CSSProper
 /**
  * The timeline: dark gray where nothing has downloaded, amber stripes where some has, light gray where
  * the file is on disk or buffered, and blue where it has played, with the recap, intro and credits in
- * rose red over all of it. The playhead is drawn every frame straight to the DOM, so playing renders nothing
+ * dark yellow over all of it. The playhead is drawn every frame straight to the DOM, so playing renders nothing
  * in React.
  */
 export function SeekBar({ play, duration, chapters, parts, frames, aspect, onSeek }: Props) {
