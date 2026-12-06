@@ -217,6 +217,9 @@ pub async fn accept(ctx: Arc<Ctx>, mut listener: tokio::net::TcpListener, mut re
     loop {
         let want = *reach.borrow_and_update();
         if reach_of(&listener) != want && tokio::time::Instant::now() >= retry {
+            for (stream, remote) in std::iter::once(&listener).chain(&v6).flat_map(waiting) {
+                spawn(&ctx, &strangers, stream, remote);
+            }
             listener = listen(listener, want, ctx.http_port, &ctx.gate).await;
             v6 = if on_network(&listener) { ipv6(ctx.http_port) } else { None };
             retry = tokio::time::Instant::now() + RETRY;
@@ -243,6 +246,17 @@ pub async fn accept(ctx: Arc<Ctx>, mut listener: tokio::net::TcpListener, mut re
             () = tokio::time::sleep_until(retry), if astray => {}
         }
     }
+}
+
+/// The connections the system finished for `listener` that the engine has not taken yet. Closing
+/// the socket resets them, so the browser gets no answer.
+fn waiting(listener: &tokio::net::TcpListener) -> Vec<(TcpStream, SocketAddr)> {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    std::iter::from_fn(|| match listener.poll_accept(&mut cx) {
+        std::task::Poll::Ready(Ok(accepted)) => Some(accepted),
+        _ => None,
+    })
+    .collect()
 }
 
 /// The next connection to `listener`, or never when there is none.
@@ -370,7 +384,7 @@ fn reach_of(listener: &tokio::net::TcpListener) -> Reach {
 }
 
 /// A socket on `port` where `reach` says, in place of `old`. Linux refuses every address while
-/// 127.0.0.1 holds the port, so the old socket closes first. When the home network cannot be had,
+/// 127.0.0.1 holds the port, so the old socket closes first, with no wait between that and the bind. When the home network cannot be had,
 /// 127.0.0.1 can, and `gate` records why.
 async fn listen(old: tokio::net::TcpListener, reach: Reach, port: u16, gate: &Gate) -> tokio::net::TcpListener {
     drop(old);
@@ -1228,6 +1242,33 @@ mod tests {
             local: local.map(String::from),
             tailnet: Some("studio-mac.tail1234.ts.net".into()),
             exposure: Exposure { server, public_address, trusted_proxies: Vec::new() },
+        }
+    }
+
+    #[tokio::test]
+    async fn connections_waiting_on_a_socket_are_taken_before_it_closes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut clients = Vec::new();
+        for _ in 0..3 {
+            clients.push(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap());
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut taken = Vec::new();
+        while taken.len() < clients.len() {
+            assert!(tokio::time::Instant::now() < deadline, "{} of {} taken", taken.len(), clients.len());
+            taken.extend(waiting(&listener));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        drop(listener);
+        for (mut server, remote) in taken {
+            server.write_all(b"answered").await.unwrap();
+            drop(server);
+            let client = clients.iter_mut().find(|client| client.local_addr().unwrap() == remote).unwrap();
+            let mut answer = Vec::new();
+            client.read_to_end(&mut answer).await.unwrap();
+            assert_eq!(answer, b"answered");
         }
     }
 
