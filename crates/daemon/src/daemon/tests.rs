@@ -60,6 +60,7 @@ const TIMING: Timing = Timing {
     tries: 6,
     home: Duration::from_millis(300),
     prefetch_at: None,
+    up_next_before: Duration::from_secs(60),
 };
 
 struct Harness {

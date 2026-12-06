@@ -509,7 +509,7 @@ export type Saved = { watched: Watched,
  */
 kept: boolean,
 /**
- * The episode that plays next, from the share of this one on which the player shows it.
+ * The episode that plays next, once this one nears its end.
  */
 next: UpNext | null, };
 

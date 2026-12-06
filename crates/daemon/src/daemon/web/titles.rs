@@ -370,7 +370,7 @@ pub(super) struct Saved {
     watched: Watched,
     /// False while another screen keeps the place.
     kept: bool,
-    /// The episode that plays next, from the share of this one on which the player shows it.
+    /// The episode that plays next, once this one nears its end.
     next: Option<UpNext>,
 }
 

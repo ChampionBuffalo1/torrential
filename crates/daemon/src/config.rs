@@ -37,6 +37,8 @@ pub struct Config {
     /// The percent of a show's episode played after which the next one starts downloading.
     /// `None` waits until it is played.
     pub prefetch_next: Option<u8>,
+    /// How long before an episode ends the player shows Up next. `None` waits the default.
+    pub up_next_before: Option<Duration>,
     pub exposure: Exposure,
     /// The network interface, such as a VPN's `wg0`, that every torrent socket is bound to. The web
     /// app and casting stay on every network.
@@ -313,6 +315,7 @@ struct Plays {
     idle_after: Option<Spanned<String>>,
     /// A share such as 90%, or off.
     prefetch_next: Option<Spanned<String>>,
+    up_next_before: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -967,6 +970,15 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
             (Some(referenced.line()), format!("plays.prefetch_next {value:?} is not a share from 1% to 99%, or off"))
         })?),
     };
+    let up_next_before = file
+        .plays
+        .up_next_before
+        .map(|Spanned { value, referenced, .. }| {
+            units::parse_duration(&value).filter(|wait| !wait.is_zero()).ok_or_else(|| {
+                (Some(referenced.line()), format!("plays.up_next_before {value:?} is not a wait such as 60s"))
+            })
+        })
+        .transpose()?;
     let public_address = file
         .public_address
         .map(|Spanned { value, referenced, .. }| {
@@ -1089,6 +1101,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         plays_max,
         plays_idle_after,
         prefetch_next,
+        up_next_before,
         exposure,
         torrent_interface: torrent_interface.transpose()?,
         torrent_port,
@@ -1365,6 +1378,17 @@ sources:
         for bad in ["150%", "0%", "0.9", "soon"] {
             let refused = format!("plays.prefetch_next {bad:?} is not a share from 1% to 99%, or off");
             assert_eq!(read(&format!("plays:\n  prefetch_next: {bad}\n")), Err((Some(2), refused)));
+        }
+    }
+
+    #[test]
+    fn up_next_shows_a_wait_from_config_yaml_before_an_episode_ends() {
+        let read = |text: &str| parse(text, &env()).map(|c| c.up_next_before);
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(read("plays:\n  up_next_before: 90s\n"), Ok(Some(Duration::from_secs(90))));
+        for bad in ["0s", "soon"] {
+            let refused = format!("plays.up_next_before {bad:?} is not a wait such as 60s");
+            assert_eq!(read(&format!("plays:\n  up_next_before: {bad}\n")), Err((Some(2), refused)));
         }
     }
 

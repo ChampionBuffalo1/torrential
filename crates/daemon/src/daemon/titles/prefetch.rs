@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio::task::AbortHandle;
 use torrential_core::title::title_name;
-use torrential_core::watching::{Watched, following};
+use torrential_core::watching::{FINISHED_SHARE, FINISHED_WITHIN, Watched, following};
 use torrential_core::{Player, Plays, TorrentId, VideoRef};
 
 use super::super::accounts::UserId;
@@ -33,8 +33,6 @@ const HEAD_MARGIN_PERCENT: u64 = 150;
 const HEAD_FLOOR: u64 = 8 << 20;
 /// An episode's runtime when the catalog does not know it.
 const RUNTIME_MIN: u32 = 45;
-/// The percent of an episode played from which the player shows Up next, when prefetch is off.
-const CARD_AT: u8 = 90;
 /// How often a prefetch looks whether its bytes are here.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -93,12 +91,16 @@ pub struct Prefetch {
     ctx: Weak<Ctx>,
     /// The percent played that starts it, or `None` when config.yaml leaves it off.
     at: Option<u8>,
+    /// How long before an episode ends, or from its credits when they start earlier, the player
+    /// shows Up next. Time left, not a share, so it comes at the same point in a short episode and
+    /// a long one.
+    card_before: Duration,
     state: Mutex<State>,
 }
 
 impl Prefetch {
-    pub fn new(ctx: Weak<Ctx>, at: Option<u8>) -> Self {
-        Self { ctx, at, state: Mutex::default() }
+    pub fn new(ctx: Weak<Ctx>, at: Option<u8>, card_before: Duration) -> Self {
+        Self { ctx, at, card_before, state: Mutex::default() }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -151,11 +153,11 @@ impl Prefetch {
         }
     }
 
-    /// What the player shows of the episode after `watched`, from the share on: `None` before it,
-    /// for a film, and after the last aired episode.
+    /// What the player shows of the episode after `watched`, once it nears its end: `None` before
+    /// that, for a film, and after the last aired episode.
     pub async fn up_next(&self, ctx: &Ctx, user: &UserId, watched: &Watched) -> Option<UpNext> {
         let episode = watched.video.episode?;
-        if !past(watched, self.at.unwrap_or(CARD_AT)) {
+        if !ending(watched, self.card_before) {
             return None;
         }
         let details = ctx.titles.catalog.title(&watched.video.title).await.ok()?;
@@ -185,6 +187,14 @@ impl Prefetch {
             change(running);
         }
     }
+}
+
+/// Whether `watched` is within `before` of its end, or in its credits.
+fn ending(watched: &Watched, before: Duration) -> bool {
+    watched.duration.filter(|duration| *duration > 0.0).is_some_and(|duration| {
+        let credits = (duration * FINISHED_SHARE).max(FINISHED_WITHIN);
+        duration - watched.position <= credits.max(before.as_secs_f64())
+    })
 }
 
 fn past(watched: &Watched, percent: u8) -> bool {
@@ -297,6 +307,21 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn up_next_shows_a_minute_before_the_end_or_from_the_credits() {
+        let at = |position: f64, duration: f64| {
+            let video = "tt0898266:1:6".parse().unwrap();
+            ending(
+                &Watched { video, position, duration: Some(duration), release: None, at: 0 },
+                Duration::from_secs(60),
+            )
+        };
+        assert!(!at(1170.0, 1231.0), "61 s left of a sitcom");
+        assert!(at(1171.0, 1231.0), "60 s left of a sitcom");
+        assert!(!at(3480.0, 3600.0), "two minutes left of a drama");
+        assert!(at(3492.0, 3600.0), "a drama's credits, the last 3%, start before its last minute");
+    }
 
     #[test]
     fn a_prefetch_fetches_about_twenty_seconds_of_the_start_and_never_less_than_8_mib() {

@@ -380,6 +380,7 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             file_list: wait,
             first_bytes: wait,
             prefetch_at: settings.prefetch_next,
+            up_next_before: settings.up_next_before.unwrap_or(titles::Timing::default().up_next_before),
             ..titles::Timing::default()
         },
         None => {
@@ -390,6 +391,7 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
                 budget: settings.play_wait.unwrap_or(default.budget),
                 tries: settings.tries.unwrap_or(default.tries),
                 prefetch_at: settings.prefetch_next,
+                up_next_before: settings.up_next_before.unwrap_or(default.up_next_before),
                 ..default
             }
         }

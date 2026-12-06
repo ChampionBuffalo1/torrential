@@ -69,6 +69,8 @@ pub struct Timing {
     pub home: Duration,
     /// The percent of an episode played after which the next one starts downloading, or `None`.
     pub prefetch_at: Option<u8>,
+    /// How long before an episode ends the player shows Up next.
+    pub up_next_before: Duration,
 }
 
 impl Default for Timing {
@@ -80,6 +82,7 @@ impl Default for Timing {
             tries: 6,
             home: Duration::from_secs(3),
             prefetch_at: None,
+            up_next_before: Duration::from_secs(60),
         }
     }
 }
@@ -93,7 +96,7 @@ impl Titles {
         ctx: std::sync::Weak<Ctx>,
     ) -> Self {
         Self {
-            prefetch: Arc::new(prefetch::Prefetch::new(ctx, timing.prefetch_at)),
+            prefetch: Arc::new(prefetch::Prefetch::new(ctx, timing.prefetch_at, timing.up_next_before)),
             catalog,
             watching: Arc::new(watching::Watching::new(shelf.clone())),
             shelf,
