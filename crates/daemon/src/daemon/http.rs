@@ -634,6 +634,9 @@ impl Connection<'_> {
                 }
                 return super::server::answer(self, &request).await;
             }
+            Asker::Signed(_) if request.method == Method::Post && request.path == web::accounts::LOGIN_API => {
+                return web::accounts::login(self, &request).await;
+            }
             Asker::Local | Asker::Signed(_) => {}
         }
         if let Some(route) = request.path.strip_prefix("/api/") {
