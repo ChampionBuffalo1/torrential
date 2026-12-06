@@ -167,6 +167,7 @@ async fn set_up(h: &Harness) -> Browser {
     let mut mac = mac_again(h.running.ctx.http_port);
     let made = mac.sign("/api/setup", &[], json!({ "username": "ada", "password": PASSWORD, "remember": true })).await;
     assert_eq!(made.status, 200, "{}", made.text());
+    listening(h, lan(), true).await;
     mac
 }
 
@@ -204,6 +205,7 @@ async fn this_mac_makes_the_first_admin_once_and_is_signed_in_as_it() {
 
     let made = mac.sign("/api/setup", &[], setup(PASSWORD)).await;
     assert_eq!(made.status, 200, "{}", made.text());
+    listening(&h, lan(), true).await;
     assert_eq!(made.header("cache-control"), Some("no-store"));
     let cookie = made.header("set-cookie").unwrap();
     assert!(cookie.starts_with("torrential_session=") && cookie.len() > 64, "{cookie}");
@@ -213,7 +215,6 @@ async fn this_mac_makes_the_first_admin_once_and_is_signed_in_as_it() {
     assert_eq!(mac.get("/api/me").await.json(), json!({ "user": user }));
     assert_eq!(mac.get("/login").await.header("location"), Some("/"));
     assert_eq!(mac.get("/api/jobs").await.status, 200);
-    listening(&h, lan(), true).await;
 
     let again = mac_again(port).sign("/api/setup", &[], json!({ "username": "eve", "password": PASSWORD })).await;
     assert_eq!(again.error(), is((400, "usage", "torrential is set up already, so sign in")));
