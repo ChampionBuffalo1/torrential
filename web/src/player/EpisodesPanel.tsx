@@ -7,7 +7,7 @@ import { Link, playPath } from "../router";
 import { SeasonPicker } from "../titles/Episodes";
 import { Blank, Picture } from "../titles/Picture";
 import { episodeName } from "../titles/words";
-import { nextStatusText, PlayNext } from "./Chrome";
+import { nextStatusText } from "./Chrome";
 import { usePlayer } from "./context";
 import { type Show, useUpNext } from "./upNext";
 
@@ -35,8 +35,8 @@ interface RowProps {
   runtime: number | null;
   /** How far the playing episode is, from 0 to 1, and what it has left, if its length is known. */
   playing: { fraction: number; left: string } | null;
-  /** What the row of the next episode says after "Up next", and how to play it. */
-  next: { status: string | null; play: () => void } | null;
+  /** What the row of the next episode says after "Up next". */
+  next: { status: string | null } | null;
 }
 
 function Row({ id, episode, watched, runtime, playing, next }: RowProps) {
@@ -65,7 +65,7 @@ function Row({ id, episode, watched, runtime, playing, next }: RowProps) {
         aria-current={playing ? "true" : undefined}
         aria-disabled={aired ? undefined : "true"}
         title={aired ? undefined : "This episode has not aired"}
-        className="relative grid grid-cols-[--spacing(28)_minmax(0,1fr)] items-start gap-3 rounded-lg p-2 hover:bg-white/5 aria-current:bg-white/10 aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
+        className="relative grid grid-cols-[--spacing(36)_minmax(0,1fr)] items-start gap-3 rounded-lg p-2 hover:bg-white/5 aria-current:bg-white/10 aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
       >
         <div className="relative aspect-video overflow-hidden rounded-md bg-raised outline-1 -outline-offset-1 outline-white/10">
           <Picture
@@ -103,8 +103,7 @@ function Row({ id, episode, watched, runtime, playing, next }: RowProps) {
               <CheckIcon aria-label="Watched" className="h-lh w-4 shrink-0 fill-action" />
             )}
           </div>
-          <p className="text-xs text-pencil tabular-nums">{facts}</p>
-          {next && <PlayNext onClick={next.play} className="relative mt-1.5 px-2 py-1 text-xs" />}
+          <p className="text-xs text-pencil tabular-nums">{facts}</p>{" "}
         </div>
       </div>
     </li>
@@ -115,12 +114,11 @@ interface Props {
   show: Show;
   /** Seconds, of the episode playing. */
   duration: number | null;
-  onPlayNext: () => void;
   onClose: () => void;
 }
 
 /** A show's episodes, a season at a time, from the season playing. Each plays in place of the one playing. */
-export function EpisodesPanel({ show, duration, onPlayNext, onClose }: Props) {
+export function EpisodesPanel({ show, duration, onClose }: Props) {
   const { page, playing, next } = show;
   const [season, setSeason] = useState(playing.season);
   const shown = page.seasons.find((s) => s.number === season) ?? page.seasons[0];
@@ -140,7 +138,7 @@ export function EpisodesPanel({ show, duration, onPlayNext, onClose }: Props) {
     <aside
       aria-label="Episodes"
       data-overlay=""
-      className="absolute inset-y-0 right-0 z-30 flex w-96 max-w-full animate-appear flex-col bg-raised/95 inset-ring inset-ring-white/10 backdrop-blur-md motion-reduce:animate-none"
+      className="absolute inset-y-0 right-0 z-30 flex w-120 max-w-full animate-appear flex-col bg-raised/95 inset-ring inset-ring-white/10 backdrop-blur-md motion-reduce:animate-none"
     >
       <div className="flex items-center gap-3 py-3 pr-3 pl-4">
         <SeasonPicker page={page} season={shown?.number ?? season} onSeason={setSeason} />
@@ -167,7 +165,7 @@ export function EpisodesPanel({ show, duration, onPlayNext, onClose }: Props) {
               watched={watched.get(video)}
               runtime={page.runtime_min}
               playing={video === playingVideo ? progress : null}
-              next={video === nextVideo ? { status: nextStatusText(upNext, episode.aired), play: onPlayNext } : null}
+              next={video === nextVideo ? { status: nextStatusText(upNext, episode.aired) } : null}
             />
           );
         })}

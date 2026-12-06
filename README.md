@@ -81,6 +81,8 @@ Search by name. Each film or show is one card, not a list of torrents. Press Pla
 
 What you play goes to a folder that only torrential uses, capped at 20 GiB. When it fills, torrential deletes the plays you watched longest ago, but never the film you watched last or a title you saved. Removing a download in the web app deletes its files. `torrential rm --delete` moves them to the Trash instead, or the Recycle Bin on Windows.
 
+When an episode nears its end, an Up next card shows the next one, and the end screen plays it after a countdown. The Episodes button (`E`) lists the show's episodes by season. Set `plays.prefetch_next` and torrential fetches the start of the next episode while you watch, so it starts at once.
+
 torrential converts MKV files and surround sound for the browser with [ffmpeg](https://ffmpeg.org), and fetches ffmpeg the first time a file needs it.
 
 ## Sign in on a phone or a TV
@@ -177,16 +179,12 @@ A file sets only the keys it changes. Most need just a few:
 ```yaml
 downloads:
   dir: ~/Downloads/torrents
-
 plays:
   max: 50GiB
-
 preferences:
   screen: tv-4k
-
 torrent:
   interface: wg0
-
 updates: notify
 ```
 
@@ -196,7 +194,7 @@ updates: notify
 |---|---|---|
 | `downloads.dir` | `~/Downloads/torrents` | Where `torrential download` saves finished files. Default: a `torrential` folder in Downloads. |
 | `plays.max` | `50GiB` | How much space plays may take up. When it's full, the plays watched longest ago are removed first. `none` keeps every play. Default: `20GiB`. |
-| `plays.prefetch_next` | `90%` | Starts downloading a show's next episode once this much of the current one has played. Only its first seconds and its end come, so the next episode starts at once; the rest downloads as it plays. `off` waits until the next episode is played. Default: `off`. |
+| `plays.prefetch_next` | `90%` | Starts downloading a show's next episode once this much of the current one has played, from `1%` to `99%`. Only its first seconds and its end come, so the next episode starts at once; the rest downloads as it plays. `off` waits until the next episode is played. Default: `off`. |
 | `plays.idle_after` | `2m` | How long a play keeps downloading after no one is streaming it. It pauses then, and resumes when someone plays it again. Default: `10m`. |
 | `preferences.screen` | `tv-4k` | The resolution search aims for: `phone` (720p), `laptop` (1080p), `tv` (1080p) or `tv-4k` (2160p). Default: this machine's largest display. |
 | `preferences.playback` | `hevc-hdr` | The video formats your player handles: `hevc-hdr`, `hevc` or `h264`. Use `h264` for a player that can't play HEVC. Default: HEVC, plus HDR if the display supports it. |
@@ -232,21 +230,6 @@ updates: notify
 | `telemetry.watch_time` | `false` | Records hourly watch time for the admin page. It never leaves this machine. `false` records nothing. Default: `true`. |
 | `telemetry.keep` | `90 days` | How long hourly watch time is kept, or `forever`. Default: `400 days`. |
 | `telemetry.incognito` | `none` | `hours` counts incognito watching without the title. `none` doesn't count it at all. Default: `hours`. |
-
-### Fixing common problems
-
-| Problem | What to change |
-|---|---|
-| Torrents should go only through the VPN | Set `torrent.interface` to the VPN's interface, and `torrent.port` to the port it forwards. |
-| A source is slow or gives bad results | Add it to `sources.disabled`. |
-| A tracker you need isn't built in | Add it in Prowlarr or Jackett, then run `torrential indexers add`, which writes a `sources.torznab` entry. Or set `prowlarr.api_key_env` and let Prowlarr push its trackers. |
-| Plays give up too early, or take too long to give up | Change `torrent.tries`, `torrent.play_wait` and `torrent.first_bytes_wait`. |
-| Picks are too large for your connection or disk | Set `preferences.max_size`, or lower `preferences.screen`. |
-| A TV or player can't play the video | Set `preferences.playback: h264`. |
-| Plays fill the disk | Lower `plays.max`. |
-| Plays give up on slow sources too soon | Raise `torrent.file_list_wait`. |
-| A series is missing new episodes | Point `catalog.endpoint` at a Cinemeta mirror you trust and restart. The public Cinemeta addresses are behind Cloudflare, which can keep a copy for up to 14 days. Changing one public address for another, such as `https://cinemeta-live.strem.io/`, can still return the same old copy. |
-| The machine has no internet, or you don't want lookups | Set `catalog.online: false` and `subtitles.online: false`. |
 
 ## It never seeds
 

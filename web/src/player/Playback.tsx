@@ -850,12 +850,7 @@ function Stage({
         )}
         {filesOpen &&
           (show ? (
-            <EpisodesPanel
-              show={show}
-              duration={duration}
-              onPlayNext={goNext ?? onBack}
-              onClose={() => setFilesOpen(false)}
-            />
+            <EpisodesPanel show={show} duration={duration} onClose={() => setFilesOpen(false)} />
           ) : (
             <FilesPanel id={id} videos={videos} current={file.index} onClose={() => setFilesOpen(false)} />
           ))}

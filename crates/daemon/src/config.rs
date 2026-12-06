@@ -964,7 +964,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         None => None,
         Some(Spanned { value, .. }) if value.trim() == "off" => None,
         Some(Spanned { value, referenced, .. }) => Some(share(&value).ok_or_else(|| {
-            (Some(referenced.line()), format!("plays.prefetch_next {value:?} is not a share from 50% to 99%, or off"))
+            (Some(referenced.line()), format!("plays.prefetch_next {value:?} is not a share from 1% to 99%, or off"))
         })?),
     };
     let public_address = file
@@ -1103,10 +1103,10 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
     })
 }
 
-/// A whole percent from 50% to 99%.
+/// A whole percent from 1% to 99%.
 fn share(text: &str) -> Option<u8> {
     let percent: u8 = text.trim().strip_suffix('%')?.trim().parse().ok()?;
-    (50..=99).contains(&percent).then_some(percent)
+    (1..=99).contains(&percent).then_some(percent)
 }
 
 #[cfg(unix)]
@@ -1362,8 +1362,8 @@ sources:
         assert_eq!(read(""), Ok(None));
         assert_eq!(read("plays:\n  prefetch_next: off\n"), Ok(None));
         assert_eq!(read("plays:\n  prefetch_next: 90%\n"), Ok(Some(90)));
-        for bad in ["150%", "40%", "0.9", "soon"] {
-            let refused = format!("plays.prefetch_next {bad:?} is not a share from 50% to 99%, or off");
+        for bad in ["150%", "0%", "0.9", "soon"] {
+            let refused = format!("plays.prefetch_next {bad:?} is not a share from 1% to 99%, or off");
             assert_eq!(read(&format!("plays:\n  prefetch_next: {bad}\n")), Err((Some(2), refused)));
         }
     }
