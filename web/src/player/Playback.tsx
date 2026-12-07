@@ -486,7 +486,7 @@ function Stage({
         case "chapter":
           return actions.chapter(action.direction);
         case "skip":
-          if (!skipNow()) feedback.note(skipMode === "off" ? "Skipping intros is off" : "Nothing to skip here");
+          if (!skipNow()) feedback.note(skipMode === "off" ? "Skipping is off" : "Nothing to skip here");
           return;
         case "volumeBy":
           return actions.volumeBy(action.amount);
@@ -633,7 +633,8 @@ function Stage({
   /** The shortcuts dialog, or on a TV the files panel, covers the bars, so a remote cannot reach them. */
   const overlaid = sheet || (filesOpen && isTv());
   const offered = nextUp && upNext && goNext && !dismissed && !ended && !stuck && !starting;
-  const skipShown = !ended && !stuck && !starting && (skipping.skipped !== null || skipping.offered !== null);
+  const skipShown =
+    !offered && !ended && !stuck && !starting && (skipping.skipped !== null || skipping.offered !== null);
 
   return (
     <PlayerContext value={parts}>

@@ -17,7 +17,7 @@ const SIZES: [short: string, label: string, scale: number][] = [
   ["XL", "Extra large", 1.65],
 ];
 const SKIP_MODES: [mode: SkipMode, short: string, label: string, detail: string][] = [
-  ["auto", "Automatic", "Skip automatically", "Jumps past intros and recaps, with Undo"],
+  ["auto", "Automatic", "Skip automatically", "Jumps past intros, recaps and credits, with Undo"],
   ["button", "Button", "Shows skip button", "One press, or S, jumps past it"],
   ["off", "Off", "Off", "Plays everything, no button"],
 ];
@@ -75,7 +75,7 @@ interface Props {
   onSkip: (mode: SkipMode) => void;
 }
 
-/** The player's settings: subtitles and their timing and look, the audio track, the speed, and skipping intros. */
+/** The player's settings: subtitles and their timing and look, the audio track, the speed, and skipping intros and credits. */
 export function Settings(props: Props) {
   const { path, onOpen, onClose, subtitles, audioTracks } = props;
   const page = path.at(-1)!;
@@ -124,7 +124,7 @@ export function Settings(props: Props) {
             onOpen={() => onOpen("speed")}
           />
           <MenuLink
-            label="Skip intros"
+            label="Skip intros and credits"
             value={SKIP_MODES.find(([mode]) => mode === props.skip)![1]}
             onOpen={() => onOpen("skip")}
           />
@@ -271,7 +271,7 @@ export function Settings(props: Props) {
 
     case "skip":
       return (
-        <Menu page={page} title="Skip intros and recaps" onBack={onBack} onClose={onClose}>
+        <Menu page={page} title="Skip intros, recaps and credits" onBack={onBack} onClose={onClose}>
           {SKIP_MODES.map(([mode, , label, detail]) => (
             <MenuChoice key={mode} checked={mode === props.skip} detail={detail} onSelect={() => props.onSkip(mode)}>
               {label}

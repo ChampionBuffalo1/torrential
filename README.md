@@ -83,7 +83,7 @@ What you play goes to a folder that only torrential uses, capped at 20 GiB. When
 
 When an episode nears its end, an Up next card shows the next one, and the end screen plays it after a countdown. The Episodes button (`E`) lists the show's episodes by season. Set `plays.prefetch_next` and torrential fetches the start of the next episode while you watch, so it starts at once.
 
-During a recap or an intro, a Skip button (`S`) jumps past it. In the player's settings, Skip intros changes it to skip by itself, with an Undo, or turns it off. The times come from [IntroDB](https://introdb.app), which gets the title's IMDb ID and the episode number, and nothing about you. They are only for films and episodes you play by title.
+During a recap, an intro or the credits, a Skip button (`S`) jumps past it, and skipping credits that run to the end ends the video. In the player's settings, Skip intros and credits changes it to skip by itself, with an Undo, or turns it off. The times come from [IntroDB](https://introdb.app), which gets the title's IMDb ID and the episode number, and nothing about you. They are only for films and episodes you play by title.
 
 torrential converts MKV files and surround sound for the browser with [ffmpeg](https://ffmpeg.org), and fetches ffmpeg the first time a file needs it.
 
