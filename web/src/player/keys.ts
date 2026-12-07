@@ -44,7 +44,7 @@ export const shortcuts = (episodes: boolean): { title: string; keys: Key[] }[] =
       { keys: ",  .", does: "One frame back or forward, while paused" },
       { keys: "<  >", does: "Slower or faster" },
       { keys: "Page Up  Page Down", does: "Previous or next chapter" },
-      { keys: "S", does: "Skip the intro or recap" },
+      { keys: "S", does: "Skip the intro, recap or credits" },
       { keys: "P  N", does: episodes ? "Previous or next episode" : "Previous or next video in the torrent" },
     ],
   },

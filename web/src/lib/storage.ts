@@ -29,7 +29,7 @@ export interface SubtitleStyle {
   lift: number;
 }
 
-/** What the player does in a title's recap and intro: offer a Skip button, skip by itself with Undo, or nothing. */
+/** What the player does in a title's recap, intro and credits: offer a Skip button, skip by itself with Undo, or nothing. */
 export type SkipMode = "button" | "auto" | "off";
 
 export interface Preferences {

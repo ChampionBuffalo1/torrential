@@ -468,7 +468,7 @@ interface SkipButtonProps {
   onSkip: () => void;
 }
 
-/** Jumps past the recap or intro playing, as S does. */
+/** Jumps past the recap, intro or credits playing, as S does. */
 export function SkipButton({ label, lifted, inert, onSkip }: SkipButtonProps) {
   return (
     <button
@@ -488,7 +488,7 @@ export function SkipButton({ label, lifted, inert, onSkip }: SkipButtonProps) {
 }
 
 interface SkippedNoteProps {
-  /** `the intro`, `the recap`, or `the recap and the intro`. */
+  /** `the intro`, `the recap`, `the recap and the intro`, or `the credits`. */
   what: string;
   lifted: boolean;
   inert: boolean;

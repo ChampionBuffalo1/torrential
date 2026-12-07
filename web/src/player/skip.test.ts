@@ -6,9 +6,9 @@ const intro: Part = { kind: "intro", start: 60, end: 120 };
 const credits: Part = { kind: "credits", start: 540, end: 600 };
 const none = new Set<PartKind>();
 
-test("A time is in the recap or intro that spans it, never in the credits or a cold open", () => {
+test("A time is in the recap, intro or credits that spans it, never in a cold open", () => {
   const parts = [recap, intro, credits];
-  expect([0, 29.9, 30, 45, 60, 119, 120, 550].map((time) => skippableAt(parts, time)?.kind ?? null)).toEqual([
+  expect([0, 29.9, 30, 45, 60, 119, 120, 539, 550, 600].map((time) => skippableAt(parts, time)?.kind ?? null)).toEqual([
     "recap",
     "recap",
     null,
@@ -16,6 +16,8 @@ test("A time is in the recap or intro that spans it, never in the credits or a c
     "intro",
     "intro",
     null,
+    null,
+    "credits",
     null,
   ]);
 });
@@ -35,6 +37,7 @@ test("A recap and an intro go in one jump only when under 3 s apart", () => {
   const longer: Part = { kind: "recap", start: 0, end: 58 };
   expect(jumpEnd(jump([overlapping, longer], overlapping))).toBe(58);
   expect(jumpEnd(jump([recap, intro, credits], intro))).toBe(120);
+  expect(jump([recap, intro, credits], credits)).toEqual([credits]);
 });
 
 test("Coming into a part skips it once, only in automatic mode, and not after Undo or a seek into it", () => {
@@ -44,6 +47,8 @@ test("Coming into a part skips it once, only in automatic mode, and not after Un
   expect(autoSkips("auto", null, none)).toBe(false);
   expect(autoSkips("auto", intro, new Set(["intro"]))).toBe(false);
   expect(autoSkips("auto", recap, new Set(["intro"]))).toBe(true);
+  expect(autoSkips("auto", credits, new Set(["intro"]))).toBe(true);
+  expect(autoSkips("auto", credits, new Set(["credits"]))).toBe(false);
 });
 
 test("The button shows in button mode, and in automatic mode where the skip did not fire", () => {
@@ -53,4 +58,5 @@ test("The button shows in button mode, and in automatic mode where the skip did 
   expect(buttonShows("auto", intro, 70, none)).toBe(false);
   expect(buttonShows("auto", intro, 70, new Set(["intro"]))).toBe(true);
   expect(buttonShows("button", null, 70, none)).toBe(false);
+  expect(buttonShows("button", credits, 560, none)).toBe(true);
 });

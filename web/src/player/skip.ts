@@ -26,12 +26,15 @@ export function fitting(segments: Segments, duration: number): Part[] {
     .sort((a, b) => a.start - b.start);
 }
 
-/** The recap or intro that `time` is in. */
+/** The recap, intro or credits that `time` is in. */
 export function skippableAt(parts: Part[], time: number): Part | null {
-  return parts.find((part) => part.kind !== "credits" && part.start <= time && time < part.end) ?? null;
+  return parts.find((part) => part.start <= time && time < part.end) ?? null;
 }
 
-/** The parts one press passes: `part`, and a recap or intro that follows within `JOINED` seconds. */
+/**
+ * The parts one press passes: `part`, and a recap or intro that follows within `JOINED` seconds. Credits go alone,
+ * and when they run to the end of the file, passing them ends the video.
+ */
 export function jump(parts: Part[], part: Part): Part[] {
   const passed = [part];
   for (const next of parts) {
@@ -99,7 +102,7 @@ export interface Skipping {
   dismiss: () => void;
 }
 
-/** Skips recaps and intros as `mode` says, and keeps which ones the person chose to watch. */
+/** Skips recaps, intros and credits as `mode` says, and keeps which ones the person chose to watch. */
 export function useSkipping(
   video: VideoStore,
   parts: Part[],
@@ -124,10 +127,11 @@ export function useSkipping(
     (time: number) => {
       seekingOurs.current = true;
       seekTo(time);
-      inside.current = skippableAt(parts, time);
+      // Where the seek landed: it stops short of the file's end, which can still be in the credits just passed.
+      inside.current = skippableAt(parts, element.currentTime);
       setOffered(null);
     },
-    [parts, seekTo],
+    [parts, element, seekTo],
   );
 
   const pass = useCallback(
