@@ -2,3 +2,15 @@
 # nextest reports it as flaky.
 [profile.ci]
 retries = 1
+# Most slow tests wait on a peer, a timeout or a fake TV rather than use a core, so CI runs three
+# tests for each of its four cores.
+test-threads = 12
+
+# The slowest tests start first, so none is left running alone at the end.
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential-engine::engine) | (binary_id(torrential::e2e) & test(/^(swarm|golden|titles|update)::/))'
+priority = 100
+
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential::e2e) | test(/^daemon::tests::(cast|titles|plays|accounts)::/) | test(/^segments::/)'
+priority = 50
