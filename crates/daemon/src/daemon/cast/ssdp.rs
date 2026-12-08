@@ -14,6 +14,8 @@ pub const GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(239, 255, 255, 2
 pub const RENDERER: &str = "urn:schemas-upnp-org:device:MediaRenderer:1";
 /// How long a device may wait before it answers, in seconds. A search listens one second more.
 const MX: u64 = 2;
+/// A test's fake renderer answers at once from this machine.
+const AT_LISTEN: Duration = Duration::from_secs(1);
 /// UPnP 1.1 asks for 2, so a search stays on the home network.
 const TTL: u32 = 2;
 /// A search is sent twice, since a lost datagram is never sent again.
@@ -85,7 +87,11 @@ pub async fn search(find: Find, sources: &[Ipv4Addr]) -> io::Result<Answers> {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let mut answers = Answers::default();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(MX + 1);
+    let listen = match find {
+        Find::Multicast => Duration::from_secs(MX + 1),
+        Find::At(_) => AT_LISTEN,
+    };
+    let deadline = tokio::time::Instant::now() + listen;
     let link_local = sources.iter().any(Ipv4Addr::is_link_local);
     let mut tasks = tokio::task::JoinSet::new();
     for socket in sockets {
