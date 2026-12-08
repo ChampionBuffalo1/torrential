@@ -11,6 +11,7 @@ pub(crate) mod turnstile;
 pub(crate) use limits::Tries;
 pub(crate) use screen::screen;
 
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -266,6 +267,23 @@ impl Accounts {
             })
             .map_err(|e| self.fail(e))?;
         rows.map(|row| row.map_err(|e| self.fail(e))).collect()
+    }
+
+    /// The screens each person's sessions open at `now` are on, each named once, A to Z.
+    pub(crate) fn screens(&self, now: i64) -> Result<HashMap<UserId, BTreeSet<String>>, Error> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(&format!("SELECT user, agent FROM sessions WHERE agent IS NOT NULL AND {LIVE}"))
+            .map_err(|e| self.fail(e))?;
+        let rows = stmt
+            .query_map(named_params! {":now": now}, |r| Ok((r.get::<_, UserId>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| self.fail(e))?;
+        let mut screens: HashMap<UserId, BTreeSet<String>> = HashMap::new();
+        for row in rows {
+            let (user, agent) = row.map_err(|e| self.fail(e))?;
+            screens.entry(user).or_default().extend(screen(&agent));
+        }
+        Ok(screens)
     }
 
     /// The admin added first, who owns what was there before accounts and what this user's
