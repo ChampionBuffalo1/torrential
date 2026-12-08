@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { amount, gridStep, unitFor } from "./chart";
+import { axisLabel, bucketName, gridStep } from "./chart";
 
 test("gridlines fall every 10 hours, or at a round step that draws 3 to 5 of them", () => {
   expect(gridStep(32)).toBe(10);
@@ -13,15 +13,21 @@ test("gridlines fall every 10 hours, or at a round step that draws 3 to 5 of the
   }
 });
 
-test("a page reads in the largest unit that leaves no figure under one", () => {
-  const minutes = unitFor([96, 0.05, 0]);
-  expect([minutes.name, amount(96, minutes), amount(0.05, minutes), amount(0.004, minutes)]).toEqual([
-    "Minutes",
-    "5,760 min",
-    "3 min",
-    "<1 min",
-  ]);
-  expect(amount(1.25, unitFor([1.25, 30]))).toBe("1.3 h");
-  expect(amount(36, unitFor([36, 48]))).toBe("1.5 d");
-  expect(unitFor([0, 0]).name).toBe("Hours");
+/** A local midnight, as the route's buckets start in this browser's time zone. */
+const at = (month: number, day: number) => new Date(2026, month - 1, day).getTime() / 1000;
+
+test("7 and 30 days have a bar a day, 90 days a week, and a year a month", () => {
+  expect(bucketName("7d", at(11, 11))).toBe("Wed, Nov 11");
+  expect(bucketName("30d", at(11, 11))).toBe("Wed, Nov 11");
+  expect(bucketName("90d", at(11, 9))).toBe("Week of Nov 9");
+  expect(bucketName("year", at(11, 1))).toBe("November 2026");
+});
+
+test("axis labels name the weekday in a week, the month only when it changes, and the month in a year", () => {
+  expect(axisLabel("7d", at(11, 10), null)).toBe("Tue");
+  expect(axisLabel("30d", at(11, 30), null)).toBe("Nov 30");
+  expect(axisLabel("30d", at(12, 1), at(11, 30))).toBe("Dec 1");
+  expect(axisLabel("30d", at(12, 2), at(12, 1))).toBe("2");
+  expect(axisLabel("90d", at(11, 9), at(11, 2))).toBe("9");
+  expect(axisLabel("year", at(4, 1), at(3, 1))).toBe("Apr");
 });

@@ -14,7 +14,10 @@ export type Route =
   | { page: "watch"; ref: string; file: number | null; choose: boolean }
   /** `user` names the person whose downloads are shown, or everyone's. */
   | { page: "downloads"; user: string | null }
-  | { page: "admin"; range: Range }
+  /** The Activity page, filtered to one person by name or to everyone. */
+  | { page: "admin"; person: string | null; range: Range }
+  /** Adding, resetting and removing people. */
+  | { page: "people" }
   | { page: "missing" };
 
 const CHANGED = "torrential:navigate";
@@ -57,11 +60,22 @@ function parse(href: string): Route {
     return { page: "watch", ref: parts[1]!, file: file === null ? null : Number(file), choose: query.has("choose") };
   }
   if (parts[0] === "downloads" && parts.length === 1) return { page: "downloads", user: query.get("user") };
-  if (parts[0] === "admin" && parts.length === 1) {
-    const range = query.get("range");
-    return { page: "admin", range: range === "4w" || range === "year" ? range : "12w" };
-  }
+  if (parts[0] === "admin" && parts.length === 1) return { page: "admin", ...adminView(query) };
+  if (parts[0] === "admin" && parts[1] === "people" && parts.length === 2) return { page: "people" };
   return { page: "missing" };
+}
+
+const RANGES: readonly Range[] = ["7d", "30d", "90d", "year"];
+/** Ranges an older address names: 4 weeks opens 30 days, and 12 weeks 90. */
+const OLD_RANGES: Partial<Record<string, Range>> = { "4w": "30d", "12w": "90d" };
+
+/** The person and range an Activity address names. No range, or one it does not know, is 30 days. */
+export function adminView(query: URLSearchParams): { person: string | null; range: Range } {
+  const range = query.get("range") ?? "";
+  return {
+    person: query.get("person") || null,
+    range: RANGES.find((known) => known === range) ?? OLD_RANGES[range] ?? "30d",
+  };
 }
 
 function withQuery(path: string, params: URLSearchParams): string {
@@ -96,8 +110,11 @@ export function downloadsPath(user?: string): string {
   return withQuery("/downloads", new URLSearchParams(user ? { user } : {}));
 }
 
-export function adminPath(range: Range): string {
-  return withQuery("/admin", new URLSearchParams(range === "12w" ? {} : { range }));
+export function adminPath({ person, range }: { person: string | null; range: Range }): string {
+  const params = new URLSearchParams();
+  if (person) params.set("person", person);
+  if (range !== "30d") params.set("range", range);
+  return withQuery("/admin", params);
 }
 
 export function watchPath(ref: string, file?: number): string {

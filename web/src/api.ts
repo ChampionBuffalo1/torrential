@@ -605,7 +605,8 @@ export function people(signal?: AbortSignal): Promise<People> {
   return request<People>("/api/admin/users", { signal });
 }
 
-export type Range = "4w" | "12w" | "year";
+/** The Activity page's rolling range, ending now: a day a bar for 7 and 30 days, a week for 90, a month for a year. */
+export type Range = "7d" | "30d" | "90d" | "year";
 
 /** Hours watched in `range`, by this browser's days and weeks. */
 export function watchTime(range: Range, signal?: AbortSignal): Promise<WatchTime> {

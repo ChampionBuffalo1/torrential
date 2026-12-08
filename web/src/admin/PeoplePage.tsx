@@ -7,14 +7,11 @@ import {
   type People,
   people,
   type Person,
-  type Range,
   removePerson,
   rename,
   resetPassword,
   type Role,
   setRole,
-  type WatchTime,
-  watchTime,
 } from "../api";
 import { loadAccount, useUser } from "../lib/account";
 import { setTitle } from "../lib/brand";
@@ -25,17 +22,10 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Header } from "../ui/Header";
 import { PasswordInput } from "../ui/PasswordForm";
-import { amount, sparkline, type Unit } from "./chart";
-import { Chart, Stats, type Tracked, unitOf } from "./Insights";
 
 const FIELD =
   "w-full rounded-xl border border-rule bg-raised px-3.5 py-3 text-base text-ink outline-none focus:border-action tv:focus:outline-solid";
 const ROLES: Record<Role, string> = { admin: "Admin", viewer: "Viewer" };
-const RANGES: Record<Range, [string, string]> = {
-  "4w": ["4 weeks", "4 wk"],
-  "12w": ["12 weeks", "12 wk"],
-  year: ["Year", "year"],
-};
 
 type Open =
   | { dialog: "add" }
@@ -296,16 +286,11 @@ function PersonRow({
   person,
   place,
   you,
-  watched,
-  unit,
   open,
 }: {
   person: Person;
   place: number;
   you: boolean;
-  /** Their hours and weekly trend, absent while watch time is off. */
-  watched: Tracked["people"][number] | null | undefined;
-  unit: Unit | null;
   open: (open: Open) => void;
 }) {
   const cell = "border-t border-white/6 px-4 py-3";
@@ -327,25 +312,6 @@ function PersonRow({
         </span>
       </td>
       <td className={cell}>{ROLES[person.role]}</td>
-      {watched !== undefined && (
-        <>
-          <td className={`${cell} text-right text-ink`}>{watched && unit && amount(watched.hours, unit)}</td>
-          <td className={cell}>
-            {watched && (
-              <svg aria-hidden="true" viewBox="0 0 100 24" preserveAspectRatio="none" className="block h-6 w-16">
-                <polyline
-                  points={sparkline(watched.trend)}
-                  fill="none"
-                  stroke={personColor(place)}
-                  strokeWidth={1.6}
-                  strokeLinejoin="round"
-                  vectorEffect="non-scaling-stroke"
-                />
-              </svg>
-            )}
-          </td>
-        </>
-      )}
       <td className={`${cell} text-right`}>{person.in_history}</td>
       <td className={`${cell} text-right`}>{bytes(person.space)}</td>
       <td className={`${cell} whitespace-nowrap text-pencil`}>{seen.charAt(0).toUpperCase() + seen.slice(1)}</td>
@@ -403,83 +369,40 @@ function SignInElsewhere({ reach }: { reach: People["reach"] }) {
   );
 }
 
-export function AdminPage({ range }: { range: Range }) {
+/** Account management: add, reset and remove people, and where another device signs in. */
+export function PeoplePage() {
   const user = useUser();
   const [everyone, setEveryone] = useState<People | null>(null);
-  const [report, setReport] = useState<WatchTime | null>(null);
-  const [changes, setChanges] = useState(0);
   const [problem, setProblem] = useState<ApiError | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
   useEffect(() => {
-    setTitle("Watch time", true);
+    setTitle("People", true);
     const stop = new AbortController();
     people(stop.signal).then(setEveryone, (thrown) => {
       if (!stop.signal.aborted) setProblem(asApiError(thrown));
     });
     return () => stop.abort();
   }, []);
-  useEffect(() => {
-    const stop = new AbortController();
-    watchTime(range, stop.signal).then(setReport, (thrown) => {
-      if (!stop.signal.aborted) setProblem(asApiError(thrown));
-    });
-    return () => stop.abort();
-  }, [range, changes]);
   const users = everyone?.users ?? [];
-  const done = (changed: People) => {
-    setEveryone(changed);
-    setChanges((count) => count + 1);
-  };
   const close = () => setOpen(null);
   const head = "border-b border-rule px-4 py-2.5 font-medium whitespace-nowrap";
-  const tracked = report?.tracking === "on" ? report : null;
-  const unit = tracked && unitOf(tracked);
-  const watched = (person: Person) =>
-    report?.tracking === "off" ? undefined : (tracked?.people.find((other) => other.name === person.name) ?? null);
   return (
     <div className="mx-auto flex min-h-dvh max-w-5xl flex-col px-page pb-16">
       <Header current="admin" />
       <main className="flex flex-col gap-7 pt-[min(3vh,--spacing(6))]">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-lg font-medium text-ink">Watch time</h1>
-          {report?.tracking !== "off" && (
-            <nav aria-label="Range" className="flex gap-0.5 rounded-[0.625rem] border border-rule bg-raised p-0.75">
-              {Object.entries(RANGES).map(([value, [label]]) => (
-                <Link
-                  key={value}
-                  href={adminPath(value as Range)}
-                  replace
-                  aria-current={value === range ? "page" : undefined}
-                  className="rounded-[0.4375rem] px-3 py-1.25 text-sm text-soft hover:text-ink aria-[current=page]:bg-white/10 aria-[current=page]:font-medium aria-[current=page]:text-ink"
-                >
-                  {label}
-                </Link>
-              ))}
-            </nav>
-          )}
-        </div>
-        {problem && (
-          <p role="alert" className="text-sm text-pretty text-error">
-            {sentence(problem.message)}
-            {problem.hint && <span className="text-pencil"> {sentence(problem.hint)}</span>}
-          </p>
-        )}
-        {report?.tracking === "off" && (
-          <p className="rounded-xl border border-rule bg-raised px-4 py-3.5 text-sm text-pencil">
-            Watch time is off in config.yaml
-          </p>
-        )}
-        {tracked && unit && (
-          <>
-            <Stats report={tracked} range={range} unit={unit} />
-            <Chart report={tracked} range={range} unit={unit} />
-          </>
-        )}
         <section aria-labelledby="people" className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="people" className="text-sm font-medium text-ink">
-              People
-            </h2>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <Link
+                href={adminPath({ person: null, range: "30d" })}
+                className="relative hit-area rounded-sm text-xs tracking-wide text-pencil uppercase hover:text-ink"
+              >
+                Activity
+              </Link>
+              <h1 id="people" className="text-2xl font-semibold tracking-tight text-ink">
+                People
+              </h1>
+            </div>
             <Button variant="primary" onClick={() => setOpen({ dialog: "add" })}>
               <svg
                 aria-hidden="true"
@@ -495,10 +418,16 @@ export function AdminPage({ range }: { range: Range }) {
               Add person
             </Button>
           </div>
+          {problem && (
+            <p role="alert" className="text-sm text-pretty text-error">
+              {sentence(problem.message)}
+              {problem.hint && <span className="text-pencil"> {sentence(problem.hint)}</span>}
+            </p>
+          )}
           {everyone && (
             <>
               <div className="relative overflow-x-auto rounded-xl border border-rule">
-                <table className="w-full min-w-190 border-collapse text-left text-sm tabular-nums">
+                <table className="w-full min-w-150 border-collapse text-left text-sm tabular-nums">
                   <thead className="text-[0.8125rem] text-pencil">
                     <tr>
                       <th scope="col" className={`${head} sticky left-0 bg-paper`}>
@@ -507,16 +436,6 @@ export function AdminPage({ range }: { range: Range }) {
                       <th scope="col" className={head}>
                         Role
                       </th>
-                      {report?.tracking !== "off" && (
-                        <>
-                          <th scope="col" className={`${head} text-right whitespace-nowrap`}>
-                            {unit?.name ?? "Hours"}, {RANGES[range][1]}
-                          </th>
-                          <th scope="col" className={`${head} w-24`}>
-                            Trend
-                          </th>
-                        </>
-                      )}
                       <th scope="col" className={`${head} text-right`}>
                         In history
                       </th>
@@ -538,8 +457,6 @@ export function AdminPage({ range }: { range: Range }) {
                         person={person}
                         place={place}
                         you={person.id === user.id}
-                        watched={watched(person)}
-                        unit={unit}
                         open={setOpen}
                       />
                     ))}
@@ -557,17 +474,17 @@ export function AdminPage({ range }: { range: Range }) {
         </section>
         {everyone && <SignInElsewhere reach={everyone.reach} />}
       </main>
-      {open?.dialog === "add" && <AddDialog onClose={close} onDone={done} />}
-      {open?.dialog === "reset" && <ResetDialog person={open.person} onClose={close} onDone={done} />}
+      {open?.dialog === "add" && <AddDialog onClose={close} onDone={setEveryone} />}
+      {open?.dialog === "reset" && <ResetDialog person={open.person} onClose={close} onDone={setEveryone} />}
       {open?.dialog === "remove" && (
         <RemoveDialog
           person={open.person}
           heir={users.find((other) => other.role === "admin" && other.id !== open.person.id)?.name}
           onClose={close}
-          onDone={done}
+          onDone={setEveryone}
         />
       )}
-      {open?.dialog === "edit" && <EditDialog person={open.person} onClose={close} onDone={done} />}
+      {open?.dialog === "edit" && <EditDialog person={open.person} onClose={close} onDone={setEveryone} />}
     </div>
   );
 }
