@@ -1,5 +1,6 @@
 import { StrictMode, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
+import { ActivityPage } from "./admin/activity/ActivityPage";
 import { PeoplePage } from "./admin/PeoplePage";
 import { CastBar } from "./cast/CastBar";
 import { DownloadsPage } from "./downloads/DownloadsPage";
@@ -43,6 +44,7 @@ function App() {
     case "downloads":
       return role === "admin" ? <DownloadsPage user={route.user} /> : <Away />;
     case "admin":
+      return role === "admin" ? <ActivityPage person={route.person} range={route.range} /> : <Away />;
     case "people":
       return role === "admin" ? <PeoplePage /> : <Away />;
     case "missing":
