@@ -3,11 +3,13 @@
 
 mod limits;
 mod password;
+mod screen;
 #[cfg(test)]
 mod tests;
 pub(crate) mod turnstile;
 
 pub(crate) use limits::Tries;
+pub(crate) use screen::screen;
 
 use std::fmt;
 use std::net::IpAddr;

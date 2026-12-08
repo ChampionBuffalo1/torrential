@@ -10,7 +10,7 @@ use serde_json::Value;
 use torrential_core::title::title_name;
 use torrential_core::{Error, ErrorCode, TitleCard, TitleId, VideoRef};
 
-use super::super::accounts::{Role, User, UserId};
+use super::super::accounts::{Role, User, UserId, screen};
 use super::super::ctx::Ctx;
 use super::super::http::Request;
 use super::{number, value};
@@ -346,40 +346,6 @@ fn row(done: Done, names: &HashMap<&UserId, &str>, titles: &HashMap<TitleId, Tit
     Some(Row { at: done.at, name, kind, what, place, ip })
 }
 
-/// A browser's user agent as its browser and system, as `Firefox on Windows`, or what of that it
-/// names.
-fn screen(agent: &str) -> Option<String> {
-    const BROWSERS: [(&str, &str); 9] = [
-        ("Edg", "Edge"),
-        ("OPR/", "Opera"),
-        ("SamsungBrowser", "Samsung Internet"),
-        ("Firefox/", "Firefox"),
-        ("FxiOS", "Firefox"),
-        ("CriOS", "Chrome"),
-        ("Chrome/", "Chrome"),
-        ("Safari/", "Safari"),
-        ("torrential/", "torrential"),
-    ];
-    const SYSTEMS: [(&str, &str); 10] = [
-        ("Web0S", "webOS"),
-        ("Tizen", "Tizen"),
-        ("iPhone", "iPhone"),
-        ("iPad", "iPad"),
-        ("Android", "Android"),
-        ("CrOS", "ChromeOS"),
-        ("Windows", "Windows"),
-        ("Mac OS X", "macOS"),
-        ("Macintosh", "macOS"),
-        ("Linux", "Linux"),
-    ];
-    let find =
-        |names: &[(&str, &'static str)]| names.iter().find(|(mark, _)| agent.contains(mark)).map(|(_, name)| *name);
-    match (find(&BROWSERS), find(&SYSTEMS)) {
-        (Some(browser), Some(system)) => Some(format!("{browser} on {system}")),
-        (one, other) => one.or(other).map(str::to_string),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,7 +395,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO sessions (id, user, token_hash, remember, agent, added_at, seen_at, seen_from) VALUES \
-             ('s', 'ada', zeroblob(32), 1, 'Mozilla/5.0 (Windows NT 10.0) Gecko/20100101 Firefox/133.0', ?1, ?1, '192.168.1.5')",
+             ('s', 'ada', zeroblob(32), 1, 'mozilla/5.0 (windows nt 10.0) gecko/20100101 firefox/133.0', ?1, ?1, '192.168.1.5')",
             [NOW - 400],
         )
         .unwrap();
@@ -483,14 +449,5 @@ mod tests {
         }
         assert_eq!(times(&conn, i64::MAX, 2), (vec![NOW - 80, NOW - 90, NOW - 90], true));
         assert_eq!(times(&conn, NOW - 90, 2), (vec![NOW - 100, NOW - 900], false));
-    }
-
-    #[test]
-    fn a_user_agent_reads_as_browser_and_system() {
-        let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1";
-        let edge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0";
-        assert_eq!(screen(iphone).as_deref(), Some("Safari on iPhone"));
-        assert_eq!(screen(edge).as_deref(), Some("Edge on Windows"));
-        assert_eq!(screen("curl/8.5.0"), None);
     }
 }
