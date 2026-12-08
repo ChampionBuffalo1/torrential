@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { type Job, type JobEvent, type JobState, watchJobs } from "../api";
+import { type Job, type JobEvent, type JobState, type Storage, watchJobs } from "../api";
 
 export interface JobsView {
   /** `lost` while the engine cannot be reached. The browser keeps trying, and a snapshot follows when it answers. */
@@ -84,6 +84,16 @@ export const STATE_WORDS: Record<JobState, string> = {
 /** Why a download that needs peers gets none: the network interface torrents are bound to is down. */
 export function waiting(job: Job): string | null {
   return job.waiting_for ? `Waiting for ${job.waiting_for}` : null;
+}
+
+/** A download fetching pieces now: downloading, and not waiting for its network interface. */
+export function moving(job: Job): boolean {
+  return job.state === "downloading" && !job.waiting_for;
+}
+
+/** The user ID of whoever started `job`, the first to play it, as `shared` records. */
+export function starter(job: Job, shared: Storage | null): string | null {
+  return shared?.played_by[job.id]?.[0] ?? null;
 }
 
 /** The downloads the Downloads page shows: not those started from a link or in incognito. */

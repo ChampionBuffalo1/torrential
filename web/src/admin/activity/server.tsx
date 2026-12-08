@@ -1,7 +1,7 @@
 import { type CSSProperties, useEffect, useState } from "react";
 import { type ApiError, asApiError, type Job, type JobState, type Storage, storage } from "../../api";
 import { bytes, count, percent, rate, sentence } from "../../lib/format";
-import { listed, STATE_WORDS, useJobs, waiting } from "../../lib/jobs";
+import { listed, moving, STATE_WORDS, starter, useJobs, waiting } from "../../lib/jobs";
 import { readable } from "../../lib/release";
 import { Meter } from "../../ui/Meter";
 import { SHORT_ID } from "../../wire";
@@ -43,20 +43,15 @@ const CELL = "border-t border-white/6 px-3 py-2.5 text-soft";
 
 function stateTone(job: Job): string {
   if (job.state === "error") return "text-error";
-  return job.state === "downloading" && !job.waiting_for ? "text-action" : "text-soft";
+  return moving(job) ? "text-action" : "text-soft";
 }
 
-function DownloadRow({
-  job,
-  starter,
-  pick,
-  show,
-}: { job: Job; starter: string | null } & Pick<Section, "pick" | "show">) {
+function DownloadRow({ job, by, pick, show }: { job: Job; by: string | null } & Pick<Section, "pick" | "show">) {
   const name = readable(job.name ?? `${job.id.slice(0, SHORT_ID)}, no name yet`);
   const { progress } = job;
   const fraction = progress.size ? progress.verified / progress.size : 0;
-  const moving = job.state === "downloading" && !job.waiting_for;
-  const finding = moving || job.state === "metadata";
+  const going = moving(job);
+  const finding = going || job.state === "metadata";
   return (
     <tr>
       <td className={`${CELL} sticky left-0 bg-raised`}>
@@ -65,14 +60,14 @@ function DownloadRow({
         </div>
       </td>
       <td className={CELL}>
-        {starter ? (
+        {by ? (
           <button
             type="button"
-            title={`Show only ${starter}`}
-            onClick={() => pick(starter)}
+            title={`Show only ${by}`}
+            onClick={() => pick(by)}
             className="cursor-pointer rounded-sm hover:text-ink tv:focus:outline-solid"
           >
-            {starter}
+            {by}
           </button>
         ) : (
           "—"
@@ -86,17 +81,17 @@ function DownloadRow({
       <td className={CELL}>
         <div className="flex items-center gap-2">
           <div className="w-22">
-            <Meter fraction={fraction} label={`${name.title} downloaded`} tone={moving ? "action" : "muted"} />
+            <Meter fraction={fraction} label={`${name.title} downloaded`} tone={going ? "action" : "muted"} />
           </div>
           <span className="w-9">{percent(fraction)}</span>
         </div>
       </td>
-      <td className={`${CELL} whitespace-nowrap`}>{moving ? rate(progress.down_rate) : "—"}</td>
+      <td className={`${CELL} whitespace-nowrap`}>{going ? rate(progress.down_rate) : "—"}</td>
       <td className={CELL}>{finding ? progress.peers.toLocaleString("en") : "—"}</td>
       <td className={CELL}>
         {job.state === "error" ? (
           <span className="block min-w-48 text-pretty text-error">{sentence(job.error.message)}</span>
-        ) : moving && progress.eta !== null ? (
+        ) : going && progress.eta !== null ? (
           duration(progress.eta / 3600, show)
         ) : (
           "—"
@@ -109,14 +104,14 @@ function DownloadRow({
 function Downloads({
   jobs,
   loading,
-  starter,
+  startedBy,
   person,
   pick,
   show,
 }: {
   jobs: Job[];
   loading: boolean;
-  starter: (job: Job) => string | null;
+  startedBy: (job: Job) => string | null;
 } & Pick<Section, "person" | "pick" | "show">) {
   const going = jobs.filter((job) => job.state !== "done");
   return (
@@ -157,7 +152,7 @@ function Downloads({
             </thead>
             <tbody>
               {going.map((job) => (
-                <DownloadRow key={job.id} job={job} starter={starter(job)} pick={pick} show={show} />
+                <DownloadRow key={job.id} job={job} by={startedBy(job)} pick={pick} show={show} />
               ))}
             </tbody>
           </table>
@@ -283,11 +278,10 @@ export function Server({ person, show, pick, everyone }: Section) {
   const listedJobs = listed(all);
   const [shared, problem] = useStorage(listedJobs.map((job) => `${job.id}:${job.state}`).join());
   const picked = everyone.users.find((user) => user.name.toLowerCase() === person?.toLowerCase()) ?? null;
-  const starterId = (job: Job) => shared?.played_by[job.id]?.[0] ?? null;
-  const starter = (job: Job) => everyone.users.find((user) => user.id === starterId(job))?.name ?? null;
+  const startedBy = (job: Job) => everyone.users.find((user) => user.id === starter(job, shared))?.name ?? null;
   // Whose download each is arrives with the plays folder, so a picked person's list waits for it.
   const loading = link === "connecting" || (picked !== null && !shared && !problem);
-  const jobs = picked ? listedJobs.filter((job) => starterId(job) === picked.id) : listedJobs;
+  const jobs = picked ? listedJobs.filter((job) => starter(job, shared) === picked.id) : listedJobs;
   return (
     <section aria-labelledby="server-heading" className="flex flex-col gap-2.5">
       <h2 id="server-heading" className="text-sm font-medium text-ink">
@@ -297,7 +291,7 @@ export function Server({ person, show, pick, everyone }: Section) {
         <Downloads
           jobs={jobs}
           loading={loading}
-          starter={starter}
+          startedBy={startedBy}
           person={picked?.name ?? person}
           pick={pick}
           show={show}

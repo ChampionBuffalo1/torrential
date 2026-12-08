@@ -2,7 +2,7 @@ import { type CSSProperties, useEffect, useState } from "react";
 import { type ApiError, asApiError, change, type Job, type Storage, storage } from "../api";
 import { setTitle } from "../lib/brand";
 import { bytes, count, percent, rate, sentence, span } from "../lib/format";
-import { listed, STATE_WORDS, useJobs, waiting } from "../lib/jobs";
+import { listed, moving, STATE_WORDS, starter, useJobs, waiting } from "../lib/jobs";
 import { personColor } from "../lib/people";
 import { readable } from "../lib/release";
 import { downloadsPath, Link, watchPath } from "../router";
@@ -18,13 +18,13 @@ function facts(job: Job): string {
   const size = progress.size;
   const have =
     size === null ? null : job.state === "done" ? bytes(size) : `${bytes(progress.verified)} of ${bytes(size)}`;
-  const moving = job.state === "downloading" && !job.waiting_for;
+  const going = moving(job);
   return [
     waiting(job) ?? STATE_WORDS[job.state],
     have,
-    moving ? rate(progress.down_rate) : null,
-    moving ? count(progress.peers, "peer") : null,
-    moving && progress.eta !== null ? `${span(progress.eta)} left` : null,
+    going ? rate(progress.down_rate) : null,
+    going ? count(progress.peers, "peer") : null,
+    going && progress.eta !== null ? `${span(progress.eta)} left` : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -251,7 +251,7 @@ export function DownloadsPage({ user }: { user: string | null }) {
   const shared = useStorage(downloads.map((job) => job.id).join());
   const persons = people(shared);
   const playersOf = (job: Job) => shared?.played_by[job.id] ?? [];
-  const startedBy = (person: Person) => downloads.filter((job) => playersOf(job)[0] === person.id);
+  const startedBy = (person: Person) => downloads.filter((job) => starter(job, shared) === person.id);
   const chosen = persons.find((person) => person.name.toLowerCase() === user?.toLowerCase());
   const jobs = chosen ? startedBy(chosen) : downloads;
   const [problem, setProblem] = useState<ApiError | null>(null);
