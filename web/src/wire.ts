@@ -571,6 +571,10 @@ seen_at: number | null,
  */
 sessions: number,
 /**
+ * The IP addresses their open sessions last came from.
+ */
+ips: number,
+/**
  * Films and episodes they have a place in.
  */
 in_history: number,
@@ -636,8 +640,8 @@ export type TopKind = "film" | "series" | "link";
 
 export type TopTitle = {
 /**
- * From the catalog, or its IMDb ID when the catalog has none. A link play's download's
- * name, or its infohash once the download is gone.
+ * From the catalog, with the year, or its IMDb ID when the catalog has none. A link play's
+ * download's name, or its infohash once the download is gone.
  */
 name: string, kind: TopKind,
 /**
@@ -680,7 +684,7 @@ titles: Array<TopTitle>,
  */
 started: number,
 /**
- * Of those, the ones last left within 5% of their end.
+ * Of those, the ones last left in the credits.
  */
 finished: number,
 /**
@@ -690,11 +694,7 @@ watching: number,
 /**
  * With `person`: their percent of everyone's time.
  */
-share?: number,
-/**
- * With `person`: the IP addresses their open sessions last came from.
- */
-ips?: number, };
+share?: number, };
 
 export type Share = { user: string, name: string, bytes: number, };
 

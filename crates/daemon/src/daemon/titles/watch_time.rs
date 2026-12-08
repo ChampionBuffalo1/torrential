@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, TransactionBehavior, named_params, params};
-use torrential_core::watching::SAVE_EVERY;
+use rusqlite::{Connection, TransactionBehavior, params};
+use torrential_core::watching::{SAVE_EVERY, finished};
 use torrential_core::{Error, TorrentId, VideoRef};
 
-use super::super::accounts::{LIVE, UserId};
+use super::super::accounts::UserId;
 use super::super::db::{Db, sql_error};
 use super::watching::Screen;
 use crate::config::{Incognito, Telemetry};
@@ -172,27 +172,29 @@ impl WatchTime {
     }
 
     /// The videos `user`, or anyone, has watch time of from `from` to `to`, and how many of those
-    /// they last left within 5% of their end. Incognito plays are not counted.
+    /// they last left [finished]. Incognito plays are not counted.
     pub fn started(&self, from: i64, to: i64, user: Option<&UserId>) -> Result<(u32, u32), Error> {
-        self.conn()
-            .query_row(
-                "SELECT count(*), coalesce(sum((SELECT position >= 0.95 * duration FROM watched \
-                 WHERE watched.video = played.video AND (?3 IS NULL OR watched.user = ?3) \
-                 ORDER BY updated_at DESC LIMIT 1)), 0) \
+        let fail = |e| sql_error(&self.path, e);
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT watched.position, watched.duration \
                  FROM (SELECT DISTINCT video FROM watch_time WHERE hour >= ?1 AND hour < ?2 \
-                 AND kind != 'incognito' AND (?3 IS NULL OR user = ?3)) AS played",
-                params![from, to, user],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                 AND kind != 'incognito' AND (?3 IS NULL OR user = ?3)) AS played \
+                 LEFT JOIN watched ON watched.rowid = (SELECT rowid FROM watched \
+                 WHERE video = played.video AND (?3 IS NULL OR user = ?3) ORDER BY updated_at DESC LIMIT 1)",
             )
-            .map_err(|e| sql_error(&self.path, e))
-    }
-
-    /// The IP addresses `user`'s open sessions last came from.
-    pub fn ips(&self, user: &UserId, now: i64) -> Result<u32, Error> {
-        let sql = format!("SELECT count(DISTINCT seen_from) FROM sessions WHERE user = :user AND {LIVE}");
-        self.conn()
-            .query_row(&sql, named_params! {":user": user, ":now": now}, |r| r.get(0))
-            .map_err(|e| sql_error(&self.path, e))
+            .map_err(fail)?;
+        let rows = stmt
+            .query_map(params![from, to, user], |r| Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, Option<f64>>(1)?)))
+            .map_err(fail)?;
+        let (mut started, mut done) = (0, 0);
+        for row in rows {
+            let (position, duration) = row.map_err(fail)?;
+            started += 1;
+            done += u32::from(position.is_some_and(|position| finished(position, duration)));
+        }
+        Ok((started, done))
     }
 }
 
@@ -352,33 +354,16 @@ mod tests {
                  ('ada', {hour}, 'tt0063350', 'title', 600), ('bo', {hour}, 'tt9999901:1:1', 'title', 600),
                  ('bo', {hour}, '', 'incognito', 600), ('bo', {before}, 'tt0100258', 'title', 600);
              INSERT INTO watched (user, video, title, position, duration, updated_at) VALUES
-                 ('ada', 'tt0063350', 'tt0063350', 96, 100, 1), ('bo', 'tt9999901:1:1', 'tt9999901', 10, 100, 1);",
+                 ('ada', 'tt0063350', 'tt0063350', 5600, 5760, 1), ('bo', 'tt9999901:1:1', 'tt9999901', 2300, 2400, 1);",
             before = hour - 3600,
         ))
         .unwrap();
         drop(conn);
         let (to, ada, bo) = (hour + 3600, UserId::from("ada"), UserId::from("bo"));
+        // Ada stopped in the film's credits; Bo 100 seconds before the end, short of the episode's.
         assert_eq!(fake.time.started(hour, to, None).unwrap(), (2, 1));
         assert_eq!(fake.time.started(hour, to, Some(&ada)).unwrap(), (1, 1));
         assert_eq!(fake.time.started(hour, to, Some(&bo)).unwrap(), (1, 0));
-    }
-
-    #[test]
-    fn ips_count_the_addresses_of_open_sessions() {
-        let (fake, _dir) = Fake::new(Telemetry::default());
-        let now = HOUR as i64;
-        fake.time
-            .conn()
-            .execute_batch(&format!(
-                "INSERT INTO sessions (id, user, token_hash, remember, added_at, seen_at, seen_from) VALUES
-                     ('a', 'ada', randomblob(32), 0, 1, {now}, '192.168.1.24'),
-                     ('b', 'ada', randomblob(32), 0, 1, {now}, '192.168.1.24'),
-                     ('c', 'ada', randomblob(32), 1, {now}, 1, '100.64.12.7'),
-                     ('d', 'ada', randomblob(32), 0, 1, {gone}, '203.0.113.9');",
-                gone = now - 13 * 3600,
-            ))
-            .unwrap();
-        assert_eq!(fake.time.ips(&UserId::from("ada"), now).unwrap(), 2);
     }
 
     #[test]

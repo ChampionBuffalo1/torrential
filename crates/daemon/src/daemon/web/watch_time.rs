@@ -1,20 +1,23 @@
 //! `GET /api/admin/watch-time?range=7d|30d|90d|year&offset=<minutes>&person=<name>`: the time
 //! watched in a range, for the admin page's Watching section. Days, weeks, months and hours are
 //! the browser's, `offset` minutes east of UTC. With `person`, every figure is theirs.
+//!
+//! One offset holds for the whole range, so across a daylight-saving change the hours on the
+//! other side of it are off by one.
 
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::Value;
 use torrential_core::units::civil_from_days;
-use torrential_core::{Error, ErrorCode, TitleId};
+use torrential_core::{Error, ErrorCode, VideoRef};
 
 use super::super::accounts::UserId;
 use super::super::ctx::Ctx;
 use super::super::http::Request;
 use super::super::owner::Command;
 use super::super::titles::watch_time::Hour;
-use super::{number, value};
+use super::{number, users, value};
 
 const DAY: i64 = 86_400;
 /// Titles listed under What was watched.
@@ -48,7 +51,7 @@ pub(super) enum Report {
         titles: Vec<TopTitle>,
         /// Films, episodes and link plays watched in the range.
         started: u32,
-        /// Of those, the ones last left within 5% of their end.
+        /// Of those, the ones last left in the credits.
         finished: u32,
         /// Everyone who watched in the range, whoever `person` is.
         watching: u32,
@@ -56,10 +59,6 @@ pub(super) enum Report {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional))]
         share: Option<f64>,
-        /// With `person`: the IP addresses their open sessions last came from.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
-        ips: Option<u32>,
     },
 }
 
@@ -110,8 +109,8 @@ pub(super) struct Busiest {
 #[derive(Serialize, Debug, PartialEq)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct TopTitle {
-    /// From the catalog, or its IMDb ID when the catalog has none. A link play's download's
-    /// name, or its infohash once the download is gone.
+    /// From the catalog, with the year, or its IMDb ID when the catalog has none. A link play's
+    /// download's name, or its infohash once the download is gone.
     name: String,
     kind: TopKind,
     /// The series' episodes watched.
@@ -134,24 +133,13 @@ pub(super) async fn report(ctx: &Ctx, request: &Request) -> Result<Value, Error>
     if !watch_time.on() {
         return value(Report::Off);
     }
-    let offset = number::<i64>(request, "offset")?.unwrap_or(0);
-    let now = torrential_core::time::now();
-    let span = Span::new(request.param("range").as_deref(), offset, now)?;
-    let person = match request.param("person") {
-        Some(name) => Some(
-            ctx.accounts
-                .find(&name)?
-                .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no one has the username {name}")))?
-                .id,
-        ),
-        None => None,
-    };
+    let span = Span::parse(request, torrential_core::time::now())?;
+    let person = request.param("person").map(|name| users::named(ctx, &name)).transpose()?.map(|user| user.id);
     let rows = watch_time.rows(span.before(), span.end())?;
     let Tally { buckets, kinds, change, heat, busiest, mut titles, watching, share } =
         tally(&span, &rows, person.as_ref());
     name(ctx, &mut titles).await?;
     let (started, finished) = watch_time.started(span.start(), span.end(), person.as_ref())?;
-    let ips = person.as_ref().map(|person| watch_time.ips(person, now)).transpose()?;
     value(Report::On {
         buckets,
         kinds,
@@ -164,12 +152,12 @@ pub(super) async fn report(ctx: &Ctx, request: &Request) -> Result<Value, Error>
         finished,
         watching,
         share,
-        ips,
     })
 }
 
-/// A range's buckets, as the local days each starts on and the day after the last.
-struct Span {
+/// The `range` and `offset` of an admin request: its buckets, as the local days each starts on
+/// and the day after the last.
+pub(super) struct Span {
     edges: Vec<i64>,
     /// The browser's seconds east of UTC.
     shift: i64,
@@ -177,6 +165,11 @@ struct Span {
 }
 
 impl Span {
+    /// Reads `range`, 30 days unless given, and `offset`, 0 unless given, at `now`.
+    pub(super) fn parse(request: &Request, now: i64) -> Result<Self, Error> {
+        Self::new(request.param("range").as_deref(), number(request, "offset")?.unwrap_or(0), now)
+    }
+
     fn new(range: Option<&str>, offset: i64, now: i64) -> Result<Self, Error> {
         if offset.abs() > 18 * 60 {
             return Err(Error::new(ErrorCode::Usage, format!("offset={offset} is not minutes from UTC")));
@@ -198,30 +191,43 @@ impl Span {
         Ok(Self { edges, shift, now })
     }
 
-    fn utc(&self, day: i64) -> i64 {
+    /// Unix seconds at the start of the local day `day`.
+    pub(super) fn utc(&self, day: i64) -> i64 {
         day * DAY - self.shift
     }
 
-    fn start(&self) -> i64 {
+    /// Unix seconds at the range's first midnight.
+    pub(super) fn start(&self) -> i64 {
         self.utc(self.edges[0])
     }
 
-    fn end(&self) -> i64 {
+    /// Unix seconds at the midnight after the range's last day.
+    pub(super) fn end(&self) -> i64 {
         self.utc(self.edges[self.edges.len() - 1])
     }
 
     /// The start of the time before the range that is as long as the range so far.
-    fn before(&self) -> i64 {
+    pub(super) fn before(&self) -> i64 {
         2 * self.start() - self.now
     }
 
     /// The range's days so far, today included.
-    fn days(&self) -> i64 {
-        (self.now + self.shift).div_euclid(DAY) - self.edges[0] + 1
+    pub(super) fn days(&self) -> i64 {
+        self.today() - self.edges[0] + 1
+    }
+
+    /// The local day it is, counted from January 1 1970.
+    pub(super) fn today(&self) -> i64 {
+        (self.now + self.shift).div_euclid(DAY)
+    }
+
+    /// The local day `at`, in Unix seconds, falls on.
+    pub(super) fn day(&self, at: i64) -> i64 {
+        (at + self.shift).div_euclid(DAY)
     }
 
     /// The bucket of the local day `day`, if the range has it.
-    fn bucket(&self, day: i64) -> Option<usize> {
+    pub(super) fn bucket(&self, day: i64) -> Option<usize> {
         let after = self.edges.partition_point(|&edge| edge <= day);
         (1..self.edges.len()).contains(&after).then(|| after - 1)
     }
@@ -273,8 +279,7 @@ fn tally(span: &Span, rows: &[Hour], person: Option<&UserId>) -> Tally {
     let mut played: HashMap<&str, Played> = HashMap::new();
     for row in rows {
         let amount = row.seconds / 3600.0;
-        let local = row.hour + span.shift;
-        let day = local.div_euclid(DAY);
+        let day = span.day(row.hour);
         let Some(bucket) = (row.hour >= span.start()).then(|| span.bucket(day)).flatten() else {
             if mine(&row.user) && (span.before()..span.start()).contains(&row.hour) {
                 before += amount;
@@ -288,7 +293,7 @@ fn tally(span: &Span, rows: &[Hour], person: Option<&UserId>) -> Tally {
         }
         hours[bucket].add(&row.kind, amount);
         kinds.add(&row.kind, amount);
-        heat[(day + 3).rem_euclid(7) as usize][(local.rem_euclid(DAY) / 3600) as usize] += amount;
+        heat[(day + 3).rem_euclid(7) as usize][((row.hour - span.utc(day)) / 3600) as usize] += amount;
         // A `VideoRef` is the title's ID, then `:season:episode` for an episode.
         let (key, kind) = match (row.kind.as_str(), row.video.split_once(':')) {
             ("title", Some((title, _))) => (title, TopKind::Series),
@@ -348,26 +353,22 @@ fn busiest(heat: &[Vec<f64>]) -> Option<Busiest> {
     (most.1 > 0.0).then(|| Busiest { weekday: (most.0 / 24) as u8, hour: (most.0 % 24) as u8 })
 }
 
-/// Names each of `titles` from the catalog, as the home lists do: every lookup shares one
-/// deadline, past which the copy kept on this machine answers. A link play takes its download's
-/// name.
+/// Names each of `titles`: a film or series as [`Titles::names`] does, a link play by its
+/// download's name.
+///
+/// [`Titles::names`]: super::super::titles::Titles::names
 async fn name(ctx: &Ctx, titles: &mut [TopTitle]) -> Result<(), Error> {
     let jobs = match titles.iter().any(|title| title.kind == TopKind::Link) {
         true => ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?,
         false => Vec::new(),
     };
-    let deadline = tokio::time::Instant::now() + ctx.titles.timing.home;
-    let catalog = &ctx.titles.catalog;
+    let videos = titles.iter().filter(|title| title.kind != TopKind::Link).filter_map(|title| title.name.parse().ok());
+    let names = ctx.titles.names(videos.collect::<Vec<VideoRef>>()).await;
     for title in titles {
         let found = match title.kind {
             TopKind::Link => jobs.iter().find(|job| job.id.to_hex() == title.name).and_then(|job| job.name.clone()),
             TopKind::Film | TopKind::Series => {
-                let Ok(id) = title.name.parse::<TitleId>() else { continue };
-                let details = match tokio::time::timeout_at(deadline, catalog.title(&id)).await {
-                    Ok(Ok(details)) => Some(details),
-                    _ => catalog.kept(&id).await,
-                };
-                details.map(|details| details.card.name)
+                title.name.parse::<VideoRef>().ok().and_then(|video| names.get(&video).cloned())
             }
         };
         if let Some(found) = found {

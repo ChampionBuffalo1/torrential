@@ -97,7 +97,7 @@ function Card({ label, value, note, tone }: { label: string; value: string; note
 
 function Cards({ person, range, show, everyone, report }: Panel) {
   const { change, busiest, share } = report;
-  const seenAt = everyone.users.find((user) => user.name === person)?.seen_at ?? null;
+  const picked = everyone.users.find((user) => user.name === person);
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(13rem,1fr))] gap-2.5">
       <Card
@@ -127,8 +127,8 @@ function Cards({ person, range, show, everyone, report }: Panel) {
       ) : (
         <Card
           label="Last seen"
-          value={seenAt === null ? "Never" : ago(seenAt)}
-          note={report.ips === undefined ? undefined : signedIn(report.ips)}
+          value={picked?.seen_at == null ? "Never" : ago(picked.seen_at)}
+          note={picked && signedIn(picked.ips)}
         />
       )}
     </div>

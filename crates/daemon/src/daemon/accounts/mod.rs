@@ -34,7 +34,7 @@ const HASHES: usize = 4;
 const BUSY: Duration = Duration::from_secs(5);
 /// Sessions still open at `:now`: 400 days from sign-in with "Keep me signed in", and otherwise
 /// until 12 hours pass with no request.
-pub(crate) const LIVE: &str =
+const LIVE: &str =
     "CASE sessions.remember WHEN 1 THEN sessions.added_at + 400 * 86400 ELSE sessions.seen_at + 12 * 3600 END > :now";
 /// Makes the oldest admin the one who started each download that has no one, at time `?1`. Incognito
 /// downloads stay no one's.
@@ -78,6 +78,14 @@ pub(crate) struct User {
     /// An admin set the password, so the person chooses their own before anything else.
     pub must_change: bool,
     pub seen_at: Option<i64>,
+}
+
+/// A person's sessions still open.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Open {
+    pub sessions: u32,
+    /// The IP addresses those sessions last came from.
+    pub ips: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -241,15 +249,18 @@ impl Accounts {
         self.conn().query_row(&sql, [name], |r| Ok((user(r)?, r.get(7)?))).optional().map_err(|e| self.fail(e))
     }
 
-    pub(crate) fn users(&self, now: i64) -> Result<Vec<(User, u32)>, Error> {
+    /// Everyone, in the order they were added, with their sessions open at `now`.
+    pub(crate) fn users(&self, now: i64) -> Result<Vec<(User, Open)>, Error> {
         let sql = format!(
-            "SELECT {USER}, (SELECT count(*) FROM sessions WHERE sessions.user = users.id AND {LIVE}) FROM users \
-             ORDER BY users.added_at, users.rowid"
+            "SELECT {USER}, count(sessions.id), count(DISTINCT sessions.seen_from) FROM users \
+             LEFT JOIN sessions ON sessions.user = users.id AND {LIVE} \
+             GROUP BY users.id ORDER BY users.added_at, users.rowid"
         );
         let conn = self.conn();
         let mut stmt = conn.prepare(&sql).map_err(|e| self.fail(e))?;
-        let rows =
-            stmt.query_map(named_params! {":now": now}, |r| Ok((user(r)?, r.get(8)?))).map_err(|e| self.fail(e))?;
+        let rows = stmt
+            .query_map(named_params! {":now": now}, |r| Ok((user(r)?, Open { sessions: r.get(8)?, ips: r.get(9)? })))
+            .map_err(|e| self.fail(e))?;
         rows.map(|row| row.map_err(|e| self.fail(e))).collect()
     }
 

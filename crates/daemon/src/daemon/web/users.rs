@@ -44,6 +44,8 @@ pub(super) struct Person<'a> {
     seen_at: Option<i64>,
     /// Sessions still open.
     sessions: u32,
+    /// The IP addresses their open sessions last came from.
+    ips: u32,
     /// Films and episodes they have a place in.
     in_history: u32,
     /// The bytes of the plays they started.
@@ -98,14 +100,15 @@ pub(super) async fn list(ctx: &Ctx) -> Result<Value, Error> {
     let users = ctx.accounts.users(now())?;
     let users = users
         .iter()
-        .map(|(user, sessions)| {
+        .map(|(user, open)| {
             Ok(Person {
                 id: &user.id,
                 name: &user.name,
                 role: user.role,
                 added_at: user.added_at,
                 seen_at: user.seen_at,
-                sessions: *sessions,
+                sessions: open.sessions,
+                ips: open.ips,
                 in_history: ctx.titles.shelf.in_history(&user.id)?,
                 space: storage::started(&plays, &played_by, &user.id),
             })
@@ -162,7 +165,8 @@ pub(super) async fn password(ctx: &Ctx, ResetPassword { name, password }: ResetP
     list(ctx).await
 }
 
-fn named(ctx: &Ctx, name: &str) -> Result<User, Error> {
+/// The person with the username `name`, in any case.
+pub(super) fn named(ctx: &Ctx, name: &str) -> Result<User, Error> {
     ctx.accounts.find(name)?.ok_or_else(|| Error::new(ErrorCode::NotFound, format!("no one has the username {name}")))
 }
 
