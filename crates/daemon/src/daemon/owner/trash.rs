@@ -315,7 +315,7 @@ fn escape(path: &Path) -> String {
 
 /// Now in local time, as YYYY-MM-DDThh:mm:ss.
 fn deletion_date() -> String {
-    let now = torrential_core::time::now() as libc::time_t;
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // Each only reads `now` and writes `tm`.
     #[cfg(unix)]

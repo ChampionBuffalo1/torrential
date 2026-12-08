@@ -388,7 +388,7 @@ Session::Session(SessionSettings const& settings) : session_(make_params(setting
 }
 
 lt::torrent_handle Session::find(rust::Slice<const std::uint8_t> id) const {
-  if (id.size() != lt::sha1_hash::size()) fail(FailureKind::Native, "torrent id must be 20 bytes");
+  if (id.size() != static_cast<std::size_t>(lt::sha1_hash::size())) fail(FailureKind::Native, "torrent id must be 20 bytes");
   lt::sha1_hash const key(reinterpret_cast<char const*>(id.data()));
   lt::torrent_handle h = session_.find_torrent(key);
   if (!h.is_valid()) fail(FailureKind::UnknownTorrent, "");
@@ -472,7 +472,7 @@ void Session::force_recheck(rust::Slice<const std::uint8_t> id) { find_with_meta
 void Session::announce_to_dht(rust::Slice<const std::uint8_t> id) { find(id).force_dht_announce(); }
 
 void Session::dht_get_peers(rust::Slice<const std::uint8_t> id) {
-  if (id.size() != lt::sha1_hash::size()) fail(FailureKind::InvalidInput, "a DHT lookup takes a 20-byte hash");
+  if (id.size() != static_cast<std::size_t>(lt::sha1_hash::size())) fail(FailureKind::InvalidInput, "a DHT lookup takes a 20-byte hash");
   session_.dht_get_peers(lt::sha1_hash(reinterpret_cast<char const*>(id.data())));
 }
 
