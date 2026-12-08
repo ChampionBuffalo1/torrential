@@ -9,7 +9,7 @@ import { Meter } from "../../ui/Meter";
 import { Problem } from "../../ui/Problem";
 import { SHORT_ID } from "../../wire";
 import type { Section } from "./ActivityPage";
-import { duration } from "./duration";
+import { duration, type Show } from "./duration";
 import { CARD, PersonButton, TH } from "./parts";
 
 /** The order the Downloads header counts states in. */
@@ -43,9 +43,36 @@ const PANEL = `${CARD} flex min-w-0 flex-col`;
 const COLUMNS = ["Name", "Started by", "State", "Progress", "Speed", "Peers", "Time left"];
 const CELL = "border-t border-white/6 px-3 py-2.5 text-soft";
 
-function tone(job: Job) {
-  if (job.state === "error") return "bad";
-  return moving(job) ? "good" : "plain";
+/** What a download's row says, in the table or stacked. A part that does not apply is null. */
+export interface RowText {
+  state: string;
+  tone: "good" | "bad" | "plain";
+  fraction: number;
+  /** Speed, peers and time left: `1.5 MB/s · 12 peers · 3 h left`, or null when none applies. */
+  motion: string | null;
+  speed: string | null;
+  peers: number | null;
+  left: string | null;
+  error: string | null;
+}
+
+export function rowText(job: Job, show: Show): RowText {
+  const { progress } = job;
+  const going = moving(job);
+  const speed = going ? rate(progress.down_rate) : null;
+  const peers = going || job.state === "metadata" ? progress.peers : null;
+  const left = going && progress.eta !== null ? duration(progress.eta / 3600, show) : null;
+  const motion = [speed, peers === null ? null : count(peers, "peer"), left && `${left} left`].filter(Boolean);
+  return {
+    state: waiting(job) ?? STATE_WORDS[job.state],
+    tone: job.state === "error" ? "bad" : going ? "good" : "plain",
+    fraction: progress.size ? progress.verified / progress.size : 0,
+    motion: motion.length > 0 ? motion.join(" · ") : null,
+    speed,
+    peers,
+    left,
+    error: job.state === "error" ? sentence(job.error.message) : null,
+  };
 }
 
 function DownloadRow({
@@ -56,10 +83,7 @@ function DownloadRow({
   show,
 }: { job: Job; by: string | null } & Pick<Section, "person" | "pick" | "show">) {
   const name = readable(job.name ?? `${job.id.slice(0, SHORT_ID)}, no name yet`);
-  const { progress } = job;
-  const fraction = progress.size ? progress.verified / progress.size : 0;
-  const going = moving(job);
-  const finding = going || job.state === "metadata";
+  const text = rowText(job, show);
   return (
     <tr>
       <td className={`${CELL} sticky left-0 bg-raised`}>
@@ -69,26 +93,24 @@ function DownloadRow({
       </td>
       <td className={CELL}>{by ? <PersonButton name={by} person={person} pick={pick} /> : "—"}</td>
       <td className={CELL}>
-        <Chip tone={tone(job)}>{waiting(job) ?? STATE_WORDS[job.state]}</Chip>
+        <Chip tone={text.tone}>{text.state}</Chip>
       </td>
       <td className={CELL}>
         <div className="flex items-center gap-2">
           <div className="w-22">
-            <Meter fraction={fraction} label={`${name.title} downloaded`} tone={going ? "action" : "muted"} />
+            <Meter
+              fraction={text.fraction}
+              label={`${name.title} downloaded`}
+              tone={text.tone === "good" ? "action" : "muted"}
+            />
           </div>
-          <span className="w-9">{percent(fraction)}</span>
+          <span className="w-9">{percent(text.fraction)}</span>
         </div>
       </td>
-      <td className={`${CELL} whitespace-nowrap`}>{going ? rate(progress.down_rate) : "—"}</td>
-      <td className={CELL}>{finding ? progress.peers.toLocaleString("en") : "—"}</td>
+      <td className={`${CELL} whitespace-nowrap`}>{text.speed ?? "—"}</td>
+      <td className={CELL}>{text.peers?.toLocaleString("en") ?? "—"}</td>
       <td className={CELL}>
-        {job.state === "error" ? (
-          <span className="block min-w-48 text-pretty text-error">{sentence(job.error.message)}</span>
-        ) : going && progress.eta !== null ? (
-          duration(progress.eta / 3600, show)
-        ) : (
-          "—"
-        )}
+        {text.error ? <span className="block min-w-48 text-pretty text-error">{text.error}</span> : (text.left ?? "—")}
       </td>
     </tr>
   );

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Job, Storage } from "../../api";
-import { counts, parts } from "./server";
+import { counts, parts, rowText } from "./server";
 
 const GIB = 1024 ** 3;
 
@@ -68,4 +68,25 @@ test("the Downloads header counts each state a download is in, in a fixed order"
   );
   expect(counts(jobs)).toBe("2 downloading · 1 finding peers · 1 failed · 3 done");
   expect(counts([])).toBe("");
+});
+
+const MIB = 1024 ** 2;
+
+function job(state: string, more: object = {}): Job {
+  const progress = { size: 4 * GIB, verified: GIB, down_rate: 1.5 * MIB, peers: 12, eta: 5400 };
+  return { state, progress, waiting_for: null, ...more } as unknown as Job;
+}
+
+test("a downloading row says its speed, peers and time left", () => {
+  const text = rowText(job("downloading"), "auto");
+  expect(text).toMatchObject({ state: "Downloading", tone: "good", fraction: 0.25, error: null });
+  expect(text.motion).toBe("1.5 MiB/s · 12 peers · 1 h 30 m left");
+});
+
+test("a row waiting for its interface, finding peers or failed says only what applies", () => {
+  const waiting = rowText(job("downloading", { waiting_for: "wg0" }), "auto");
+  expect(waiting).toMatchObject({ state: "Waiting for wg0", tone: "plain", motion: null });
+  expect(rowText(job("metadata"), "auto")).toMatchObject({ state: "Finding peers", motion: "12 peers", left: null });
+  const failed = rowText(job("error", { error: { message: "disk is full" } }), "auto");
+  expect(failed).toMatchObject({ state: "Failed", tone: "bad", motion: null, error: "Disk is full." });
 });
