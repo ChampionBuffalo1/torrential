@@ -518,7 +518,7 @@ async fn without_ffmpeg_a_file_goes_by_its_name_and_its_header() {
     assert_eq!(json!([media["duration"], media["container"], media["direct"]]), json!([null, "matroska", null]));
 
     let needs_ffmpeg = [
-        get(&h, &format!("/api/stream?id={id}&file=0&t=0&video=copy")).await,
+        get(&h, &format!("/api/stream/{id}/0/d-copy/{PLAY}/index.m3u8")).await,
         get(&h, &format!("/api/subtitles?id={id}&file=0&stream=2&t=0")).await,
     ];
     for answer in &needs_ffmpeg {
@@ -577,6 +577,21 @@ impl StandIns {
     }
 }
 
+/// The ID a player gives its play of a file.
+const PLAY: &str = "play-0001";
+
+/// The body of an ffmpeg stand-in that writes what ffmpeg writes for HLS, into the folder of the
+/// playlist it is given: an init segment, and the first segment, named by its number.
+const WRITES_HLS: &str = r#"case "$*" in *-hls_segment_filename*)
+  for arg; do [ "$prev" = -start_number ] && n=$arg; prev=$arg; done
+  dir=$(dirname "$arg"); printf init > "$dir/init.mp4"; printf "seg$n" > "$dir/$n.m4s";;
+esac"#;
+
+/// The HLS of file 0 of download `id` with the file's own audio and picture, and `part` of it.
+fn hls(id: &str, play: &str, part: &str) -> String {
+    format!("/api/stream/{id}/0/d-copy/{play}/{part}")
+}
+
 const FILM: &str = r#"{"streams":[
     {"index":0,"codec_name":"hevc","profile":"Main 10","codec_type":"video","width":1920,"height":1080,
      "pix_fmt":"yuv420p10le","level":120,"avg_frame_rate":"24/1"},
@@ -599,7 +614,7 @@ async fn playing(h: &Harness, n: u8) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes() {
     let h = Harness::new();
-    let tools = StandIns::install(&h, FILM, "printf 'ftyp'; printf 'moof'");
+    let tools = StandIns::install(&h, FILM, WRITES_HLS);
     // It asks for the file at the URL it is given, as ffprobe does, and fails when that is refused.
     let calls = tools.dir.join("calls").display().to_string();
     let probe = tools.dir.join("probe.json").display().to_string();
@@ -629,22 +644,34 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
         "the second answer is remembered"
     );
 
-    let (status, headers, body) =
-        fetch(&h, "GET", &format!("/api/stream?id={id}&file=0&t=3000.5&audio=2&video=copy"), &[], "").await;
-    assert_eq!((status, body.as_slice()), (200, &b"ftypmoof"[..]));
-    assert_eq!(
-        headers,
-        "cache-control: no-store\nconnection: close\ncontent-type: video/mp4\ntransfer-encoding: chunked\n\
-         x-content-type-options: nosniff\n"
-    );
+    let base = format!("/api/stream/{id}/0/2-copy/{PLAY}");
+    let (status, headers, playlist) = fetch(&h, "GET", &format!("{base}/index.m3u8?t=3000.5"), &[], "").await;
+    let playlist = String::from_utf8(playlist).unwrap();
+    assert_eq!(status, 200, "{playlist}");
+    assert!(headers.contains("content-type: application/vnd.apple.mpegurl\n"), "{headers}");
+    assert!(headers.contains("cache-control: no-store\n"), "{headers}");
+    // The stand-in writes no MP4, so the grid falls on where the player began.
+    assert!(playlist.starts_with("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n"), "{playlist}");
+    assert!(playlist.contains("#EXT-X-START:TIME-OFFSET=3000.500,PRECISE=YES\n"), "{playlist}");
+    assert!(playlist.contains("#EXTINF:0.500,\n0.m4s\n#EXTINF:4.000,\n1.m4s\n"), "{playlist}");
+    assert!(playlist.ends_with("#EXTINF:3.500,\n1350.m4s\n#EXT-X-ENDLIST\n"), "{playlist}");
+    let (status, headers, init) = fetch(&h, "GET", &format!("{base}/init.mp4"), &[], "").await;
+    assert_eq!((status, init.as_slice()), (200, &b"init"[..]));
+    assert!(headers.contains("content-type: video/mp4\n"), "{headers}");
+    let (status, _, segment) = fetch(&h, "GET", &format!("{base}/751.m4s"), &[], "").await;
+    assert_eq!((status, segment.as_slice()), (200, &b"seg0"[..]), "ffmpeg's first file is the segment it began in");
     assert_eq!(tools.calls()[1], "ffmpeg -version", "whether this ffmpeg paces its reading is asked once");
-    assert_eq!(
-        tools.calls()[2],
-        format!(
-            "ffmpeg -v error -nostdin -ss 3000.500 -copyts -i {url} -map 0:0 -c:v copy -tag:v hvc1 -map 0:2 -c:a copy \
-             -map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -movflags \
-             frag_keyframe+empty_moov+default_base_moof+frag_discont -f mp4 pipe:1"
-        )
+    let run = &tools.calls()[2];
+    let start = format!(
+        "ffmpeg -v error -nostdin -ss 3000.500 -copyts -i {url} -map 0:0 -c:v copy -tag:v hvc1 -map 0:2 -c:a copy \
+         -map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f hls -hls_time 4 -hls_segment_type fmp4 \
+         -hls_fmp4_init_filename init.mp4 -hls_segment_filename "
+    );
+    assert!(run.contains(" -hls_segment_options movflags=+frag_discont "), "{run}");
+    assert!(run.starts_with(&start), "{run}");
+    assert!(
+        run.contains(" -start_number 0 -hls_list_size 0 -hls_playlist_type event -hls_flags split_by_time+temp_file "),
+        "{run}"
     );
     let (status, headers, _) = fetch(&h, "GET", &format!("/api/subtitles?id={id}&file=0&stream=3&t=60"), &[], "").await;
     assert_eq!(status, 200);
@@ -658,9 +685,11 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
     );
 
     let refused = [
-        get(&h, &format!("/api/stream?id={id}&file=0&audio=3")).await,
-        get(&h, &format!("/api/stream?id={id}&file=0&video=vp9")).await,
-        get(&h, &format!("/api/stream?id={id}&file=0&t=soon")).await,
+        get(&h, &format!("/api/stream/{id}/0/3-copy/play-0002/index.m3u8")).await,
+        get(&h, &format!("/api/stream/{id}/0/d-vp9/play-0003/index.m3u8")).await,
+        get(&h, &format!("/api/stream/{id}/0/d-copy/play-0004/index.m3u8?t=soon")).await,
+        get(&h, &format!("/api/stream/{id}/0/d-h264/{PLAY}/index.m3u8")).await,
+        get(&h, &format!("/api/stream/{id}/0/d-copy/play-0005/3.m4s")).await,
         get(&h, &format!("/api/subtitles?id={id}&file=0&stream=4")).await,
         get(&h, &format!("/api/subtitles?id={id}&file=0&stream=9")).await,
     ];
@@ -669,8 +698,10 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
         refused,
         [
             (400, "usage", "Film (2024).mkv has no audio track at stream 3"),
-            (400, "usage", "video=vp9 is not copy or h264"),
+            (400, "usage", "video vp9 is not copy or h264"),
             (400, "usage", "t=soon is not a number this route takes"),
+            (400, "usage", "play play-0001 streams another file or track"),
+            (404, "not_found", "this stream has ended"),
             (400, "usage", "stream 4 of Film (2024).mkv holds pictures, not text"),
             (404, "not_found", "Film (2024).mkv has no subtitle track at stream 9"),
         ]
@@ -766,15 +797,14 @@ const FETCH: [&str; 1] = ["Content-Type: application/json"];
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_file_to_convert_fetches_ffmpeg_once_for_everyone_who_asks() {
     let calls = tempfile::tempdir().unwrap();
-    let archive = archive(&calls.path().join("calls"), FILM, "printf 'ftyp'; printf 'moof'");
+    let archive = archive(&calls.path().join("calls"), FILM, WRITES_HLS);
     let (url, asked) = serve(archive.clone()).await;
     let outside = Outside { fetch: Fetch::Build(build(url, &archive)), ..Outside::default() };
     let h = Harness::with_outside(fake::Search::new(fake::isos()), outside);
     // Without ffprobe the engine reads the file's header and its end for the duration.
     h.swarm.set_rate(100 * GIB);
     let id = playing(&h, 65).await;
-    let (media_path, stream) =
-        (format!("/api/media?id={id}&file=0"), format!("/api/stream?id={id}&file=0&t=0&video=copy"));
+    let (media_path, stream) = (format!("/api/media?id={id}&file=0"), hls(&id, PLAY, "index.m3u8"));
     let (_, media) = get(&h, &media_path).await;
     assert_eq!(json!([media["container"], media["ffmpeg"]]), json!(["matroska", "fetch"]));
     let early = get(&h, &stream).await;
@@ -814,7 +844,8 @@ async fn the_first_file_to_convert_fetches_ffmpeg_once_for_everyone_who_asks() {
     let (_, media) = get(&h, &media_path).await;
     assert_eq!(json!([media["video"]["mime"], media["ffmpeg"]]), json!(["hvc1.2.4.L120.B0", "ready"]));
     let (status, _, body) = fetch(&h, "GET", &stream, &[], "").await;
-    assert_eq!((status, body.as_slice()), (200, &b"ftypmoof"[..]));
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    assert!(body.starts_with(b"#EXTM3U\n"));
     let (_, _, again) = fetch(&h, "POST", "/api/ffmpeg", &FETCH, "{}").await;
     assert_eq!(lines(&again), [json!({ "type": "ready" })]);
     assert_eq!(asked.load(Ordering::SeqCst), 1, "a fetched ffmpeg is not fetched again");
@@ -1019,25 +1050,45 @@ async fn ffmpeg_is_not_fetched_into_a_folder_other_users_can_change() {
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn ffmpeg_stops_when_the_player_stops_reading() {
+async fn a_seek_past_what_ffmpeg_wrote_starts_another_in_its_place() {
     let h = Harness::new();
-    let pid = h.dir.path().join("pid");
-    StandIns::install(&h, FILM, &format!("echo $$ > '{}'; printf 'ftyp'; exec sleep 600", pid.display()));
+    let pids = h.dir.path().join("pids");
+    let body = WRITES_HLS.replace(";;", &format!("; echo $$ >> '{}'; exec sleep 600;;", pids.display()));
+    let tools = StandIns::install(&h, FILM, &body);
     let id = playing(&h, 65).await;
-    let mut player = Page::open(&h).await;
-    player.send("GET", &format!("/api/stream?id={id}&file=0&t=0&video=copy"), &[], "").await;
-    assert_eq!(player.head().await.0, 200);
-    assert_eq!(player.chunk().await.as_deref(), Some(&b"ftyp"[..]));
-    let pid: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
-    let running = || unsafe { libc::kill(pid, 0) == 0 };
-    assert!(running());
-    // A seek, or a closed tab.
-    drop(player);
+    let (status, _, playlist) = fetch(&h, "GET", &hls(&id, PLAY, "index.m3u8"), &[], "").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&playlist));
+    let first: i32 = std::fs::read_to_string(&pids).unwrap().trim().parse().unwrap();
+    let running = |pid: i32| unsafe { libc::kill(pid, 0) == 0 };
+    assert!(running(first));
+
+    let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "200.m4s"), &[], "").await;
+    assert_eq!((status, segment.as_slice()), (200, &b"seg200"[..]));
+    assert!(tools.calls().iter().any(|call| call.contains("-ss 800.000 ") && call.contains("-start_number 200 ")));
     let deadline = Instant::now() + Duration::from_secs(10);
-    while running() {
-        assert!(Instant::now() < deadline, "ffmpeg (pid {pid}) outlived the player's connection");
+    while running(first) {
+        assert!(Instant::now() < deadline, "the first ffmpeg (pid {first}) outlived the seek");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    let second: i32 = std::fs::read_to_string(&pids).unwrap().lines().nth(1).unwrap().parse().unwrap();
+    assert!(running(second));
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_play_never_takes_the_place_of_one_in_use() {
+    let h = Harness::new();
+    StandIns::install(&h, FILM, WRITES_HLS);
+    let id = playing(&h, 69).await;
+    for n in 0..8 {
+        let (status, _, body) = fetch(&h, "GET", &hls(&id, &format!("play-{n:04}"), "index.m3u8"), &[], "").await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    }
+    let refused = get(&h, &hls(&id, "play-0008", "index.m3u8")).await;
+    assert_eq!(error(&refused), (503, "interrupted", "the engine is streaming 8 videos already"));
+    let (status, _, segment) = fetch(&h, "GET", &hls(&id, "play-0000", "0.m4s"), &[], "").await;
+    assert_eq!((status, segment.as_slice()), (200, &b"seg0"[..]), "the plays in use keep streaming");
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
@@ -1048,18 +1099,20 @@ async fn a_file_ffmpeg_cannot_read_is_an_error_and_not_an_empty_video() {
     let complaint = "echo '[matroska,webm @ 0x7a310a4300] EBML header parsing failed' >&2; exit 1";
     StandIns::install(&h, FILM, complaint);
     let id = playing(&h, 66).await;
-    let answer = get(&h, &format!("/api/stream?id={id}&file=0&t=0&video=copy")).await;
-    assert_eq!(error(&answer), (502, "internal", "ffmpeg cannot convert this file: EBML header parsing failed"));
+    let answer = get(&h, &hls(&id, PLAY, "index.m3u8")).await;
+    assert_eq!(error(&answer), (500, "internal", "ffmpeg cannot convert this file: EBML header parsing failed"));
 
-    // ffmpeg failing after it wrote some video cuts the answer short, without the mark of a whole one.
-    StandIns::install(&h, FILM, "printf 'ftyp'; exit 1");
-    let mut player = Page::open(&h).await;
-    player.send("GET", &format!("/api/stream?id={id}&file=0&t=0&video=copy"), &[], "").await;
-    assert_eq!(player.head().await.0, 200);
-    assert_eq!(player.chunk().await.as_deref(), Some(&b"ftyp"[..]));
-    let mut rest = Vec::new();
-    player.0.read_to_end(&mut rest).await.unwrap();
-    assert_eq!(rest, b"", "no last chunk");
+    // ffmpeg failing after it wrote some video fails the segments it did not write.
+    let failing = WRITES_HLS.replace(";;", "; echo 'Invalid data found when processing input' >&2; exit 1;;");
+    StandIns::install(&h, FILM, &failing);
+    let (status, _, segment) = fetch(&h, "GET", &hls(&id, "play-0002", "index.m3u8"), &[], "").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&segment));
+    assert_eq!(fetch(&h, "GET", &hls(&id, "play-0002", "0.m4s"), &[], "").await.2, b"seg0");
+    let answer = get(&h, &hls(&id, "play-0002", "1.m4s")).await;
+    assert_eq!(
+        error(&answer),
+        (500, "internal", "ffmpeg cannot convert this file: Invalid data found when processing input")
+    );
 }
 
 /// When each fragment of each track in a fragmented MP4 starts, in seconds.
@@ -1166,14 +1219,23 @@ async fn a_matroska_film_plays_from_any_second_with_its_own_timestamps() {
         (404, "not_found", "no picture of film.mkv at 12 s: the video has no frame there")
     );
 
-    let (status, headers, mp4) =
-        fetch(&h, "GET", &format!("/api/stream?id={id}&file=0&t=6.5&video=copy"), &[], "").await;
-    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&mp4));
-    assert!(headers.contains("content-type: video/mp4\n"), "{headers}");
-    assert_eq!(&mp4[4..8], b"ftyp");
-    let [video, audio] = fragments(&mp4).try_into().expect("a video and an audio track");
-    assert_eq!(video, [6.0, 7.0, 8.0, 9.0, 10.0, 11.0], "from the keyframe before 6.5 s to the end");
+    let (status, _, playlist) = fetch(&h, "GET", &format!("{}?t=6.5", hls(&id, PLAY, "index.m3u8")), &[], "").await;
+    let playlist = String::from_utf8(playlist).unwrap();
+    assert_eq!(status, 200, "{playlist}");
+    assert!(playlist.contains("#EXT-X-START:TIME-OFFSET=6.000,PRECISE=YES\n"), "the keyframe before 6.5 s: {playlist}");
+    assert!(
+        playlist
+            .contains("#EXTINF:2.000,\n0.m4s\n#EXTINF:4.000,\n1.m4s\n#EXTINF:4.000,\n2.m4s\n#EXTINF:2.000,\n3.m4s\n"),
+        "{playlist}"
+    );
+    let (status, _, init) = fetch(&h, "GET", &hls(&id, PLAY, "init.mp4"), &[], "").await;
+    assert_eq!((status, &init[4..8]), (200, &b"ftyp"[..]));
+    let starts = |segment: Vec<u8>| fragments(&[init.as_slice(), &segment].concat());
+    let [video, audio] = starts(fetch(&h, "GET", &hls(&id, PLAY, "2.m4s"), &[], "").await.2).try_into().unwrap();
+    assert_eq!(video[0], 6.0, "from the keyframe before 6.5 s");
     assert!((audio[0] - 6.5).abs() < 0.1, "audio starts at {} s, not 6.5", audio[0]);
+    let [video, _] = starts(fetch(&h, "GET", &hls(&id, PLAY, "3.m4s"), &[], "").await.2).try_into().unwrap();
+    assert_eq!(video[0], 10.0, "four seconds later");
 
     let text = |path: String| {
         let h = &h;

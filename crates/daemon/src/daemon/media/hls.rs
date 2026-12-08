@@ -1,0 +1,811 @@
+//! HLS of a video converted for the browser. The engine writes the playlist from the video's
+//! duration, and one ffmpeg per play writes the segments as the player asks for them.
+//!
+//! Segments run `SEGMENT` seconds on a grid anchored where the play's first ffmpeg began. A player
+//! places the first segment it reads at the time the playlist gives it, so that segment starting
+//! exactly there keeps the player's clock on the file's own timestamps. A later ffmpeg, started by a
+//! seek, begins at a keyframe that may fall between grid lines. Its files are numbered by the grid
+//! line nearest where each starts.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use tokio::io::AsyncReadExt;
+use tokio::process::Child;
+use torrential_core::{Error, ErrorCode, TorrentId};
+
+use super::super::ctx::Ctx;
+use super::super::gate::CastGrant;
+use super::super::owner::Command;
+use super::super::playing::Open;
+use super::ffmpeg::{self, Encoder, Pacing, Picture};
+use super::{Kept, Media};
+
+/// Seconds each segment runs.
+pub const SEGMENT: f64 = 4.0;
+/// A segment this many past the newest one written is waited for, not started afresh.
+const NEAR: i64 = 3;
+/// Segments written past the last one asked for before ffmpeg is stopped. Paced at 1.5 times the
+/// video's speed, it would otherwise fill the disk over a long film.
+const AHEAD: i64 = 45;
+/// Segments kept behind the last one asked for.
+const BEHIND: i64 = 15;
+/// A play nobody asked anything of for this long is dropped.
+const IDLE: Duration = Duration::from_secs(90);
+const PLAYS: usize = 8;
+/// A play asked something within this long is in use, and a new one does not take its place.
+const BUSY: Duration = Duration::from_secs(30);
+/// Longer than any film or episode. A file that claims more would make a playlist of millions of lines.
+const LONGEST: f64 = 48.0 * 60.0 * 60.0;
+/// Bytes of a segment read to find where it starts: its `moof` comes first.
+const HEAD: u64 = 1024 * 1024;
+/// Grids of plays that were dropped, so a player that comes back keeps its timeline.
+const GRIDS_KEPT: usize = 64;
+const POLL: Duration = Duration::from_millis(100);
+const TIDY_EVERY: Duration = Duration::from_secs(1);
+/// How much of what ffmpeg prints about a failure the engine keeps.
+const COMPLAINT: usize = 4 * 1024;
+
+/// What a player asked for under `/api/stream/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub id: TorrentId,
+    pub index: u32,
+    /// The audio stream, or the file's default.
+    pub audio: Option<u32>,
+    pub picture: Picture,
+    /// The player's own ID for this play.
+    pub play: String,
+    pub part: Part,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Playlist,
+    Init,
+    Segment(u32),
+}
+
+/// Reads `<id>/<file>/<audio>-<video>/<play>/<part>`, where `audio` is a stream index or `d`,
+/// `video` is `copy` or `h264`, and `part` is `index.m3u8`, `init.mp4` or `<n>.m4s`.
+pub fn parse(route: &str) -> Result<Asked, Error> {
+    let usage = |message: String| Error::new(ErrorCode::Usage, message);
+    let parts: Vec<&str> = route.split('/').collect();
+    let [id, file, variant, play, part] = parts[..] else {
+        return Err(Error::new(ErrorCode::NotFound, format!("no stream at {route}")));
+    };
+    let id = id.parse().map_err(|_| Error::new(ErrorCode::InvalidRef, format!("{id} is not a download's full ID")))?;
+    let index = file.parse().map_err(|_| usage(format!("{file} is not a file index")))?;
+    let (audio, video) = variant.split_once('-').ok_or_else(|| usage(format!("{variant} is not <audio>-<video>")))?;
+    let audio = match audio {
+        "d" => None,
+        stream => Some(stream.parse().map_err(|_| usage(format!("audio {stream} is not a stream index")))?),
+    };
+    let picture = match video {
+        "copy" => Picture::Copy,
+        "h264" => Picture::H264,
+        other => return Err(usage(format!("video {other} is not copy or h264"))),
+    };
+    let named = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    if !(8..=64).contains(&play.len()) || !play.bytes().all(named) {
+        return Err(usage(format!("{play} is not a play ID")));
+    }
+    let part = match part {
+        "index.m3u8" => Part::Playlist,
+        "init.mp4" => Part::Init,
+        other => Part::Segment(
+            other
+                .strip_suffix(".m4s")
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("a stream has no {other}")))?,
+        ),
+    };
+    Ok(Asked { id, index, audio, picture, play: play.to_string(), part })
+}
+
+/// Where each segment starts: every `SEGMENT` seconds from `offset`, after a shorter first one from
+/// zero when `offset` is not near it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    offset: f64,
+    /// 1 when a short segment from zero comes before the first grid line.
+    lead: u32,
+    duration: f64,
+    count: u32,
+}
+
+impl Grid {
+    /// The grid with a line at `anchor`, for a video `duration` seconds long.
+    pub fn new(anchor: f64, duration: f64) -> Self {
+        let offset = anchor.max(0.0).rem_euclid(SEGMENT);
+        let lead = u32::from(offset >= 0.5);
+        // Segments after the first start before half a second from the end.
+        let later = ((duration - 0.5 - offset) / SEGMENT + f64::from(lead)).ceil() - 1.0;
+        Self { offset, lead, duration, count: 1 + later.max(0.0) as u32 }
+    }
+
+    pub fn start(&self, n: u32) -> f64 {
+        if n == 0 { 0.0 } else { self.offset + SEGMENT * f64::from(n - self.lead) }
+    }
+
+    /// Segments to the end. A last one shorter than half a second is left out.
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    fn end(&self, n: u32) -> f64 {
+        if n + 1 < self.count() { self.start(n + 1) } else { self.duration }
+    }
+
+    /// The segment whose start is nearest `t`.
+    pub fn nearest(&self, t: f64) -> u32 {
+        let after =
+            if t < self.start(1) { 1 } else { self.lead + ((t - self.offset) / SEGMENT).floor().max(0.0) as u32 + 1 };
+        let before = after - 1;
+        let n = if (t - self.start(before)).abs() <= (self.start(after) - t).abs() { before } else { after };
+        n.min(self.count() - 1)
+    }
+
+    /// The media playlist, which starts players at `begin` seconds.
+    pub fn playlist(&self, picture: Picture, begin: f64) -> String {
+        // A copied picture can begin a segment between keyframes, so it is not independent.
+        let independent = if picture == Picture::H264 { "#EXT-X-INDEPENDENT-SEGMENTS\n" } else { "" };
+        let mut text = format!(
+            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{}\n{independent}\
+             #EXT-X-START:TIME-OFFSET={begin:.3},PRECISE=YES\n#EXT-X-MAP:URI=\"init.mp4\"\n",
+            SEGMENT as u32 + 1
+        );
+        for n in 0..self.count() {
+            text.push_str(&format!("#EXTINF:{:.3},\n{n}.m4s\n", self.end(n) - self.start(n)));
+        }
+        text.push_str("#EXT-X-ENDLIST\n");
+        text
+    }
+}
+
+/// An answer to a player.
+pub enum Answer {
+    Playlist(String),
+    Media(Vec<u8>),
+}
+
+/// The plays the engine converts now, each with its ffmpeg.
+#[derive(Clone)]
+pub struct Plays(Arc<Mutex<Inner>>);
+
+struct Inner {
+    /// Where the runs write, in the engine's state folder.
+    folder: PathBuf,
+    /// Whether `folder` was emptied and made for this engine run.
+    made: bool,
+    live: HashMap<String, Play>,
+    grids: Kept<String, Grid>,
+    tidying: bool,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.live.clear();
+        if self.made {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+}
+
+/// One player's play of one file.
+struct Play {
+    id: TorrentId,
+    index: u32,
+    audio: Option<u32>,
+    picture: Picture,
+    program: PathBuf,
+    url: String,
+    media: Arc<Media>,
+    duration: f64,
+    pacing: Pacing,
+    /// Where the player began, which the first run starts at before the grid is known.
+    begin: f64,
+    /// The player's ID for the play.
+    key: String,
+    grid: Option<Grid>,
+    /// The segment the first run began, where the playlist starts players.
+    opening: Option<u32>,
+    run: Option<Run>,
+    runs: u64,
+    root: PathBuf,
+    name: String,
+    /// The segment the player asked for last.
+    last: u32,
+    seen: Instant,
+    _grant: CastGrant,
+    _open: Open,
+}
+
+/// One ffmpeg, writing to a folder of its own so nothing a stopped one writes late mixes in.
+struct Run {
+    child: Option<Child>,
+    dir: PathBuf,
+    /// ffmpeg's number for its first file.
+    first: u32,
+    /// What turns ffmpeg's number for a file into the segment it is, once the first file is written.
+    shift: Option<i64>,
+    complaint: Arc<Mutex<Vec<u8>>>,
+    /// All ffmpeg printed is read, so a failure's reason is whole.
+    heard: Arc<AtomicBool>,
+    /// Whether ffmpeg succeeded, once it exited.
+    exit: Option<bool>,
+    /// ffmpeg was stopped far ahead of the player. What it wrote is still served.
+    stopped: bool,
+}
+
+enum Next {
+    List(Grid, Picture, f64),
+    Serve(PathBuf),
+    Wait,
+    Start(u32),
+    Fail(Error),
+}
+
+impl Plays {
+    /// Plays whose ffmpeg writes under `folder`, which only this engine uses.
+    pub fn new(folder: PathBuf) -> Self {
+        let inner = Inner { folder, made: false, live: HashMap::new(), grids: Kept::new(GRIDS_KEPT), tidying: false };
+        Self(Arc::new(Mutex::new(inner)))
+    }
+
+    /// Answers `asked`. `t` is where a player asking for the playlist begins.
+    pub async fn answer(&self, ctx: &Ctx, asked: &Asked, t: f64) -> Result<Answer, Error> {
+        self.ensure(ctx, asked, t).await?;
+        loop {
+            let next = {
+                let mut inner = self.0.lock().expect("no holder panics");
+                let Inner { live, grids, .. } = &mut *inner;
+                let play = live.get_mut(&asked.play).ok_or_else(|| ended_early(None))?;
+                play.seen = Instant::now();
+                play.tick(grids);
+                let next = match asked.part {
+                    Part::Playlist => match play.grid {
+                        Some(grid) => {
+                            let begin = play.opening.map_or(play.begin, |n| grid.start(n));
+                            Next::List(grid, play.picture, begin)
+                        }
+                        None => play.first_file(),
+                    },
+                    Part::Init => match play.init() {
+                        Some(init) => Next::Serve(init),
+                        None => play.first_file(),
+                    },
+                    Part::Segment(n) => {
+                        if play.grid.is_some_and(|grid| n >= grid.count()) {
+                            return Err(Error::new(ErrorCode::NotFound, format!("{} has no segment {n}", play.name)));
+                        }
+                        play.last = n;
+                        play.segment(n)
+                    }
+                };
+                match next {
+                    Next::Start(n) => {
+                        play.start(n)?;
+                        Next::Wait
+                    }
+                    next => next,
+                }
+            };
+            match next {
+                Next::Serve(path) => {
+                    return tokio::fs::read(&path).await.map(Answer::Media).map_err(|e| {
+                        Error::new(ErrorCode::StorageError, format!("cannot read {}: {e}", path.display()))
+                    });
+                }
+                Next::List(grid, picture, begin) => return Ok(Answer::Playlist(grid.playlist(picture, begin))),
+                Next::Fail(error) => return Err(error),
+                Next::Wait | Next::Start(_) => tokio::time::sleep(POLL).await,
+            }
+        }
+    }
+
+    /// Makes the play `asked` names, unless it is running.
+    async fn ensure(&self, ctx: &Ctx, asked: &Asked, t: f64) -> Result<(), Error> {
+        {
+            let inner = self.0.lock().expect("no holder panics");
+            if let Some(play) = inner.live.get(&asked.play) {
+                return play.belongs(asked);
+            }
+            // A player with a timeline the engine no longer knows would get segments that do not fit it.
+            if asked.part != Part::Playlist && inner.grids.get(&asked.play).is_none() {
+                return Err(ended_early(None));
+            }
+        }
+        let program = ctx.media.ffmpeg.now()?.ffmpeg;
+        let media = super::probe(ctx, asked.id, asked.index).await?;
+        let (id, index) = (asked.id, asked.index);
+        let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
+        let name = super::name(&file);
+        if media.video.is_none() {
+            return Err(Error::new(ErrorCode::NoSelection, format!("{name} has no video track")));
+        }
+        if asked.audio.is_some() && media.audio_track(asked.audio).is_none() {
+            return Err(Error::new(
+                ErrorCode::Usage,
+                format!("{name} has no audio track at stream {}", asked.audio.unwrap_or(0)),
+            ));
+        }
+        let Some(duration) = media.duration.filter(|d| d.is_finite() && *d > 0.0) else {
+            return Err(Error::new(ErrorCode::Usage, format!("cannot tell how long {name} runs"))
+                .with_hint("the web player streams only a video whose length ffprobe reads"));
+        };
+        if duration > LONGEST {
+            return Err(Error::new(ErrorCode::Usage, format!("{name} says it runs {:.0} hours", duration / 3600.0))
+                .with_hint("the file's header is likely wrong, so the web player cannot stream it"));
+        }
+        let open = ctx.playing.open()?;
+        let (url, grant) = super::lent(ctx, id, index, &name)?;
+        let pacing = ctx.media.paces(&program).await;
+        let mut inner = self.0.lock().expect("no holder panics");
+        if let Some(play) = inner.live.get(&asked.play) {
+            return play.belongs(asked);
+        }
+        if !inner.made {
+            made(&inner.folder)?;
+            inner.made = true;
+        }
+        let root = inner.folder.clone();
+        if !inner.tidying {
+            inner.tidying = true;
+            tokio::spawn(tidy(Arc::downgrade(&self.0)));
+        }
+        if inner.live.len() >= PLAYS {
+            // A new play takes the place of one left idle, never of one in use.
+            let idle = inner.live.iter().filter(|(_, play)| play.seen.elapsed() >= BUSY);
+            let Some(oldest) = idle.min_by_key(|(_, play)| play.seen).map(|(key, _)| key.clone()) else {
+                return Err(Error::new(
+                    ErrorCode::Interrupted,
+                    format!("the engine is streaming {PLAYS} videos already"),
+                )
+                .with_hint("stop one of them, or try again in a minute"));
+            };
+            inner.live.remove(&oldest);
+        }
+        let grid = inner.grids.get(&asked.play);
+        let play = Play {
+            id,
+            index,
+            audio: asked.audio,
+            picture: asked.picture,
+            program,
+            url,
+            media,
+            duration,
+            pacing,
+            // A play resumed at its very end starts in its last segment, where ffmpeg still writes a picture.
+            begin: if t.is_finite() { t.clamp(0.0, (duration - SEGMENT).max(0.0)) } else { 0.0 },
+            key: asked.play.clone(),
+            grid,
+            opening: None,
+            run: None,
+            runs: 0,
+            root,
+            name,
+            last: 0,
+            seen: Instant::now(),
+            _grant: grant,
+            _open: open,
+        };
+        inner.live.insert(asked.play.clone(), play);
+        Ok(())
+    }
+}
+
+impl Play {
+    fn belongs(&self, asked: &Asked) -> Result<(), Error> {
+        if (self.id, self.index, self.audio, self.picture) == (asked.id, asked.index, asked.audio, asked.picture) {
+            return Ok(());
+        }
+        Err(Error::new(ErrorCode::Usage, format!("play {} streams another file or track", asked.play)))
+    }
+
+    /// Notes whether ffmpeg exited, and reads where its first file starts once it is written.
+    fn tick(&mut self, grids: &mut Kept<String, Grid>) {
+        let Some(run) = &mut self.run else { return };
+        if run.exit.is_none()
+            && run.heard.load(Ordering::Acquire)
+            && let Some(child) = &mut run.child
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            run.exit = Some(status.success());
+        }
+        if run.shift.is_some() {
+            return;
+        }
+        let first = run.file(i64::from(run.first));
+        if !first.exists() {
+            return;
+        }
+        let read = |path: &Path| {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path).and_then(|file| file.take(HEAD).read_to_end(&mut bytes)).ok().map(|_| bytes)
+        };
+        let real = match (read(&run.dir.join("init.mp4")), read(&first)) {
+            (Some(init), Some(segment)) => start_of(&init, &segment),
+            _ => None,
+        };
+        let real = real.unwrap_or_else(|| self.grid.map_or(self.begin, |grid| grid.start(run.first)));
+        let grid = match self.grid {
+            Some(grid) => grid,
+            None => {
+                let grid = Grid::new(real, self.duration);
+                self.opening = Some(grid.nearest(real));
+                grids.put(self.key.clone(), grid);
+                *self.grid.insert(grid)
+            }
+        };
+        run.shift = Some(i64::from(grid.nearest(real)) - i64::from(run.first));
+    }
+
+    /// Waits for the first file of the run, which fixes the grid and finishes the init segment.
+    fn first_file(&self) -> Next {
+        match &self.run {
+            None => Next::Start(self.last),
+            Some(run) => match run.exit {
+                None => Next::Wait,
+                Some(true) => Next::Fail(Error::internal(format!("ffmpeg wrote no video of {}", self.name))),
+                Some(false) => Next::Fail(run.failure()),
+            },
+        }
+    }
+
+    fn init(&self) -> Option<PathBuf> {
+        let run = self.run.as_ref()?;
+        run.shift?;
+        Some(run.dir.join("init.mp4"))
+    }
+
+    fn segment(&self, n: u32) -> Next {
+        let Some(run) = &self.run else { return Next::Start(n) };
+        let Some(shift) = run.shift else {
+            return match run.exit {
+                _ if run.stopped => Next::Start(n),
+                None if self.grid.is_none() || (run.first..=run.first + NEAR as u32).contains(&n) => Next::Wait,
+                None => Next::Start(n),
+                Some(true) => Next::Fail(ended_early(self.grid.map(|grid| grid.start(n)))),
+                Some(false) => Next::Fail(run.failure()),
+            };
+        };
+        let file = i64::from(n) - shift;
+        if file < i64::from(run.first) {
+            return Next::Start(n);
+        }
+        let path = run.file(file);
+        if path.exists() {
+            return Next::Serve(path);
+        }
+        if run.stopped {
+            return Next::Start(n);
+        }
+        let newest = run.newest().unwrap_or(i64::from(run.first) - 1);
+        match run.exit {
+            None if file <= newest + NEAR => Next::Wait,
+            None => Next::Start(n),
+            Some(true) => Next::Fail(ended_early(self.grid.map(|grid| grid.start(n)))),
+            Some(false) => Next::Fail(run.failure()),
+        }
+    }
+
+    /// Stops the running ffmpeg, if any, and starts one at segment `n`.
+    fn start(&mut self, n: u32) -> Result<(), Error> {
+        self.stop();
+        let (at, first) = match self.grid {
+            Some(grid) => (grid.start(n), n),
+            None => (self.begin, 0),
+        };
+        self.runs += 1;
+        let dir = self.root.join(format!("{}-{}", self.key, self.runs));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot make {}: {e}", dir.display())))?;
+        let args = ffmpeg::hls(
+            &self.url,
+            &self.media,
+            at,
+            first,
+            self.audio,
+            self.picture,
+            Encoder::of_host(),
+            self.pacing,
+            &dir,
+        );
+        let mut child = tokio::process::Command::new(&self.program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| crate::ffmpeg::cannot_run(&self.program, &e))?;
+        let complaint = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::new(AtomicBool::new(false));
+        let mut stderr = child.stderr.take().expect("stderr is piped");
+        let (kept, done) = (complaint.clone(), heard.clone());
+        tokio::spawn(async move {
+            let mut buf = [0; 1024];
+            while let Ok(read @ 1..) = stderr.read(&mut buf).await {
+                let mut kept = kept.lock().expect("no holder panics");
+                if kept.len() < COMPLAINT {
+                    kept.extend_from_slice(&buf[..read]);
+                }
+            }
+            done.store(true, Ordering::Release);
+        });
+        self.run =
+            Some(Run { child: Some(child), dir, first, shift: None, complaint, heard, exit: None, stopped: false });
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if let Some(run) = self.run.take() {
+            run.discard();
+        }
+    }
+
+    /// Stops ffmpeg once it is far ahead of the player, keeping what it wrote, and deletes what the
+    /// player is past.
+    fn tidy(&mut self) {
+        let last = i64::from(self.last);
+        let Some(run) = &mut self.run else { return };
+        let Some(shift) = run.shift else { return };
+        if !run.stopped && run.exit.is_none() && run.newest().is_some_and(|newest| newest + shift > last + AHEAD) {
+            run.stopped = true;
+            if let Some(child) = &mut run.child {
+                let _ = child.start_kill();
+            }
+        }
+        for file in run.files() {
+            if file + shift < last - BEHIND {
+                let _ = std::fs::remove_file(run.file(file));
+            }
+        }
+    }
+}
+
+impl Drop for Play {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Run {
+    fn file(&self, number: i64) -> PathBuf {
+        self.dir.join(format!("{number}.m4s"))
+    }
+
+    /// ffmpeg's numbers for the files written whole. A file being written has another name until it is.
+    fn files(&self) -> Vec<i64> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return Vec::new() };
+        entries.flatten().filter_map(|entry| entry.file_name().to_str()?.strip_suffix(".m4s")?.parse().ok()).collect()
+    }
+
+    fn newest(&self) -> Option<i64> {
+        self.files().into_iter().max()
+    }
+
+    fn failure(&self) -> Error {
+        let complaint = String::from_utf8_lossy(&self.complaint.lock().expect("no holder panics")).into_owned();
+        Error::internal(format!("ffmpeg cannot convert this file: {}", crate::ffmpeg::complaint(&complaint)))
+    }
+
+    /// Kills ffmpeg and deletes its folder once it has exited.
+    fn discard(self) {
+        let Run { child, dir, .. } = self;
+        let remove = move || {
+            let _ = std::fs::remove_dir_all(&dir);
+        };
+        match (child, tokio::runtime::Handle::try_current()) {
+            (Some(mut child), Ok(runtime)) => {
+                let _ = child.start_kill();
+                runtime.spawn(async move {
+                    let _ = child.wait().await;
+                    remove();
+                });
+            }
+            (Some(mut child), Err(_)) => {
+                let _ = child.start_kill();
+                remove();
+            }
+            (None, _) => remove(),
+        }
+    }
+}
+
+fn ended_early(at: Option<f64>) -> Error {
+    let message = match at {
+        Some(at) => format!("the video stream ended before {at:.0} s"),
+        None => "this stream has ended".to_string(),
+    };
+    Error::new(ErrorCode::NotFound, message).with_hint("the file may be damaged, or ffmpeg cannot read past this point")
+}
+
+/// Empties `folder`, which an earlier run of this engine may have left, and makes it for this
+/// user alone.
+fn made(folder: &Path) -> Result<(), Error> {
+    let _ = std::fs::remove_dir_all(folder);
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(folder)
+        .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot make {}: {e}", folder.display())))
+}
+
+/// Drops idle plays and keeps each running ffmpeg near its player, until the engine stops.
+async fn tidy(plays: Weak<Mutex<Inner>>) {
+    loop {
+        tokio::time::sleep(TIDY_EVERY).await;
+        let Some(plays) = plays.upgrade() else { return };
+        let mut inner = plays.lock().expect("no holder panics");
+        let Inner { live, grids, .. } = &mut *inner;
+        live.retain(|key, play| {
+            if play.seen.elapsed() < IDLE {
+                return true;
+            }
+            if let Some(grid) = play.grid {
+                grids.put(key.clone(), grid);
+            }
+            false
+        });
+        for play in live.values_mut() {
+            play.tick(grids);
+            play.tidy();
+        }
+    }
+}
+
+/// The earliest time, in seconds, any track of the first fragment of `segment` starts at, by the
+/// timescales `init` gives each track.
+pub fn start_of(init: &[u8], segment: &[u8]) -> Option<f64> {
+    let moov = child(init, b"moov")?;
+    let mut scales = HashMap::new();
+    for trak in children(moov, b"trak") {
+        let tkhd = child(trak, b"tkhd")?;
+        let id = uint(tkhd.get(if tkhd.first()? == &1 { 20..24 } else { 12..16 })?);
+        let mdhd = child(child(trak, b"mdia")?, b"mdhd")?;
+        let scale = uint(mdhd.get(if mdhd.first()? == &1 { 20..24 } else { 12..16 })?);
+        scales.insert(id, scale);
+    }
+    let moof = child(segment, b"moof")?;
+    let mut earliest: Option<f64> = None;
+    for traf in children(moof, b"traf") {
+        let id = uint(child(traf, b"tfhd")?.get(4..8)?);
+        let tfdt = child(traf, b"tfdt")?;
+        let base = uint(tfdt.get(if tfdt.first()? == &1 { 4..12 } else { 4..8 })?);
+        let scale = *scales.get(&id).filter(|scale| **scale > 0)?;
+        let start = base as f64 / scale as f64;
+        earliest = Some(earliest.map_or(start, |e| e.min(start)));
+    }
+    earliest
+}
+
+fn uint(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0, |n, &b| n << 8 | u64::from(b))
+}
+
+/// The boxes directly inside `data`: each one's type and contents.
+fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let size = uint(data.get(..4)?);
+        let kind = data.get(4..8)?;
+        let (head, size) = match size {
+            0 => (8, data.len() as u64),
+            1 => (16, uint(data.get(8..16)?)),
+            size => (8, size),
+        };
+        let size = usize::try_from(size).ok().filter(|size| *size >= head && *size <= data.len())?;
+        let body = &data[head..size];
+        data = &data[size..];
+        Some((kind, body))
+    })
+}
+
+fn child<'a>(data: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
+    children(data, kind).next()
+}
+
+fn children<'a>(data: &'a [u8], kind: &[u8; 4]) -> impl Iterator<Item = &'a [u8]> {
+    boxes(data).filter(move |(found, _)| *found == kind).map(|(_, body)| body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn a_route_names_the_file_its_tracks_the_play_and_the_part() {
+        let asked = parse(&format!("{ID}/2/d-copy/play-12ab/index.m3u8")).unwrap();
+        assert_eq!(
+            (asked.index, asked.audio, asked.picture, asked.play.as_str(), asked.part),
+            (2, None, Picture::Copy, "play-12ab", Part::Playlist)
+        );
+        let asked = parse(&format!("{ID}/0/3-h264/abcdefgh/17.m4s")).unwrap();
+        assert_eq!((asked.audio, asked.picture, asked.part), (Some(3), Picture::H264, Part::Segment(17)));
+        assert_eq!(parse(&format!("{ID}/0/3-h264/abcdefgh/init.mp4")).unwrap().part, Part::Init);
+
+        let refused = [
+            format!("{ID}/0/d-vp9/abcdefgh/index.m3u8"),
+            format!("{ID}/0/x-copy/abcdefgh/index.m3u8"),
+            format!("{ID}/0/d-copy/short/index.m3u8"),
+            format!("{ID}/0/d-copy/../../etc/index.m3u8"),
+            format!("{ID}/0/d-copy/abcdefgh/seg.ts"),
+            "film/0/d-copy/abcdefgh/index.m3u8".to_string(),
+        ];
+        let codes = refused.map(|route| parse(&route).unwrap_err().code);
+        use ErrorCode::*;
+        assert_eq!(codes, [Usage, Usage, Usage, NotFound, NotFound, InvalidRef]);
+    }
+
+    #[test]
+    fn a_grid_starts_a_segment_where_the_first_ffmpeg_began() {
+        let grid = Grid::new(22.5, 30.0);
+        let starts: Vec<f64> = (0..grid.count()).map(|n| grid.start(n)).collect();
+        assert_eq!(starts, [0.0, 2.5, 6.5, 10.5, 14.5, 18.5, 22.5, 26.5]);
+        assert_eq!(grid.nearest(22.4), 6);
+        assert_eq!(grid.nearest(24.0), 6);
+        assert_eq!(grid.nearest(25.0), 7);
+        assert_eq!(grid.nearest(1.0), 0);
+        assert_eq!(grid.nearest(500.0), 7);
+
+        let grid = Grid::new(8.2, 8.6);
+        assert_eq!(grid.count(), 2, "a last segment under half a second joins the one before");
+        assert!((grid.start(1) - 4.2).abs() < 1e-9 && grid.end(1) == 8.6);
+    }
+
+    #[test]
+    fn a_playlist_lists_every_segment_and_where_to_begin() {
+        let playlist = Grid::new(0.0, 9.5).playlist(Picture::H264, 0.0);
+        assert_eq!(
+            playlist,
+            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:5\n\
+             #EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=0.000,PRECISE=YES\n#EXT-X-MAP:URI=\"init.mp4\"\n\
+             #EXTINF:4.000,\n0.m4s\n#EXTINF:4.000,\n1.m4s\n#EXTINF:1.500,\n2.m4s\n#EXT-X-ENDLIST\n"
+        );
+        let copied = Grid::new(20.0, 60.0).playlist(Picture::Copy, 20.0);
+        assert!(!copied.contains("INDEPENDENT"), "{copied}");
+        assert!(copied.contains("#EXT-X-START:TIME-OFFSET=20.000,PRECISE=YES\n"), "{copied}");
+    }
+
+    fn mp4_box(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
+        let body: Vec<u8> = parts.concat();
+        [&(body.len() as u32 + 8).to_be_bytes()[..], kind, &body].concat()
+    }
+
+    fn track(id: u32, scale: u32) -> Vec<u8> {
+        let tkhd = mp4_box(b"tkhd", &[&[0; 12], &id.to_be_bytes(), &[0; 4]]);
+        let mdhd = mp4_box(b"mdhd", &[&[0; 12], &scale.to_be_bytes(), &[0; 8]]);
+        mp4_box(b"trak", &[&tkhd, &mp4_box(b"mdia", &[&mdhd])])
+    }
+
+    fn fragment(id: u32, base: u64) -> Vec<u8> {
+        let tfhd = mp4_box(b"tfhd", &[&[0, 2, 0, 0], &id.to_be_bytes()]);
+        let tfdt = mp4_box(b"tfdt", &[&[1, 0, 0, 0], &base.to_be_bytes()]);
+        mp4_box(b"traf", &[&tfhd, &tfdt])
+    }
+
+    #[test]
+    fn a_segment_starts_at_its_earliest_track() {
+        let init = [mp4_box(b"ftyp", &[b"iso5"]), mp4_box(b"moov", &[&track(1, 16_000), &track(2, 48_000)])].concat();
+        let segment = [
+            mp4_box(b"styp", &[b"msdf"]),
+            mp4_box(b"moof", &[&mp4_box(b"mfhd", &[&[0; 8]]), &fragment(2, 960_000), &fragment(1, 318_672)]),
+            mp4_box(b"mdat", &[&[0; 32]]),
+        ]
+        .concat();
+        assert_eq!(start_of(&init, &segment), Some(19.917));
+        assert_eq!(start_of(&init, b"not an mp4"), None);
+        assert_eq!(start_of(&segment, &segment), None, "a segment holds no track list");
+    }
+}

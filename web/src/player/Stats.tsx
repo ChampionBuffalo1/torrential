@@ -10,8 +10,8 @@ import { bufferedAround } from "./video";
 
 const MODES = {
   direct: "Direct: the browser reads the file",
-  copy: "Remux: video as it is, audio to AAC",
-  h264: "Transcode: video to H.264, audio to AAC",
+  copy: "HLS: video as it is, audio to AAC",
+  h264: "HLS: video to H.264, audio to AAC",
 };
 
 interface Props {

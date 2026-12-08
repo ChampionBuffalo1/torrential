@@ -237,7 +237,9 @@ async fn a_phone_reaches_nothing_until_it_signs_in_and_nothing_once_it_signs_out
 
     // A phone paired before accounts still holds its device cookie.
     let mut phone = Browser { cookie: Some(format!("torrential_device={}", "7a".repeat(32))), ..Browser::on(ip, &h) };
-    for path in ["/api/jobs", "/api/home", "/api/me", "/api/search?q=sintel", "/api/stream?id=x&file=0"] {
+    for path in
+        ["/api/jobs", "/api/home", "/api/me", "/api/search?q=sintel", "/api/stream/x/0/d-copy/play-0001/index.m3u8"]
+    {
         assert_eq!(phone.get(path).await.error(), is(NOT_SIGNED_IN), "{path}");
     }
     let refused = phone.send("POST", "/api/remove", &[], r#"{"refs":["all"]}"#).await;

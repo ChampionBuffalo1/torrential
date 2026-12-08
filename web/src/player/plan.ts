@@ -4,9 +4,14 @@ import type { AudioTrack, Decoders, Decoding, MediaInfo, Playback, Viewer } from
 export type Plan =
   /** The browser reads the file itself with Range requests. */
   | { kind: "direct" }
-  /** The engine repackages it as fragmented MP4 for a Media Source buffer. */
-  | { kind: "remux"; type: string; video: "copy" | "h264" }
+  /** The engine converts it to HLS, with the picture copied or encoded as H.264. */
+  | { kind: "hls"; video: "copy" | "h264"; player: HlsPlayer }
   | { kind: "blocked"; reason: "ffmpeg" | "browser" };
+
+/** hls.js into a Media Source buffer, or the browser's own HLS where there is no Media Source. */
+export type HlsPlayer = "hlsjs" | "native";
+
+const HLS_TYPE = "application/vnd.apple.mpegurl";
 
 const AAC = "mp4a.40.2";
 const H264 = "avc1.640028";
@@ -35,14 +40,16 @@ export function plan(media: MediaInfo, audio: number | null, direct: boolean): P
   if (direct && ownAudio && media.direct && probe.canPlayType(media.direct) !== "") return { kind: "direct" };
   if (media.ffmpeg !== "ready") return { kind: "blocked", reason: "ffmpeg" };
   const source = mediaSourceClass();
-  if (!source) return { kind: "blocked", reason: "browser" };
+  const player: HlsPlayer | null = source ? "hlsjs" : probe.canPlayType(HLS_TYPE) !== "" ? "native" : null;
+  if (!player) return { kind: "blocked", reason: "browser" };
   // A file with no audio track becomes a video-only stream, and a buffer told to expect audio would refuse it.
   const codecs = (video: string) => (media.audio.length > 0 ? `${video}, ${AAC}` : video);
-  const type = (video: string) => `video/mp4; codecs="${codecs(video)}"`;
-  if (media.video?.mime && source.isTypeSupported(type(media.video.mime))) {
-    return { kind: "remux", type: type(media.video.mime), video: "copy" };
-  }
-  if (source.isTypeSupported(type(H264))) return { kind: "remux", type: type(H264), video: "h264" };
+  const decodes = (video: string) => {
+    const type = `video/mp4; codecs="${codecs(video)}"`;
+    return source ? source.isTypeSupported(type) : probe.canPlayType(type) !== "";
+  };
+  if (media.video?.mime && decodes(media.video.mime)) return { kind: "hls", video: "copy", player };
+  if (decodes(H264)) return { kind: "hls", video: "h264", player };
   return { kind: "blocked", reason: "browser" };
 }
 
