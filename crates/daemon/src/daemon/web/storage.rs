@@ -32,7 +32,7 @@ pub(super) struct Storage {
     by_user: Vec<Share>,
     /// The bytes of plays started in incognito, which count for no one.
     incognito: u64,
-    /// The plays no one has streamed in 90 days, `UNPLAYED_AFTER`.
+    /// The plays no one has started, streamed or resumed in `UNPLAYED_AFTER`, 90 days.
     #[cfg_attr(test, ts(inline))]
     unplayed: Unplayed,
     /// Who played each download no one plays in incognito, by user ID, the one who started it first.
@@ -56,7 +56,7 @@ struct Unplayed {
     count: usize,
 }
 
-/// How long a play goes unstreamed before the admin's Activity page counts it as unplayed.
+/// How long a play's idle clock runs before the admin's Activity page counts it as unplayed.
 const UNPLAYED_AFTER: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 
 pub(super) async fn storage(ctx: &Ctx) -> Result<Value, Error> {

@@ -54,7 +54,7 @@ pub struct Held {
     pub bytes: u64,
     /// An incognito session started it.
     pub incognito: bool,
-    /// When someone last streamed it.
+    /// Its idle clock: when it started, or later when someone opened a stream of it or resumed it.
     pub watched_at: SystemTime,
 }
 
