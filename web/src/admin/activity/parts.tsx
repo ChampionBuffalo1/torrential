@@ -1,11 +1,14 @@
+import type { ReactNode } from "react";
+import type { Person } from "../../api";
 import { initial } from "../../lib/people";
 import type { Section } from "./ActivityPage";
 
 /** A panel of the page. */
 export const CARD = "rounded-xl border border-rule bg-raised";
 
-/** A column heading of a section's table. */
-export const TH = "border-b border-rule px-3 py-2 text-left text-xs font-medium whitespace-nowrap text-pencil";
+const HEAD = "border-b border-rule px-3 py-2 text-xs font-medium whitespace-nowrap text-pencil";
+/** A column heading of a table. */
+export const TH = `${HEAD} text-left`;
 
 /** A person's initial in a circle: large and green for the picked person, small and grey in a list. */
 export function Avatar({ name, large = false }: { name: string; large?: boolean }) {
@@ -29,9 +32,100 @@ export function PersonButton({ name, person, pick }: { name: string } & Pick<Sec
       aria-pressed={shown}
       title={shown ? "Show everyone" : `Show only ${name}`}
       onClick={() => pick(shown ? null : name)}
-      className="rounded-sm text-left font-medium text-ink hover:text-action pointer-coarse:py-2"
+      className="inline-flex items-center rounded-sm text-left font-medium text-ink hover:text-action pointer-coarse:min-h-11"
     >
       {name}
     </button>
+  );
+}
+
+export type Column<Row> = {
+  head: string;
+  cell: (row: Row) => ReactNode;
+  /**
+   * How a phone shows the column: its heading as a label before the value (the default), the value
+   * alone where it explains itself, or for a column of buttons, its heading hidden everywhere.
+   */
+  label?: "shown" | "bare" | "hidden";
+  /** The column that names the person, left out while one person is picked. */
+  person?: boolean;
+  /** Figures, lined up on the right. */
+  numeric?: boolean;
+};
+
+const CELL =
+  "border-t border-white/6 px-3 py-2.5 whitespace-nowrap max-sm:border-0 max-sm:p-0 max-sm:whitespace-normal max-sm:break-words";
+const LABEL = "max-sm:before:mr-1.5 max-sm:before:text-pencil max-sm:before:content-[attr(data-label)]";
+
+/**
+ * A table from `sm` up, scrolling sideways inside its card when it must. On a phone each row stacks
+ * instead: its first column as a title, then each value after its heading, so nothing scrolls sideways.
+ */
+export function Table<Row>({
+  label,
+  columns,
+  rows,
+  keyOf,
+  picked = null,
+}: {
+  /** The table's name for a screen reader. */
+  label: string;
+  columns: Column<Row>[];
+  rows: Row[];
+  keyOf: (row: Row) => string | number;
+  picked?: Person | null;
+}) {
+  const shown = picked === null ? columns : columns.filter((column) => !column.person);
+  return (
+    <div className="sm:overflow-x-auto">
+      <table aria-label={label} className="w-full border-collapse text-left text-sm tabular-nums max-sm:block">
+        <thead className="max-sm:sr-only">
+          <tr>
+            {shown.map((column, at) => (
+              <th
+                key={column.head}
+                scope="col"
+                className={`${HEAD} ${column.numeric ? "text-right" : "text-left"} ${at === 0 ? "sm:sticky sm:left-0 sm:bg-raised" : ""}`}
+              >
+                {column.label === "hidden" ? <span className="sr-only">{column.head}</span> : column.head}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="max-sm:block">
+          {rows.map((row) => (
+            <tr
+              key={keyOf(row)}
+              className="max-sm:flex max-sm:flex-wrap max-sm:items-baseline max-sm:gap-x-4 max-sm:gap-y-1 max-sm:border-t max-sm:border-white/6 max-sm:px-4 max-sm:py-3 max-sm:first:border-t-0"
+            >
+              {shown.map((column, at) => {
+                const value = column.cell(row);
+                if (at === 0) {
+                  return (
+                    <th
+                      key={column.head}
+                      scope="row"
+                      className={`${CELL} text-left font-normal max-sm:basis-full sm:sticky sm:left-0 sm:bg-raised`}
+                    >
+                      {value}
+                    </th>
+                  );
+                }
+                const labelled = (column.label ?? "shown") === "shown";
+                return (
+                  <td
+                    key={column.head}
+                    data-label={labelled ? column.head : undefined}
+                    className={`${CELL} ${labelled ? LABEL : ""} ${column.label === "hidden" ? "max-sm:ml-auto" : ""} ${column.numeric ? "sm:text-right" : ""}`}
+                  >
+                    {value}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

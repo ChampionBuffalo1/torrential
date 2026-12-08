@@ -24,7 +24,7 @@ import { Dialog } from "../ui/Dialog";
 import { Header } from "../ui/Header";
 import { PasswordInput } from "../ui/PasswordForm";
 import { Problem } from "../ui/Problem";
-import { Avatar } from "./activity/parts";
+import { Avatar, CARD, type Column, Table } from "./activity/parts";
 
 const FIELD =
   "w-full rounded-xl border border-rule bg-raised px-3.5 py-3 text-base text-ink outline-none focus:border-action tv:focus:outline-solid";
@@ -276,44 +276,33 @@ function EditDialog({
   );
 }
 
-function PersonRow({ person, you, open }: { person: Person; you: boolean; open: (open: Open) => void }) {
-  const cell = "border-t border-white/6 px-4 py-3";
-  const action = "inline-grid size-8 place-items-center rounded-lg text-soft hover:bg-white/10 hover:text-ink";
+const ACTION =
+  "inline-grid size-8 place-items-center rounded-lg text-soft hover:bg-white/10 hover:text-ink pointer-coarse:size-11";
+
+/** Reset password, and Remove, or Edit on the admin's own row. */
+function PersonActions({ person, you, open }: { person: Person; you: boolean; open: (open: Open) => void }) {
   const [Change, change] = you ? [PencilIcon, "Edit your account"] : [TrashIcon, `Remove ${person.name}`];
-  const seen = person.seen_at === null ? "never" : ago(person.seen_at);
   return (
-    <tr>
-      <td className={`${cell} sticky left-0 bg-paper`}>
-        <span className="flex items-center gap-2.5 font-medium text-ink">
-          <Avatar name={person.name} />
-          {person.name}
-        </span>
-      </td>
-      <td className={cell}>{ROLES[person.role]}</td>
-      <td className={`${cell} text-right`}>{person.in_history}</td>
-      <td className={`${cell} text-right`}>{bytes(person.space)}</td>
-      <td className={`${cell} whitespace-nowrap text-pencil`}>{seen.charAt(0).toUpperCase() + seen.slice(1)}</td>
-      <td className={`${cell} py-2 text-right whitespace-nowrap`}>
-        <button
-          type="button"
-          aria-label={`Reset password of ${person.name}`}
-          title="Reset password"
-          onClick={() => open({ dialog: "reset", person })}
-          className={action}
-        >
-          <KeyIcon aria-hidden="true" className="size-4" />
-        </button>
-        <button
-          type="button"
-          aria-label={change}
-          title={you ? "Edit" : "Remove"}
-          onClick={() => open({ dialog: you ? "edit" : "remove", person })}
-          className={action}
-        >
-          <Change aria-hidden="true" className="size-4" />
-        </button>
-      </td>
-    </tr>
+    <span className="flex justify-end">
+      <button
+        type="button"
+        aria-label={`Reset password of ${person.name}`}
+        title="Reset password"
+        onClick={() => open({ dialog: "reset", person })}
+        className={ACTION}
+      >
+        <KeyIcon aria-hidden="true" className="size-4" />
+      </button>
+      <button
+        type="button"
+        aria-label={change}
+        title={you ? "Edit" : "Remove"}
+        onClick={() => open({ dialog: you ? "edit" : "remove", person })}
+        className={ACTION}
+      >
+        <Change aria-hidden="true" className="size-4" />
+      </button>
+    </span>
   );
 }
 
@@ -357,7 +346,32 @@ export function PeoplePage() {
   useLatest(people, setEveryone, setProblem, []);
   const users = everyone?.users ?? [];
   const close = () => setOpen(null);
-  const head = "border-b border-rule px-4 py-2.5 font-medium whitespace-nowrap";
+  const columns: Column<Person>[] = [
+    {
+      head: "Username",
+      cell: (person) => (
+        <span className="flex items-center gap-2.5 font-medium text-ink">
+          <Avatar name={person.name} />
+          {person.name}
+        </span>
+      ),
+    },
+    { head: "Role", cell: (person) => ROLES[person.role] },
+    { head: "In history", numeric: true, cell: (person) => person.in_history },
+    { head: "Space used", numeric: true, cell: (person) => bytes(person.space) },
+    {
+      head: "Last seen",
+      cell: (person) => {
+        const seen = person.seen_at === null ? "never" : ago(person.seen_at);
+        return <span className="text-pencil">{seen.charAt(0).toUpperCase() + seen.slice(1)}</span>;
+      },
+    },
+    {
+      head: "Actions",
+      label: "hidden",
+      cell: (person) => <PersonActions person={person} you={person.id === user.id} open={setOpen} />,
+    },
+  ];
   return (
     <div className="mx-auto flex min-h-dvh max-w-5xl flex-col px-page pb-16">
       <Header current="admin" />
@@ -393,36 +407,8 @@ export function PeoplePage() {
           <Problem problem={problem} />
           {everyone && (
             <>
-              <div className="relative overflow-x-auto rounded-xl border border-rule">
-                <table className="w-full min-w-150 border-collapse text-left text-sm tabular-nums">
-                  <thead className="text-[0.8125rem] text-pencil">
-                    <tr>
-                      <th scope="col" className={`${head} sticky left-0 bg-paper`}>
-                        Username
-                      </th>
-                      <th scope="col" className={head}>
-                        Role
-                      </th>
-                      <th scope="col" className={`${head} text-right`}>
-                        In history
-                      </th>
-                      <th scope="col" className={`${head} text-right`}>
-                        Space used
-                      </th>
-                      <th scope="col" className={head}>
-                        Last seen
-                      </th>
-                      <th scope="col" className={head}>
-                        <span className="sr-only">Actions</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {users.map((person) => (
-                      <PersonRow key={person.id} person={person} you={person.id === user.id} open={setOpen} />
-                    ))}
-                  </tbody>
-                </table>
+              <div className={CARD}>
+                <Table label="People" columns={columns} rows={users} keyOf={(person) => person.id} />
               </div>
               <p className="text-sm text-pretty text-pencil">
                 Each person keeps their own history.{" "}
