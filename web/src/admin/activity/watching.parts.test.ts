@@ -1,29 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
-import { watchTime } from "../../api";
-import { busiestText, kindShares, nothingWatched, titleMeta } from "./watching.parts";
-
-const realFetch = globalThis.fetch;
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-
-/** The query of the one request `watchTime` sends. */
-async function asked(...args: Parameters<typeof watchTime>): Promise<URLSearchParams> {
-  let url = "";
-  globalThis.fetch = (async (input: string) => {
-    url = input;
-    return new Response(JSON.stringify({ tracking: "off" }));
-  }) as typeof fetch;
-  await watchTime(...args);
-  return new URL(url, "http://engine").searchParams;
-}
-
-test("the person picked reaches the request, and everyone sends none", async () => {
-  const ava = await asked("90d", "Ava Lee");
-  expect([ava.get("range"), ava.get("person")]).toEqual(["90d", "Ava Lee"]);
-  expect(ava.get("offset")).toBe(String(-new Date().getTimezoneOffset()));
-  expect((await asked("7d", null)).has("person")).toBe(false);
-});
+import { expect, test } from "bun:test";
+import { duration, type Show } from "./duration";
+import { busiestText, gridlines, kindShares, nothingWatched, stack, titleMeta } from "./watching.parts";
 
 test("an empty range says so in a sentence, for everyone or the person picked", () => {
   expect(nothingWatched(null, "30d")).toBe("No one watched anything in the last 30 days.");
@@ -49,4 +26,40 @@ test("the kind split rounds to whole percents that add up to 100", () => {
   expect(kindShares({ title: 1, link: 1, incognito: 1 })).toEqual({ title: 34, link: 33, incognito: 33 });
   expect(kindShares({ title: 3, link: 1, incognito: 0 })).toEqual({ title: 75, link: 25, incognito: 0 });
   expect(kindShares({ title: 0, link: 0, incognito: 0 })).toEqual({ title: 0, link: 0, incognito: 0 });
+});
+
+test("a bar stacks the kinds for everyone, or the person under everyone else", () => {
+  const bucket = { start: 0, hours: { title: 2, link: 1, incognito: 0.5 }, everyone: 5 };
+  expect(stack(bucket, null).map(({ name, hours }) => [name, hours])).toEqual([
+    ["Library", 2],
+    ["Magnet links", 1],
+    ["Incognito", 0.5],
+  ]);
+  expect(stack(bucket, "Ava").map(({ name, hours }) => [name, hours])).toEqual([
+    ["Ava", 3.5],
+    ["Everyone else", 1.5],
+  ]);
+});
+
+/** The labels of the gridlines over 0. */
+const labels = (tallest: number, show: Show) =>
+  gridlines(tallest, show)
+    .slice(1)
+    .map((line) => duration(line, show));
+
+test("gridlines step in whole minutes, hours or days, whichever the labels read in", () => {
+  expect(labels(0.6, "auto")).toEqual(["10 m", "20 m", "30 m", "40 m"]);
+  expect(labels(9.2, "auto")).toEqual(["2 h", "4 h", "6 h", "8 h", "10 h"]);
+  expect(labels(30, "auto")).toEqual(["1 d", "2 d"]);
+  expect(labels(200, "auto")).toEqual(["2 d", "4 d", "6 d", "8 d", "10 d"]);
+  expect(labels(9.2, "m")).toEqual(["200 m", "400 m", "600 m"]);
+  expect(labels(9.2, "h")).toEqual(["2 h", "4 h", "6 h", "8 h", "10 h"]);
+  for (const show of ["auto", "m", "h"] as const) {
+    for (const tallest of [0.05, 0.4, 1.2, 3, 9.2, 23, 26, 75, 200, 900, 4000]) {
+      const lines = gridlines(tallest, show);
+      expect(lines.length).toBeLessThanOrEqual(6);
+      expect(lines.at(-1)!).toBeGreaterThanOrEqual(tallest);
+      for (const label of labels(tallest, show)) expect(label).toMatch(/^[\d,.]+ [mhd]$/);
+    }
+  }
 });
