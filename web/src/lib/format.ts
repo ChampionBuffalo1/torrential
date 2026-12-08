@@ -93,3 +93,18 @@ export function day(unixSeconds: number): string {
   const parts = Object.fromEntries(DAY.formatToParts(unixSeconds * 1000).map((part) => [part.type, part.value]));
   return `${parts.day} ${parts.month} ${parts.year}`;
 }
+
+const DATE = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
+const DATED = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" });
+
+/** When something happened, in this browser's time: `Today, 8:14 pm`, `Yesterday, 10:31 pm`, `Dec 5`, `Dec 5, 2024`. */
+export function when(unixSeconds: number, now = Date.now() / 1000): string {
+  const at = new Date(unixSeconds * 1000);
+  const today = new Date(now * 1000);
+  const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const time = `${at.getHours() % 12 || 12}:${String(at.getMinutes()).padStart(2, "0")} ${at.getHours() < 12 ? "am" : "pm"}`;
+  if (at >= midnight) return `Today, ${time}`;
+  if (at >= yesterday) return `Yesterday, ${time}`;
+  return (at.getFullYear() === today.getFullYear() ? DATE : DATED).format(at);
+}
