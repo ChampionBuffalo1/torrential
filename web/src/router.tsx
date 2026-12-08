@@ -1,4 +1,5 @@
 import { type ComponentProps, type MouseEvent, useSyncExternalStore } from "react";
+import { isRange } from "./admin/activity/ranges";
 import type { Range } from "./api";
 import { TITLE_ID, VIDEO_REF } from "./lib/video";
 
@@ -65,7 +66,6 @@ function parse(href: string): Route {
   return { page: "missing" };
 }
 
-const RANGES: readonly Range[] = ["7d", "30d", "90d", "year"];
 /** Ranges an older address names: 4 weeks opens 30 days, and 12 weeks 90. */
 const OLD_RANGES: Partial<Record<string, Range>> = { "4w": "30d", "12w": "90d" };
 
@@ -74,7 +74,7 @@ export function adminView(query: URLSearchParams): { person: string | null; rang
   const range = query.get("range") ?? "";
   return {
     person: query.get("person") || null,
-    range: RANGES.find((known) => known === range) ?? OLD_RANGES[range] ?? "30d",
+    range: isRange(range) ? range : (OLD_RANGES[range] ?? "30d"),
   };
 }
 
