@@ -79,14 +79,26 @@ function job(state: string, more: object = {}): Job {
 
 test("a downloading row says its speed, peers and time left", () => {
   const text = rowText(job("downloading"), "auto");
-  expect(text).toMatchObject({ state: "Downloading", tone: "good", fraction: 0.25, error: null });
-  expect(text.motion).toBe("1.5 MiB/s · 12 peers · 1 h 30 m left");
+  expect(text).toEqual({
+    state: "Downloading",
+    tone: "good",
+    fraction: 0.25,
+    speed: "1.5 MiB/s",
+    peers: 12,
+    left: "1 h 30 m",
+    error: null,
+  });
 });
 
 test("a row waiting for its interface, finding peers or failed says only what applies", () => {
   const waiting = rowText(job("downloading", { waiting_for: "wg0" }), "auto");
-  expect(waiting).toMatchObject({ state: "Waiting for wg0", tone: "plain", motion: null });
-  expect(rowText(job("metadata"), "auto")).toMatchObject({ state: "Finding peers", motion: "12 peers", left: null });
+  expect(waiting).toMatchObject({ state: "Waiting for wg0", tone: "warn", speed: null, peers: null, left: null });
+  expect(rowText(job("metadata"), "auto")).toMatchObject({
+    state: "Finding peers",
+    speed: null,
+    peers: 12,
+    left: null,
+  });
   const failed = rowText(job("error", { error: { message: "disk is full" } }), "auto");
-  expect(failed).toMatchObject({ state: "Failed", tone: "bad", motion: null, error: "Disk is full." });
+  expect(failed).toMatchObject({ state: "Failed", tone: "bad", speed: null, left: null, error: "Disk is full." });
 });

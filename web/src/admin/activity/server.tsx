@@ -2,7 +2,7 @@ import { type CSSProperties, useState } from "react";
 import { type ApiError, type Job, type JobState, type Storage, storage } from "../../api";
 import { bytes, count, percent, rate, sentence } from "../../lib/format";
 import { listed, moving, STATE_WORDS, starter, useJobs, waiting } from "../../lib/jobs";
-import { readable } from "../../lib/release";
+import { type ReadableName, readable } from "../../lib/release";
 import { useLatest } from "../../lib/useLatest";
 import { Chip } from "../../ui/Chip";
 import { Meter } from "../../ui/Meter";
@@ -10,7 +10,7 @@ import { Problem } from "../../ui/Problem";
 import { SHORT_ID } from "../../wire";
 import type { Section } from "./ActivityPage";
 import { duration, type Show } from "./duration";
-import { CARD, PersonButton, TH } from "./parts";
+import { CARD, type Column, PersonButton, Table } from "./parts";
 
 /** The order the Downloads header counts states in. */
 const COUNTED: JobState[] = ["downloading", "checking", "metadata", "queued", "paused", "error", "done"];
@@ -40,16 +40,13 @@ function useStorage(changes: string): [Storage | null, ApiError | null] {
 }
 
 const PANEL = `${CARD} flex min-w-0 flex-col`;
-const COLUMNS = ["Name", "Started by", "State", "Progress", "Speed", "Peers", "Time left"];
-const CELL = "border-t border-white/6 px-3 py-2.5 text-soft";
+const PAD = "px-4 sm:px-3";
 
 /** What a download's row says, in the table or stacked. A part that does not apply is null. */
 export interface RowText {
   state: string;
-  tone: "good" | "bad" | "plain";
+  tone: "good" | "bad" | "warn" | "plain";
   fraction: number;
-  /** Speed, peers and time left: `1.5 MB/s · 12 peers · 3 h left`, or null when none applies. */
-  motion: string | null;
   speed: string | null;
   peers: number | null;
   left: string | null;
@@ -59,43 +56,71 @@ export interface RowText {
 export function rowText(job: Job, show: Show): RowText {
   const { progress } = job;
   const going = moving(job);
-  const speed = going ? rate(progress.down_rate) : null;
-  const peers = going || job.state === "metadata" ? progress.peers : null;
-  const left = going && progress.eta !== null ? duration(progress.eta / 3600, show) : null;
-  const motion = [speed, peers === null ? null : count(peers, "peer"), left && `${left} left`].filter(Boolean);
+  const tone = job.state === "error" ? "bad" : job.waiting_for ? "warn" : going ? "good" : "plain";
   return {
     state: waiting(job) ?? STATE_WORDS[job.state],
-    tone: job.state === "error" ? "bad" : going ? "good" : "plain",
+    tone,
     fraction: progress.size ? progress.verified / progress.size : 0,
-    motion: motion.length > 0 ? motion.join(" · ") : null,
-    speed,
-    peers,
-    left,
+    speed: going ? rate(progress.down_rate) : null,
+    peers: going || job.state === "metadata" ? progress.peers : null,
+    left: going && progress.eta !== null ? duration(progress.eta / 3600, show) : null,
     error: job.state === "error" ? sentence(job.error.message) : null,
   };
 }
 
-function DownloadRow({
-  job,
-  by,
+interface Download {
+  job: Job;
+  name: ReadableName;
+  text: RowText;
+  by: string | null;
+}
+
+/** A missing value: a dash in the table, nothing on a phone, where the value has no heading. */
+const NONE = <span className="max-sm:hidden">—</span>;
+
+function Downloads({
+  jobs,
+  loading,
+  problem,
+  startedBy,
   person,
+  picked,
   pick,
   show,
-}: { job: Job; by: string | null } & Pick<Section, "person" | "pick" | "show">) {
-  const name = readable(job.name ?? `${job.id.slice(0, SHORT_ID)}, no name yet`);
-  const text = rowText(job, show);
-  return (
-    <tr>
-      <td className={`${CELL} sticky left-0 bg-raised`}>
-        <div className="max-w-36 truncate text-ink sm:max-w-65" title={job.name ?? undefined}>
+}: {
+  jobs: Job[];
+  loading: boolean;
+  /** Why the list cannot be drawn: whose downloads these are did not load. */
+  problem: ApiError | null;
+  startedBy: (job: Job) => string | null;
+} & Pick<Section, "person" | "picked" | "pick" | "show">) {
+  const rows: Download[] = jobs
+    .filter((job) => job.state !== "done")
+    .map((job) => ({
+      job,
+      name: readable(job.name ?? `${job.id.slice(0, SHORT_ID)}, no name yet`),
+      text: rowText(job, show),
+      by: startedBy(job),
+    }));
+  const columns: Column<Download>[] = [
+    {
+      head: "Name",
+      cell: ({ job, name }) => (
+        <div className="text-ink sm:max-w-65 sm:truncate" title={job.name ?? undefined}>
           {name.title} <span className="text-pencil">{name.tags}</span>
         </div>
-      </td>
-      <td className={CELL}>{by ? <PersonButton name={by} person={person} pick={pick} /> : "—"}</td>
-      <td className={CELL}>
-        <Chip tone={text.tone}>{text.state}</Chip>
-      </td>
-      <td className={CELL}>
+      ),
+    },
+    {
+      head: "Started by",
+      person: true,
+      cell: ({ by }) => (by ? <PersonButton name={by} person={person} pick={pick} /> : "—"),
+    },
+    { head: "State", label: "bare", cell: ({ text }) => <Chip tone={text.tone}>{text.state}</Chip> },
+    {
+      head: "Progress",
+      label: "bare",
+      cell: ({ name, text }) => (
         <div className="flex items-center gap-2">
           <div className="w-22">
             <Meter
@@ -106,65 +131,55 @@ function DownloadRow({
           </div>
           <span className="w-9">{percent(text.fraction)}</span>
         </div>
-      </td>
-      <td className={`${CELL} whitespace-nowrap`}>{text.speed ?? "—"}</td>
-      <td className={CELL}>{text.peers?.toLocaleString("en") ?? "—"}</td>
-      <td className={CELL}>
-        {text.error ? <span className="block min-w-48 text-pretty text-error">{text.error}</span> : (text.left ?? "—")}
-      </td>
-    </tr>
-  );
-}
-
-function Downloads({
-  jobs,
-  loading,
-  problem,
-  startedBy,
-  person,
-  pick,
-  show,
-}: {
-  jobs: Job[];
-  loading: boolean;
-  /** Why the list cannot be drawn: whose downloads these are did not load. */
-  problem: ApiError | null;
-  startedBy: (job: Job) => string | null;
-} & Pick<Section, "person" | "pick" | "show">) {
-  const going = jobs.filter((job) => job.state !== "done");
+      ),
+    },
+    { head: "Speed", label: "bare", numeric: true, cell: ({ text }) => text.speed ?? NONE },
+    {
+      head: "Peers",
+      label: "bare",
+      numeric: true,
+      cell: ({ text }) =>
+        text.peers === null ? (
+          NONE
+        ) : (
+          <>
+            {text.peers.toLocaleString("en")}
+            <span className="sm:hidden"> {text.peers === 1 ? "peer" : "peers"}</span>
+          </>
+        ),
+    },
+    {
+      head: "Time left",
+      label: "bare",
+      cell: ({ text }) =>
+        text.error ? (
+          <span className="block text-pretty whitespace-normal text-error sm:min-w-48">{text.error}</span>
+        ) : text.left ? (
+          <>
+            {text.left}
+            <span className="sm:hidden"> left</span>
+          </>
+        ) : (
+          NONE
+        ),
+    },
+  ];
   return (
-    <section aria-labelledby="server-downloads" className={`${PANEL} flex-[999_1_40rem] gap-2 px-2 pt-4 pb-1.5`}>
-      <div className="flex flex-wrap items-baseline justify-between gap-2.5 px-3">
+    <section aria-labelledby="server-downloads" className={`${PANEL} flex-[999_1_40rem] gap-2 pt-4 pb-1.5 sm:px-2`}>
+      <div className={`flex flex-wrap items-baseline justify-between gap-2.5 ${PAD}`}>
         <h3 id="server-downloads" className="text-sm font-medium text-ink">
           Downloads
         </h3>
         <span className="text-[0.8125rem] text-pencil">{counts(jobs)}</span>
       </div>
       {loading ? null : problem ? (
-        <div className="px-3 pt-1 pb-3">
+        <div className={`${PAD} pt-1 pb-3`}>
           <Problem problem={problem} />
         </div>
-      ) : going.length > 0 ? (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-175 border-collapse text-left text-[0.8125rem] tabular-nums">
-            <thead>
-              <tr>
-                {COLUMNS.map((column, at) => (
-                  <th key={column} scope="col" className={at === 0 ? `${TH} sticky left-0 bg-raised` : TH}>
-                    {column}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {going.map((job) => (
-                <DownloadRow key={job.id} job={job} by={startedBy(job)} person={person} pick={pick} show={show} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+      ) : rows.length > 0 ? (
+        <Table label="Downloads" columns={columns} rows={rows} keyOf={({ job }) => job.id} picked={picked} />
       ) : (
-        <p className="px-3 pt-1 pb-3 text-sm text-pencil">
+        <p className={`${PAD} pt-1 pb-3 text-sm text-pencil`}>
           {person ? `${person} has nothing downloading.` : "Nothing is downloading."}
         </p>
       )}
@@ -300,6 +315,7 @@ export function Server({ person, picked, show, pick, everyone }: Section) {
           problem={picked && !shared ? problem : null}
           startedBy={startedBy}
           person={person}
+          picked={picked}
           pick={pick}
           show={show}
         />
