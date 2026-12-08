@@ -103,6 +103,7 @@ function DownloadRow({ job, by, pick, show }: { job: Job; by: string | null } & 
 function Downloads({
   jobs,
   loading,
+  problem,
   startedBy,
   person,
   pick,
@@ -110,6 +111,8 @@ function Downloads({
 }: {
   jobs: Job[];
   loading: boolean;
+  /** Why the list cannot be drawn: whose downloads these are did not load. */
+  problem: ApiError | null;
   startedBy: (job: Job) => string | null;
 } & Pick<Section, "person" | "pick" | "show">) {
   const going = jobs.filter((job) => job.state !== "done");
@@ -121,7 +124,11 @@ function Downloads({
         </h3>
         <span className="text-[0.8125rem] text-pencil">{counts(jobs)}</span>
       </div>
-      {loading ? null : going.length > 0 ? (
+      {loading ? null : problem ? (
+        <p role="alert" className="px-3 pt-1 pb-3 text-sm text-error">
+          {sentence(problem.message)}
+        </p>
+      ) : going.length > 0 ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-175 border-collapse text-left text-[0.8125rem] tabular-nums">
             <thead className="text-pencil">
@@ -290,6 +297,7 @@ export function Server({ person, show, pick, everyone }: Section) {
         <Downloads
           jobs={jobs}
           loading={loading}
+          problem={picked && !shared ? problem : null}
           startedBy={startedBy}
           person={picked?.name ?? person}
           pick={pick}
