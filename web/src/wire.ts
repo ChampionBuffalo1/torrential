@@ -741,17 +741,17 @@ at: number,
  */
 name: string, kind: ActivityKind, what: string,
 /**
- * The browser and system, where the row records one.
+ * The screen, where the row records one.
  */
 where: string | null, ip: string | null, };
 
-export type ActivityPerson = { name: string, role: Role,
+export type ActivityPerson = { name: string,
 /**
  * Hours watched in the range.
  */
 hours: number,
 /**
- * Films and episodes last left within 5% of their end in the range.
+ * Films and episodes last left in their credits in the range.
  */
 finished: number,
 /**
@@ -763,17 +763,13 @@ days: Array<number>,
  */
 yesterday_so_far: number,
 /**
- * The browser and system of each open session, each once.
+ * The screens their open sessions are on, A to Z.
  */
 screens: Array<string>,
 /**
- * The addresses their open sessions were last seen from, each counted once.
- */
-ips: number,
-/**
  * Unix seconds of their newest row.
  */
-last: number, signed_in: boolean, };
+last: number, };
 
 export type Activity = {
 /**
