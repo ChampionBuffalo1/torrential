@@ -596,7 +596,7 @@ const FILM: &str = r#"{"streams":[
     {"index":0,"codec_name":"hevc","profile":"Main 10","codec_type":"video","width":1920,"height":1080,
      "pix_fmt":"yuv420p10le","level":120,"avg_frame_rate":"24/1"},
     {"index":1,"codec_name":"eac3","codec_type":"audio","channels":6,"disposition":{"default":1}},
-    {"index":2,"codec_name":"aac","codec_type":"audio","channels":2},
+    {"index":2,"codec_name":"aac","codec_type":"audio","channels":2,"extradata_size":5},
     {"index":3,"codec_name":"subrip","codec_type":"subtitle"},
     {"index":4,"codec_name":"hdmv_pgs_subtitle","codec_type":"subtitle"}
   ],"format":{"format_name":"matroska,webm","duration":"5400.0"}}"#;

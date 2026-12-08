@@ -138,7 +138,7 @@ pub fn hls(
     if let Some(track) = media.audio_track(audio) {
         add(&["-map", &format!("0:{}", track.stream)]);
         match track.codec.as_str() {
-            "aac" => add(&["-c:a", "copy"]),
+            "aac" if track.described => add(&["-c:a", "copy"]),
             _ => add(&["-c:a", "aac", "-ac", "2", "-b:a", "192k"]),
         }
     }
@@ -240,6 +240,7 @@ mod tests {
                 language: None,
                 title: None,
                 default,
+                described: true,
             })
             .collect();
         let video = Video {
@@ -303,6 +304,13 @@ mod tests {
                 "-v error -nostdin -copyts -i {URL} -map 0:0 {fit} -force_key_frames expr:gte(t,0.000+n_forced*4) \
                  -c:v h264_videotoolbox -profile:v high -b:v 8M {HLS_TAIL}"
             )
+        );
+        let mut from_ts = media("h264", &[("aac", true)]);
+        from_ts.audio[0].described = false;
+        assert!(
+            hls_line(&from_ts, 0.0, None, Picture::Copy, Encoder::X264, Pacing::Unpaced)
+                .contains("-map 0:1 -c:a aac -ac 2 -b:a 192k "),
+            "AAC without its settings in the header cannot start an MP4"
         );
         assert!(hls_line(&film, 61.25, None, Picture::H264, Encoder::X264, Pacing::Unpaced).contains(&format!(
             "{fit} -force_key_frames expr:gte(t,61.250+n_forced*4) -c:v libx264 -preset veryfast -crf 21 \

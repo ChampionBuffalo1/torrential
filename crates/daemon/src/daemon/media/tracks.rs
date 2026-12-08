@@ -56,6 +56,10 @@ pub struct Audio {
     pub language: Option<String>,
     pub title: Option<String>,
     pub default: bool,
+    /// Whether the file's header holds the codec's settings, which an MP4 header must carry. AAC
+    /// in MPEG-TS keeps them in each frame instead.
+    #[serde(skip)]
+    pub described: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -114,6 +118,7 @@ struct Stream {
     color_transfer: Option<String>,
     avg_frame_rate: Option<String>,
     channels: u32,
+    extradata_size: u32,
     disposition: Disposition,
     tags: Tags,
 }
@@ -164,6 +169,7 @@ impl Media {
                 language: language(s),
                 title: text(&s.tags.title),
                 default: s.disposition.default == 1,
+                described: s.extradata_size > 0,
             })
             .collect();
         let subtitles = of("subtitle")
@@ -511,6 +517,16 @@ mod tests {
             None,
         ];
         assert_eq!(read, expected.map(|direct| direct.map(String::from)));
+    }
+
+    #[test]
+    fn aac_is_described_only_when_the_header_holds_its_settings() {
+        let described = |audio: &str| {
+            let json = mp4(r#""codec_name":"h264""#, audio);
+            Media::from_ffprobe(json.as_bytes(), "a.mp4").unwrap().audio[0].described
+        };
+        assert!(described(r#""codec_name":"aac","extradata_size":2"#));
+        assert!(!described(r#""codec_name":"aac""#), "MPEG-TS keeps them in each frame");
     }
 
     #[test]
