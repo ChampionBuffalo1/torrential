@@ -1,4 +1,4 @@
-import { type DependencyList, useEffect } from "react";
+import { type DependencyList, useEffect, useState } from "react";
 import { type ApiError, asApiError } from "../api";
 
 /**
@@ -19,4 +19,24 @@ export function useLatest<T>(
     );
     return () => stop.abort();
   }, deps);
+}
+
+/** What the latest ask answered, or why it failed. Both are null while it is asked. */
+export type Answer<T> =
+  { value: T; problem: null } | { value: null; problem: ApiError } | { value: null; problem: null };
+
+const ASKING = { value: null, problem: null } as const;
+
+/** `useLatest` as state: an answer given for older `deps` reads as still asking, so it never shows for newer ones. */
+export function useAnswer<T>(ask: (signal: AbortSignal) => Promise<T>, deps: DependencyList): Answer<T> {
+  const [kept, setKept] = useState<{ deps: DependencyList; answer: Answer<T> } | null>(null);
+  useLatest(
+    ask,
+    (value) => setKept({ deps, answer: { value, problem: null } }),
+    (problem) => setKept({ deps, answer: { value: null, problem } }),
+    deps,
+  );
+  const current =
+    kept !== null && kept.deps.length === deps.length && kept.deps.every((dep, at) => Object.is(dep, deps[at]));
+  return current ? kept.answer : ASKING;
 }

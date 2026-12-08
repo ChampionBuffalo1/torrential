@@ -15,17 +15,19 @@ import {
 } from "../api";
 import { loadAccount, useUser } from "../lib/account";
 import { setTitle } from "../lib/brand";
-import { ago, bytes, sentence } from "../lib/format";
-import { initial, personColor, temporaryPassword } from "../lib/people";
+import { ago, bytes } from "../lib/format";
+import { ROLES, temporaryPassword } from "../lib/people";
+import { useLatest } from "../lib/useLatest";
 import { adminPath, Link } from "../router";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Header } from "../ui/Header";
 import { PasswordInput } from "../ui/PasswordForm";
+import { Problem } from "../ui/Problem";
+import { Avatar } from "./activity/parts";
 
 const FIELD =
   "w-full rounded-xl border border-rule bg-raised px-3.5 py-3 text-base text-ink outline-none focus:border-action tv:focus:outline-solid";
-const ROLES: Record<Role, string> = { admin: "Admin", viewer: "Viewer" };
 
 type Open =
   | { dialog: "add" }
@@ -36,7 +38,7 @@ type Open =
 /** A change to the people, and what failed of it. */
 function useChange() {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
   const run = (change: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -44,19 +46,11 @@ function useChange() {
       () => setBusy(false),
       (thrown) => {
         setBusy(false);
-        setError(asApiError(thrown).message);
+        setError(asApiError(thrown));
       },
     );
   };
   return { busy, error, run };
-}
-
-function Failed({ error }: { error: string | null }) {
-  return error ? (
-    <p role="alert" className="text-sm text-error">
-      {sentence(error)}
-    </p>
-  ) : null;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -141,7 +135,7 @@ function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: (people: 
                 />
               </Field>
               <RoleField role="viewer" />
-              <Failed error={error} />
+              <Problem problem={error} />
               <Actions close={close} busy={busy} action="Add" />
             </fieldset>
           </form>
@@ -180,7 +174,7 @@ function ResetDialog({
             <p className="text-sm text-soft">
               They are signed out everywhere, and sign in again with a temporary password you hand them.
             </p>
-            <Failed error={error} />
+            <Problem problem={error} />
             <Actions close={close} busy={busy} action="Reset password" />
           </form>
         )
@@ -218,7 +212,7 @@ function RemoveDialog({
             This deletes their history, their sessions and their watch time. The downloads they started stay, and count
             for {heir ?? "the admin"}.
           </p>
-          <Failed error={error} />
+          <Problem problem={error} />
           <Actions close={close} busy={busy} action="Remove" />
         </form>
       )}
@@ -273,7 +267,7 @@ function EditDialog({
             </Field>
             <RoleField role={person.role} />
             <p className="text-sm text-pencil">A new role signs you out everywhere.</p>
-            <Failed error={error} />
+            <Problem problem={error} />
             <Actions close={close} busy={busy} action="Save" />
           </fieldset>
         </form>
@@ -282,17 +276,7 @@ function EditDialog({
   );
 }
 
-function PersonRow({
-  person,
-  place,
-  you,
-  open,
-}: {
-  person: Person;
-  place: number;
-  you: boolean;
-  open: (open: Open) => void;
-}) {
+function PersonRow({ person, you, open }: { person: Person; you: boolean; open: (open: Open) => void }) {
   const cell = "border-t border-white/6 px-4 py-3";
   const action = "inline-grid size-8 place-items-center rounded-lg text-soft hover:bg-white/10 hover:text-ink";
   const [Change, change] = you ? [PencilIcon, "Edit your account"] : [TrashIcon, `Remove ${person.name}`];
@@ -301,13 +285,7 @@ function PersonRow({
     <tr>
       <td className={`${cell} sticky left-0 bg-paper`}>
         <span className="flex items-center gap-2.5 font-medium text-ink">
-          <span
-            aria-hidden="true"
-            style={{ backgroundColor: personColor(place) }}
-            className="grid size-6 shrink-0 place-items-center rounded-full text-[0.6875rem] font-semibold text-paper"
-          >
-            {initial(person.name)}
-          </span>
+          <Avatar name={person.name} />
           {person.name}
         </span>
       </td>
@@ -375,14 +353,8 @@ export function PeoplePage() {
   const [everyone, setEveryone] = useState<People | null>(null);
   const [problem, setProblem] = useState<ApiError | null>(null);
   const [open, setOpen] = useState<Open | null>(null);
-  useEffect(() => {
-    setTitle("People", true);
-    const stop = new AbortController();
-    people(stop.signal).then(setEveryone, (thrown) => {
-      if (!stop.signal.aborted) setProblem(asApiError(thrown));
-    });
-    return () => stop.abort();
-  }, []);
+  useEffect(() => setTitle("People", true), []);
+  useLatest(people, setEveryone, setProblem, []);
   const users = everyone?.users ?? [];
   const close = () => setOpen(null);
   const head = "border-b border-rule px-4 py-2.5 font-medium whitespace-nowrap";
@@ -418,12 +390,7 @@ export function PeoplePage() {
               Add person
             </Button>
           </div>
-          {problem && (
-            <p role="alert" className="text-sm text-pretty text-error">
-              {sentence(problem.message)}
-              {problem.hint && <span className="text-pencil"> {sentence(problem.hint)}</span>}
-            </p>
-          )}
+          <Problem problem={problem} />
           {everyone && (
             <>
               <div className="relative overflow-x-auto rounded-xl border border-rule">
@@ -451,14 +418,8 @@ export function PeoplePage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {users.map((person, place) => (
-                      <PersonRow
-                        key={person.id}
-                        person={person}
-                        place={place}
-                        you={person.id === user.id}
-                        open={setOpen}
-                      />
+                    {users.map((person) => (
+                      <PersonRow key={person.id} person={person} you={person.id === user.id} open={setOpen} />
                     ))}
                   </tbody>
                 </table>
