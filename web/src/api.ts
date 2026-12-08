@@ -8,7 +8,8 @@
 //   POST /api/search      { q, category?, limit?, fresh? }   NDJSON stream of SearchMessage
 //   POST /api/play        { ref, file?, unlisted?, incognito? }  PlayInfo
 //   GET  /api/media?id=&file=                           MediaInfo
-//   GET  /api/stream?id=&file=&t=&audio=&video=         fragmented MP4, see streamUrl
+//   GET  /api/stream/{id}/{file}/{audio}-{video}/{play}/index.m3u8?t=  HLS playlist, see hlsUrl
+//   GET  /api/stream/{id}/{file}/{audio}-{video}/{play}/init.mp4 | {n}.m4s  its segments
 //   GET  /api/subtitles?id=&file=[&stream=&t=]          WebVTT, see subtitleUrl
 //   GET  /api/subtitles/online?id=&file=                 OnlineSubtitles
 //   GET  /api/subtitles/online/fetch?id=&file=&subtitle= WebVTT, see onlineSubtitleUrl
@@ -395,19 +396,17 @@ export async function* fetchFfmpeg(signal?: AbortSignal): AsyncGenerator<FfmpegM
 }
 
 /**
- * A fragmented MP4 of the file from `t` seconds on, for a Media Source buffer. Its timestamps are
- * the file's own: video starts at the keyframe at or before `t`, audio at `t`. The audio is AAC
- * (`mp4a.40.2`). The video is the file's own with `video: "copy"`, or H.264 High (`avc1.640028`)
- * with `video: "h264"` for a codec the browser cannot decode.
+ * The HLS playlist of `file` as the engine converts it, starting players at the keyframe at or before
+ * `t`. `play` names this play, so the engine keeps one ffmpeg for it. `audio` is a stream index, or the
+ * file's own choice when undefined. `video` copies the picture or encodes it as H.264.
  */
-export function streamUrl(
+export function hlsUrl(
   id: string,
   file: number,
-  options: { t: number; audio?: number; video: "copy" | "h264" },
+  options: { play: string; t: number; audio?: number; video: "copy" | "h264" },
 ): string {
-  const params = new URLSearchParams({ id, file: String(file), t: options.t.toFixed(3), video: options.video });
-  if (options.audio !== undefined) params.set("audio", String(options.audio));
-  return `/api/stream?${params}`;
+  const audio = options.audio === undefined ? "d" : String(options.audio);
+  return `/api/stream/${id}/${file}/${audio}-${options.video}/${options.play}/index.m3u8?t=${options.t.toFixed(3)}`;
 }
 
 /**

@@ -1,8 +1,9 @@
-//! What is inside a video and what ffmpeg makes of it: its tracks, the video and subtitles
-//! converted for a browser, and thumbnails for the seek bar. The web routes and casts reach it
+//! What is inside a video and what ffmpeg makes of it: its tracks, the video as HLS and its
+//! subtitles converted for a browser, and thumbnails for the seek bar. The web routes and casts reach it
 //! through `ctx.media`.
 
 pub mod ffmpeg;
+pub mod hls;
 pub mod thumbnail;
 pub mod tracks;
 
@@ -19,7 +20,7 @@ use super::gate::CastGrant;
 use super::http;
 use super::owner::{Command, StreamFile};
 use crate::ffmpeg::fetch::{Ffmpeg, Found};
-use ffmpeg::{Encoder, Pacing, Picture};
+use ffmpeg::Pacing;
 pub use tracks::Media;
 
 /// Files whose tracks are kept. Each is about a kilobyte.
@@ -47,6 +48,8 @@ pub struct State {
     thumbnailing: tokio::sync::Semaphore,
     /// How each ffmpeg run here can pace its reading.
     paces: Mutex<HashMap<PathBuf, Pacing>>,
+    /// What the web player streams over HLS now.
+    pub hls: hls::Plays,
 }
 
 impl State {
@@ -57,6 +60,7 @@ impl State {
             thumbnails: Mutex::new(Kept::new(thumbnail::KEPT)),
             thumbnailing: tokio::sync::Semaphore::new(thumbnail::AT_ONCE),
             paces: Mutex::default(),
+            hls: hls::Plays::default(),
         }
     }
 
@@ -154,34 +158,6 @@ pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, E
 /// What `probe` has already read about the file, without reading it now.
 pub fn probed(ctx: &Ctx, id: TorrentId, index: u32) -> Option<Arc<Media>> {
     ctx.media.probes.lock().expect("no holder panics").get(&(id, index))
-}
-
-/// The command that converts file `index` of a download to a fragmented MP4 from `t` seconds on,
-/// with audio track `audio` or the default one, and the picture copied or made H.264.
-pub async fn stream(
-    ctx: &Ctx,
-    id: TorrentId,
-    index: u32,
-    t: f64,
-    audio: Option<u32>,
-    picture: Picture,
-) -> Result<Conversion, Error> {
-    let program = ctx.media.ffmpeg.now()?.ffmpeg;
-    let media = probe(ctx, id, index).await?;
-    let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
-    let name = name(&file);
-    if media.video.is_none() {
-        return Err(Error::new(ErrorCode::NoSelection, format!("{name} has no video track")));
-    }
-    if audio.is_some() && media.audio_track(audio).is_none() {
-        return Err(Error::new(
-            ErrorCode::Usage,
-            format!("{name} has no audio track at stream {}", audio.unwrap_or(0)),
-        ));
-    }
-    let (url, grant) = lent(ctx, id, index, &name)?;
-    let pacing = ctx.media.paces(&program).await;
-    Ok((program, ffmpeg::stream(&url, &media, t, audio, picture, Encoder::of_host(), pacing), None, Some(grant)))
 }
 
 /// The command that writes WebVTT of the subtitle track at `stream` inside file `index` of a

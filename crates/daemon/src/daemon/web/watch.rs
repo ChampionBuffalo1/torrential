@@ -1,4 +1,4 @@
-//! What the web player asks for while a video plays: the video converted to what the browser
+//! What the web player asks for while a video plays: the video as HLS of what the browser
 //! decodes, its subtitles, and the progress of every download.
 
 use std::collections::BTreeSet;
@@ -13,12 +13,13 @@ use super::super::accounts::UserId;
 use super::super::ctx::Ctx;
 use super::super::downloads::JobEvents;
 use super::super::http::{Connection, Request};
-use super::super::media::ffmpeg::Picture;
+use super::super::media::hls::{self, Answer};
 use super::super::media::{self, Conversion};
 use super::{fail, file_of, number};
 use crate::log::log;
 
 const PIPE: usize = 64 * 1024;
+const PLAYLIST: &str = "application/vnd.apple.mpegurl";
 /// How much of what ffmpeg prints about a failure the engine keeps.
 const COMPLAINT: usize = 4 * 1024;
 
@@ -91,33 +92,27 @@ async fn send(conn: &mut Connection<'_>, event: &Event) -> io::Result<()> {
     conn.chunk(format!("data: {json}\n\n").as_bytes()).await
 }
 
-/// The video as a fragmented MP4 from `t` seconds on, converted by ffmpeg as the browser reads it.
-pub async fn stream(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool> {
+/// The video as HLS for the web player, at `stream/<route>`. See `media::hls::parse`.
+pub async fn hls(conn: &mut Connection<'_>, request: &Request, route: &str) -> io::Result<bool> {
     let ctx = conn.ctx;
-    let _playing = match ctx.playing.open() {
-        Ok(open) => open,
-        Err(updating) => return fail(conn, request, &updating).await,
+    let asked = match hls::parse(route) {
+        Ok(asked) => asked,
+        Err(error) => return fail(conn, request, &error).await,
     };
-    let conversion = tokio::select! {
-        conversion = stream_conversion(ctx, request) => conversion,
+    let t = match number::<f64>(request, "t") {
+        Ok(t) => t.unwrap_or(0.0),
+        Err(error) => return fail(conn, request, &error).await,
+    };
+    let answer = tokio::select! {
+        answer = ctx.media.hls.answer(ctx, &asked, t) => answer,
         gone = conn.gone() => return Err(gone),
     };
-    match conversion {
-        Ok(conversion) => pipe(conn, request, conversion, "video/mp4").await,
+    let fresh = "Cache-Control: no-store\r\n";
+    match answer {
+        Ok(Answer::Playlist(text)) => conn.send("200 OK", PLAYLIST, fresh, text.as_bytes(), request).await,
+        Ok(Answer::Media(bytes)) => conn.send("200 OK", "video/mp4", fresh, &bytes, request).await,
         Err(error) => fail(conn, request, &error).await,
     }
-}
-
-async fn stream_conversion(ctx: &Ctx, request: &Request) -> Result<Conversion, Error> {
-    let (id, index) = file_of(request)?;
-    let t = number::<f64>(request, "t")?.unwrap_or(0.0);
-    let audio = number::<u32>(request, "audio")?;
-    let picture = match request.param("video").as_deref() {
-        None | Some("copy") => Picture::Copy,
-        Some("h264") => Picture::H264,
-        Some(other) => return Err(Error::new(ErrorCode::Usage, format!("video={other} is not copy or h264"))),
-    };
-    media::stream(ctx, id, index, t, audio, picture).await
 }
 
 /// WebVTT of a subtitle track inside a video, or of a subtitle file of the torrent.

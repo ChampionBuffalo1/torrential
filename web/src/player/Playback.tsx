@@ -57,7 +57,7 @@ import { SeekBar } from "./SeekBar";
 import { audioLabel, offsetText, Settings, type SettingsPage } from "./Settings";
 import { Shortcuts } from "./Shortcuts";
 import { fitting, type Part, useSegments, useSkipping } from "./skip";
-import { DirectSource, RemuxSource, type SourceState } from "./source";
+import { DirectSource, HlsSource, type SourceState } from "./source";
 import { Unsaved } from "./saving";
 import { Stats } from "./Stats";
 import { SubtitleLayer } from "./SubtitleLayer";
@@ -256,24 +256,24 @@ function Stage({
   /** The browser refused to start without a click. */
   const [needsClick, setNeedsClick] = useState(false);
   const howKind = how.kind;
-  const type = how.kind === "remux" ? how.type : null;
-  const videoMode = how.kind === "remux" ? how.video : null;
+  const videoMode = how.kind === "hls" ? how.video : null;
+  const player = how.kind === "hls" ? how.player : null;
   useEffect(() => {
     if (howKind === "blocked") return;
     const start = lastTime.current;
     const made =
       howKind === "direct"
         ? new DirectSource(element, file.url, start, setSourceState)
-        : new RemuxSource(
+        : new HlsSource(
             element,
             {
               id,
               file: file.index,
               duration: media.duration,
-              type: type!,
               video: videoMode!,
               audio: heard ?? undefined,
               start,
+              player: player!,
             },
             setSourceState,
           );
@@ -288,7 +288,7 @@ function Stage({
     return () => {
       made.destroy();
     };
-  }, [element, howKind, type, videoMode, heard, id, file.index, file.url, media.duration, attempt]);
+  }, [element, howKind, videoMode, player, heard, id, file.index, file.url, media.duration, attempt]);
 
   // A file the browser said it could read, but could not: let the engine repackage it.
   const failure = sourceState.kind === "failed" ? sourceState.error : null;
@@ -586,7 +586,7 @@ function Stage({
 
   useMediaSession({ ...shown.nowPlaying, actions, video, onNext: goNext, onPrevious: goPrevious });
   useWakeLock(video);
-  const airPlay = useAirPlay(element, how.kind === "direct");
+  const airPlay = useAirPlay(element, how.kind === "direct" || (how.kind === "hls" && how.player === "native"));
 
   // The pointer on the picture: a click plays or pauses, a double click is fullscreen, the wheel is volume.
   const click = useRef<ReturnType<typeof setTimeout>>(undefined);

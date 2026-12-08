@@ -98,7 +98,9 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
     match (request.method, route) {
         (Method::Post, "search") => return search(conn, request).await,
         (Method::Get, "events") => return watch::events(conn, request, sees(asker)).await,
-        (Method::Get, "stream") => return watch::stream(conn, request).await,
+        (Method::Get, stream) if stream.starts_with("stream/") => {
+            return watch::hls(conn, request, &stream["stream/".len()..]).await;
+        }
         (Method::Get, "subtitles") => return watch::subtitles(conn, request).await,
         (Method::Get, "title/sources") => return titles::sources(conn, request, asker).await,
         (Method::Post, "title/play") => return titles::play(conn, request, asker).await,

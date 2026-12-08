@@ -1,6 +1,6 @@
-import { type ApiError, errorOf, mediaErrorCode, STREAM_ENDED_EARLY, STREAM_FAILED, streamUrl } from "../api";
-import { Fragments, Mp4Scanner } from "./fragments";
-import { mediaSourceClass } from "./plan";
+import Hls, { ErrorTypes, Events, type ErrorData, type HlsConfig, type LoaderConfig } from "hls.js";
+import { type ApiError, errorOf, hlsUrl, mediaErrorCode, STREAM_ENDED_EARLY, STREAM_FAILED } from "../api";
+import type { HlsPlayer } from "./plan";
 
 export type SourceState = { kind: "streaming" } | { kind: "failed"; error: ApiError };
 
@@ -71,406 +71,212 @@ export class DirectSource implements Source {
   }
 }
 
-export interface RemuxOptions {
+export interface HlsOptions {
   id: string;
   file: number;
   /** Seconds, when the file states it. */
   duration: number | null;
-  /** The buffer's type, such as `video/mp4; codecs="avc1.640028, mp4a.40.2"`. */
-  type: string;
   video: "copy" | "h264";
-  /** The audio stream to hear. Undefined means the file's first. */
+  /** The audio stream to hear. Undefined means the file's own choice. */
   audio: number | undefined;
   start: number;
+  player: HlsPlayer;
 }
 
-/** Seconds buffered ahead of the playhead before reading the stream pauses. */
+/** Seconds buffered ahead of the playhead. */
 const BUFFER_AHEAD = 60;
-/**
- * Bytes buffered before reading the stream pauses, whatever BUFFER_AHEAD allows. Firefox and Chrome
- * refuse past 150 MB, and Firefox frees only what its decoder has read, never while paused.
- */
+/** Bytes buffered at most, whatever BUFFER_AHEAD allows. Firefox and Chrome refuse past 150 MB. */
 const BUDGET = 80_000_000;
-const LEAST_BUDGET = 8_000_000;
-/**
- * The budget grows back by this share of each accepted append. A refusal can be brief, as while
- * the browser frees what was played, and a budget that only shrank would hold a few seconds for
- * the rest of the session.
- */
-const REGROW = 1 / 2;
-/** Seconds ahead that are read even over budget, so playback never waits on it. */
-const LEAST_AHEAD = 4;
 /** Seconds kept behind the playhead for short seeks back. */
 const BUFFER_BEHIND = 10;
-const SLICE_BYTES = 1_000_000;
-/** Appends refused this long while the playhead stands still mean the buffer cannot make room. */
-const FULL_STUCK_MS = 20_000;
-/** A seek this close past the buffered end waits for the running stream instead of starting another. */
-const NEARLY = 10;
-/** Rapid seeks, as from a held arrow key, settle for this long before a stream starts. */
-const SETTLE_MS = 150;
-/** A gap this short before the first data is one a playing element crosses by itself. */
-const TINY_GAP = 0.1;
-/** A seek whose data is buffered completes well within this. */
-const SEEK_STUCK_MS = 800;
-const SEEK_NUDGES = 3;
-/** With no stream running, a wait this long for buffered data will not end. */
-const STUCK_MS = 3000;
-/** A stream that ends this close to the stated duration reached the end of the file. */
-const TAIL = 3;
+/** A segment, or the playlist before the first one, can wait on pieces the torrent has not downloaded yet. */
+const ENGINE_WAIT_MS = 120_000;
+/** A starting point not reached by then is given up, as after a seek of the person's own. */
+const TARGET_MS = 15_000;
+/** The engine ended the stream this close to the stated duration: the file is a little shorter than it says. */
+const NEAR_END = 60;
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const RETRY = { maxNumRetry: 3, retryDelayMs: 1000, maxRetryDelayMs: 8000 };
+const PATIENT: LoaderConfig = {
+  maxTimeToFirstByteMs: ENGINE_WAIT_MS,
+  maxLoadTimeMs: ENGINE_WAIT_MS,
+  timeoutRetry: RETRY,
+  errorRetry: RETRY,
+};
+
+export const HLS_CONFIG: Partial<HlsConfig> = {
+  maxBufferLength: BUFFER_AHEAD,
+  maxMaxBufferLength: BUFFER_AHEAD,
+  maxBufferSize: BUDGET,
+  backBufferLength: BUFFER_BEHIND,
+  fragLoadPolicy: { default: PATIENT },
+  manifestLoadPolicy: { default: PATIENT },
+  playlistLoadPolicy: { default: PATIENT },
+};
+
+/** The engine keeps one ffmpeg for each play, named by the player. */
+function playId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 /**
- * Plays a file the browser cannot read itself. The engine sends it as fragmented MP4 from any
- * time, with the file's own timestamps, and this appends it to a Media Source buffer. A seek
- * outside the buffer drops what is buffered and asks for a stream from the new time.
+ * Plays a file the browser cannot read itself, as HLS the engine converts: with hls.js into a Media
+ * Source buffer, or where there is none, by the browser itself. The playlist starts players at the
+ * keyframe at or before `start`, and this moves on to `start` once that stretch has arrived.
  */
-export class RemuxSource implements Source {
-  private readonly media: MediaSource;
+export class HlsSource implements Source {
   private readonly stop = new AbortController();
-  private buffer: SourceBuffer | null = null;
-  /** Counts streams. Work belonging to an older stream stops when it sees a newer number. */
-  private generation = 0;
-  private request: AbortController | null = null;
-  /** The running stream: where it began, and whether the response has ended. */
-  private stream = { start: 0, ended: false };
-  /** Where the last stream stopped short of the end, to tell a retry that makes no progress. */
-  private shortAt: number | null = null;
-  private budget = BUDGET;
-  private readonly fragments = new Fragments();
-  private settle: ReturnType<typeof setTimeout> | undefined;
+  private hls: Hls | null = null;
+  private recovered = false;
   private failed = false;
-  /** Where playback begins, until the element has metadata and holds that time itself. */
-  private beginning: number | null = null;
-  /** The buffer is being emptied for a new stream. The element's own seeks in that moment are not the person's. */
-  private clearing = false;
-  /** A seek the person made while the buffer was being emptied, to go to once it is. */
-  private redirect: number | null = null;
-  private removing = false;
-  private unstick: ReturnType<typeof setTimeout> | undefined;
-  private nudges = 0;
+  /** Where the person was, until playback is there. */
+  private target: number | null;
+  private readonly opened = Date.now();
   /** Why no more video will come, reported once playback has used what is buffered. */
   private shortfall: ApiError | null = null;
 
   constructor(
     private readonly element: HTMLVideoElement,
-    private readonly options: RemuxOptions,
+    private readonly options: HlsOptions,
     private readonly onState: OnState,
   ) {
-    const MediaSourceClass = mediaSourceClass()!;
-    this.media = new MediaSourceClass();
-    // A managed source only opens when remote playback is ruled out.
-    element.disableRemotePlayback = true;
-    const url = URL.createObjectURL(this.media);
-    element.src = url;
+    this.target = options.start > 0 ? options.start : null;
     const { signal } = this.stop;
-    this.beginning = options.start;
-    beginAt(element, options.start, signal, () => (this.beginning = null));
-    this.media.addEventListener(
-      "sourceopen",
-      () => {
-        URL.revokeObjectURL(url);
-        if (options.duration) this.media.duration = options.duration;
-        this.buffer = this.media.addSourceBuffer(options.type);
-        void this.load(options.start, true);
-      },
-      { once: true, signal },
-    );
-    element.addEventListener("seeking", () => this.onSeeking(), { signal });
+    element.addEventListener("progress", () => this.reachTarget(), { signal });
     element.addEventListener("waiting", () => this.reportShortfall(), { signal });
-    element.addEventListener("error", () => this.fail(mediaError(element)), { signal });
     onState({ kind: "streaming" });
+    const { id, file, audio, video, start } = options;
+    void this.open(hlsUrl(id, file, { play: playId(), t: start, audio, video }));
   }
 
   destroy(): void {
-    clearTimeout(this.settle);
-    clearTimeout(this.unstick);
-    this.generation += 1;
-    this.request?.abort();
     this.stop.abort();
+    this.hls?.destroy();
+    this.hls = null;
     this.element.removeAttribute("src");
     this.element.load();
   }
 
-  private fail(error: ApiError): void {
-    this.failed = true;
-    this.generation += 1;
-    this.request?.abort();
-    this.onState({ kind: "failed", error });
-  }
-
-  /**
-   * What is buffered still plays. The failure shows once the playhead has nothing left ahead of
-   * it, or cannot use what is there: no more data will come to complete a seek that hangs.
-   */
-  private reportShortfall(): void {
-    if (!this.shortfall) return;
-    if (this.aheadNow() < 0.5) return this.fail(this.shortfall);
-    clearTimeout(this.settle);
-    this.settle = setTimeout(() => {
-      if (this.shortfall && this.element.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) this.fail(this.shortfall);
-    }, STUCK_MS);
-  }
-
-  private restart(at: number): void {
-    if (!this.buffer) return;
-    this.failed = false;
-    this.shortAt = null;
-    this.shortfall = null;
-    this.onState({ kind: "streaming" });
-    void this.load(at, true);
-  }
-
-  private onSeeking(): void {
-    if (this.failed || !this.buffer) return;
-    clearTimeout(this.settle);
-    const target = this.element.currentTime;
-    this.watchSeek();
-    if (this.clearing) {
-      // WebKit reports time zero while the buffer empties under a seek. Any other time is a new seek to honour.
-      if (target !== 0) this.redirect = target;
+  private async open(url: string): Promise<void> {
+    const { signal } = this.stop;
+    // The engine says why it cannot stream, as for a missing audio track. A player only reports a status.
+    try {
+      const response = await fetch(url, { signal });
+      if (!response.ok) throw await errorOf(response);
+      await response.text();
+    } catch (error) {
+      if (!signal.aborted) this.fail(asApiError(error));
       return;
     }
-    if (this.beginning !== null) {
-      // Before metadata, WebKit reports time zero for the place it was told to begin. That is not a seek.
-      if (target === 0 || Math.abs(target - this.beginning) < 0.5) return;
-      this.beginning = null;
+    if (signal.aborted) return;
+    if (this.options.player === "native") {
+      // The browser's own HLS can go to an AirPlay screen.
+      this.element.disableRemotePlayback = false;
+      this.element.addEventListener("error", () => this.fail(mediaError(this.element)), { signal });
+      this.element.src = url;
+      return;
     }
-    if (this.covers(target)) return;
-    this.settle = setTimeout(() => {
-      if (!this.covers(this.element.currentTime)) this.restart(this.element.currentTime);
-    }, SETTLE_MS);
+    // An iPhone's managed Media Source only opens with remote playback ruled out.
+    this.element.disableRemotePlayback = true;
+    const hls = (this.hls = new Hls(HLS_CONFIG));
+    hls.on(Events.ERROR, (_, data) => this.onError(data));
+    hls.on(Events.FRAG_BUFFERED, () => this.reachTarget());
+    hls.loadSource(url);
+    hls.attachMedia(this.element);
   }
 
-  /**
-   * WebKit can leave a seek pending although the data for it has arrived. A seek still pending
-   * after a moment, with its target buffered, is made again a hair later, which completes it.
-   */
-  private watchSeek(): void {
-    clearTimeout(this.unstick);
-    this.unstick = setTimeout(() => {
-      const { element } = this;
-      const { buffered, currentTime } = element;
-      if (!element.seeking || this.nudges >= SEEK_NUDGES) return void (this.nudges = 0);
-      for (let i = 0; i < buffered.length; i++) {
-        if (buffered.start(i) <= currentTime && currentTime < buffered.end(i) - 0.2) {
-          this.nudges += 1;
-          element.currentTime = currentTime + 0.01;
-          return;
-        }
-      }
-    }, SEEK_STUCK_MS);
-  }
-
-  /** `time` is buffered, or the running stream is about to deliver it. */
-  private covers(time: number): boolean {
-    if (this.rangeAt(time)) return true;
-    const { start, ended } = this.stream;
-    const reached = this.rangeAt(start + 0.5)?.end ?? start;
-    return !ended && time >= start - 0.5 && time <= reached + NEARLY;
-  }
-
-  private rangeAt(time: number): { start: number; end: number } | null {
-    const { buffered } = this.element;
+  /** Moves to where the person was once it is buffered. */
+  private reachTarget(): void {
+    const { target, element } = this;
+    if (target === null) return;
+    if (Date.now() - this.opened > TARGET_MS) return void (this.target = null);
+    const { buffered } = element;
     for (let i = 0; i < buffered.length; i++) {
-      if (time >= buffered.start(i) - 0.1 && time < buffered.end(i))
-        return { start: buffered.start(i), end: buffered.end(i) };
-    }
-    return null;
-  }
-
-  private bufferedEnd(): number {
-    const { buffered } = this.element;
-    return buffered.length ? buffered.end(buffered.length - 1) : 0;
-  }
-
-  private async idle(buffer: SourceBuffer): Promise<void> {
-    while (buffer.updating)
-      await new Promise((resolve) => buffer.addEventListener("updateend", resolve, { once: true }));
-  }
-
-  private async remove(buffer: SourceBuffer, from: number, to: number): Promise<void> {
-    await this.idle(buffer);
-    if (to <= from || this.media.readyState === "closed") return;
-    buffer.remove(from, to);
-    this.removing = true;
-    try {
-      await this.idle(buffer);
-    } finally {
-      this.removing = false;
-    }
-  }
-
-  /** Requests the file from `at` and appends it until the response ends or a newer stream replaces this one. */
-  private async load(at: number, clear: boolean): Promise<void> {
-    const buffer = this.buffer!;
-    const generation = ++this.generation;
-    const current = () => generation === this.generation;
-    this.request?.abort();
-    const request = (this.request = new AbortController());
-    this.stream = { start: at, ended: false };
-    try {
-      // A removal cannot be aborted, so it is waited out.
-      if (this.removing) await this.idle(buffer);
-      if (!current()) return;
-      // Dropping a stream mid-fragment leaves the parser inside it; abort() returns it to the start.
-      if (this.media.readyState === "open") buffer.abort();
-      if (clear) {
-        this.clearing = true;
-        this.redirect = null;
-        try {
-          await this.remove(buffer, 0, Infinity);
-          this.fragments.clear();
-        } finally {
-          this.clearing = false;
-        }
-        if (!current()) return;
-        if (this.redirect !== null) return void this.load(this.redirect, true);
-        // The element can lose its place while the buffer empties. This stream is for `at`.
-        if (this.beginning === null && Math.abs(this.element.currentTime - at) > 0.5) this.element.currentTime = at;
-      }
-      const { id, file, video, audio } = this.options;
-      const response = await fetch(streamUrl(id, file, { t: at, video, audio }), { signal: request.signal });
-      if (!response.ok || !response.body) throw await errorOf(response);
-      const reader = response.body.getReader();
-      const scanner = new Mp4Scanner(this.fragments);
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (!current()) return;
-        if (done) break;
-        // A browser refuses an append larger than its buffer, and one read can be larger.
-        for (let from = 0; from < value.length; from += SLICE_BYTES) {
-          while (current() && this.saturated()) {
-            await sleep(250);
-            if (current()) await this.trim(buffer);
-          }
-          if (!current()) return;
-          const slice = value.subarray(from, from + SLICE_BYTES);
-          if (!(await this.append(buffer, slice, current))) return;
-          scanner.feed(slice);
-          this.skipGap();
-          await this.trim(buffer);
-          if (!current()) return;
-        }
-      }
-      await this.finish(buffer, at, current);
-    } catch (error) {
-      if (!current() || request.signal.aborted) return;
-      // A browser's DOMException also has a code and a message, but it is not the engine's error.
-      const known =
-        !(error instanceof DOMException) &&
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        "message" in error;
-      this.fail(
-        known
-          ? (error as ApiError)
-          : { code: STREAM_FAILED, message: "The video stream from the engine stopped.", hint: String(error) },
-      );
-    }
-  }
-
-  private aheadNow(): number {
-    const range = this.rangeAt(this.element.currentTime);
-    return range ? range.end - this.element.currentTime : 0;
-  }
-
-  /** Enough is buffered: BUFFER_AHEAD seconds, or the byte budget with a few seconds to play. */
-  private saturated(): boolean {
-    const ahead = this.aheadNow();
-    return ahead > BUFFER_AHEAD || (ahead > LEAST_AHEAD && this.fragments.bytes() >= this.budget);
-  }
-
-  /** False when a newer stream took over while this chunk waited. */
-  private async append(buffer: SourceBuffer, chunk: Uint8Array<ArrayBuffer>, current: () => boolean): Promise<boolean> {
-    let stuck = 0;
-    let last = this.element.currentTime;
-    for (;;) {
-      await this.idle(buffer);
-      if (!current()) return false;
-      try {
-        buffer.appendBuffer(chunk);
-        await this.idle(buffer);
-        this.budget = Math.min(BUDGET, this.budget + chunk.length * REGROW);
-        return current();
-      } catch (error) {
-        if (!(error instanceof DOMException && error.name === "QuotaExceededError")) throw error;
-        // The browser holds less than the budget. Keep less from now on, free what was played, and wait for playback
-        // to use some of the rest. A paused video waits here until it plays.
-        this.budget = Math.max(LEAST_BUDGET, Math.min(this.budget, this.fragments.bytes()) * 0.8);
-        await this.trim(buffer, 1);
-        await sleep(500);
-        while (current() && this.element.paused) await sleep(500);
-        const { currentTime } = this.element;
-        stuck = currentTime === last ? stuck + 500 : 0;
-        last = currentTime;
-        if (stuck >= FULL_STUCK_MS) throw error;
-      }
-    }
-  }
-
-  /**
-   * Data starts a moment after the time asked for when no frame sits exactly there, and the
-   * playhead has to step onto it. A gap of a few hundredths is different: a playing element
-   * crosses it by itself, and seeking then can stall WebKit, while a paused one waits at it forever.
-   */
-  private skipGap(): void {
-    const { buffered, currentTime, paused } = this.element;
-    if (this.beginning !== null) return;
-    for (let i = 0; i < buffered.length; i++) {
-      if (buffered.start(i) <= currentTime && currentTime < buffered.end(i)) return;
-      const gap = buffered.start(i) - currentTime;
-      if (gap > (paused ? 0 : TINY_GAP) && gap < 1.5 && buffered.end(i) - buffered.start(i) > 0.2) {
-        this.element.currentTime = buffered.start(i) + 0.01;
+      if (buffered.start(i) <= target + 0.1 && target < buffered.end(i)) {
+        this.target = null;
+        if (Math.abs(element.currentTime - target) > 0.3) element.currentTime = target;
         return;
       }
     }
   }
 
-  /**
-   * Frees what is more than `keep` seconds behind the playhead, once twice that is buffered, or a
-   * second behind once the budget is spent. A removal runs on to the next keyframe, so it ends at
-   * the start of a fragment, which is one. A stream whose fragments cannot be read is cut far
-   * enough back that its next keyframe is behind.
-   */
-  private async trim(buffer: SourceBuffer, keep = BUFFER_BEHIND): Promise<void> {
-    const { buffered, currentTime } = this.element;
-    if (!buffered.length) return;
-    const first = buffered.start(0);
-    this.fragments.forgetBefore(first);
-    const spent = this.fragments.bytes() >= this.budget;
-    if (!spent && first >= currentTime - keep * 2) return;
-    const behind = spent ? Math.min(keep, 1) : keep;
-    const cut = this.fragments.keyframeAtOrBefore(currentTime - behind) ?? currentTime - 30;
-    if (cut <= first + 0.1) return;
-    await this.remove(buffer, 0, cut - 0.05);
-    this.fragments.forgetBefore(cut);
+  private onError(data: ErrorData): void {
+    if (!data.fatal || this.failed) return;
+    if (data.type === ErrorTypes.MEDIA_ERROR) {
+      if (!this.recovered) {
+        this.recovered = true;
+        return this.hls?.recoverMediaError();
+      }
+      const error = mediaError(this.element);
+      return this.fail(this.element.error ? error : { ...error, code: mediaErrorCode(3), hint: data.details });
+    }
+    if (data.type === ErrorTypes.NETWORK_ERROR) return void this.explain(data);
+    this.fail({ code: STREAM_FAILED, message: "The video stream from the engine stopped.", hint: data.details });
   }
 
-  /** The response ended: at the end of the file, or short of it when ffmpeg stopped early. */
-  private async finish(buffer: SourceBuffer, at: number, current: () => boolean): Promise<void> {
-    // A stream with no data, as from a seek to the last frames, still reached the time it began at.
-    const end = Math.max(at, this.bufferedEnd());
-    const { duration } = this.options;
-    const complete = duration === null || end >= duration - TAIL;
-    if (!complete && (this.shortAt === null || end > this.shortAt + 1)) {
-      // Ask for the rest once. Fragments carry real timestamps, so they join what is buffered.
-      this.shortAt = end;
-      return this.load(Math.max(at, end - 0.5), false);
+  /** Asks the engine again for what failed, for its reason. */
+  private async explain(data: ErrorData): Promise<void> {
+    const url = data.frag?.url ?? data.url;
+    const status = data.response?.code ?? 0;
+    let reason: ApiError | null = null;
+    if (url) {
+      try {
+        const response = await fetch(url, { signal: this.stop.signal });
+        if (!response.ok) reason = await errorOf(response);
+      } catch {
+        if (this.stop.signal.aborted) return;
+      }
     }
-    const nearEnd = duration !== null && end >= duration - Math.max(60, duration * 0.02);
-    if (!complete && !nearEnd) {
+    if (this.stop.signal.aborted) return;
+    const segment = data.frag?.start;
+    if (status === 404 && segment !== undefined) {
+      const { duration } = this.options;
+      // A file a little shorter than it says. What is buffered plays to its end.
+      if (duration !== null && segment >= duration - Math.max(NEAR_END, duration * 0.02)) return;
       this.shortfall = {
         code: STREAM_ENDED_EARLY,
         message: "The video stream stopped before the end of the file.",
-        hint: "The file may be damaged, or ffmpeg cannot read past this point.",
+        hint: reason?.message ?? "The file may be damaged, or ffmpeg cannot read past this point.",
       };
       return this.reportShortfall();
     }
-    this.stream.ended = true;
-    await this.idle(buffer);
-    if (current() && this.media.readyState === "open") this.media.endOfStream();
+    this.fail(
+      reason ?? {
+        code: STREAM_FAILED,
+        message: "The video stream from the engine stopped.",
+        hint: status ? `The engine answered ${status}.` : data.details,
+      },
+    );
   }
+
+  /** What is buffered still plays. The failure shows once the playhead has nothing left ahead of it. */
+  private reportShortfall(): void {
+    if (!this.shortfall) return;
+    const { buffered, currentTime } = this.element;
+    for (let i = 0; i < buffered.length; i++) {
+      if (buffered.start(i) <= currentTime && currentTime < buffered.end(i) - 0.5) return;
+    }
+    this.fail(this.shortfall);
+  }
+
+  private fail(error: ApiError): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.hls?.stopLoad();
+    this.onState({ kind: "failed", error });
+  }
+}
+
+/** An engine error as it is. Anything else, as a request the network dropped, is a stream that stopped. */
+function asApiError(error: unknown): ApiError {
+  const known =
+    !(error instanceof DOMException) &&
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    "message" in error;
+  return known
+    ? (error as ApiError)
+    : { code: STREAM_FAILED, message: "The video stream from the engine stopped.", hint: String(error) };
 }
