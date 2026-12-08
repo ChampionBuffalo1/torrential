@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useUser } from "../lib/account";
 import { useBrand } from "../lib/brand";
 import { useIncognito } from "../lib/incognito";
@@ -51,6 +51,8 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
   useSearchKey();
   const { jobs, link } = useJobs();
   const brand = useBrand();
+  const [iconFailed, setIconFailed] = useState(false);
+  const icon = brand.icon && !iconFailed ? brand.icon : null;
   const incognito = useIncognito();
   const linkMode = useLinkMode();
   const admin = useUser().role === "admin";
@@ -65,15 +67,11 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
         href="/"
         className="flex items-center gap-2 rounded-lg text-base font-semibold tracking-tight text-ink pointer-coarse:py-2.5"
       >
-        {brand.icon && (
-          <img
-            src={brand.icon}
-            alt=""
-            onError={(e) => (e.currentTarget.hidden = true)}
-            className="size-6 rounded-sm object-contain"
-          />
+        {icon && (
+          <img src={icon} alt="" onError={() => setIconFailed(true)} className="size-6 rounded-sm object-contain" />
         )}
-        {brand.name}
+        {/* On a phone the icon alone stands for the name, so the header keeps to one row. */}
+        <span className={icon ? "max-sm:sr-only" : undefined}>{brand.name}</span>
       </Link>
       {/* A line about the engine. On a phone it takes a row of its own under the navigation. */}
       <div className="min-w-0 max-sm:order-last max-sm:basis-full sm:flex-1">
