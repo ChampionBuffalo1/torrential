@@ -683,6 +683,10 @@ by_user: Array<Share>,
  */
 incognito: number,
 /**
+ * The plays no one has streamed in 90 days, `UNPLAYED_AFTER`.
+ */
+unplayed: { bytes: number, count: number, },
+/**
  * Who played each download no one plays in incognito, by user ID, the one who started it first.
  */
 played_by: Record<string, Array<string>>, };

@@ -18,7 +18,7 @@ use super::super::owner::Command;
 use super::super::owner::deleter::TrashPause;
 use super::super::store::{Store, Tombstone};
 use super::titles::{PATIENT, night, night_with};
-use super::web::{magnet_link, post};
+use super::web::{get, magnet_link, post};
 use super::{Gate, Harness, MIB, Outside, Player, ROOMY, prefix, torrent, written};
 use crate::disk::reserve;
 
@@ -882,4 +882,29 @@ async fn rm_delete_keeps_the_files_while_another_downloads_folder_does_not_answe
         assert!(std::time::Instant::now() < deadline, "the file goes once the folder answers");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn storage_counts_the_plays_no_one_has_streamed_in_90_days() {
+    let h = Harness::new();
+    h.swarm.set_rate(100 * GIB);
+    let old = torrent(0xe6, "old", &[("old.mp4", MIB)]);
+    let recent = torrent(0xe7, "recent", &[("recent.mp4", 2 * MIB)]);
+    h.play_web(&old).await;
+    h.until("old is done", |jobs| jobs.iter().all(|job| job.status.name() == "done")).await;
+    let old_bytes = get(&h, "/api/storage").await.1["used"].clone();
+    h.play_web(&recent).await;
+    h.until("both are done", |jobs| jobs.len() == 2 && jobs.iter().all(|job| job.status.name() == "done")).await;
+    assert_eq!(get(&h, "/api/storage").await.1["unplayed"], json!({ "bytes": 0, "count": 0 }));
+
+    let database = h.dir.path().join("state.db");
+    let h = h
+        .restart_after(|| {
+            let conn = rusqlite::Connection::open(&database).unwrap();
+            let long_ago = torrential_core::time::now() - 91 * 24 * 60 * 60;
+            let job = old.info_hash.id().to_hex();
+            conn.execute("UPDATE plays SET watched_at = ?1 WHERE job = ?2", rusqlite::params![long_ago, job]).unwrap();
+        })
+        .await;
+    assert_eq!(get(&h, "/api/storage").await.1["unplayed"], json!({ "bytes": old_bytes, "count": 1 }));
 }
