@@ -9,6 +9,7 @@ import { downloadsPath, Link, watchPath } from "../router";
 import { Button, buttonClass } from "../ui/Button";
 import { Header } from "../ui/Header";
 import { Meter } from "../ui/Meter";
+import { Problem } from "../ui/Problem";
 import { stayed } from "./stayed";
 import { SHORT_ID } from "../wire";
 
@@ -289,12 +290,7 @@ export function DownloadsPage({ user }: { user: string | null }) {
               ))}
           </nav>
         )}
-        {problem && (
-          <p role="alert" className="text-sm text-pretty text-error">
-            {sentence(problem.message)}
-            {problem.hint && <span className="text-pencil"> {sentence(problem.hint)}</span>}
-          </p>
-        )}
+        <Problem problem={problem} />
         {notice && (
           <p role="status" className="text-sm text-pretty text-pencil">
             {notice}
