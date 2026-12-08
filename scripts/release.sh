@@ -60,6 +60,11 @@ case "$target" in
       -e TORRENTIAL_WEB_DIST=/src/target/linux/web \
       -e RUSTUP_HOME=/src/target/linux/rustup -e CARGO_HOME=/src/target/linux/cargo alpine:3.24 sh -euc '
       apk add --no-cache build-base cmake samurai boost-dev openssl-dev openssl-libs-static linux-headers curl file sccache >/dev/null
+      # Test binaries link with mold and keep only line tables, which makes their static links smaller and faster.
+      if [ "$MODE" = test ]; then
+        apk add --no-cache mold >/dev/null
+        export RUSTFLAGS="-C link-arg=-fuse-ld=mold" CARGO_PROFILE_DEV_DEBUG=line-tables-only
+      fi
       [ -x "$CARGO_HOME/bin/cargo" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path >/dev/null 2>&1
       export PATH="$CARGO_HOME/bin:$PATH"
       nextest=0.9.152

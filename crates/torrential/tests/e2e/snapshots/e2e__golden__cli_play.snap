@@ -1,0 +1,17 @@
+---
+source: crates/torrential/tests/e2e/golden.rs
+expression: value
+---
+{
+  "code": 2,
+  "stdout": {
+    "schema": 1,
+    "type": "error",
+    "error": {
+      "code": "usage",
+      "message": "torrential play no longer opens a media player, as playback is in the web app",
+      "hint": "run torrential web to watch, or torrential tv play to play on a TV"
+    },
+    "next": null
+  }
+}

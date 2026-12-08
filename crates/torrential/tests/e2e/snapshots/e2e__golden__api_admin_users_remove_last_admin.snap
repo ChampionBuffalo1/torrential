@@ -1,0 +1,14 @@
+---
+source: crates/torrential/tests/e2e/golden.rs
+expression: value
+---
+{
+  "status": "400 Bad Request",
+  "type": "application/json",
+  "body": {
+    "error": {
+      "code": "usage",
+      "message": "this is the only admin, so make another person an admin first"
+    }
+  }
+}

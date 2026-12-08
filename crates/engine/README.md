@@ -18,7 +18,7 @@ nix --extra-experimental-features 'nix-command flakes' develop -c cargo test -p 
 `libssl.a` and `libcrypto.a` in `OPENSSL_LIB_DIR`, which the dev shell points
 at nixpkgs `openssl.override { static = true; }`. On macOS the binary loads
 only libraries under `/usr/lib` and `/System/Library`, and
-`crates/torrential/tests/linkage.rs` fails if that changes.
+`crates/torrential/tests/e2e/linkage.rs` fails if that changes.
 
 For HTTPS trackers, libtorrent also loads a CA bundle from fixed system paths:
 `/etc/ssl/cert.pem` on macOS, and the distribution paths on Linux. A static
