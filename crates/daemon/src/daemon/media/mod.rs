@@ -19,7 +19,7 @@ use super::gate::CastGrant;
 use super::http;
 use super::owner::{Command, StreamFile};
 use crate::ffmpeg::fetch::{Ffmpeg, Found};
-use ffmpeg::{Encoder, Pacing, Picture};
+use ffmpeg::{Encoder, Fragments, Pacing, Picture};
 pub use tracks::Media;
 
 /// Files whose tracks are kept. Each is about a kilobyte.
@@ -165,6 +165,7 @@ pub async fn stream(
     t: f64,
     audio: Option<u32>,
     picture: Picture,
+    fragments: Fragments,
 ) -> Result<Conversion, Error> {
     let program = ctx.media.ffmpeg.now()?.ffmpeg;
     let media = probe(ctx, id, index).await?;
@@ -181,7 +182,8 @@ pub async fn stream(
     }
     let (url, grant) = lent(ctx, id, index, &name)?;
     let pacing = ctx.media.paces(&program).await;
-    Ok((program, ffmpeg::stream(&url, &media, t, audio, picture, Encoder::of_host(), pacing), None, Some(grant)))
+    let args = ffmpeg::stream(&url, &media, t, audio, picture, Encoder::of_host(), pacing, fragments);
+    Ok((program, args, None, Some(grant)))
 }
 
 /// The command that writes WebVTT of the subtitle track at `stream` inside file `index` of a

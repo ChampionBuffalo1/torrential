@@ -1,6 +1,6 @@
 import { type ApiError, errorOf, mediaErrorCode, STREAM_ENDED_EARLY, STREAM_FAILED, streamUrl } from "../api";
 import { Fragments, Mp4Scanner } from "./fragments";
-import { mediaSourceClass } from "./plan";
+import { managedOnly, mediaSourceClass } from "./plan";
 
 export type SourceState = { kind: "streaming" } | { kind: "failed"; error: ApiError };
 
@@ -152,6 +152,13 @@ export class RemuxSource implements Source {
   private nudges = 0;
   /** Why no more video will come, reported once playback has used what is buffered. */
   private shortfall: ApiError | null = null;
+  /**
+   * An iPhone's managed source: it asks for short fragments, says when to stop and start reading,
+   * and evicts buffered data by itself, ahead of the playhead too.
+   */
+  private readonly managed = managedOnly();
+  /** Where the browser evicted data ahead of the playhead, to read again when playback nears it. */
+  private hole: number | null = null;
 
   constructor(
     private readonly element: HTMLVideoElement,
@@ -173,12 +180,21 @@ export class RemuxSource implements Source {
         URL.revokeObjectURL(url);
         if (options.duration) this.media.duration = options.duration;
         this.buffer = this.media.addSourceBuffer(options.type);
+        if (this.managed) this.buffer.addEventListener("bufferedchange", (event) => this.onEvicted(event), { signal });
         void this.load(options.start, true);
       },
       { once: true, signal },
     );
     element.addEventListener("seeking", () => this.onSeeking(), { signal });
-    element.addEventListener("waiting", () => this.reportShortfall(), { signal });
+    element.addEventListener(
+      "waiting",
+      () => {
+        this.refill();
+        this.reportShortfall();
+      },
+      { signal },
+    );
+    if (this.managed) element.addEventListener("timeupdate", () => this.refill(), { signal });
     element.addEventListener("error", () => this.fail(mediaError(element)), { signal });
     onState({ kind: "streaming" });
   }
@@ -211,6 +227,36 @@ export class RemuxSource implements Source {
     this.settle = setTimeout(() => {
       if (this.shortfall && this.element.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) this.fail(this.shortfall);
     }, STUCK_MS);
+  }
+
+  /** Notes data the browser evicted ahead of the playhead. Removals of this player's own are behind it, or a clear. */
+  private onEvicted(event: Event): void {
+    const removed = (event as Event & { removedRanges?: TimeRanges }).removedRanges;
+    if (!removed?.length || this.removing || this.clearing) return;
+    const now = this.element.currentTime;
+    for (let i = 0; i < removed.length; i++) {
+      const start = removed.start(i);
+      const end = removed.end(i);
+      this.fragments.forgetBetween(start, end);
+      if (end <= now + 0.5) continue;
+      const from = Math.max(start, now);
+      this.hole = this.hole === null ? from : Math.min(this.hole, from);
+    }
+  }
+
+  /** Reads again from an evicted stretch once the playhead comes within a few seconds of it. */
+  private refill(): void {
+    if (this.hole === null || this.failed || !this.buffer) return;
+    const now = this.element.currentTime;
+    const range = this.rangeAt(now);
+    const end = range ? range.end : now;
+    if (end < this.hole - 0.5 || end - now > LEAST_AHEAD * 2) return;
+    // Data the running stream has not reached yet will come anyway.
+    if (!this.stream.ended && end >= this.stream.start && end > this.bufferedEnd() - 0.5)
+      return void (this.hole = null);
+    this.hole = null;
+    this.shortAt = null;
+    void this.load(Math.max(0, end - 0.5), false);
   }
 
   private restart(at: number): void {
@@ -331,10 +377,13 @@ export class RemuxSource implements Source {
         if (this.beginning === null && Math.abs(this.element.currentTime - at) > 0.5) this.element.currentTime = at;
       }
       const { id, file, video, audio } = this.options;
-      const response = await fetch(streamUrl(id, file, { t: at, video, audio }), { signal: request.signal });
+      const fragments = this.managed ? "short" : undefined;
+      const response = await fetch(streamUrl(id, file, { t: at, video, audio, fragments }), {
+        signal: request.signal,
+      });
       if (!response.ok || !response.body) throw await errorOf(response);
       const reader = response.body.getReader();
-      const scanner = new Mp4Scanner(this.fragments);
+      const scanner = new Mp4Scanner(this.fragments, this.managed);
       for (;;) {
         const { done, value } = await reader.read();
         if (!current()) return;
@@ -377,9 +426,18 @@ export class RemuxSource implements Source {
     return range ? range.end - this.element.currentTime : 0;
   }
 
-  /** Enough is buffered: BUFFER_AHEAD seconds, or the byte budget with a few seconds to play. */
+  /**
+   * Enough is buffered: BUFFER_AHEAD seconds, or the byte budget with a few seconds to play, or a
+   * managed source said to stop reading.
+   */
   private saturated(): boolean {
     const ahead = this.aheadNow();
+    if (
+      ahead > LEAST_AHEAD &&
+      this.managed &&
+      (this.media as MediaSource & { streaming?: boolean }).streaming === false
+    )
+      return true;
     return ahead > BUFFER_AHEAD || (ahead > LEAST_AHEAD && this.fragments.bytes() >= this.budget);
   }
 

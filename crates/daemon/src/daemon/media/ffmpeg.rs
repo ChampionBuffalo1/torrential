@@ -24,6 +24,18 @@ const READ_BURST: &str = "60";
 /// the next one arrives seconds later and a player holding a few seconds runs dry.
 const CATCH_UP: &str = "100";
 const HIGHEST: (u32, u32) = (1920, 1080);
+/// Microseconds a short fragment runs at most. A copied picture otherwise comes in one fragment per
+/// keyframe interval, often ten seconds and tens of megabytes, more than an iPhone's buffer keeps two of.
+const SHORT_FRAGMENT: &str = "1000000";
+
+/// Where the stream's fragments end.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fragments {
+    /// At each keyframe.
+    Keyframe,
+    /// At each keyframe, and after `SHORT_FRAGMENT` without one.
+    Short,
+}
 
 /// How an ffmpeg can pace its reading.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,6 +103,7 @@ pub fn paces(version: &str) -> bool {
 
 /// A fragmented MP4 of the file at `url` from `t` seconds on, written to stdout: its video, and
 /// `audio` as AAC. With `pacing`, ffmpeg reads no faster than the video plays, past a burst.
+#[expect(clippy::too_many_arguments, reason = "each is a separate choice about the stream")]
 pub fn stream(
     url: &str,
     media: &Media,
@@ -99,6 +112,7 @@ pub fn stream(
     picture: Picture,
     encoder: Encoder,
     pacing: Pacing,
+    fragments: Fragments,
 ) -> Vec<String> {
     let mut args = strings(&["-v", "error", "-nostdin"]);
     args.extend(from(t));
@@ -137,7 +151,11 @@ pub fn stream(
     }
     // A chapter list would become a third track, which a Media Source buffer refuses.
     add(&["-map_chapters", "-1", "-map_metadata", "-1", "-avoid_negative_ts", "disabled"]);
-    add(&["-movflags", FRAGMENTED, "-f", "mp4", "pipe:1"]);
+    add(&["-movflags", FRAGMENTED]);
+    if fragments == Fragments::Short {
+        add(&["-frag_duration", SHORT_FRAGMENT]);
+    }
+    add(&["-f", "mp4", "pipe:1"]);
     args
 }
 
@@ -257,7 +275,7 @@ mod tests {
         let tail = "-map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -movflags \
                     frag_keyframe+empty_moov+default_base_moof+frag_discont -f mp4 pipe:1";
         assert_eq!(
-            line(stream(URL, &film, 3000.5, None, Picture::Copy, Encoder::X264, Pacing::Unpaced)),
+            line(stream(URL, &film, 3000.5, None, Picture::Copy, Encoder::X264, Pacing::Unpaced, Fragments::Keyframe)),
             format!(
                 "-v error -nostdin -ss 3000.500 -copyts -i {URL} -map 0:0 -c:v copy -tag:v hvc1 -map 0:2 -c:a copy {tail}"
             )
@@ -270,7 +288,8 @@ mod tests {
                 Some(1),
                 Picture::Copy,
                 Encoder::X264,
-                Pacing::Unpaced
+                Pacing::Unpaced,
+                Fragments::Keyframe
             )),
             format!("-v error -nostdin -copyts -i {URL} -map 0:0 -c:v copy -map 0:1 -c:a aac -ac 2 -b:a 192k {tail}")
         );
@@ -284,7 +303,8 @@ mod tests {
                 Some(7),
                 Picture::H264,
                 Encoder::VideoToolbox,
-                Pacing::Unpaced
+                Pacing::Unpaced,
+                Fragments::Keyframe
             )),
             format!(
                 "-v error -nostdin -copyts -i {URL} -map 0:0 {fit} -c:v h264_videotoolbox -profile:v high \
@@ -292,15 +312,28 @@ mod tests {
             )
         );
         assert!(
-            line(stream(URL, &film, 1.0, None, Picture::H264, Encoder::X264, Pacing::Unpaced))
+            line(stream(URL, &film, 1.0, None, Picture::H264, Encoder::X264, Pacing::Unpaced, Fragments::Keyframe))
                 .contains(&format!("{fit} -c:v libx264 -preset veryfast -crf 21 -profile:v high -map 0:2"))
+        );
+    }
+
+    #[test]
+    fn short_fragments_end_after_a_second_without_a_keyframe() {
+        let film = media("hevc", &[("aac", true)]);
+        let short = stream(URL, &film, 0.0, None, Picture::Copy, Encoder::X264, Pacing::Unpaced, Fragments::Short);
+        assert!(
+            short.join(" ").ends_with(
+                "-movflags frag_keyframe+empty_moov+default_base_moof+frag_discont -frag_duration 1000000 -f mp4 pipe:1"
+            ),
+            "{short:?}"
         );
     }
 
     #[test]
     fn a_paced_conversion_reads_at_one_and_a_half_times_its_speed_after_a_minute() {
         let film = media("h264", &[("aac", true)]);
-        let paced = stream(URL, &film, 600.0, None, Picture::Copy, Encoder::X264, Pacing::Paced).join(" ");
+        let paced =
+            stream(URL, &film, 600.0, None, Picture::Copy, Encoder::X264, Pacing::Paced, Fragments::Keyframe).join(" ");
         assert!(
             paced.starts_with(&format!(
                 "-v error -nostdin -ss 600.000 -readrate 1.5 -readrate_initial_burst 60 -copyts -i {URL}"
@@ -319,7 +352,9 @@ mod tests {
     #[test]
     fn an_ffmpeg_that_catches_up_reads_fast_after_the_player_held_it_back() {
         let film = media("h264", &[("aac", true)]);
-        let paced = stream(URL, &film, 600.0, None, Picture::Copy, Encoder::X264, Pacing::CatchesUp).join(" ");
+        let paced =
+            stream(URL, &film, 600.0, None, Picture::Copy, Encoder::X264, Pacing::CatchesUp, Fragments::Keyframe)
+                .join(" ");
         assert!(
             paced.starts_with(&format!(
                 "-v error -nostdin -ss 600.000 -readrate 1.5 -readrate_initial_burst 60 -readrate_catchup 100 \

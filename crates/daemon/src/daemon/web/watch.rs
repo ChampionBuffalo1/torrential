@@ -13,7 +13,7 @@ use super::super::accounts::UserId;
 use super::super::ctx::Ctx;
 use super::super::downloads::JobEvents;
 use super::super::http::{Connection, Request};
-use super::super::media::ffmpeg::Picture;
+use super::super::media::ffmpeg::{Fragments, Picture};
 use super::super::media::{self, Conversion};
 use super::{fail, file_of, number};
 use crate::log::log;
@@ -117,7 +117,15 @@ async fn stream_conversion(ctx: &Ctx, request: &Request) -> Result<Conversion, E
         Some("h264") => Picture::H264,
         Some(other) => return Err(Error::new(ErrorCode::Usage, format!("video={other} is not copy or h264"))),
     };
-    media::stream(ctx, id, index, t, audio, picture).await
+    let fragments = match request.param("fragments").as_deref() {
+        None | Some("keyframe") => Fragments::Keyframe,
+        Some("short") => Fragments::Short,
+        Some(other) => return Err(Error::new(ErrorCode::Usage, format!("fragments={other} is not keyframe or short"))),
+    };
+    if fragments == Fragments::Short {
+        log(&format!("web player stream with short fragments: torrent {id} file {index} from {t:.1}s"));
+    }
+    media::stream(ctx, id, index, t, audio, picture, fragments).await
 }
 
 /// WebVTT of a subtitle track inside a video, or of a subtitle file of the torrent.

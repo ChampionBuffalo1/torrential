@@ -19,6 +19,11 @@ export function mediaSourceClass(): MediaSourceClass | null {
   return globalThis.MediaSource ?? managed ?? null;
 }
 
+/** Whether `mediaSourceClass` is the managed kind, as only on an iPhone. */
+export function managedOnly(): boolean {
+  return !globalThis.MediaSource && "ManagedMediaSource" in globalThis;
+}
+
 /** The track a browser plays when it reads the file itself. */
 export function defaultAudio(tracks: AudioTrack[]): AudioTrack | null {
   return tracks.find((track) => track.default) ?? tracks[0] ?? null;

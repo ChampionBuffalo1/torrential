@@ -403,10 +403,11 @@ export async function* fetchFfmpeg(signal?: AbortSignal): AsyncGenerator<FfmpegM
 export function streamUrl(
   id: string,
   file: number,
-  options: { t: number; audio?: number; video: "copy" | "h264" },
+  options: { t: number; audio?: number; video: "copy" | "h264"; fragments?: "short" },
 ): string {
   const params = new URLSearchParams({ id, file: String(file), t: options.t.toFixed(3), video: options.video });
   if (options.audio !== undefined) params.set("audio", String(options.audio));
+  if (options.fragments) params.set("fragments", options.fragments);
   return `/api/stream?${params}`;
 }
 
