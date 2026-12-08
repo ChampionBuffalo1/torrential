@@ -1,0 +1,19 @@
+---
+source: crates/torrential/tests/e2e/golden.rs
+expression: value
+---
+{
+  "status": "200 OK",
+  "type": "application/json",
+  "body": {
+    "user": {
+      "id": "[redacted]",
+      "name": "ada",
+      "role": "admin",
+      "must_change": false,
+      "color": 0
+    }
+  },
+  "set_cookie": "torrential_session=[token]; Path=/; HttpOnly; SameSite=Strict",
+  "cache_control": "no-store"
+}

@@ -1,0 +1,11 @@
+---
+source: crates/torrential/tests/e2e/golden.rs
+expression: value
+---
+{
+  "status": "200 OK",
+  "type": "application/json",
+  "body": {},
+  "set_cookie": "torrential_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict",
+  "cache_control": "no-store"
+}

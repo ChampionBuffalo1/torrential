@@ -1,0 +1,40 @@
+---
+source: crates/torrential/tests/e2e/golden.rs
+expression: value
+---
+{
+  "status": "200 OK",
+  "type": "application/json",
+  "body": {
+    "job": {
+      "id": "4c1e9a5d3b8e2f1c4a5d3b8e2f1c4a5d3b8e2f1c",
+      "info_hash": {
+        "v1": "4c1e9a5d3b8e2f1c4a5d3b8e2f1c4a5d3b8e2f1c"
+      },
+      "name": "night_of_the_living_dead",
+      "dir": "[home]/th/data/plays/4c1e9a5d3b8e2f1c-0",
+      "path": "[home]/th/data/plays/4c1e9a5d3b8e2f1c-0/night_of_the_living_dead",
+      "state": "checking",
+      "progress": {
+        "size": 1432404992,
+        "verified": "[redacted]",
+        "down_rate": 0,
+        "up_rate": 0,
+        "peers": 0,
+        "seeds": 0,
+        "eta": null
+      },
+      "selection": {
+        "kind": "patterns",
+        "value": [
+          "night_of_the_living_dead.mp4",
+          "night_of_the_living_dead.ogv",
+          "night_of_the_living_dead_512kb.mp4",
+          "night_of_the_living_dead.srt"
+        ]
+      },
+      "added_at": "[redacted]",
+      "place": "plays"
+    }
+  }
+}
