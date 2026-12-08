@@ -610,41 +610,71 @@ export type SetRole = { name: string, role: Role, };
 
 export type Rename = { name: string, to: string, };
 
+export type Kinds = { title: number, link: number, incognito: number, };
+
 export type Bucket = {
 /**
  * Unix seconds at its first local midnight.
  */
-start: number,
+start: number, hours: Kinds,
 /**
- * Each person's, in the order of `people`.
+ * With `person`: everyone's hours, theirs included.
  */
-hours: Array<number>, };
-
-export type Total = { hours: number,
-/**
- * Percent more or less than in the range before, unless that has no watch time.
- */
-change?: number, };
-
-export type Part = "morning" | "afternoon" | "evening" | "night";
+everyone?: number, };
 
 export type Busiest = {
 /**
  * 0 is Monday.
  */
-weekday: number, part: Part, };
-
-export type Watcher = { name: string, role: Role, hours: number,
+weekday: number,
 /**
- * The hours of each week of the range, oldest first.
+ * The first of the 2 hours, from 0 at midnight. At 23 the second is the next day's first.
  */
-trend: Array<number>, };
+hour: number, };
+
+export type TopKind = "film" | "series" | "link";
+
+export type TopTitle = {
+/**
+ * From the catalog, or its IMDb ID when the catalog has none. A link play's download's
+ * name, or its infohash once the download is gone.
+ */
+name: string, kind: TopKind,
+/**
+ * The series' episodes watched.
+ */
+episodes: number, people: number, hours: number, };
 
 export type WatchTime = { "tracking": "off" } | { "tracking": "on",
 /**
- * Each day of 4 weeks, week of 12 weeks, or month of a year, oldest first.
+ * Each day of 7 or 30 days, week of 13 weeks, or month of 12 months, oldest first.
  */
-buckets: Array<Bucket>, total: Total, per_day: number, busiest: Busiest | null,
+buckets: Array<Bucket>,
+/**
+ * The whole range's.
+ */
+kinds: Kinds,
+/**
+ * Percent more or less than in as long a time before the range, unless that has no watch
+ * time.
+ */
+change?: number,
+/**
+ * Hours a day, over the days of the range so far.
+ */
+per_day: number,
+/**
+ * Hours in each hour of each weekday from midnight, Monday first.
+ */
+heat: Array<Array<number>>,
+/**
+ * The 2 hours in a row with the most watch time, unless there is none.
+ */
+busiest?: Busiest,
+/**
+ * The films, series and link plays watched most, most first.
+ */
+titles: Array<TopTitle>,
 /**
  * Films, episodes and link plays watched in the range.
  */
@@ -654,9 +684,17 @@ started: number,
  */
 finished: number,
 /**
- * Everyone, in the order they were added.
+ * Everyone who watched in the range, whoever `person` is.
  */
-people: Array<Watcher>, };
+watching: number,
+/**
+ * With `person`: their percent of everyone's time.
+ */
+share?: number,
+/**
+ * With `person`: the IP addresses their open sessions last came from.
+ */
+ips?: number, };
 
 export type Share = { user: string, name: string, bytes: number, };
 
