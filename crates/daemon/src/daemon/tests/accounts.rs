@@ -1219,7 +1219,7 @@ async fn the_sign_in_page_puts_its_form_on_a_card_over_the_background_config_yam
         (200, Some("image/jpeg"), Some("private, max-age=3600"))
     );
     assert_eq!(served.body, b"\xff\xd8\xff picture");
-    for other in ["/login/background/..%2F..%2Fetc%2Fpasswd", "/login/backgrounds", "/login/favicon"] {
+    for other in ["/login/background/..%2F..%2Fetc%2Fpasswd", "/login/backgrounds"] {
         assert_eq!(stranger.get(other).await.status, 303, "{other} goes to the sign-in page");
     }
 
@@ -1239,4 +1239,50 @@ async fn the_sign_in_page_puts_its_form_on_a_card_over_the_background_config_yam
         page.text()
     );
     assert_eq!(page.header("content-security-policy"), Some(policy("data:").as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pages_carry_the_name_and_favicon_config_yaml_names_before_any_script_runs() {
+    let h = Harness::new();
+    let app = Browser::signed(Ipv4Addr::LOCALHOST, &h).get("/").await;
+    assert!(
+        app.text().contains("<title>torrential</title>") && app.text().contains(r#"href="data:,""#),
+        "{}",
+        app.text()
+    );
+
+    let icon = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+    std::fs::write(icon.path(), b"\x89PNG icon").unwrap();
+    let branding = Branding {
+        name: Some("Ada & Bo's <cinema>".into()),
+        favicon: Some(Image::File(icon.path().into())),
+        ..Branding::default()
+    };
+    let h = Harness::with_outside(fake::Search::new(fake::isos()), Outside { branding, ..Outside::default() });
+    let app = Browser::signed(Ipv4Addr::LOCALHOST, &h).get("/watch/9b5212").await;
+    assert!(app.text().contains("<title>Ada &amp; Bo's &lt;cinema&gt;</title>"), "{}", app.text());
+    assert!(app.text().contains(r#"<link rel="icon" href="/api/branding/favicon""#), "{}", app.text());
+    assert!(app.header("content-security-policy").unwrap().contains("img-src 'self' data: blob:;"));
+    let stranger = mac_again(h.running.ctx.http_port);
+    let login = stranger.get("/login").await;
+    assert!(login.text().contains("Ada &amp; Bo's &lt;cinema&gt;</title>"), "{}", login.text());
+    assert!(login.text().contains(r#"<link rel="icon" href="/login/favicon">"#), "{}", login.text());
+    assert!(login.header("content-security-policy").unwrap().contains("img-src data: 'self';"));
+    let served = stranger.get("/login/favicon").await;
+    assert_eq!((served.status, served.header("content-type")), (200, Some("image/png")));
+    assert_eq!(served.body, b"\x89PNG icon");
+
+    let favicon = "https://icons.example.com/tab.svg?v=2&dark";
+    let branding = Branding { favicon: Some(Image::Url(favicon.into())), ..Branding::default() };
+    let h = Harness::with_outside(fake::Search::new(fake::isos()), Outside { branding, ..Outside::default() });
+    let app = Browser::signed(Ipv4Addr::LOCALHOST, &h).get("/").await;
+    assert!(app.text().contains("<title>torrential</title>"), "{}", app.text());
+    assert!(app.text().contains(r#"href="https://icons.example.com/tab.svg?v=2&amp;dark""#), "{}", app.text());
+    assert!(
+        app.header("content-security-policy")
+            .unwrap()
+            .contains("img-src 'self' data: blob: https://icons.example.com;")
+    );
+    let login = mac_again(h.running.ctx.http_port).get("/login").await;
+    assert!(login.header("content-security-policy").unwrap().contains("img-src data: https://icons.example.com;"));
 }

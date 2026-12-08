@@ -13,7 +13,7 @@ use super::super::accounts::{Refused, Role, Session, UserId};
 use super::super::ctx::Ctx;
 use super::super::gate::{Asker, Token};
 use super::super::http::{Connection, Method, Peer, Request, split_host};
-use super::{ErrorBody, branding_image, status, value};
+use super::{ErrorBody, allow_image, branded, branding_image, html, image_source, status, value};
 use crate::config::{Appearance, Image};
 use crate::log::log;
 
@@ -22,6 +22,8 @@ pub const LOGIN: &str = "/login";
 pub const LOGIN_API: &str = "/api/login";
 /// The picture file behind the sign-in page, which a browser loads before it signs in.
 const BACKGROUND: &str = "/login/background";
+/// The favicon file of the sign-in page, which a browser loads before it signs in.
+const FAVICON: &str = "/login/favicon";
 /// The cookie that holds a session's token over plain HTTP.
 pub const SESSION: &str = "torrential_session";
 /// The same over HTTPS. Browsers take a `__Host-` cookie only from this host over HTTPS, so no
@@ -95,6 +97,10 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
             let ctx = conn.ctx;
             branding_image(conn, request, &ctx.branding.background).await
         }
+        (Method::Get | Method::Head, FAVICON) => {
+            let ctx = conn.ctx;
+            branding_image(conn, request, &ctx.branding.favicon).await
+        }
         (_, path) if path.starts_with("/api/") => {
             let error = Error::new(ErrorCode::NotSignedIn, "this browser is not signed in to torrential")
                 .with_hint(format!("open {LOGIN} and sign in"));
@@ -112,7 +118,10 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
             let (mode, title, lead) = mode.words();
             let widget = checker(conn).filter(|_| mode == "sign-in").map(|c| (c.site_key(), c.appearance()));
             let site_key = widget.map(|(site_key, _)| site_key);
-            let page = PAGE.replace("{{mode}}", mode).replace("{{title}}", title).replace("{{lead}}", lead);
+            let branding = &conn.ctx.branding;
+            let title =
+                branding.name.as_deref().map_or(title.to_string(), |name| title.replace("torrential", &html(name)));
+            let page = PAGE.replace("{{mode}}", mode).replace("{{title}}", &title).replace("{{lead}}", lead);
             let page = checked(page, widget);
             let headers = match site_key {
                 Some(_) => PAGE_HEADERS
@@ -120,7 +129,8 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
                     .replace("connect-src 'self'", &format!("connect-src 'self' {CLOUDFLARE}; frame-src {CLOUDFLARE}")),
                 None => PAGE_HEADERS.to_string(),
             };
-            let (page, headers) = backdrop(page, headers, conn.ctx.branding.background.as_ref());
+            let (page, headers) = backdrop(page, headers, branding.background.as_ref());
+            let (page, headers) = branded(&page, &headers, branding, FAVICON);
             conn.send("200 OK", "text/html; charset=utf-8", &headers, page.as_bytes(), request).await
         }
         (Method::Get | Method::Head, path) => {
@@ -358,18 +368,15 @@ fn checked(page: String, widget: Option<(&str, Appearance)>) -> String {
 
 /// The page and its headers with `background` behind the form, or as they are with none.
 fn backdrop(page: String, headers: String, background: Option<&Image>) -> (String, String) {
-    let (url, source) = match background {
-        None => return (page.replace("{{backdrop}}", ""), headers),
-        Some(Image::File(_)) => (BACKGROUND, Some("'self'".to_string())),
-        Some(Image::Url(url)) => {
-            // A data: URL has no origin, and `img-src data:` already lets it in.
-            let origin = url::Url::parse(url).ok().map(|url| url.origin());
-            (url.as_str(), origin.filter(url::Origin::is_tuple).map(|origin| origin.ascii_serialization()))
-        }
+    let Some(background) = background else { return (page.replace("{{backdrop}}", ""), headers) };
+    let url = match background {
+        Image::File(_) => BACKGROUND,
+        Image::Url(url) => url.as_str(),
     };
     let page = page.replace("{{backdrop}}", &BACKDROP.replace("PICTURE", &css_string(url)));
-    let headers = match source {
-        Some(source) => headers.replace("img-src data:", &format!("img-src data: {source}")),
+    // A data: URL has no origin, and `img-src data:` already lets it in.
+    let headers = match image_source(background) {
+        Some(source) => allow_image(&headers, &source),
         None => headers,
     };
     (page, headers)

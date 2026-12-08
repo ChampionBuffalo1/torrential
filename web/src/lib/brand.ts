@@ -2,7 +2,8 @@ import { useSyncExternalStore } from "react";
 import { branding } from "../api";
 import { isIncognito, onIncognitoChange } from "./incognito";
 
-const DEFAULT = "torrential";
+/** The engine writes config.yaml's name into the page, so the tab is named before this script runs. */
+const DEFAULT = document.title || "torrential";
 
 let brand: { name: string; icon: string | null } = { name: DEFAULT, icon: null };
 let page: string | null = null;
@@ -40,7 +41,6 @@ export function loadBrand(): void {
   branding().then(
     (loaded) => {
       brand = { name: loaded.name || DEFAULT, icon: loaded.icon };
-      if (loaded.favicon) document.querySelector<HTMLLinkElement>('link[rel="icon"]')!.href = loaded.favicon;
       render();
       listeners.forEach((changed) => changed());
     },
