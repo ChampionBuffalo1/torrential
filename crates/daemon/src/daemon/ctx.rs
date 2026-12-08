@@ -61,4 +61,6 @@ pub struct Ctx {
     /// The trackers Prowlarr sends, and its key.
     pub prowlarr: super::prowlarr::Prowlarr,
     pub branding: crate::config::Branding,
+    /// The engine's database, for routes that read across its tables.
+    pub db: super::db::Db,
 }

@@ -309,6 +309,7 @@ pub fn start(
         indexers: ports.indexers,
         prowlarr: ports.prowlarr,
         branding: listen.branding,
+        db: db.clone(),
     });
     let http = runtime.spawn(http::accept(ctx.clone(), players, reach));
     Ok(Running { ctx, owner: task, engine: thread, http })
