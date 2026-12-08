@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use torrential_core::{
-    ArtKind, Display, Error, Playback, Preferences, Screen, Target, TitleCard, TitleDetails, TitleId,
+    ArtKind, Display, Error, Playback, Preferences, Screen, Target, TitleCard, TitleDetails, TitleId, VideoRef,
 };
 use torrential_search::catalog::Picture;
 
@@ -1938,6 +1938,24 @@ async fn home_answers_at_once_from_the_details_kept_here_when_the_catalog_never_
     let socket = tokio::time::timeout(Duration::from_secs(10), h.ask(Request::Home)).await.expect("home answers");
     let Response::Home { home: socket } = socket else { panic!("the socket answers home") };
     assert_eq!(serde_json::to_value(socket).unwrap(), home.1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_come_from_the_copy_kept_here_when_the_catalog_never_answers_or_else_the_imdb_id() {
+    let h = Harness::with_titles(std::sync::Arc::new(Unanswered(Default::default())));
+    let videos: Vec<VideoRef> = ["tt0063350", "tt9999901:1:2", "tt1727587", "tt1727587:2:3"]
+        .iter()
+        .map(|video| video.parse().unwrap())
+        .collect();
+    let started = Instant::now();
+    let names = tokio::time::timeout(Duration::from_secs(10), h.running.ctx.titles.names(videos.clone()))
+        .await
+        .expect("names answer");
+    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+    assert_eq!(
+        videos.iter().map(|video| names[video].as_str()).collect::<Vec<_>>(),
+        ["Night of the Living Dead (1968)", "Harbor Lights S01E02", "tt1727587", "tt1727587 S02E03"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
