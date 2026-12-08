@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { trend, trendHead, trendText } from "./people";
+import { screensText, trend, trendHead, trendText } from "./people";
 
 /** 14 days of hours, oldest first: the first 7 each `before`, the last 7 each `after`, today `today`. */
 function days(before: number, after: number, today = after): number[] {
@@ -36,4 +36,10 @@ test("a trend reads as an arrow and a percent", () => {
   expect(trendText(0)).toBe("0%");
   expect(trendText("new")).toBe("new");
   expect(trendText(null)).toBe("—");
+});
+
+test("a person's screens fit a cell: the first, then how many more", () => {
+  expect(screensText([])).toBe("—");
+  expect(screensText(["Safari on iPhone"])).toBe("Safari, iPhone");
+  expect(screensText(["Safari on iPhone", "Chrome on Linux", "LG TV"])).toBe("Safari, iPhone +2");
 });
