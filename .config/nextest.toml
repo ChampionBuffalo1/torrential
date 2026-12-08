@@ -2,15 +2,9 @@
 # nextest reports it as flaky.
 [profile.ci]
 retries = 1
-# Most slow tests wait on a peer, a timeout or a fake TV rather than use a core, so CI runs four
+# Most slow tests wait on a peer, a timeout or a fake TV rather than use a core, so CI runs three
 # tests for each of its four cores.
-test-threads = 16
-
-# These hash files in libtorrent or start dozens of processes, so each counts as two.
-[[profile.ci.overrides]]
-filter = 'binary_id(torrential-engine::engine) | (binary_id(torrential::e2e) & test(/^golden::/))'
-threads-required = 2
-priority = 100
+test-threads = 12
 
 # The slowest tests start first, so none is left running alone at the end.
 [[profile.ci.overrides]]
