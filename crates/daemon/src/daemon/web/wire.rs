@@ -7,6 +7,7 @@ use torrential_core::watching::{FINISHED_SHARE, FINISHED_WITHIN, SAVE_EVERY, WOR
 use ts_rs::{Config, TS};
 
 use super::accounts::{Me, NewPassword, SignIn, User};
+use super::activity::{Activity, Kind as ActivityKind, Person as ActivityPerson, Row as ActivityRow};
 use super::cast::Start;
 use super::online::{Listed, Named, Online};
 use super::play::Playing;
@@ -78,6 +79,10 @@ fn declarations(cfg: &Config) -> Vec<String> {
         Report::decl(cfg),
         Share::decl(cfg),
         Storage::decl(cfg),
+        ActivityKind::decl(cfg),
+        ActivityRow::decl(cfg),
+        ActivityPerson::decl(cfg),
+        Activity::decl(cfg),
         Start::decl(cfg),
         BrandingReply::decl(cfg),
     ]);

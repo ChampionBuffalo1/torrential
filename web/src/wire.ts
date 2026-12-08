@@ -729,6 +729,71 @@ unplayed: { bytes: number, count: number, },
  */
 played_by: Record<string, Array<string>>, };
 
+export type ActivityKind = "play" | "download" | "library" | "sign_in" | "account";
+
+export type ActivityRow = {
+/**
+ * Unix seconds.
+ */
+at: number,
+/**
+ * Whose.
+ */
+name: string, kind: ActivityKind, what: string,
+/**
+ * The browser and system, where the row records one.
+ */
+where: string | null, ip: string | null, };
+
+export type ActivityPerson = { name: string, role: Role,
+/**
+ * Hours watched in the range.
+ */
+hours: number,
+/**
+ * Films and episodes last left within 5% of their end in the range.
+ */
+finished: number,
+/**
+ * Hours watched each of the last 14 days, oldest first, today last.
+ */
+days: Array<number>,
+/**
+ * Hours watched yesterday up to this time of day.
+ */
+yesterday_so_far: number,
+/**
+ * The browser and system of each open session, each once.
+ */
+screens: Array<string>,
+/**
+ * The addresses their open sessions were last seen from, each counted once.
+ */
+ips: number,
+/**
+ * Unix seconds of their newest row.
+ */
+last: number, signed_in: boolean, };
+
+export type Activity = {
+/**
+ * False with `telemetry.watch_time: false` in config.yaml, which leaves every `hours` at 0.
+ */
+watch_time: boolean,
+/**
+ * Everyone, in the order they were added.
+ */
+people: Array<ActivityPerson>,
+/**
+ * With no `person`, each person's latest, newest first. With one, what they did in the range,
+ * newest first, from `before`.
+ */
+rows: Array<ActivityRow>,
+/**
+ * One person did more before the last row: ask again with `before` its `at`.
+ */
+more: boolean, };
+
 export type CastStart = {
 /**
  * A TV's ID. Without it, the only TV on the network.

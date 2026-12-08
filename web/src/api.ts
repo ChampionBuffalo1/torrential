@@ -59,6 +59,7 @@
 //   POST /api/admin/users/role      SetRole                People, unless it leaves no admin, and their sessions ended
 //   POST /api/admin/users/rename    Rename                 People
 //   GET  /api/admin/watch-time?range=7d|30d|90d|year&offset=&person=   WatchTime, of one person or everyone, days and hours `offset` minutes east of UTC
+//   GET  /api/admin/activity?person=&range=&offset=&before=&limit=   Activity, everyone's figures and Last activity: each person's latest, or one person's in the range from `before`
 //
 // The engine:
 //
