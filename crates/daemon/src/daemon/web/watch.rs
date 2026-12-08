@@ -7,7 +7,7 @@ use std::process::Stdio;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use torrential_core::protocol::Event;
-use torrential_core::{Error, ErrorCode, TorrentId};
+use torrential_core::{Error, TorrentId};
 
 use super::super::accounts::UserId;
 use super::super::ctx::Ctx;
