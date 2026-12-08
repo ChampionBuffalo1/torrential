@@ -34,7 +34,7 @@ const HASHES: usize = 4;
 const BUSY: Duration = Duration::from_secs(5);
 /// Sessions still open at `:now`: 400 days from sign-in with "Keep me signed in", and otherwise
 /// until 12 hours pass with no request.
-const LIVE: &str =
+pub(crate) const LIVE: &str =
     "CASE sessions.remember WHEN 1 THEN sessions.added_at + 400 * 86400 ELSE sessions.seen_at + 12 * 3600 END > :now";
 /// Makes the oldest admin the one who started each download that has no one, at time `?1`. Incognito
 /// downloads stay no one's.

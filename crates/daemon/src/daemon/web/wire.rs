@@ -14,7 +14,7 @@ use super::segments::{Segment, Segments};
 use super::storage::{Share, Storage};
 use super::titles::{Beat, Forget, Found, Measured, Play, PlayingLine, Position, Saved};
 use super::users::{AddPerson, People, Person, Reach, RemovePerson, Rename, ResetPassword, SetRole};
-use super::watch_time::{Bucket, Busiest, Part, Report, Total, Watcher};
+use super::watch_time::{Bucket, Busiest, Kinds, Report, TopKind, TopTitle};
 use super::{BrandingReply, FfmpegLine, Pieces, SearchLine, VersionReply};
 use crate::daemon::accounts::Role;
 use crate::daemon::downloads::{PIECE_RUNS, Served};
@@ -70,11 +70,11 @@ fn declarations(cfg: &Config) -> Vec<String> {
         ResetPassword::decl(cfg),
         SetRole::decl(cfg),
         Rename::decl(cfg),
+        Kinds::decl(cfg),
         Bucket::decl(cfg),
-        Total::decl(cfg),
-        Part::decl(cfg),
         Busiest::decl(cfg),
-        Watcher::decl(cfg),
+        TopKind::decl(cfg),
+        TopTitle::decl(cfg),
         Report::decl(cfg),
         Share::decl(cfg),
         Storage::decl(cfg),
