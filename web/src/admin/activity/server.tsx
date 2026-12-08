@@ -115,7 +115,7 @@ function Downloads({
 } & Pick<Section, "person" | "pick" | "show">) {
   const going = jobs.filter((job) => job.state !== "done");
   return (
-    <section aria-labelledby="server-downloads" className={`${CARD} flex-[999_1_640px] gap-2 px-2 pt-4 pb-1.5`}>
+    <section aria-labelledby="server-downloads" className={`${CARD} flex-[999_1_40rem] gap-2 px-2 pt-4 pb-1.5`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2.5 px-3">
         <h3 id="server-downloads" className="text-sm font-medium text-ink">
           Downloads
@@ -263,7 +263,7 @@ function StorageCard({
     );
   };
   return (
-    <section aria-labelledby="server-storage" className={`${CARD} flex-[1_1_340px] gap-2.5 px-5 py-4.5`}>
+    <section aria-labelledby="server-storage" className={`${CARD} flex-[1_1_21.25rem] gap-2.5 px-5 py-4.5`}>
       <h3 id="server-storage" className="text-sm font-medium text-ink">
         Storage
       </h3>
