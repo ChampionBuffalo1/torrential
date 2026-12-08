@@ -63,7 +63,7 @@ function DownloadRow({
   return (
     <tr>
       <td className={`${CELL} sticky left-0 bg-raised`}>
-        <div className="max-w-65 truncate text-ink" title={job.name ?? undefined}>
+        <div className="max-w-36 truncate text-ink sm:max-w-65" title={job.name ?? undefined}>
           {name.title} <span className="text-pencil">{name.tags}</span>
         </div>
       </td>
