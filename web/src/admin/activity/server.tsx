@@ -4,10 +4,13 @@ import { bytes, count, percent, rate, sentence } from "../../lib/format";
 import { listed, moving, STATE_WORDS, starter, useJobs, waiting } from "../../lib/jobs";
 import { readable } from "../../lib/release";
 import { useLatest } from "../../lib/useLatest";
+import { Chip } from "../../ui/Chip";
 import { Meter } from "../../ui/Meter";
+import { Problem } from "../../ui/Problem";
 import { SHORT_ID } from "../../wire";
 import type { Section } from "./ActivityPage";
 import { duration } from "./duration";
+import { CARD, PersonButton, TH } from "./parts";
 
 /** The order the Downloads header counts states in. */
 const COUNTED: JobState[] = ["downloading", "checking", "metadata", "queued", "paused", "error", "done"];
@@ -36,16 +39,22 @@ function useStorage(changes: string): [Storage | null, ApiError | null] {
   return [shared, problem];
 }
 
-const CARD = "flex min-w-0 flex-col rounded-xl border border-rule bg-raised";
-const HEAD = "px-3 py-2 font-normal whitespace-nowrap";
+const PANEL = `${CARD} flex min-w-0 flex-col`;
+const COLUMNS = ["Name", "Started by", "State", "Progress", "Speed", "Peers", "Time left"];
 const CELL = "border-t border-white/6 px-3 py-2.5 text-soft";
 
-function stateTone(job: Job): string {
-  if (job.state === "error") return "text-error";
-  return moving(job) ? "text-action" : "text-soft";
+function tone(job: Job) {
+  if (job.state === "error") return "bad";
+  return moving(job) ? "good" : "plain";
 }
 
-function DownloadRow({ job, by, pick, show }: { job: Job; by: string | null } & Pick<Section, "pick" | "show">) {
+function DownloadRow({
+  job,
+  by,
+  person,
+  pick,
+  show,
+}: { job: Job; by: string | null } & Pick<Section, "person" | "pick" | "show">) {
   const name = readable(job.name ?? `${job.id.slice(0, SHORT_ID)}, no name yet`);
   const { progress } = job;
   const fraction = progress.size ? progress.verified / progress.size : 0;
@@ -58,24 +67,9 @@ function DownloadRow({ job, by, pick, show }: { job: Job; by: string | null } & 
           {name.title} <span className="text-pencil">{name.tags}</span>
         </div>
       </td>
+      <td className={CELL}>{by ? <PersonButton name={by} person={person} pick={pick} /> : "—"}</td>
       <td className={CELL}>
-        {by ? (
-          <button
-            type="button"
-            title={`Show only ${by}`}
-            onClick={() => pick(by)}
-            className="cursor-pointer rounded-sm hover:text-ink tv:focus:outline-solid"
-          >
-            {by}
-          </button>
-        ) : (
-          "—"
-        )}
-      </td>
-      <td className={CELL}>
-        <span className={`rounded-full border border-current px-2 py-px text-xs whitespace-nowrap ${stateTone(job)}`}>
-          {waiting(job) ?? STATE_WORDS[job.state]}
-        </span>
+        <Chip tone={tone(job)}>{waiting(job) ?? STATE_WORDS[job.state]}</Chip>
       </td>
       <td className={CELL}>
         <div className="flex items-center gap-2">
@@ -117,7 +111,7 @@ function Downloads({
 } & Pick<Section, "person" | "pick" | "show">) {
   const going = jobs.filter((job) => job.state !== "done");
   return (
-    <section aria-labelledby="server-downloads" className={`${CARD} flex-[999_1_40rem] gap-2 px-2 pt-4 pb-1.5`}>
+    <section aria-labelledby="server-downloads" className={`${PANEL} flex-[999_1_40rem] gap-2 px-2 pt-4 pb-1.5`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2.5 px-3">
         <h3 id="server-downloads" className="text-sm font-medium text-ink">
           Downloads
@@ -125,40 +119,24 @@ function Downloads({
         <span className="text-[0.8125rem] text-pencil">{counts(jobs)}</span>
       </div>
       {loading ? null : problem ? (
-        <p role="alert" className="px-3 pt-1 pb-3 text-sm text-error">
-          {sentence(problem.message)}
-        </p>
+        <div className="px-3 pt-1 pb-3">
+          <Problem problem={problem} />
+        </div>
       ) : going.length > 0 ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-175 border-collapse text-left text-[0.8125rem] tabular-nums">
-            <thead className="text-pencil">
+            <thead>
               <tr>
-                <th scope="col" className={`${HEAD} sticky left-0 bg-raised`}>
-                  Name
-                </th>
-                <th scope="col" className={HEAD}>
-                  Started by
-                </th>
-                <th scope="col" className={HEAD}>
-                  State
-                </th>
-                <th scope="col" className={HEAD}>
-                  Progress
-                </th>
-                <th scope="col" className={HEAD}>
-                  Speed
-                </th>
-                <th scope="col" className={HEAD}>
-                  Peers
-                </th>
-                <th scope="col" className={HEAD}>
-                  Time left
-                </th>
+                {COLUMNS.map((column, at) => (
+                  <th key={column} scope="col" className={at === 0 ? `${TH} sticky left-0 bg-raised` : TH}>
+                    {column}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {going.map((job) => (
-                <DownloadRow key={job.id} job={job} by={startedBy(job)} pick={pick} show={show} />
+                <DownloadRow key={job.id} job={job} by={startedBy(job)} person={person} pick={pick} show={show} />
               ))}
             </tbody>
           </table>
@@ -182,18 +160,18 @@ interface Part {
   picked: boolean;
 }
 
-/** The three people whose plays take the most, the picked person too, then everyone else and incognito. */
-export function parts(shared: Storage, picked: string | null): Part[] {
+/** The three people whose plays take the most, the picked `user` too, then everyone else and incognito. */
+export function parts(shared: Storage, user: string | null): Part[] {
   const ranked = shared.by_user
-    .filter((share) => share.bytes > 0 || share.user === picked)
+    .filter((share) => share.bytes > 0 || share.user === user)
     .sort((a, b) => b.bytes - a.bytes);
-  const shown = ranked.filter((share, place) => place < 3 || share.user === picked);
+  const shown = ranked.filter((share, place) => place < 3 || share.user === user);
   const people = shown.map((share) => ({
     key: share.user,
     name: share.name,
     bytes: share.bytes,
-    tone: share.user === picked ? "bg-action" : "bg-soft",
-    picked: share.user === picked,
+    tone: share.user === user ? "bg-action" : "bg-soft",
+    picked: share.user === user,
   }));
   const theirs = people.reduce((sum, part) => sum + part.bytes, 0);
   const rest = Math.max(0, shared.used - theirs - shared.incognito);
@@ -207,19 +185,20 @@ export function parts(shared: Storage, picked: string | null): Part[] {
 function StorageCard({
   shared,
   problem,
-  picked,
+  user,
 }: {
   shared: Storage | null;
   problem: ApiError | null;
-  picked: string | null;
+  /** The picked person's user ID. */
+  user: string | null;
 }) {
   const body = () => {
-    if (problem) return <p className="text-sm text-error">{sentence(problem.message)}</p>;
+    if (problem) return <Problem problem={problem} />;
     if (!shared) return null;
     if (shared.used === 0) return <p className="text-sm text-pencil">Nothing is in the plays folder yet.</p>;
     const { used, max, free, unplayed } = shared;
     const whole = Math.max(max ?? used, used, 1);
-    const drawn = parts(shared, picked);
+    const drawn = parts(shared, user);
     return (
       <>
         <p className="text-[0.8125rem] text-soft">
@@ -269,7 +248,7 @@ function StorageCard({
     );
   };
   return (
-    <section aria-labelledby="server-storage" className={`${CARD} flex-[1_1_21.25rem] gap-2.5 px-5 py-4.5`}>
+    <section aria-labelledby="server-storage" className={`${PANEL} flex-[1_1_21.25rem] gap-2.5 px-5 py-4.5`}>
       <h3 id="server-storage" className="text-sm font-medium text-ink">
         Storage
       </h3>
@@ -279,11 +258,10 @@ function StorageCard({
 }
 
 /** Downloads and the plays folder. With a person picked, only the downloads they started, and their part of the folder. */
-export function Server({ person, show, pick, everyone }: Section) {
+export function Server({ person, picked, show, pick, everyone }: Section) {
   const { jobs: all, link } = useJobs();
   const listedJobs = listed(all);
   const [shared, problem] = useStorage(listedJobs.map((job) => `${job.id}:${job.state}`).join());
-  const picked = everyone.users.find((user) => user.name.toLowerCase() === person?.toLowerCase()) ?? null;
   const startedBy = (job: Job) => everyone.users.find((user) => user.id === starter(job, shared))?.name ?? null;
   // Whose download each is arrives with the plays folder, so a picked person's list waits for it.
   const loading = link === "connecting" || (picked !== null && !shared && !problem);
@@ -299,11 +277,11 @@ export function Server({ person, show, pick, everyone }: Section) {
           loading={loading}
           problem={picked && !shared ? problem : null}
           startedBy={startedBy}
-          person={picked?.name ?? person}
+          person={person}
           pick={pick}
           show={show}
         />
-        <StorageCard shared={shared} problem={problem} picked={picked?.id ?? null} />
+        <StorageCard shared={shared} problem={problem} user={picked?.id ?? null} />
       </div>
     </section>
   );
