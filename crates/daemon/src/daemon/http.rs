@@ -654,7 +654,11 @@ impl Connection<'_> {
                 Some(asset) => {
                     let mut headers = format!("Cache-Control: {}\r\n", asset.cache);
                     if asset.content_type.starts_with("text/html") {
-                        headers.push_str(APP_POLICY);
+                        let page = String::from_utf8_lossy(asset.bytes);
+                        let (page, policy) =
+                            web::branded(&page, APP_POLICY, &self.ctx.branding, "/api/branding/favicon");
+                        headers.push_str(&policy);
+                        return self.send("200 OK", asset.content_type, &headers, page.as_bytes(), &request).await;
                     }
                     self.send("200 OK", asset.content_type, &headers, asset.bytes, &request).await
                 }

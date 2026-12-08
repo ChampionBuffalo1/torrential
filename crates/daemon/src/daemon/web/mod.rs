@@ -289,6 +289,50 @@ impl<'a> BrandingReply<'a> {
     }
 }
 
+/// `page` with the name and favicon config.yaml names in place of torrential's, and its
+/// Content-Security-Policy `policy` letting that favicon in. The page carries them from its first
+/// byte, so the browser's history keeps them too. `file` is where the page serves a favicon file.
+pub fn branded(page: &str, policy: &str, branding: &Branding, file: &str) -> (String, String) {
+    let page = match &branding.name {
+        Some(name) => page.replace("<title>torrential</title>", &format!("<title>{}</title>", html(name))),
+        None => page.to_string(),
+    };
+    let Some(favicon) = &branding.favicon else { return (page, policy.to_string()) };
+    let href = match favicon {
+        Image::Url(url) => url.as_str(),
+        Image::File(_) => file,
+    };
+    let page = page.replace(r#"href="data:,""#, &format!(r#"href="{}""#, html(href)));
+    let policy = image_source(favicon).map_or_else(|| policy.to_string(), |source| allow_image(policy, &source));
+    (page, policy)
+}
+
+/// Where a browser loads `image` from, as a Content-Security-Policy source. A data: URL needs none.
+pub(super) fn image_source(image: &Image) -> Option<String> {
+    match image {
+        Image::File(_) => Some("'self'".to_string()),
+        Image::Url(url) => {
+            let origin = url::Url::parse(url).ok().map(|url| url.origin());
+            origin.filter(url::Origin::is_tuple).map(|origin| origin.ascii_serialization())
+        }
+    }
+}
+
+/// `policy` with `source` in its `img-src`.
+pub(super) fn allow_image(policy: &str, source: &str) -> String {
+    let Some(start) = policy.find("img-src ") else { return policy.to_string() };
+    let end = policy[start..].find(';').map_or(policy.len(), |end| start + end);
+    if policy[start..end].split_whitespace().any(|allowed| allowed == source) {
+        return policy.to_string();
+    }
+    format!("{} {source}{}", &policy[..end], &policy[end..])
+}
+
+/// `text` safe in HTML text and quoted attributes.
+pub(super) fn html(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
 /// `GET /api/branding/favicon` and `/api/branding/icon`: the image file config.yaml names.
 async fn branding_image(conn: &mut Connection<'_>, request: &Request, image: &Option<Image>) -> io::Result<bool> {
     let file = match image {
