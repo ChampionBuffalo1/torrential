@@ -1,8 +1,9 @@
-import { type CSSProperties, useEffect, useState } from "react";
-import { type ApiError, asApiError, type Job, type JobState, type Storage, storage } from "../../api";
+import { type CSSProperties, useState } from "react";
+import { type ApiError, type Job, type JobState, type Storage, storage } from "../../api";
 import { bytes, count, percent, rate, sentence } from "../../lib/format";
 import { listed, moving, STATE_WORDS, starter, useJobs, waiting } from "../../lib/jobs";
 import { readable } from "../../lib/release";
+import { useLatest } from "../../lib/useLatest";
 import { Meter } from "../../ui/Meter";
 import { SHORT_ID } from "../../wire";
 import type { Section } from "./ActivityPage";
@@ -23,17 +24,15 @@ export function counts(jobs: Job[]): string {
 function useStorage(changes: string): [Storage | null, ApiError | null] {
   const [shared, setShared] = useState<Storage | null>(null);
   const [problem, setProblem] = useState<ApiError | null>(null);
-  useEffect(() => {
-    const stop = new AbortController();
-    storage(stop.signal).then(
-      (read) => {
-        setShared(read);
-        setProblem(null);
-      },
-      (thrown) => stop.signal.aborted || setProblem(asApiError(thrown)),
-    );
-    return () => stop.abort();
-  }, [changes]);
+  useLatest(
+    storage,
+    (read) => {
+      setShared(read);
+      setProblem(null);
+    },
+    setProblem,
+    [changes],
+  );
   return [shared, problem];
 }
 
