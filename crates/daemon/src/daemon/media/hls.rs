@@ -8,9 +8,10 @@
 //! line nearest where each starts.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -37,11 +38,16 @@ const BEHIND: i64 = 15;
 /// A play nobody asked anything of for this long is dropped.
 const IDLE: Duration = Duration::from_secs(90);
 const PLAYS: usize = 8;
+/// A play asked something within this long is in use, and a new one does not take its place.
+const BUSY: Duration = Duration::from_secs(30);
+/// Longer than any film or episode. A file that claims more would make a playlist of millions of lines.
+const LONGEST: f64 = 48.0 * 60.0 * 60.0;
+/// Bytes of a segment read to find where it starts: its `moof` comes first.
+const HEAD: u64 = 1024 * 1024;
 /// Grids of plays that were dropped, so a player that comes back keeps its timeline.
 const GRIDS_KEPT: usize = 64;
 const POLL: Duration = Duration::from_millis(100);
-const TIDY_EVERY: Duration = Duration::from_secs(5);
-const STALE: Duration = Duration::from_secs(24 * 60 * 60);
+const TIDY_EVERY: Duration = Duration::from_secs(1);
 /// How much of what ffmpeg prints about a failure the engine keeps.
 const COMPLAINT: usize = 4 * 1024;
 
@@ -169,28 +175,24 @@ pub enum Answer {
 }
 
 /// The plays the engine converts now, each with its ffmpeg.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Plays(Arc<Mutex<Inner>>);
 
 struct Inner {
-    /// Where the runs write, made on the first play.
-    root: Option<PathBuf>,
+    /// Where the runs write, in the engine's state folder.
+    folder: PathBuf,
+    /// Whether `folder` was emptied and made for this engine run.
+    made: bool,
     live: HashMap<String, Play>,
     grids: Kept<String, Grid>,
     tidying: bool,
 }
 
-impl Default for Inner {
-    fn default() -> Self {
-        Self { root: None, live: HashMap::new(), grids: Kept::new(GRIDS_KEPT), tidying: false }
-    }
-}
-
 impl Drop for Inner {
     fn drop(&mut self) {
         self.live.clear();
-        if let Some(root) = &self.root {
-            let _ = std::fs::remove_dir_all(root);
+        if self.made {
+            let _ = std::fs::remove_dir_all(&self.folder);
         }
     }
 }
@@ -237,9 +239,12 @@ struct Run {
     heard: Arc<AtomicBool>,
     /// Whether ffmpeg succeeded, once it exited.
     exit: Option<bool>,
+    /// ffmpeg was stopped far ahead of the player. What it wrote is still served.
+    stopped: bool,
 }
 
 enum Next {
+    List(Grid, Picture, f64),
     Serve(PathBuf),
     Wait,
     Start(u32),
@@ -247,6 +252,12 @@ enum Next {
 }
 
 impl Plays {
+    /// Plays whose ffmpeg writes under `folder`, which only this engine uses.
+    pub fn new(folder: PathBuf) -> Self {
+        let inner = Inner { folder, made: false, live: HashMap::new(), grids: Kept::new(GRIDS_KEPT), tidying: false };
+        Self(Arc::new(Mutex::new(inner)))
+    }
+
     /// Answers `asked`. `t` is where a player asking for the playlist begins.
     pub async fn answer(&self, ctx: &Ctx, asked: &Asked, t: f64) -> Result<Answer, Error> {
         self.ensure(ctx, asked, t).await?;
@@ -261,7 +272,7 @@ impl Plays {
                     Part::Playlist => match play.grid {
                         Some(grid) => {
                             let begin = play.opening.map_or(play.begin, |n| grid.start(n));
-                            return Ok(Answer::Playlist(grid.playlist(play.picture, begin)));
+                            Next::List(grid, play.picture, begin)
                         }
                         None => play.first_file(),
                     },
@@ -291,6 +302,7 @@ impl Plays {
                         Error::new(ErrorCode::StorageError, format!("cannot read {}: {e}", path.display()))
                     });
                 }
+                Next::List(grid, picture, begin) => return Ok(Answer::Playlist(grid.playlist(picture, begin))),
                 Next::Fail(error) => return Err(error),
                 Next::Wait | Next::Start(_) => tokio::time::sleep(POLL).await,
             }
@@ -327,6 +339,10 @@ impl Plays {
             return Err(Error::new(ErrorCode::Usage, format!("cannot tell how long {name} runs"))
                 .with_hint("the web player streams only a video whose length ffprobe reads"));
         };
+        if duration > LONGEST {
+            return Err(Error::new(ErrorCode::Usage, format!("{name} says it runs {:.0} hours", duration / 3600.0))
+                .with_hint("the file's header is likely wrong, so the web player cannot stream it"));
+        }
         let open = ctx.playing.open()?;
         let (url, grant) = super::lent(ctx, id, index, &name)?;
         let pacing = ctx.media.paces(&program).await;
@@ -334,21 +350,25 @@ impl Plays {
         if let Some(play) = inner.live.get(&asked.play) {
             return play.belongs(asked);
         }
-        let root = match &inner.root {
-            Some(root) => root.clone(),
-            None => {
-                let root = made_root()?;
-                inner.root = Some(root.clone());
-                root
-            }
-        };
+        if !inner.made {
+            made(&inner.folder)?;
+            inner.made = true;
+        }
+        let root = inner.folder.clone();
         if !inner.tidying {
             inner.tidying = true;
             tokio::spawn(tidy(Arc::downgrade(&self.0)));
         }
-        if inner.live.len() >= PLAYS
-            && let Some(oldest) = inner.live.iter().min_by_key(|(_, play)| play.seen).map(|(key, _)| key.clone())
-        {
+        if inner.live.len() >= PLAYS {
+            // A new play takes the place of one left idle, never of one in use.
+            let idle = inner.live.iter().filter(|(_, play)| play.seen.elapsed() >= BUSY);
+            let Some(oldest) = idle.min_by_key(|(_, play)| play.seen).map(|(key, _)| key.clone()) else {
+                return Err(Error::new(
+                    ErrorCode::Interrupted,
+                    format!("the engine is streaming {PLAYS} videos already"),
+                )
+                .with_hint("stop one of them, or try again in a minute"));
+            };
             inner.live.remove(&oldest);
         }
         let grid = inner.grids.get(&asked.play);
@@ -362,7 +382,8 @@ impl Plays {
             media,
             duration,
             pacing,
-            begin: if t.is_finite() { t.clamp(0.0, duration) } else { 0.0 },
+            // A play resumed at its very end starts in its last segment, where ffmpeg still writes a picture.
+            begin: if t.is_finite() { t.clamp(0.0, (duration - SEGMENT).max(0.0)) } else { 0.0 },
             key: asked.play.clone(),
             grid,
             opening: None,
@@ -405,7 +426,10 @@ impl Play {
         if !first.exists() {
             return;
         }
-        let read = |path: &Path| std::fs::read(path).ok();
+        let read = |path: &Path| {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path).and_then(|file| file.take(HEAD).read_to_end(&mut bytes)).ok().map(|_| bytes)
+        };
         let real = match (read(&run.dir.join("init.mp4")), read(&first)) {
             (Some(init), Some(segment)) => start_of(&init, &segment),
             _ => None,
@@ -445,6 +469,7 @@ impl Play {
         let Some(run) = &self.run else { return Next::Start(n) };
         let Some(shift) = run.shift else {
             return match run.exit {
+                _ if run.stopped => Next::Start(n),
                 None if self.grid.is_none() || (run.first..=run.first + NEAR as u32).contains(&n) => Next::Wait,
                 None => Next::Start(n),
                 Some(true) => Next::Fail(ended_early(self.grid.map(|grid| grid.start(n)))),
@@ -458,6 +483,9 @@ impl Play {
         let path = run.file(file);
         if path.exists() {
             return Next::Serve(path);
+        }
+        if run.stopped {
+            return Next::Start(n);
         }
         let newest = run.newest().unwrap_or(i64::from(run.first) - 1);
         match run.exit {
@@ -512,7 +540,8 @@ impl Play {
             }
             done.store(true, Ordering::Release);
         });
-        self.run = Some(Run { child: Some(child), dir, first, shift: None, complaint, heard, exit: None });
+        self.run =
+            Some(Run { child: Some(child), dir, first, shift: None, complaint, heard, exit: None, stopped: false });
         Ok(())
     }
 
@@ -522,13 +551,17 @@ impl Play {
         }
     }
 
-    /// Stops ffmpeg once it is far ahead of the player, and deletes what the player is past.
+    /// Stops ffmpeg once it is far ahead of the player, keeping what it wrote, and deletes what the
+    /// player is past.
     fn tidy(&mut self) {
         let last = i64::from(self.last);
-        let Some(run) = &self.run else { return };
+        let Some(run) = &mut self.run else { return };
         let Some(shift) = run.shift else { return };
-        if run.exit.is_none() && run.newest().is_some_and(|newest| newest + shift > last + AHEAD) {
-            return self.stop();
+        if !run.stopped && run.exit.is_none() && run.newest().is_some_and(|newest| newest + shift > last + AHEAD) {
+            run.stopped = true;
+            if let Some(child) = &mut run.child {
+                let _ = child.start_kill();
+            }
         }
         for file in run.files() {
             if file + shift < last - BEHIND {
@@ -595,23 +628,17 @@ fn ended_early(at: Option<f64>) -> Error {
     Error::new(ErrorCode::NotFound, message).with_hint("the file may be damaged, or ffmpeg cannot read past this point")
 }
 
-/// A folder of this engine's own under the system's temporary one. Folders untouched for a day,
-/// which an engine that stopped without cleaning up left, are deleted.
-fn made_root() -> Result<PathBuf, Error> {
-    static MADE: AtomicU64 = AtomicU64::new(0);
-    let parent = std::env::temp_dir().join("torrential-hls");
-    if let Ok(entries) = std::fs::read_dir(&parent) {
-        for entry in entries.flatten() {
-            let stale = entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
-            if stale.is_some_and(|age| age > STALE) {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-        }
-    }
-    let root = parent.join(format!("{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(&root)
-        .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot make {}: {e}", root.display())))?;
-    Ok(root)
+/// Empties `folder`, which an earlier run of this engine may have left, and makes it for this
+/// user alone.
+fn made(folder: &Path) -> Result<(), Error> {
+    let _ = std::fs::remove_dir_all(folder);
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(folder)
+        .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot make {}: {e}", folder.display())))
 }
 
 /// Drops idle plays and keeps each running ffmpeg near its player, until the engine stops.

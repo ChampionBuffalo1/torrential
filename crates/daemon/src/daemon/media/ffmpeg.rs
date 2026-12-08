@@ -148,6 +148,8 @@ pub fn hls(
     let playlist = dir.join("ffmpeg.m3u8").display().to_string();
     add(&["-f", "hls", "-hls_time", &format!("{segment}"), "-hls_segment_type", "fmp4"]);
     add(&["-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", &segments]);
+    // Without `frag_discont` the segments' timestamps start at zero in every run, whatever `-copyts` says.
+    add(&["-hls_segment_options", "movflags=+frag_discont"]);
     add(&["-start_number", &first.to_string(), "-hls_list_size", "0", "-hls_playlist_type", "event"]);
     add(&["-hls_flags", "split_by_time+temp_file", &playlist]);
     args
@@ -264,7 +266,7 @@ mod tests {
 
     const HLS_TAIL: &str = "-map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f hls -hls_time 4 \
                             -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_segment_filename \
-                            /tmp/run/%d.m4s -start_number 7 -hls_list_size 0 -hls_playlist_type event \
+                            /tmp/run/%d.m4s -hls_segment_options movflags=+frag_discont -start_number 7 -hls_list_size 0 -hls_playlist_type event \
                             -hls_flags split_by_time+temp_file /tmp/run/ffmpeg.m3u8";
 
     fn hls_line(

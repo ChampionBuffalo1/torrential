@@ -667,6 +667,7 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
          -map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f hls -hls_time 4 -hls_segment_type fmp4 \
          -hls_fmp4_init_filename init.mp4 -hls_segment_filename "
     );
+    assert!(run.contains(" -hls_segment_options movflags=+frag_discont "), "{run}");
     assert!(run.starts_with(&start), "{run}");
     assert!(
         run.contains(" -start_number 0 -hls_list_size 0 -hls_playlist_type event -hls_flags split_by_time+temp_file "),
@@ -1071,6 +1072,23 @@ async fn a_seek_past_what_ffmpeg_wrote_starts_another_in_its_place() {
     }
     let second: i32 = std::fs::read_to_string(&pids).unwrap().lines().nth(1).unwrap().parse().unwrap();
     assert!(running(second));
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_play_never_takes_the_place_of_one_in_use() {
+    let h = Harness::new();
+    StandIns::install(&h, FILM, WRITES_HLS);
+    let id = playing(&h, 69).await;
+    for n in 0..8 {
+        let (status, _, body) = fetch(&h, "GET", &hls(&id, &format!("play-{n:04}"), "index.m3u8"), &[], "").await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    }
+    let refused = get(&h, &hls(&id, "play-0008", "index.m3u8")).await;
+    assert_eq!(error(&refused), (503, "interrupted", "the engine is streaming 8 videos already"));
+    let (status, _, segment) = fetch(&h, "GET", &hls(&id, "play-0000", "0.m4s"), &[], "").await;
+    assert_eq!((status, segment.as_slice()), (200, &b"seg0"[..]), "the plays in use keep streaming");
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.

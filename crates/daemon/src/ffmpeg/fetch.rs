@@ -280,6 +280,11 @@ enum Fetched {
 }
 
 impl Ffmpeg {
+    /// The engine's state folder, which holds the folder fetched builds go in.
+    pub fn state(&self) -> PathBuf {
+        self.root.parent().unwrap_or(&self.root).to_path_buf()
+    }
+
     /// `root` is the folder fetched builds go in.
     pub fn new(installed: Arc<dyn Fn() -> Tools + Send + Sync>, root: PathBuf, fetch: Fetch) -> Ffmpeg {
         Ffmpeg { installed, root, fetch, fetched: Arc::new(Mutex::new(Fetched::Unchecked)) }

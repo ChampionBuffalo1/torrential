@@ -54,13 +54,14 @@ pub struct State {
 
 impl State {
     pub fn new(ffmpeg: Ffmpeg) -> Self {
+        let hls = hls::Plays::new(ffmpeg.state().join("hls"));
         Self {
             ffmpeg,
             probes: Mutex::new(Kept::new(PROBES_KEPT)),
             thumbnails: Mutex::new(Kept::new(thumbnail::KEPT)),
             thumbnailing: tokio::sync::Semaphore::new(thumbnail::AT_ONCE),
             paces: Mutex::default(),
-            hls: hls::Plays::default(),
+            hls,
         }
     }
 
