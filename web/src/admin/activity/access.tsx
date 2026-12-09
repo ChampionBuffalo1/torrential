@@ -118,6 +118,7 @@ export function Access({ person, picked, pick }: Section) {
     {
       head: "Browser",
       label: "bare",
+      wrap: true,
       cell: (session) => (
         <span className="inline-flex flex-wrap items-center gap-2 text-soft">
           {session.browser ?? "Unknown browser"}
