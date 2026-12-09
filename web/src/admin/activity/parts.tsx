@@ -67,6 +67,7 @@ export function Table<Row>({
   rows,
   keyOf,
   picked = null,
+  sort,
 }: {
   /** The table's name for a screen reader. */
   label: string;
@@ -74,6 +75,11 @@ export function Table<Row>({
   rows: Row[];
   keyOf: (row: Row) => string | number;
   picked?: Person | null;
+  /**
+   * Makes each heading a button that sorts by its column: `by` is the heading sorted by now, `down` says
+   * largest first, and `press` gets the heading pressed. The caller orders `rows` to match.
+   */
+  sort?: { by: string; down: boolean; press: (head: string) => void };
 }) {
   const shown = picked === null ? columns : columns.filter((column) => !column.person);
   return (
@@ -85,9 +91,25 @@ export function Table<Row>({
               <th
                 key={column.head}
                 scope="col"
+                aria-sort={sort?.by === column.head ? (sort.down ? "descending" : "ascending") : undefined}
                 className={`${HEAD} ${column.numeric ? "text-right" : "text-left"} ${at === 0 ? "sm:sticky sm:left-0 sm:bg-raised" : ""}`}
               >
-                {column.label === "hidden" ? <span className="sr-only">{column.head}</span> : column.head}
+                {column.label === "hidden" ? (
+                  <span className="sr-only">{column.head}</span>
+                ) : sort ? (
+                  <button
+                    type="button"
+                    onClick={() => sort.press(column.head)}
+                    className={`inline-flex items-center gap-1 rounded-sm hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${column.numeric ? "flex-row-reverse" : ""}`}
+                  >
+                    {column.head}
+                    <span aria-hidden="true" className={sort.by === column.head ? "text-soft" : "invisible"}>
+                      {sort.down ? "↓" : "↑"}
+                    </span>
+                  </button>
+                ) : (
+                  column.head
+                )}
               </th>
             ))}
           </tr>
