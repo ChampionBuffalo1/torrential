@@ -108,6 +108,7 @@ export function ActivityPage({ person: asked, range }: { person: string | null; 
               value={person ?? ""}
               options={[["", `Everyone (${users.length})`], ...names.map((name): [string, string] => [name, name])]}
               onChange={(name) => pick(name || null)}
+              className="sm:max-w-60"
             />
             <Select label="Show time in" value={show} options={SHOWN} onChange={setShow} />
             <nav
