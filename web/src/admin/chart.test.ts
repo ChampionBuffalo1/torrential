@@ -1,17 +1,5 @@
 import { expect, test } from "bun:test";
-import { axisLabel, bucketName, gridStep } from "./chart";
-
-test("gridlines fall every 10 hours, or at a round step that draws 3 to 5 of them", () => {
-  expect(gridStep(32)).toBe(10);
-  expect(gridStep(48)).toBe(10);
-  expect(gridStep(8)).toBe(2);
-  expect(gridStep(0.4)).toBe(0.1);
-  for (const tallest of [0.07, 0.4, 3, 8, 12, 55, 130, 900, 4000]) {
-    const lines = Math.ceil(tallest / gridStep(tallest));
-    expect(lines).toBeGreaterThanOrEqual(3);
-    expect(lines).toBeLessThanOrEqual(5);
-  }
-});
+import { axisLabel, bucketName } from "./chart";
 
 /** A local midnight, as the route's buckets start in this browser's time zone. */
 const at = (month: number, day: number) => new Date(2026, month - 1, day).getTime() / 1000;

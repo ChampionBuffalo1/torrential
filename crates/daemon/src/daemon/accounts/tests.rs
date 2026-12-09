@@ -225,7 +225,7 @@ async fn a_password_an_admin_set_must_be_changed() {
 }
 
 #[tokio::test]
-async fn usernames_match_without_case_and_are_listed_with_their_open_sessions() {
+async fn usernames_match_without_case_and_are_listed_with_their_open_sessions_and_addresses() {
     let home = Home::new();
     let maya = home.add("Maya", Role::Admin, NOW).await;
     home.add("theo", Role::Viewer, NOW + 1).await;
@@ -235,15 +235,24 @@ async fn usernames_match_without_case_and_are_listed_with_their_open_sessions() 
         "someone already has the username maya"
     );
     home.sign_in("maya", PASSWORD, NOW + 10).await.unwrap();
+    home.sign_in("maya", PASSWORD, NOW + 10).await.unwrap();
+    home.accounts.sign_in("maya", PASSWORD, false, None, LAPTOP, NOW + 10).await.unwrap();
     let listed = |now| {
         let users = home.accounts.users(now).unwrap();
-        users.into_iter().map(|(user, open)| (user.name, user.role, user.seen_at, open)).collect::<Vec<_>>()
+        users.into_iter().map(|(user, counts)| (user.name, user.role, user.seen_at, counts)).collect::<Vec<_>>()
     };
     assert_eq!(
         listed(NOW + 10),
-        [("Maya".into(), Role::Admin, Some(NOW + 10), 1), ("theo".into(), Role::Viewer, None, 0)]
+        [
+            ("Maya".into(), Role::Admin, Some(NOW + 10), SessionCounts { sessions: 3, ips: 2 }),
+            ("theo".into(), Role::Viewer, None, SessionCounts { sessions: 0, ips: 0 })
+        ]
     );
-    assert_eq!(listed(NOW + 10 + 12 * HOUR)[0].3, 0, "a session idle for 12 hours is not open");
+    assert_eq!(
+        listed(NOW + 10 + 12 * HOUR)[0].3,
+        SessionCounts { sessions: 0, ips: 0 },
+        "a session idle for 12 hours is not open"
+    );
 }
 
 #[tokio::test]

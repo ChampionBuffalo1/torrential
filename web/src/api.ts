@@ -58,7 +58,7 @@
 //   POST /api/admin/users/remove    RemovePerson           People, unless it is the only admin; their downloads become the oldest admin's
 //   POST /api/admin/users/role      SetRole                People, unless it leaves no admin, and their sessions ended
 //   POST /api/admin/users/rename    Rename                 People
-//   GET  /api/admin/watch-time?range=4w|12w|year&offset=   WatchTime, hours watched by person, days and weeks `offset` minutes east of UTC
+//   GET  /api/admin/watch-time?range=7d|30d|90d|year&offset=&person=   WatchTime, of one person or everyone, days and hours `offset` minutes east of UTC
 //
 // The engine:
 //
@@ -608,10 +608,11 @@ export function people(signal?: AbortSignal): Promise<People> {
 /** The Activity page's rolling range, ending now: a day a bar for 7 and 30 days, a week for 90, a month for a year. */
 export type Range = "7d" | "30d" | "90d" | "year";
 
-/** Hours watched in `range`, by this browser's days and weeks. */
-export function watchTime(range: Range, signal?: AbortSignal): Promise<WatchTime> {
-  const offset = -new Date().getTimezoneOffset();
-  return request<WatchTime>(`/api/admin/watch-time?range=${range}&offset=${offset}`, { signal });
+/** Watch time in `range`, by this browser's days, weeks and hours, of `person` or of everyone. */
+export function watchTime(range: Range, person: string | null, signal?: AbortSignal): Promise<WatchTime> {
+  const query = new URLSearchParams({ range, offset: String(-new Date().getTimezoneOffset()) });
+  if (person !== null) query.set("person", person);
+  return request<WatchTime>(`/api/admin/watch-time?${query}`, { signal });
 }
 
 export function addPerson(person: AddPerson): Promise<People> {

@@ -1,17 +1,5 @@
 import type { Range } from "../api";
 
-const NICE = [-2, -1, 0, 1, 2, 3].flatMap((power) => [1, 2, 2.5, 5].map((step) => step * 10 ** power));
-
-/** Units between gridlines: 10, or the round step that draws 3 to 5 lines up to the tallest bar. */
-export function gridStep(tallest: number): number {
-  return (
-    [10, ...NICE].find((step) => {
-      const lines = Math.ceil(tallest / step);
-      return lines >= 3 && lines <= 5;
-    }) ?? 10
-  );
-}
-
 const MONTH = new Intl.DateTimeFormat("en", { month: "short" });
 const DAY = new Intl.DateTimeFormat("en", { weekday: "short" });
 const MONTH_DAY = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });

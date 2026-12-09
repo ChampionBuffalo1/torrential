@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, TransactionBehavior, params};
-use torrential_core::watching::SAVE_EVERY;
+use torrential_core::watching::{SAVE_EVERY, finished};
 use torrential_core::{Error, TorrentId, VideoRef};
 
 use super::super::accounts::UserId;
@@ -155,33 +155,61 @@ impl WatchTime {
         }
     }
 
-    /// Each person's seconds in each hour from `from` to `to`, in Unix seconds.
-    pub fn hours(&self, from: i64, to: i64) -> Result<Vec<(UserId, i64, f64)>, Error> {
+    /// Every person's seconds of each video in each hour from `from` to `to`, in Unix seconds.
+    pub fn rows(&self, from: i64, to: i64) -> Result<Vec<Hour>, Error> {
         self.flush()?;
         let fail = |e| sql_error(&self.path, e);
         let conn = self.conn();
         let mut stmt = conn
-            .prepare(
-                "SELECT user, hour, sum(seconds) FROM watch_time WHERE hour >= ?1 AND hour < ?2 GROUP BY user, hour",
-            )
+            .prepare("SELECT user, hour, video, kind, seconds FROM watch_time WHERE hour >= ?1 AND hour < ?2")
             .map_err(fail)?;
-        let rows = stmt.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(fail)?;
+        let rows = stmt
+            .query_map([from, to], |r| {
+                Ok(Hour { user: r.get(0)?, hour: r.get(1)?, video: r.get(2)?, kind: r.get(3)?, seconds: r.get(4)? })
+            })
+            .map_err(fail)?;
         rows.map(|row| row.map_err(fail)).collect()
     }
 
-    /// The videos with watch time from `from` to `to`, and how many of those were last left within
-    /// 5% of their end.
-    pub fn videos(&self, from: i64, to: i64) -> Result<(u32, u32), Error> {
-        self.conn()
-            .query_row(
-                "SELECT count(*), coalesce(sum((SELECT position >= 0.95 * duration FROM watched \
-                 WHERE watched.video = played.video ORDER BY updated_at DESC LIMIT 1)), 0) \
-                 FROM (SELECT DISTINCT video FROM watch_time WHERE hour >= ?1 AND hour < ?2 AND kind != 'incognito') AS played",
-                [from, to],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+    /// The videos `user`, or anyone, has watch time of from `from` to `to`, and how many of those
+    /// they last left [finished]. Incognito plays are not counted.
+    pub fn started(&self, from: i64, to: i64, user: Option<&UserId>) -> Result<(u32, u32), Error> {
+        let fail = |e| sql_error(&self.path, e);
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare(
+                "SELECT last.position, last.duration \
+                 FROM (SELECT DISTINCT video FROM watch_time WHERE hour >= ?1 AND hour < ?2 \
+                 AND kind != 'incognito' AND (?3 IS NULL OR user = ?3)) AS played \
+                 LEFT JOIN (SELECT video, position, duration, \
+                 row_number() OVER (PARTITION BY video ORDER BY updated_at DESC) AS nth \
+                 FROM watched WHERE ?3 IS NULL OR user = ?3) AS last \
+                 ON last.video = played.video AND last.nth = 1",
             )
-            .map_err(|e| sql_error(&self.path, e))
+            .map_err(fail)?;
+        let rows = stmt
+            .query_map(params![from, to, user], |r| Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, Option<f64>>(1)?)))
+            .map_err(fail)?;
+        let (mut started, mut done) = (0, 0);
+        for row in rows {
+            let (position, duration) = row.map_err(fail)?;
+            started += 1;
+            done += u32::from(position.is_some_and(|position| finished(position, duration)));
+        }
+        Ok((started, done))
     }
+}
+
+/// One person's seconds of one video in one UTC hour.
+pub struct Hour {
+    pub user: UserId,
+    /// Unix seconds at the start of the hour.
+    pub hour: i64,
+    /// A `VideoRef`, a link play's infohash, or empty for incognito.
+    pub video: String,
+    /// `title`, `link` or `incognito`.
+    pub kind: String,
+    pub seconds: f64,
 }
 
 #[cfg(test)]
@@ -315,6 +343,29 @@ mod tests {
         fake.film(0.0, 100.0, true);
         fake.film(5.0, 105.0, true);
         assert_eq!(fake.rows(), []);
+    }
+
+    #[test]
+    fn started_and_finished_count_one_persons_videos_or_everyones() {
+        let (fake, _dir) = Fake::new(Telemetry::default());
+        let conn = fake.time.conn();
+        let hour = HOUR as i64;
+        conn.execute_batch(&format!(
+            "INSERT INTO users (id, name, password, role, added_at, password_at) VALUES ('bo', 'bo', '', 'viewer', 1, 1);
+             INSERT INTO watch_time (user, hour, video, kind, seconds) VALUES
+                 ('ada', {hour}, 'tt0063350', 'title', 600), ('bo', {hour}, 'tt9999901:1:1', 'title', 600),
+                 ('bo', {hour}, '', 'incognito', 600), ('bo', {before}, 'tt0100258', 'title', 600);
+             INSERT INTO watched (user, video, title, position, duration, updated_at) VALUES
+                 ('ada', 'tt0063350', 'tt0063350', 5600, 5760, 1), ('bo', 'tt9999901:1:1', 'tt9999901', 2300, 2400, 1);",
+            before = hour - 3600,
+        ))
+        .unwrap();
+        drop(conn);
+        let (to, ada, bo) = (hour + 3600, UserId::from("ada"), UserId::from("bo"));
+        // Ada stopped in the film's credits; Bo 100 seconds before the end, short of the episode's.
+        assert_eq!(fake.time.started(hour, to, None).unwrap(), (2, 1));
+        assert_eq!(fake.time.started(hour, to, Some(&ada)).unwrap(), (1, 1));
+        assert_eq!(fake.time.started(hour, to, Some(&bo)).unwrap(), (1, 0));
     }
 
     #[test]

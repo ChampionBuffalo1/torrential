@@ -403,7 +403,7 @@ fn every_api_route_answers_as_it_did() {
             "/api/played".into(),
             Some(json!({ "ref": done, "position": 10.0, "playing": true, "tab": "a1" })),
         ),
-        ("admin_watch_time", "GET", "/api/admin/watch-time?range=12w&offset=60".into(), None),
+        ("admin_watch_time", "GET", "/api/admin/watch-time?range=90d&offset=60".into(), None),
         ("home_after", "GET", "/api/home".into(), None),
         ("search", "POST", "/api/search".into(), Some(json!({ "q": "night of the living dead" }))),
         ("search_empty", "POST", "/api/search".into(), Some(json!({ "q": " " }))),

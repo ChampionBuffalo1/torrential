@@ -140,7 +140,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Post, "admin/users/password") => users::password(ctx, accounts::read(request)?).await,
         (Method::Post, "admin/users/role") => users::role(ctx, body(request)?).await,
         (Method::Post, "admin/users/rename") => users::rename(ctx, body(request)?).await,
-        (Method::Get, "admin/watch-time") => watch_time::report(ctx, request),
+        (Method::Get, "admin/watch-time") => watch_time::report(ctx, request).await,
         (Method::Get, "storage") => storage::storage(ctx).await,
         (Method::Get, "tvs") => value(ctx.casts.list()),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,

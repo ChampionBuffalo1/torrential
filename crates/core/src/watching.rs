@@ -39,10 +39,15 @@ pub const SAVE_EVERY: Duration = Duration::from_secs(5);
 impl Watched {
     /// Stopping in the credits finishes the video.
     pub fn finished(&self) -> bool {
-        self.duration.is_some_and(|duration| {
-            duration > 0.0 && duration - self.position <= (duration * FINISHED_SHARE).max(FINISHED_WITHIN)
-        })
+        finished(self.position, self.duration)
     }
+}
+
+/// Whether stopping at `position` seconds of a video `duration` seconds long is in its credits.
+pub fn finished(position: f64, duration: Option<f64>) -> bool {
+    duration.is_some_and(|duration| {
+        duration > 0.0 && duration - position <= (duration * FINISHED_SHARE).max(FINISHED_WITHIN)
+    })
 }
 
 /// Where a person stopped, as it goes on the wire: whether they finished, and not the release.

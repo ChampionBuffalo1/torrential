@@ -203,6 +203,42 @@ impl Titles {
             ..SearchQuery::new(text)
         })
     }
+
+    /// The details of each of `ids` that the catalog or this machine has. Every lookup shares one
+    /// deadline, so an unreachable catalog cannot hold a list up. Past it, or when the catalog
+    /// fails, the copy kept on this machine answers.
+    async fn look_up(&self, ids: Vec<TitleId>) -> HashMap<TitleId, TitleDetails> {
+        let deadline = tokio::time::Instant::now() + self.timing.home;
+        let mut found = HashMap::new();
+        for id in ids {
+            if found.contains_key(&id) {
+                continue;
+            }
+            let details = match tokio::time::timeout_at(deadline, self.catalog.title(&id)).await {
+                Ok(Ok(details)) => Some(details),
+                _ => self.catalog.kept(&id).await,
+            };
+            found.extend(details.map(|details| (id, details)));
+        }
+        found
+    }
+
+    /// Each of `videos` named as [`title_name`] names it, looked up as the home lists look titles
+    /// up, or by its IMDb ID when neither the catalog nor this machine has it.
+    pub async fn names(&self, videos: Vec<VideoRef>) -> HashMap<VideoRef, String> {
+        let found = self.look_up(videos.iter().map(|video| video.title.clone()).collect()).await;
+        videos
+            .into_iter()
+            .map(|video| {
+                let name = match (found.get(&video.title), video.episode) {
+                    (Some(details), episode) => title_name(&details.card, episode),
+                    (None, Some(episode)) => format!("{} {episode}", video.title),
+                    (None, None) => video.title.to_string(),
+                };
+                (video, name)
+            })
+            .collect()
+    }
 }
 
 /// A film or an episode a person asked for, as the catalog describes it.
@@ -300,22 +336,16 @@ pub(super) async fn title_page(ctx: &Ctx, id: TitleId, user: Option<&UserId>) ->
 }
 
 /// For each title `user` watched lately, its video to go on with, and the titles they saved. A
-/// finished film, and a series they have caught up with, are left out. The catalog lookups share
-/// one deadline, so an unreachable catalog cannot hold the lists up. Past it, each title's details
-/// come from the copy kept on this machine, and a title with none is left out.
+/// finished film, a series they have caught up with, and a title [`Titles::look_up`] cannot find
+/// are left out.
 pub(super) async fn home(ctx: &Ctx, user: Option<&UserId>) -> Result<Home, Error> {
     let Some(user) = user else { return Ok(Home { going_on: Vec::new(), saved: Vec::new() }) };
     let now = torrential_core::time::now();
-    let deadline = tokio::time::Instant::now() + ctx.titles.timing.home;
-    let catalog = &ctx.titles.catalog;
+    let recent = ctx.titles.shelf.recent(user, CONTINUE_MOST)?;
+    let mut found = ctx.titles.look_up(recent.iter().map(|recent| recent.video.title.clone()).collect()).await;
     let mut going_on = Vec::new();
-    for recent in ctx.titles.shelf.recent(user, CONTINUE_MOST)? {
-        let id = &recent.video.title;
-        let details = match tokio::time::timeout_at(deadline, catalog.title(id)).await {
-            Ok(looked_up) => looked_up.ok(),
-            Err(_) => catalog.kept(id).await,
-        };
-        let Some(details) = details else { continue };
+    for recent in recent {
+        let Some(details) = found.remove(&recent.video.title) else { continue };
         let watched = ctx.titles.shelf.watched(user, &recent.video.title)?;
         let Some(Next { video, resume_at }) = next(&details, &watched, now) else { continue };
         let episode = video

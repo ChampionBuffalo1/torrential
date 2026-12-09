@@ -80,6 +80,14 @@ pub(crate) struct User {
     pub seen_at: Option<i64>,
 }
 
+/// A person's sessions still open.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct SessionCounts {
+    pub sessions: u32,
+    /// The IP addresses those sessions last came from.
+    pub ips: u32,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Session {
     pub id: String,
@@ -241,15 +249,20 @@ impl Accounts {
         self.conn().query_row(&sql, [name], |r| Ok((user(r)?, r.get(7)?))).optional().map_err(|e| self.fail(e))
     }
 
-    pub(crate) fn users(&self, now: i64) -> Result<Vec<(User, u32)>, Error> {
+    /// Everyone, in the order they were added, with their sessions open at `now`.
+    pub(crate) fn users(&self, now: i64) -> Result<Vec<(User, SessionCounts)>, Error> {
         let sql = format!(
-            "SELECT {USER}, (SELECT count(*) FROM sessions WHERE sessions.user = users.id AND {LIVE}) FROM users \
-             ORDER BY users.added_at, users.rowid"
+            "SELECT {USER}, count(sessions.id), count(DISTINCT sessions.seen_from) FROM users \
+             LEFT JOIN sessions ON sessions.user = users.id AND {LIVE} \
+             GROUP BY users.id ORDER BY users.added_at, users.rowid"
         );
         let conn = self.conn();
         let mut stmt = conn.prepare(&sql).map_err(|e| self.fail(e))?;
-        let rows =
-            stmt.query_map(named_params! {":now": now}, |r| Ok((user(r)?, r.get(8)?))).map_err(|e| self.fail(e))?;
+        let rows = stmt
+            .query_map(named_params! {":now": now}, |r| {
+                Ok((user(r)?, SessionCounts { sessions: r.get(8)?, ips: r.get(9)? }))
+            })
+            .map_err(|e| self.fail(e))?;
         rows.map(|row| row.map_err(|e| self.fail(e))).collect()
     }
 
