@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { type ApiError, type Range, type WatchTime, watchTime } from "../../api";
-import { ago, count } from "../../lib/format";
+import { ago, count, twelveHour } from "../../lib/format";
 import { useLatest } from "../../lib/useLatest";
 import { Problem } from "../../ui/Problem";
 import type { Section } from "./ActivityPage";
@@ -8,7 +8,7 @@ import { duration } from "./duration";
 import { CARD } from "./parts";
 import { RANGES } from "./ranges";
 import { Chart } from "./watching.chart";
-import { busiestText, clockHour, hours, KINDS, kindShares, nothingWatched, titleMeta } from "./watching.parts";
+import { busiestText, hours, KINDS, kindShares, nothingWatched, titleMeta } from "./watching.parts";
 
 type Tracked = Extract<WatchTime, { tracking: "on" }>;
 /** A report or a problem, with the person and range it is for, which the page shows until the next one comes. */
@@ -135,7 +135,7 @@ function When({ person, show, report }: Panel) {
               {day.map((value, h) => (
                 <div
                   key={h}
-                  title={`${DAYS[d]} ${clockHour(h)}: ${duration(value, show)}`}
+                  title={`${DAYS[d]} ${twelveHour(h)}: ${duration(value, show)}`}
                   className="h-4.5 rounded-[0.1875rem]"
                   style={{
                     background:

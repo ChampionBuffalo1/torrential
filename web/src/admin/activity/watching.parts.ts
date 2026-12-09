@@ -1,5 +1,5 @@
 import type { Range } from "../../api";
-import { count } from "../../lib/format";
+import { count, twelveHour } from "../../lib/format";
 import type { Bucket, Busiest, Kinds, TopTitle } from "../../wire";
 import type { Show } from "./duration";
 import { RANGES } from "./ranges";
@@ -66,15 +66,9 @@ export function nothingWatched(person: string | null, range: Range): string {
   return person === null ? `No one watched anything in ${last}.` : `${person} watched nothing in ${last}.`;
 }
 
-/** `9 pm`, `12 am`. */
-export function clockHour(hour: number): string {
-  const h = hour % 24;
-  return `${h % 12 || 12} ${h < 12 ? "am" : "pm"}`;
-}
-
 /** `Fridays, 9–11 pm`, or `Sundays, 11 pm–1 am` when the two hours run past midnight. */
 export function busiestText({ weekday, hour }: Busiest): string {
-  const [from, to] = [clockHour(hour), clockHour(hour + 2)];
+  const [from, to] = [twelveHour(hour), twelveHour(hour + 2)];
   const sameHalf = from.slice(-2) === to.slice(-2);
   return `${WEEKDAYS[weekday]}, ${sameHalf ? from.slice(0, -3) : from}–${to}`;
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import vectors from "../../../crates/core/tests/fixtures/format.json";
-import { age, bytes, clock, percent, when } from "./format";
+import { age, bytes, clock, percent, twelveHour, when } from "./format";
 import { isFinished } from "./storage";
 
 test("sizes, ages, percents and clocks read as the shared vectors say", () => {
@@ -15,6 +15,11 @@ test("a video is finished where the shared vectors say", () => {
   for (const { position, duration, finished } of vectors.finished) {
     expect([position, duration, isFinished(position, duration)]).toEqual([position, duration, finished]);
   }
+});
+
+test("an hour reads on a 12-hour clock, with its minute when given", () => {
+  expect([twelveHour(0), twelveHour(12), twelveHour(21), twelveHour(25)]).toEqual(["12 am", "12 pm", "9 pm", "1 am"]);
+  expect([twelveHour(9, 5), twelveHour(23, 59)]).toEqual(["9:05 am", "11:59 pm"]);
 });
 
 test("a time reads as today, yesterday, a day this year, or a day in another year", () => {
