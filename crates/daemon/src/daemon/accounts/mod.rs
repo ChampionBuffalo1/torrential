@@ -101,6 +101,19 @@ pub(crate) struct Session {
     pub must_change: bool,
 }
 
+/// A session still open, as the admin page lists it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct LiveSession {
+    pub id: String,
+    pub name: String,
+    /// The browser's User-Agent at sign-in.
+    pub agent: Option<String>,
+    pub added_at: i64,
+    pub seen_at: i64,
+    /// The address of its last request.
+    pub seen_from: Option<String>,
+}
+
 #[derive(PartialEq, Debug)]
 pub(crate) enum Refused {
     TooManyTries,
@@ -528,10 +541,38 @@ impl Accounts {
         Ok(Some(session))
     }
 
-    pub(crate) fn end(&self, id: &str) -> Result<(), Error> {
-        self.conn().execute("DELETE FROM sessions WHERE id = ?1", [id]).map_err(|e| self.fail(e))?;
+    /// The sessions open at `now`, the last seen first: everyone's, or only those of `user`.
+    pub(crate) fn sessions(&self, user: Option<&UserId>, now: i64) -> Result<Vec<LiveSession>, Error> {
+        let sql = format!(
+            "SELECT sessions.id, users.name, sessions.agent, sessions.added_at, sessions.seen_at, sessions.seen_from \
+             FROM sessions JOIN users ON users.id = sessions.user \
+             WHERE {LIVE} AND (:user IS NULL OR sessions.user = :user) \
+             ORDER BY sessions.seen_at DESC, sessions.added_at DESC, sessions.rowid DESC"
+        );
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&sql).map_err(|e| self.fail(e))?;
+        let rows = stmt
+            .query_map(named_params! {":now": now, ":user": user}, |r| {
+                Ok(LiveSession {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    agent: r.get(2)?,
+                    added_at: r.get(3)?,
+                    seen_at: r.get(4)?,
+                    seen_from: r.get(5)?,
+                })
+            })
+            .map_err(|e| self.fail(e))?;
+        rows.map(|row| row.map_err(|e| self.fail(e))).collect()
+    }
+
+    /// Ends session `id`, and gives whose it was, or `None` when it had ended already.
+    pub(crate) fn end(&self, id: &str) -> Result<Option<String>, Error> {
+        let sql =
+            "DELETE FROM sessions WHERE id = ?1 RETURNING (SELECT name FROM users WHERE users.id = sessions.user)";
+        let whose = self.conn().query_row(sql, [id], |r| r.get(0)).optional().map_err(|e| self.fail(e))?;
         self.ended();
-        Ok(())
+        Ok(whose)
     }
 
     pub(crate) fn end_others(&self, user: &UserId, keep: &str) -> Result<(), Error> {

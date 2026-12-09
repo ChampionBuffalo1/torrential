@@ -8,8 +8,10 @@ use torrential_core::{Error, ErrorCode};
 
 use super::super::accounts::{Role, User, UserId};
 use super::super::ctx::Ctx;
+use super::super::gate::Asker;
 use super::super::owner::Command;
 use super::super::owner::plays::Room;
+use super::sessions::Ended;
 use super::{storage, value};
 use crate::log::log;
 
@@ -84,6 +86,13 @@ pub(super) struct ResetPassword {
 pub(super) struct SetRole {
     name: String,
     role: Role,
+}
+
+/// The body of `POST /api/admin/users/sign-out`.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct SignOut {
+    name: String,
 }
 
 /// The body of `POST /api/admin/users/rename`.
@@ -163,6 +172,14 @@ pub(super) async fn password(ctx: &Ctx, ResetPassword { name, password }: ResetP
     ctx.accounts.end_all(&user.id)?;
     log(&format!("reset the password of {name:?}"));
     list(ctx).await
+}
+
+/// Ends every session of theirs.
+pub(super) fn sign_out(ctx: &Ctx, SignOut { name }: SignOut, asker: &Asker) -> Result<Value, Error> {
+    let user = named(ctx, &name)?;
+    ctx.accounts.end_all(&user.id)?;
+    log(&format!("signed {name:?} out everywhere"));
+    value(Ended { this_browser: matches!(asker, Asker::Signed(session) if session.user == user.id) })
 }
 
 /// The person with the username `name`, in any case.

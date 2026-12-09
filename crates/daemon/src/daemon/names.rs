@@ -76,7 +76,7 @@ impl Tailnet {
 }
 
 /// 100.64.0.0/10, the shared address space Tailscale gives its machines IPv4 addresses from.
-fn tailnet_range(ip: Ipv4Addr) -> bool {
+pub(crate) fn tailnet_range(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     a == 100 && (64..128).contains(&b)
 }

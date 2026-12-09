@@ -1286,3 +1286,109 @@ async fn the_pages_carry_the_name_and_favicon_config_yaml_names_before_any_scrip
     let login = mac_again(h.running.ctx.http_port).get("/login").await;
     assert!(login.header("content-security-policy").unwrap().contains("img-src data: https://icons.example.com;"));
 }
+
+const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
+const IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+
+/// Each open session `browser` lists: person, IP, network, screen, and whether it is the browser's
+/// own.
+async fn sessions(browser: &Browser, person: &str) -> Vec<(String, Value, Value, Value, bool)> {
+    let listed = browser.get(&format!("/api/admin/sessions?person={person}")).await;
+    assert_eq!(listed.status, 200, "{}", listed.text());
+    let listed = listed.json()["sessions"].as_array().unwrap().clone();
+    let row = |s: &Value| {
+        let person = s["person"].as_str().unwrap().to_string();
+        (person, s["ip"].clone(), s["network"].clone(), s["browser"].clone(), s["this_browser"].as_bool().unwrap())
+    };
+    listed.iter().map(row).collect()
+}
+
+/// The ID of the session `browser` holds, which the admin page lists.
+async fn own_session(browser: &Browser) -> String {
+    let listed = browser.get("/api/admin/sessions").await.json();
+    let own = listed["sessions"].as_array().unwrap().iter().find(|s| s["this_browser"] == json!(true)).cloned();
+    own.expect("its own session is listed")["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_sees_each_open_session_and_ends_one_or_all_of_a_persons() {
+    let ip = lan();
+    let h = Harness::new();
+    let mut mac = set_up(&h).await;
+    let port = h.running.ctx.http_port;
+    let person = json!({ "name": "bo", "password": PASSWORD, "role": "viewer" });
+    assert_eq!(manage(&h, "add", person).await.status, 200);
+    let bo_signs_in = json!({ "username": "bo", "password": PASSWORD, "remember": true });
+    let mut phone = Browser::on(ip, &h);
+    let user_agent = format!("User-Agent: {IPHONE}");
+    assert_eq!(phone.sign("/api/login", &[&user_agent], bo_signs_in.clone()).await.status, 200);
+    assert_eq!(phone.sign("/api/password/keep", &[], json!({})).await.status, 200);
+    let mut laptop = mac_again(port);
+    let user_agent = format!("User-Agent: {FIREFOX}");
+    assert_eq!(laptop.sign("/api/login", &[&user_agent], bo_signs_in).await.status, 200);
+
+    let (bo_laptop, bo_phone, ada_mac) = (
+        ("bo".to_string(), json!("127.0.0.1"), json!("Home"), json!("Firefox on Linux"), false),
+        ("bo".to_string(), json!(ip.to_string()), json!("Home"), json!("Safari on iPhone"), false),
+        ("ada".to_string(), json!("127.0.0.1"), json!("Home"), Value::Null, true),
+    );
+    let everyone = [bo_laptop.clone(), bo_phone.clone(), ada_mac.clone()];
+    assert_eq!(sessions(&mac, "").await, everyone, "the last seen first");
+    assert_eq!(sessions(&mac, "BO").await, [bo_laptop.clone(), bo_phone], "a username matches without case");
+    assert_eq!(sessions(&mac, "ada").await, [ada_mac.clone()]);
+    let no_one = mac.get("/api/admin/sessions?person=cy").await;
+    assert_eq!(no_one.error(), is((404, "not_found", "no one has the username cy")));
+
+    let ada = own_session(&mac).await;
+    let refused = [
+        ("GET", "/api/admin/sessions".to_string(), String::new()),
+        ("POST", "/api/admin/sessions/end".to_string(), json!({ "session": ada }).to_string()),
+        ("POST", "/api/admin/users/sign-out".to_string(), json!({ "name": "ada" }).to_string()),
+    ];
+    for (method, path, body) in refused {
+        let answer = phone.send(method, &path, &[], &body).await;
+        assert_eq!(answer.error(), is((403, "admin_only", "only an admin can do this")), "{method} {path}");
+    }
+    assert_eq!(sessions(&mac, "").await.len(), 3, "a viewer ends no one's session");
+
+    let listed = mac.get("/api/admin/sessions?person=bo").await.json();
+    let phone_session = listed["sessions"][1]["id"].as_str().unwrap().to_string();
+    let ended = mac.sign("/api/admin/sessions/end", &[], json!({ "session": phone_session })).await;
+    assert_eq!((ended.status, ended.json()), (200, json!({ "this_browser": false })), "{}", ended.text());
+    assert_eq!(phone.get("/api/me").await.error(), is(NOT_SIGNED_IN));
+    assert_eq!(laptop.get("/api/me").await.status, 200, "bo's other session stays open");
+    assert_eq!(sessions(&mac, "").await, [bo_laptop, ada_mac.clone()]);
+
+    let out = mac.sign("/api/admin/users/sign-out", &[], json!({ "name": "Bo" })).await;
+    assert_eq!((out.status, out.json()), (200, json!({ "this_browser": false })), "{}", out.text());
+    assert_eq!(laptop.get("/api/me").await.error(), is(NOT_SIGNED_IN));
+    assert_eq!(sessions(&mac, "").await, [ada_mac], "the admin stays signed in");
+    let no_one = mac.sign("/api/admin/users/sign-out", &[], json!({ "name": "cy" })).await;
+    assert_eq!(no_one.error(), is((404, "not_found", "no one has the username cy")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_who_ends_their_own_session_is_told_this_browser_is_signed_out() {
+    let ip = lan();
+    let h = Harness::new();
+    let mut mac = set_up(&h).await;
+    let mut phone = Browser::on(ip, &h);
+    assert_eq!(phone.login(PASSWORD, true).await.status, 200);
+
+    let own = own_session(&mac).await;
+    let ended = mac.sign("/api/admin/sessions/end", &[], json!({ "session": own })).await;
+    assert_eq!((ended.status, ended.json()), (200, json!({ "this_browser": true })), "{}", ended.text());
+    assert_eq!(mac.get("/api/me").await.error(), is(NOT_SIGNED_IN));
+    assert_eq!(phone.get("/api/me").await.status, 200, "only that session ends");
+    let token = format!("Authorization: Bearer {}", h.token());
+    let again = mac_again(h.running.ctx.http_port)
+        .send("POST", "/api/admin/sessions/end", &[&token], &json!({ "session": own }).to_string())
+        .await;
+    assert_eq!((again.status, again.json()), (200, json!({ "this_browser": false })), "an ended session stays ended");
+
+    assert_eq!(mac.login(PASSWORD, true).await.status, 200);
+    let out = mac.sign("/api/admin/users/sign-out", &[], json!({ "name": "ada" })).await;
+    assert_eq!((out.status, out.json()), (200, json!({ "this_browser": true })), "{}", out.text());
+    assert_eq!(mac.get("/api/me").await.error(), is(NOT_SIGNED_IN));
+    assert_eq!(phone.get("/api/me").await.error(), is(NOT_SIGNED_IN));
+}

@@ -12,9 +12,10 @@ use super::cast::Start;
 use super::online::{Listed, Named, Online};
 use super::play::Playing;
 use super::segments::{Segment, Segments};
+use super::sessions::{EndSession, Ended, Network, OpenSession, OpenSessions};
 use super::storage::{Share, Storage};
 use super::titles::{Beat, Forget, Found, Measured, Play, PlayingLine, Position, Saved};
-use super::users::{AddPerson, People, Person, Reach, RemovePerson, Rename, ResetPassword, SetRole};
+use super::users::{AddPerson, People, Person, Reach, RemovePerson, Rename, ResetPassword, SetRole, SignOut};
 use super::watch_time::{Bucket, Busiest, Kinds, Report, TopKind, TopTitle};
 use super::{BrandingReply, FfmpegLine, Pieces, SearchLine, VersionReply};
 use crate::daemon::accounts::Role;
@@ -71,6 +72,12 @@ fn declarations(cfg: &Config) -> Vec<String> {
         ResetPassword::decl(cfg),
         SetRole::decl(cfg),
         Rename::decl(cfg),
+        OpenSession::decl(cfg),
+        Network::decl(cfg),
+        OpenSessions::decl(cfg),
+        EndSession::decl(cfg),
+        SignOut::decl(cfg),
+        Ended::decl(cfg),
         Kinds::decl(cfg),
         Bucket::decl(cfg),
         Busiest::decl(cfg),
