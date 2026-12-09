@@ -4,6 +4,7 @@ import { when } from "../../lib/format";
 import { ROLES } from "../../lib/people";
 import { Chip } from "../../ui/Chip";
 import { Problem } from "../../ui/Problem";
+import { Select } from "../../ui/Select";
 import type { ActivityPerson } from "../../wire";
 import type { Section } from "./ActivityPage";
 import { duration } from "./duration";
@@ -52,11 +53,20 @@ export function screensText(screens: string[]): string {
 /** A person as the table lists them: who they are, and their figures once they come. */
 type Row = { user: Person; figures: ActivityPerson | undefined };
 
-/** A column the table sorts by: `rank` orders it, largest first. Hidden while watch time is off if `watched`. */
-type Sorted = Column<Row> & { rank: (row: Row) => number | string; watched?: boolean };
+/**
+ * A column the table sorts by: `rank` orders it, and `ways` words its largest and smallest first for a
+ * phone's Sort by. Hidden while watch time is off if `watched`.
+ */
+type Sorted = Column<Row> & { rank: (row: Row) => number | string; ways?: [string, string]; watched?: boolean };
 
-const PERSON = 0;
-const TIME = 1;
+/** The column sorted by, by its heading, and whether largest first. */
+type Sort = { by: string; down: boolean };
+
+const PERSON = "Person";
+const TIME = "Time watched";
+
+/** A name sorts A to Z first, every figure largest first. */
+const downFirst = (by: string) => by !== PERSON;
 
 /** The trend as one number to sort by: new above any rise, none at all below any fall. */
 function trendChange(figures: ActivityPerson | undefined, range: Range): number {
@@ -96,20 +106,20 @@ function ShareBar({ share }: { share: number }) {
   );
 }
 
-/** The People table, most watched first. The page wraps it in the `#people` anchor. */
 export function PeopleTable({ person, range, show, pick, everyone }: Section) {
-  const { value, problem } = useActivity(null, range);
+  const { value, problem } = useActivity(person, range);
   const [find, setFind] = useState("");
-  const [chosen, setChosen] = useState<{ column: number; down: boolean } | null>(null);
+  const [chosen, setChosen] = useState<Sort | null>(null);
   const watching = value?.watch_time ?? true;
-  const sort = chosen ?? (watching ? { column: TIME, down: true } : { column: PERSON, down: false });
+  const sort = chosen ?? (watching ? { by: TIME, down: true } : { by: PERSON, down: false });
   const figures = new Map(value?.people.map((them) => [them.name, them] as const));
   const total = value?.people.reduce((all, them) => all + them.hours, 0) ?? 0;
   const share = ({ figures }: Row) => (figures && total > 0 ? Math.round((figures.hours / total) * 100) : 0);
   const columns: Sorted[] = [
     {
-      head: "Person",
+      head: PERSON,
       rank: ({ user }) => user.name.toLowerCase(),
+      ways: ["Z to A", "A to Z"],
       cell: ({ user }) => (
         <span className="flex items-center gap-2.5">
           <Avatar name={user.name} />
@@ -119,7 +129,7 @@ export function PeopleTable({ person, range, show, pick, everyone }: Section) {
       ),
     },
     {
-      head: "Time watched",
+      head: TIME,
       watched: true,
       numeric: true,
       rank: ({ figures }) => figures?.hours ?? 0,
@@ -148,10 +158,11 @@ export function PeopleTable({ person, range, show, pick, everyone }: Section) {
     {
       head: "Last activity",
       rank: ({ user, figures }) => (user.seen_at === null ? -1 : (figures?.last ?? 0)),
+      ways: ["newest first", "oldest first"],
       cell: ({ user, figures }) => (user.seen_at === null ? "Never" : figures ? when(figures.last) : "—"),
     },
   ];
-  const rank = columns[sort.column]!.rank;
+  const rank = columns.find((column) => column.head === sort.by)!.rank;
   const rows: Row[] = everyone.users
     .filter((user) => user.name.toLowerCase().includes(find.trim().toLowerCase()))
     .map((user) => ({ user, figures: figures.get(user.name) }))
@@ -160,18 +171,19 @@ export function PeopleTable({ person, range, show, pick, everyone }: Section) {
       const order = typeof x === "string" ? x.localeCompare(y as string) : x - (y as number);
       return (sort.down ? -order : order) || a.user.name.localeCompare(b.user.name);
     });
-  // A name sorts A to Z first, every figure largest first.
-  const press = (column: number) =>
-    setChosen(sort.column === column ? { column, down: !sort.down } : { column, down: column !== PERSON });
+  const press = (by: string) => setChosen(sort.by === by ? { by, down: !sort.down } : { by, down: downFirst(by) });
   const shown = columns.filter((column) => watching || !column.watched);
-  const field =
-    "min-h-9.5 rounded-lg bg-paper px-3 text-[0.8125rem] text-ink inset-ring inset-ring-white/10 focus:outline-2 focus:-outline-offset-1 focus:outline-action/70 pointer-coarse:min-h-11 tv:focus:outline-[0.1875rem] tv:focus:outline-ink";
+  const orders = shown.flatMap(({ head, ways = ["most first", "least first"] }) =>
+    [downFirst(head), !downFirst(head)].map(
+      (down) => [JSON.stringify({ by: head, down }), `${head}, ${ways[down ? 0 : 1]}`] as const,
+    ),
+  );
   return (
     <section aria-labelledby="people-head" className={`flex flex-col gap-2.5 px-2 pt-4 pb-1.5 ${CARD}`}>
       <div className="flex flex-wrap items-center justify-between gap-2.5 px-3">
         <h2 id="people-head" className="text-sm font-medium text-ink">
           People
-          {watching && sort.column === TIME && sort.down && (
+          {watching && sort.by === TIME && sort.down && (
             <span className="font-normal text-pencil"> · most watched first</span>
           )}
         </h2>
@@ -182,20 +194,17 @@ export function PeopleTable({ person, range, show, pick, everyone }: Section) {
             placeholder="Find a person"
             value={find}
             onChange={(event) => setFind(event.target.value)}
-            className={`${field} placeholder:text-pencil max-sm:flex-1`}
+            className="min-h-9.5 rounded-lg bg-paper px-3 text-[0.8125rem] text-ink inset-ring inset-ring-white/10 placeholder:text-pencil focus:outline-2 focus:-outline-offset-1 focus:outline-action/70 pointer-coarse:min-h-11 max-sm:flex-1 tv:focus:outline-[0.1875rem] tv:focus:outline-ink"
           />
-          <select
-            aria-label="Sort by"
-            value={sort.column}
-            onChange={(event) => press(Number(event.target.value))}
-            className={`${field} [color-scheme:dark] sm:hidden`}
-          >
-            {shown.map((column) => (
-              <option key={column.head} value={columns.indexOf(column)}>
-                {column.head}
-              </option>
-            ))}
-          </select>
+          <div className="sm:hidden">
+            <Select
+              label="Sort by"
+              hideLabel
+              value={JSON.stringify(sort)}
+              options={orders}
+              onChange={(order) => setChosen(JSON.parse(order) as Sort)}
+            />
+          </div>
         </div>
       </div>
       <div className="px-3 empty:hidden">
@@ -204,17 +213,7 @@ export function PeopleTable({ person, range, show, pick, everyone }: Section) {
       {rows.length === 0 ? (
         <p className="px-3 pb-3 text-sm text-pencil">No one’s name has “{find.trim()}” in it.</p>
       ) : (
-        <Table
-          label="People"
-          columns={shown}
-          rows={rows}
-          keyOf={({ user }) => user.id}
-          sort={{
-            by: columns[sort.column]!.head,
-            down: sort.down,
-            press: (head) => press(columns.findIndex((column) => column.head === head)),
-          }}
-        />
+        <Table label="People" columns={shown} rows={rows} keyOf={({ user }) => user.id} sort={{ ...sort, press }} />
       )}
     </section>
   );

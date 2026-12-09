@@ -1,5 +1,5 @@
 import { type ComponentProps, useState } from "react";
-import { activity, type ApiError, type Range } from "../../api";
+import { activity, type ApiError } from "../../api";
 import { when } from "../../lib/format";
 import { useLatest } from "../../lib/useLatest";
 import { Button } from "../../ui/Button";
@@ -19,31 +19,29 @@ const KINDS: Record<ActivityKind, { name: string; tone: ComponentProps<typeof Ch
   account: { name: "Account", tone: "warn" },
 };
 
-/** The rows "Show older" added for one person and range, or why the last of them failed. */
-type Older = { person: string | null; range: Range; rows: ActivityRow[]; more: boolean; problem: ApiError | null };
+/** The rows "Show older" added after the first page `after`, or why the last ask failed. */
+type Older = { after: Activity; rows: ActivityRow[]; more: boolean; problem: ApiError | null };
 /** A row and its place in the list, which keys it: two rows can say the same in the same second. */
 type Placed = ActivityRow & { place: number };
-/** The page "Show older" is asking for: the rows before `before`. */
-type Asking = { person: string | null; range: Range; before: number };
+/** "Show older" asking for the rows before `before`, after the first page `after`. */
+type Asking = { after: Activity; before: number };
 
-/** Last activity: each person's latest, or everything one person did. The page wraps it in the `#last-activity` anchor. */
+/** Last activity: each person's latest, or everything one person did. */
 export function LastActivity({ person, picked, range, pick }: Section) {
   const { value, problem } = useActivity(person, range);
   const [older, setOlder] = useState<Older | null>(null);
   const [asking, setAsking] = useState<Asking | null>(null);
-  const ours = <T extends { person: string | null; range: Range }>(kept: T | null) =>
-    kept?.person === person && kept.range === range ? kept : null;
-  // A newer person or range stops the ask, so an answer always belongs to the person and range it was asked for.
+  // Older rows extend only the first page they were asked after, so a new person, range or first page drops them.
+  const ours = <T extends { after: Activity }>(kept: T | null) => (value && kept?.after === value ? kept : null);
   useLatest<Activity | null>(
     (signal) => {
       const asked = ours(asking);
       return asked ? activity({ person, range, before: asked.before }, signal) : Promise.resolve(null);
     },
     (page) => {
-      if (!page) return;
+      if (!page || !value) return;
       setOlder((kept) => ({
-        person,
-        range,
+        after: value,
         rows: [...(ours(kept)?.rows ?? []), ...page.rows],
         more: page.more,
         problem: null,
@@ -51,10 +49,11 @@ export function LastActivity({ person, picked, range, pick }: Section) {
       setAsking(null);
     },
     (failed) => {
-      setOlder((kept) => ({ person, range, rows: ours(kept)?.rows ?? [], more: true, problem: failed }));
+      if (!value) return;
+      setOlder((kept) => ({ after: value, rows: ours(kept)?.rows ?? [], more: true, problem: failed }));
       setAsking(null);
     },
-    [asking, person, range],
+    [asking, value, person, range],
   );
   const added = ours(older);
   const rows = value ? [...value.rows, ...(added?.rows ?? [])] : [];
@@ -110,7 +109,7 @@ export function LastActivity({ person, picked, range, pick }: Section) {
         <div className="px-3 pb-2">
           <Button
             variant="quiet"
-            onClick={() => setAsking({ person, range, before: rows.at(-1)!.at })}
+            onClick={() => setAsking({ after: value!, before: rows.at(-1)!.at })}
             disabled={ours(asking) !== null}
           >
             {ours(asking) ? "Loading…" : "Show older"}
@@ -121,7 +120,7 @@ export function LastActivity({ person, picked, range, pick }: Section) {
   );
 }
 
-/** The picked person's last activity in their card's `<dl>`: `<div>`s, each a `<dt>` and its `<dd>`. */
+/** The picked person's last activity, for their card's `<dl>`. */
 export function LastFacts({ person, picked, range }: Section) {
   const { value } = useActivity(person, range);
   const them = value?.people.find((someone) => someone.name === picked?.name);
