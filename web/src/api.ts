@@ -97,6 +97,8 @@ import type {
   Country,
   EpisodeInfo,
   Error,
+  Ended,
+  EndSession,
   ErrorCode,
   Event,
   FfmpegMessage,
@@ -115,6 +117,7 @@ import type {
   OnlineSubtitle,
   OnlineSubtitles,
   OnlineTitle,
+  OpenSessions,
   Decoders,
   Decoding,
   People,
@@ -140,6 +143,7 @@ import type {
   Segments,
   SetRole,
   SignIn,
+  SignOut,
   Skip,
   SourceReport,
   Storage,
@@ -659,6 +663,23 @@ export function setRole(name: string, role: Role): Promise<People> {
 export function rename(name: string, to: string): Promise<People> {
   const body: Rename = { name, to };
   return post("/api/admin/users/rename", body);
+}
+
+/** The sessions still open, the last seen first: `person`'s, or everyone's. */
+export function sessions(person: string | null): Promise<OpenSessions> {
+  const query = person === null ? "" : `?${new URLSearchParams({ person })}`;
+  return request<OpenSessions>(`/api/admin/sessions${query}`);
+}
+
+export function endSession(session: string): Promise<Ended> {
+  const body: EndSession = { session };
+  return post("/api/admin/sessions/end", body);
+}
+
+/** Ends every session of the person named `name`. */
+export function signOutPerson(name: string): Promise<Ended> {
+  const body: SignOut = { name };
+  return post("/api/admin/users/sign-out", body);
 }
 
 export function branding(): Promise<Branding> {
