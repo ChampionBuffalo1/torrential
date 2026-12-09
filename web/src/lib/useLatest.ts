@@ -1,8 +1,22 @@
 import { type DependencyList, useEffect, useState } from "react";
 import { type ApiError, asApiError } from "../api";
 
+/** Asks once and gives `answered` the answer or `failed` the error, unless the returned stop comes first. */
+export function latest<T>(
+  ask: (signal: AbortSignal) => Promise<T>,
+  answered: (value: T) => void,
+  failed: (error: ApiError) => void,
+): () => void {
+  const stop = new AbortController();
+  ask(stop.signal).then(
+    (value) => !stop.signal.aborted && answered(value),
+    (thrown) => !stop.signal.aborted && failed(asApiError(thrown)),
+  );
+  return () => stop.abort();
+}
+
 /**
- * Asks with `ask` each time `deps` change, and gives `answered` the answer or `failed` the error.
+ * Asks with `ask` each time `deps` change, for a caller that keeps its own state across asks.
  * A newer ask stops the one before, whose answer then counts for nothing.
  */
 export function useLatest<T>(
@@ -11,32 +25,33 @@ export function useLatest<T>(
   failed: (error: ApiError) => void,
   deps: DependencyList,
 ): void {
-  useEffect(() => {
-    const stop = new AbortController();
-    ask(stop.signal).then(
-      (value) => !stop.signal.aborted && answered(value),
-      (thrown) => !stop.signal.aborted && failed(asApiError(thrown)),
-    );
-    return () => stop.abort();
-  }, deps);
+  useEffect(() => latest(ask, answered, failed), deps);
 }
 
 /** What the latest ask answered, or why it failed. Both are null while it is asked. */
 export type Answer<T> =
   { value: T; problem: null } | { value: null; problem: ApiError } | { value: null; problem: null };
 
+/** An answer, and the `deps` it was asked for. */
+type Kept<T> = { deps: DependencyList; answer: Answer<T> };
+
 const ASKING = { value: null, problem: null } as const;
 
-/** `useLatest` as state: an answer given for older `deps` reads as still asking, so it never shows for newer ones. */
+/** The kept answer if it was asked for `deps`, otherwise still asking, so an old answer never shows for new deps. */
+export function answerFor<T>(kept: Kept<T> | null, deps: DependencyList): Answer<T> {
+  const current =
+    kept !== null && kept.deps.length === deps.length && kept.deps.every((dep, at) => Object.is(dep, deps[at]));
+  return current ? kept.answer : ASKING;
+}
+
+/** `useLatest` for a caller whose state is just the answer. */
 export function useAnswer<T>(ask: (signal: AbortSignal) => Promise<T>, deps: DependencyList): Answer<T> {
-  const [kept, setKept] = useState<{ deps: DependencyList; answer: Answer<T> } | null>(null);
+  const [kept, setKept] = useState<Kept<T> | null>(null);
   useLatest(
     ask,
     (value) => setKept({ deps, answer: { value, problem: null } }),
     (problem) => setKept({ deps, answer: { value: null, problem } }),
     deps,
   );
-  const current =
-    kept !== null && kept.deps.length === deps.length && kept.deps.every((dep, at) => Object.is(dep, deps[at]));
-  return current ? kept.answer : ASKING;
+  return answerFor(kept, deps);
 }
