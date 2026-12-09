@@ -72,9 +72,8 @@ export function LastActivity({ person, picked, range, pick }: Section) {
       label: "bare",
       cell: ({ kind }) => <Chip tone={KINDS[kind].tone}>{KINDS[kind].name}</Chip>,
     },
-    { head: "What", label: "bare", cell: ({ what }) => <span className="text-ink">{what}</span> },
+    { head: "What", label: "bare", wrap: true, cell: ({ what }) => <span className="text-ink">{what}</span> },
     { head: "Where", cell: (row) => row.where ?? "—" },
-    { head: "IP", cell: (row) => <span className="font-mono text-xs">{row.ip ?? "—"}</span> },
   ];
   return (
     <section aria-labelledby="last-activity-head" className={`flex flex-col gap-2 px-2 pt-4 pb-1.5 ${CARD}`}>

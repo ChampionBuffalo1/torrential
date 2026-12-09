@@ -150,6 +150,7 @@ export function PeopleTable({ person, range, show, pick, everyone }: Section) {
     },
     {
       head: "Screens",
+      wrap: true,
       rank: ({ figures }) => figures?.screens.length ?? 0,
       cell: ({ figures }) =>
         figures ? <span title={figures.screens.join(", ") || undefined}>{screensText(figures.screens)}</span> : "—",

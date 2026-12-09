@@ -69,8 +69,6 @@ pub(super) struct Row {
     /// The screen, where the row records one.
     #[serde(rename = "where")]
     place: Option<String>,
-    /// None yet: no row records an address.
-    ip: Option<String>,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Debug)]
@@ -208,7 +206,7 @@ fn row(done: Done, whose: &HashMap<&UserId, &str>, names: &HashMap<VideoRef, Str
         Did::Added { signed_in: true } => (Kind::Account, "Added".to_string()),
         Did::Added { signed_in: false } => (Kind::Account, "Added, never signed in".to_string()),
     };
-    Some(Row { at: done.at, name, kind, what, place, ip: None })
+    Some(Row { at: done.at, name, kind, what, place })
 }
 
 #[cfg(test)]
@@ -296,7 +294,7 @@ mod tests {
                 (Kind::Account, "Added"),
             ]
         );
-        assert_eq!((rows[4].place.as_deref(), rows[4].ip.as_deref()), (Some("Firefox on Windows"), None));
+        assert_eq!(rows[4].place.as_deref(), Some("Firefox on Windows"));
         assert!(!more);
     }
 

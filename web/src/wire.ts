@@ -743,11 +743,7 @@ name: string, kind: ActivityKind, what: string,
 /**
  * The screen, where the row records one.
  */
-where: string | null,
-/**
- * None yet: no row records an address.
- */
-ip: string | null, };
+where: string | null, };
 
 export type ActivityPerson = { name: string,
 /**

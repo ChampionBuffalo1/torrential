@@ -39,8 +39,7 @@ expression: value
         "name": "ada",
         "kind": "sign_in",
         "what": "Signed in",
-        "where": null,
-        "ip": null
+        "where": null
       }
     ],
     "more": false
