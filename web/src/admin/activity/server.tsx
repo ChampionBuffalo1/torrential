@@ -58,9 +58,6 @@ interface Download {
   by: string | null;
 }
 
-/** A missing value: a dash in the table, nothing on a phone, where the value has no heading. */
-const NONE = <span className="max-sm:hidden">—</span>;
-
 function Downloads({
   jobs,
   loading,
@@ -88,8 +85,9 @@ function Downloads({
   const columns: Column<Download>[] = [
     {
       head: "Name",
+      wrap: true,
       cell: ({ job, name }) => (
-        <div className="text-ink sm:max-w-65 sm:truncate" title={job.name ?? undefined}>
+        <div className="text-ink sm:line-clamp-3" title={job.name ?? undefined}>
           {name.title} <span className="text-pencil">{name.tags}</span>
         </div>
       ),
@@ -116,15 +114,13 @@ function Downloads({
         </div>
       ),
     },
-    { head: "Speed", label: "bare", numeric: true, cell: ({ text }) => text.speed ?? NONE },
+    { head: "Speed", label: "bare", numeric: true, cell: ({ text }) => text.speed },
     {
       head: "Peers",
       label: "bare",
       numeric: true,
       cell: ({ text }) =>
-        text.peers === null ? (
-          NONE
-        ) : (
+        text.peers === null ? null : (
           <>
             {text.peers.toLocaleString("en")}
             <span className="sm:hidden"> {text.peers === 1 ? "peer" : "peers"}</span>
@@ -136,15 +132,13 @@ function Downloads({
       label: "bare",
       cell: ({ text }) =>
         text.error ? (
-          <span className="block text-pretty whitespace-normal text-error sm:min-w-48">{text.error}</span>
+          <span className="block text-pretty whitespace-normal text-error sm:min-w-32">{text.error}</span>
         ) : text.left ? (
           <>
             {text.left}
             <span className="sm:hidden"> left</span>
           </>
-        ) : (
-          NONE
-        ),
+        ) : null,
     },
   ];
   return (
@@ -279,7 +273,7 @@ function StorageCard({
 export function Server({ person, picked, show, pick, everyone }: Section) {
   const { jobs: all, link } = useJobs();
   const listedJobs = listed(all);
-  const [shared, problem] = useStorage(listedJobs);
+  const [shared, problem] = useStorage();
   const startedBy = (job: Job) => everyone.users.find((user) => user.id === starter(job, shared))?.name ?? null;
   // Whose download each is arrives with the plays folder, so a picked person's list waits for it.
   const loading = link === "connecting" || (picked !== null && !shared && !problem);
