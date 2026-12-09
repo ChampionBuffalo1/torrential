@@ -178,11 +178,13 @@ impl WatchTime {
         let conn = self.conn();
         let mut stmt = conn
             .prepare(
-                "SELECT watched.position, watched.duration \
+                "SELECT last.position, last.duration \
                  FROM (SELECT DISTINCT video FROM watch_time WHERE hour >= ?1 AND hour < ?2 \
                  AND kind != 'incognito' AND (?3 IS NULL OR user = ?3)) AS played \
-                 LEFT JOIN watched ON watched.rowid = (SELECT rowid FROM watched \
-                 WHERE video = played.video AND (?3 IS NULL OR user = ?3) ORDER BY updated_at DESC LIMIT 1)",
+                 LEFT JOIN (SELECT video, position, duration, \
+                 row_number() OVER (PARTITION BY video ORDER BY updated_at DESC) AS nth \
+                 FROM watched WHERE ?3 IS NULL OR user = ?3) AS last \
+                 ON last.video = played.video AND last.nth = 1",
             )
             .map_err(fail)?;
         let rows = stmt
