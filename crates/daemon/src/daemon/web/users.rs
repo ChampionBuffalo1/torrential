@@ -100,15 +100,15 @@ pub(super) async fn list(ctx: &Ctx) -> Result<Value, Error> {
     let users = ctx.accounts.users(now())?;
     let users = users
         .iter()
-        .map(|(user, open)| {
+        .map(|(user, counts)| {
             Ok(Person {
                 id: &user.id,
                 name: &user.name,
                 role: user.role,
                 added_at: user.added_at,
                 seen_at: user.seen_at,
-                sessions: open.sessions,
-                ips: open.ips,
+                sessions: counts.sessions,
+                ips: counts.ips,
                 in_history: ctx.titles.shelf.in_history(&user.id)?,
                 space: storage::started(&plays, &played_by, &user.id),
             })

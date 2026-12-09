@@ -82,7 +82,7 @@ pub(crate) struct User {
 
 /// A person's sessions still open.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Open {
+pub(crate) struct SessionCounts {
     pub sessions: u32,
     /// The IP addresses those sessions last came from.
     pub ips: u32,
@@ -250,7 +250,7 @@ impl Accounts {
     }
 
     /// Everyone, in the order they were added, with their sessions open at `now`.
-    pub(crate) fn users(&self, now: i64) -> Result<Vec<(User, Open)>, Error> {
+    pub(crate) fn users(&self, now: i64) -> Result<Vec<(User, SessionCounts)>, Error> {
         let sql = format!(
             "SELECT {USER}, count(sessions.id), count(DISTINCT sessions.seen_from) FROM users \
              LEFT JOIN sessions ON sessions.user = users.id AND {LIVE} \
@@ -259,7 +259,9 @@ impl Accounts {
         let conn = self.conn();
         let mut stmt = conn.prepare(&sql).map_err(|e| self.fail(e))?;
         let rows = stmt
-            .query_map(named_params! {":now": now}, |r| Ok((user(r)?, Open { sessions: r.get(8)?, ips: r.get(9)? })))
+            .query_map(named_params! {":now": now}, |r| {
+                Ok((user(r)?, SessionCounts { sessions: r.get(8)?, ips: r.get(9)? }))
+            })
             .map_err(|e| self.fail(e))?;
         rows.map(|row| row.map_err(|e| self.fail(e))).collect()
     }

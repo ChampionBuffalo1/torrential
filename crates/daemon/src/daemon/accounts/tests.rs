@@ -239,18 +239,18 @@ async fn usernames_match_without_case_and_are_listed_with_their_open_sessions_an
     home.accounts.sign_in("maya", PASSWORD, false, None, LAPTOP, NOW + 10).await.unwrap();
     let listed = |now| {
         let users = home.accounts.users(now).unwrap();
-        users.into_iter().map(|(user, open)| (user.name, user.role, user.seen_at, open)).collect::<Vec<_>>()
+        users.into_iter().map(|(user, counts)| (user.name, user.role, user.seen_at, counts)).collect::<Vec<_>>()
     };
     assert_eq!(
         listed(NOW + 10),
         [
-            ("Maya".into(), Role::Admin, Some(NOW + 10), Open { sessions: 3, ips: 2 }),
-            ("theo".into(), Role::Viewer, None, Open { sessions: 0, ips: 0 })
+            ("Maya".into(), Role::Admin, Some(NOW + 10), SessionCounts { sessions: 3, ips: 2 }),
+            ("theo".into(), Role::Viewer, None, SessionCounts { sessions: 0, ips: 0 })
         ]
     );
     assert_eq!(
         listed(NOW + 10 + 12 * HOUR)[0].3,
-        Open { sessions: 0, ips: 0 },
+        SessionCounts { sessions: 0, ips: 0 },
         "a session idle for 12 hours is not open"
     );
 }
