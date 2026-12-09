@@ -9,8 +9,8 @@ const WEEKDAYS = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "
 /** Each kind, bottom of a bar first, with its colour. */
 export const KINDS: { kind: keyof Kinds; name: string; color: string }[] = [
   { kind: "title", name: "Library", color: "var(--color-action)" },
-  { kind: "link", name: "Magnet links", color: "var(--color-person-2)" },
-  { kind: "incognito", name: "Incognito", color: "var(--color-person-3)" },
+  { kind: "link", name: "Magnet links", color: "var(--color-info)" },
+  { kind: "incognito", name: "Incognito", color: "var(--color-warn)" },
 ];
 const OTHERS = "color-mix(in oklab, var(--color-pencil) 60%, transparent)";
 
