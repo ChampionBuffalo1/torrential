@@ -1074,6 +1074,55 @@ async fn a_seek_past_what_ffmpeg_wrote_starts_another_in_its_place() {
     assert!(running(second));
 }
 
+// Its ffmpeg and ffprobe stand-ins are shell scripts, and it reads whether ffmpeg is paused in /proc.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn ffmpeg_far_ahead_of_the_player_pauses_and_goes_on_once_the_player_nears_it() {
+    let h = Harness::new();
+    let pids = h.dir.path().join("pids");
+    let body = format!(
+        r#"case "$*" in *-hls_segment_filename*)
+  for arg; do [ "$prev" = -start_number ] && n=$arg; prev=$arg; done
+  echo $$ >> '{}'; dir=$(dirname "$arg"); printf init > "$dir/init.mp4"
+  i=$n; while [ $i -lt $((n + 60)) ]; do printf "seg$i" > "$dir/$i.m4s"; i=$((i + 1)); done
+  exec sleep 600;;
+esac"#,
+        pids.display()
+    );
+    let tools = StandIns::install(&h, FILM, &body);
+    let id = playing(&h, 70).await;
+    let (status, _, playlist) = fetch(&h, "GET", &hls(&id, PLAY, "index.m3u8"), &[], "").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&playlist));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pid = loop {
+        assert!(Instant::now() < deadline, "ffmpeg never started");
+        if let Some(pid) = std::fs::read_to_string(&pids).ok().and_then(|pids| pids.trim().parse::<u32>().ok()) {
+            break pid;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let state = |pid: u32| {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        stat[stat.rfind(')').unwrap() + 2..].chars().next().unwrap()
+    };
+    let until = move |paused: bool| async move {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while (state(pid) == 'T') != paused {
+            assert!(Instant::now() < deadline, "ffmpeg (pid {pid}) is {:?}, not paused: {paused}", state(pid));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    until(true).await;
+    let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "0.m4s"), &[], "").await;
+    assert_eq!((status, segment.as_slice()), (200, &b"seg0"[..]), "what a paused ffmpeg wrote is served");
+
+    let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "20.m4s"), &[], "").await;
+    assert_eq!((status, segment.as_slice()), (200, &b"seg20"[..]));
+    until(false).await;
+    let runs = tools.calls().iter().filter(|call| call.contains("-hls_segment_filename")).count();
+    assert_eq!(runs, 1, "the same ffmpeg goes on, and no other starts");
+}
+
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]

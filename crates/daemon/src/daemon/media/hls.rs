@@ -6,6 +6,10 @@
 //! exactly there keeps the player's clock on the file's own timestamps. A later ffmpeg, started by a
 //! seek, begins at a keyframe that may fall between grid lines. Its files are numbered by the grid
 //! line nearest where each starts.
+//!
+//! ffmpeg far ahead of the player is paused, not stopped. With a copied picture, a later run's files
+//! start off the grid, so where they meet the earlier run's, the player drops the picture until the
+//! next keyframe, which can be seconds away.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -25,14 +29,17 @@ use super::super::owner::Command;
 use super::super::playing::Open;
 use super::ffmpeg::{self, Encoder, Pacing, Picture};
 use super::{Kept, Media};
+use crate::log::log;
 
 /// Seconds each segment runs.
 pub const SEGMENT: f64 = 4.0;
 /// A segment this many past the newest one written is waited for, not started afresh.
 const NEAR: i64 = 3;
-/// Segments written past the last one asked for before ffmpeg is stopped. Paced at 1.5 times the
+/// Segments written past the last one asked for before ffmpeg is paused. Paced at 1.5 times the
 /// video's speed, it would otherwise fill the disk over a long film.
 const AHEAD: i64 = 45;
+/// Segments written past the last one asked for when a paused ffmpeg goes on.
+const RESUME: i64 = 40;
 /// Segments kept behind the last one asked for.
 const BEHIND: i64 = 15;
 /// A play nobody asked anything of for this long is dropped.
@@ -239,7 +246,10 @@ struct Run {
     heard: Arc<AtomicBool>,
     /// Whether ffmpeg succeeded, once it exited.
     exit: Option<bool>,
-    /// ffmpeg was stopped far ahead of the player. What it wrote is still served.
+    /// ffmpeg is paused far ahead of the player.
+    paused: bool,
+    /// ffmpeg was stopped far ahead of the player, where it cannot be paused. What it wrote is
+    /// still served.
     stopped: bool,
 }
 
@@ -285,6 +295,7 @@ impl Plays {
                             return Err(Error::new(ErrorCode::NotFound, format!("{} has no segment {n}", play.name)));
                         }
                         play.last = n;
+                        play.steer();
                         play.segment(n)
                     }
                 };
@@ -526,6 +537,7 @@ impl Play {
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| crate::ffmpeg::cannot_run(&self.program, &e))?;
+        log(&format!("play {} of {}: ffmpeg starts at segment {first}, {at:.3} s", self.key, self.name));
         let complaint = Arc::new(Mutex::new(Vec::new()));
         let heard = Arc::new(AtomicBool::new(false));
         let mut stderr = child.stderr.take().expect("stderr is piped");
@@ -540,8 +552,17 @@ impl Play {
             }
             done.store(true, Ordering::Release);
         });
-        self.run =
-            Some(Run { child: Some(child), dir, first, shift: None, complaint, heard, exit: None, stopped: false });
+        self.run = Some(Run {
+            child: Some(child),
+            dir,
+            first,
+            shift: None,
+            complaint,
+            heard,
+            exit: None,
+            paused: false,
+            stopped: false,
+        });
         Ok(())
     }
 
@@ -551,18 +572,37 @@ impl Play {
         }
     }
 
-    /// Stops ffmpeg once it is far ahead of the player, keeping what it wrote, and deletes what the
-    /// player is past.
-    fn tidy(&mut self) {
+    /// Pauses ffmpeg once it is far ahead of the player, and resumes it once the player nears what
+    /// it wrote. Where ffmpeg cannot be paused, it is stopped, and what it wrote is kept.
+    fn steer(&mut self) {
         let last = i64::from(self.last);
         let Some(run) = &mut self.run else { return };
         let Some(shift) = run.shift else { return };
-        if !run.stopped && run.exit.is_none() && run.newest().is_some_and(|newest| newest + shift > last + AHEAD) {
-            run.stopped = true;
-            if let Some(child) = &mut run.child {
-                let _ = child.start_kill();
-            }
+        if run.stopped || run.exit.is_some() {
+            return;
         }
+        let lead = run.newest().unwrap_or(i64::from(run.first) - 1) + shift - last;
+        if !run.paused && lead > AHEAD {
+            if run.hold(true) {
+                run.paused = true;
+            } else {
+                run.stopped = true;
+                log(&format!("play {} of {}: ffmpeg stops {lead} segments ahead", self.key, self.name));
+                if let Some(child) = &mut run.child {
+                    let _ = child.start_kill();
+                }
+            }
+        } else if run.paused && lead <= RESUME && run.hold(false) {
+            run.paused = false;
+        }
+    }
+
+    /// Keeps ffmpeg near the player and deletes what the player is past.
+    fn tidy(&mut self) {
+        self.steer();
+        let last = i64::from(self.last);
+        let Some(run) = &mut self.run else { return };
+        let Some(shift) = run.shift else { return };
         for file in run.files() {
             if file + shift < last - BEHIND {
                 let _ = std::fs::remove_file(run.file(file));
@@ -590,6 +630,11 @@ impl Run {
 
     fn newest(&self) -> Option<i64> {
         self.files().into_iter().max()
+    }
+
+    /// Pauses or resumes ffmpeg. Says whether it worked.
+    fn hold(&self, paused: bool) -> bool {
+        self.child.as_ref().and_then(Child::id).is_some_and(|pid| crate::process::hold(pid, paused))
     }
 
     fn failure(&self) -> Error {
