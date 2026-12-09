@@ -81,7 +81,7 @@ const NONE = <span className="max-sm:hidden">—</span>;
 function Downloads({
   jobs,
   loading,
-  problem,
+  unknown,
   startedBy,
   person,
   picked,
@@ -90,8 +90,8 @@ function Downloads({
 }: {
   jobs: Job[];
   loading: boolean;
-  /** Why the list cannot be drawn: whose downloads these are did not load. */
-  problem: ApiError | null;
+  /** Whose downloads these are did not load, so the picked person's cannot be listed. Storage says why. */
+  unknown: boolean;
   startedBy: (job: Job) => string | null;
 } & Pick<Section, "person" | "picked" | "pick" | "show">) {
   const rows: Download[] = jobs
@@ -172,10 +172,8 @@ function Downloads({
         </h3>
         <span className="text-[0.8125rem] text-pencil">{counts(jobs)}</span>
       </div>
-      {loading ? null : problem ? (
-        <div className={`${PAD} pt-1 pb-3`}>
-          <Problem problem={problem} />
-        </div>
+      {loading ? null : unknown ? (
+        <p className={`${PAD} pt-1 pb-3 text-sm text-pencil`}>Couldn’t tell which downloads {person} started.</p>
       ) : rows.length > 0 ? (
         <Table label="Downloads" columns={columns} rows={rows} keyOf={({ job }) => job.id} picked={picked} />
       ) : (
@@ -312,7 +310,7 @@ export function Server({ person, picked, show, pick, everyone }: Section) {
         <Downloads
           jobs={jobs}
           loading={loading}
-          problem={picked && !shared ? problem : null}
+          unknown={picked !== null && !shared && problem !== null}
           startedBy={startedBy}
           person={person}
           picked={picked}
