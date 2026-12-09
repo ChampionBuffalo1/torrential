@@ -89,6 +89,7 @@ export function Access({ person, picked, pick }: Section) {
   const { value, problem } = useSessions(person);
   const open = value?.sessions ?? null;
   const [asked, setAsked] = useState<OpenSession | null>(null);
+  const note = person === null ? open && count(open.length, "active session") : `Sessions for ${person}`;
   const columns: Column<OpenSession>[] = [
     {
       head: "Person",
@@ -138,7 +139,7 @@ export function Access({ person, picked, pick }: Section) {
           <h3 id="sign-ins-title" className="text-sm font-medium text-ink">
             Sign-ins and IPs
           </h3>
-          {open && <span className="text-[0.8125rem] text-pencil">{count(open.length, "open session")}</span>}
+          {note && <span className="text-[0.8125rem] text-pencil">{note}</span>}
         </div>
         {problem && (
           <div className="px-4 pb-3 sm:px-3">
@@ -177,24 +178,15 @@ export function Access({ person, picked, pick }: Section) {
   );
 }
 
-/** The picked person's IPs and last IP in their card. */
+/** The picked person's last IP in their card. */
 export function AccessFacts({ person, picked }: Section) {
   const { value } = useSessions(person);
   if (picked === null) return null;
-  const open = value?.sessions;
-  // The sessions read after a sign-out are newer than `picked`, which the page read once.
-  const ips = open ? new Set(open.flatMap((session) => session.ip ?? [])).size : picked.ips;
   return (
-    <>
-      <div>
-        <dt>IPs</dt>
-        <dd className="tabular-nums">{ips}</dd>
-      </div>
-      <div>
-        <dt>Last IP</dt>
-        <dd className="font-mono break-all">{open?.[0]?.ip ?? "—"}</dd>
-      </div>
-    </>
+    <div>
+      <dt>Last IP</dt>
+      <dd className="font-mono break-all">{value?.sessions[0]?.ip ?? "—"}</dd>
+    </div>
   );
 }
 
