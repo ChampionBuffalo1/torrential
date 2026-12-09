@@ -6,6 +6,7 @@ import { adminPath, Link, navigate } from "../../router";
 import { Button } from "../../ui/Button";
 import { Header } from "../../ui/Header";
 import { Problem } from "../../ui/Problem";
+import { Select } from "../../ui/Select";
 import { Access } from "./access";
 import { PersonCard } from "./card";
 import type { Show } from "./duration";
@@ -66,46 +67,6 @@ function useShow(): [Show, (show: Show) => void] {
     }
   };
   return [show, change];
-}
-
-const FIELD =
-  "col-span-full row-start-1 appearance-none rounded-lg bg-raised py-2 pr-8 pl-3 text-sm text-ink [color-scheme:dark] inset-ring inset-ring-white/10 hover:bg-white/10 focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-action pointer-coarse:min-h-11 max-sm:w-full tv:focus:outline-[0.1875rem] tv:focus:outline-ink";
-
-function Select<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: [T, string][];
-  onChange: (value: T) => void;
-}) {
-  return (
-    <label className="flex items-center gap-2 text-[0.8125rem] text-pencil max-sm:flex-col max-sm:items-stretch max-sm:gap-1">
-      {label}
-      <span className="inline-grid grid-cols-[1fr_--spacing(8)] text-ink">
-        <select value={value} onChange={(event) => onChange(event.target.value as T)} className={FIELD}>
-          {options.map(([option, text]) => (
-            <option key={option} value={option}>
-              {text}
-            </option>
-          ))}
-        </select>
-        <svg
-          viewBox="0 0 8 5"
-          width="8"
-          height="5"
-          fill="none"
-          aria-hidden="true"
-          className="pointer-events-none col-start-2 row-start-1 place-self-center"
-        >
-          <path d="M.5.5 4 4 7.5.5" stroke="currentcolor" />
-        </svg>
-      </span>
-    </label>
-  );
 }
 
 /** What the server and every person did, for everyone or one person, over a range. */
