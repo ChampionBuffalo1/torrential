@@ -58,6 +58,9 @@
 //   POST /api/admin/users/remove    RemovePerson           People, unless it is the only admin; their downloads become the oldest admin's
 //   POST /api/admin/users/role      SetRole                People, unless it leaves no admin, and their sessions ended
 //   POST /api/admin/users/rename    Rename                 People
+//   POST /api/admin/users/sign-out  SignOut                Ended, with every session of theirs ended
+//   GET  /api/admin/sessions?person=                       OpenSessions, the open sessions, last seen first, everyone's or one person's
+//   POST /api/admin/sessions/end    EndSession             Ended, with that session ended
 //   GET  /api/admin/watch-time?range=7d|30d|90d|year&offset=&person=   WatchTime, of one person or everyone, days and hours `offset` minutes east of UTC
 //   GET  /api/admin/activity?person=&range=&offset=&before=&limit=   Activity, everyone's figures and Last activity: each person's latest, or one person's in the range from `before`
 //
@@ -94,6 +97,8 @@ import type {
   Country,
   EpisodeInfo,
   Error,
+  Ended,
+  EndSession,
   ErrorCode,
   Event,
   FfmpegMessage,
@@ -112,6 +117,7 @@ import type {
   OnlineSubtitle,
   OnlineSubtitles,
   OnlineTitle,
+  OpenSessions,
   Decoders,
   Decoding,
   People,
@@ -137,6 +143,7 @@ import type {
   Segments,
   SetRole,
   SignIn,
+  SignOut,
   Skip,
   SourceReport,
   Storage,
@@ -656,6 +663,23 @@ export function setRole(name: string, role: Role): Promise<People> {
 export function rename(name: string, to: string): Promise<People> {
   const body: Rename = { name, to };
   return post("/api/admin/users/rename", body);
+}
+
+/** The sessions still open, the last seen first: `person`'s, or everyone's. */
+export function sessions(person: string | null): Promise<OpenSessions> {
+  const query = person === null ? "" : `?${new URLSearchParams({ person })}`;
+  return request<OpenSessions>(`/api/admin/sessions${query}`);
+}
+
+export function endSession(session: string): Promise<Ended> {
+  const body: EndSession = { session };
+  return post("/api/admin/sessions/end", body);
+}
+
+/** Ends every session of the person named `name`. */
+export function signOutPerson(name: string): Promise<Ended> {
+  const body: SignOut = { name };
+  return post("/api/admin/users/sign-out", body);
 }
 
 export function branding(): Promise<Branding> {

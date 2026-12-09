@@ -614,6 +614,50 @@ export type SetRole = { name: string, role: Role, };
 
 export type Rename = { name: string, to: string, };
 
+export type OpenSession = { id: string,
+/**
+ * Whose it is.
+ */
+person: string,
+/**
+ * The address of its last request.
+ */
+ip: string | null,
+/**
+ * Where `ip` is.
+ */
+network: Network | null,
+/**
+ * The screen it signed in on, such as `Firefox on Linux`, from its User-Agent.
+ */
+browser: string | null,
+/**
+ * When it signed in.
+ */
+added_at: number,
+/**
+ * Its last request, to the minute.
+ */
+seen_at: number,
+/**
+ * It is the session of the browser that asks.
+ */
+this_browser: boolean, };
+
+export type Network = "Home" | "Tailscale" | "Outside";
+
+export type OpenSessions = { sessions: Array<OpenSession>, };
+
+export type EndSession = { session: string, };
+
+export type SignOut = { name: string, };
+
+export type Ended = {
+/**
+ * The browser that asked was signed out with them, so it goes to the sign-in page.
+ */
+this_browser: boolean, };
+
 export type Kinds = { title: number, link: number, incognito: number, };
 
 export type Bucket = {

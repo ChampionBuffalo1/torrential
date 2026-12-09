@@ -461,7 +461,7 @@ fn every_api_route_answers_as_it_did() {
     let viewer = session(port, "login", "cy", "battery staple horse");
     http(&home, port, &viewer, "POST", "/api/password", password("battery staple horse", "staple horse battery"));
     let refs = || Some(json!({ "refs": [running] }));
-    let admin_only: [(&str, &str, &str, Option<Value>); 13] = [
+    let admin_only: [(&str, &str, &str, Option<Value>); 16] = [
         ("admin_users", "GET", "/api/admin/users", None),
         ("admin_users_add", "POST", "/api/admin/users/add", person("dee", "viewer")),
         (
@@ -477,6 +477,9 @@ fn every_api_route_answers_as_it_did() {
         ("storage", "GET", "/api/storage", None),
         ("admin_watch_time", "GET", "/api/admin/watch-time", None),
         ("admin_activity", "GET", "/api/admin/activity", None),
+        ("admin_sessions", "GET", "/api/admin/sessions", None),
+        ("admin_sessions_end", "POST", "/api/admin/sessions/end", Some(json!({ "session": "none" }))),
+        ("admin_users_sign_out", "POST", "/api/admin/users/sign-out", Some(json!({ "name": "ada" }))),
         ("pause", "POST", "/api/pause", refs()),
         ("resume", "POST", "/api/resume", refs()),
         ("remove", "POST", "/api/remove", refs()),

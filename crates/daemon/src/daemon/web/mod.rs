@@ -12,6 +12,7 @@ mod cast;
 mod online;
 pub mod play;
 mod segments;
+mod sessions;
 mod storage;
 pub(super) mod titles;
 mod users;
@@ -141,6 +142,9 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Post, "admin/users/password") => users::password(ctx, accounts::read(request)?).await,
         (Method::Post, "admin/users/role") => users::role(ctx, body(request)?).await,
         (Method::Post, "admin/users/rename") => users::rename(ctx, body(request)?).await,
+        (Method::Post, "admin/users/sign-out") => users::sign_out(ctx, body(request)?, asker),
+        (Method::Get, "admin/sessions") => sessions::list(ctx, request, asker),
+        (Method::Post, "admin/sessions/end") => sessions::end(ctx, body(request)?, asker),
         (Method::Get, "admin/watch-time") => watch_time::report(ctx, request).await,
         (Method::Get, "admin/activity") => activity::activity(ctx, request).await,
         (Method::Get, "storage") => storage::storage(ctx).await,

@@ -91,15 +91,17 @@ torrential converts MKV files and surround sound for the browser with [ffmpeg](h
 
 Everyone signs in with an account of their own. The first time you open the web app on the computer that runs torrential, it shows **Set up torrential** and asks you to make the admin account. On a server with no browser, or in Docker, make it with `torrential users add <name> --admin` instead.
 
-The admin adds everyone else with **Add person** on the admin page, `/admin`, and gives each of them a username and a temporary password. They sign in with those, then choose their own password.
+The admin adds everyone else with **Add person** on the People page, `/admin/people`, and gives each of them a username and a temporary password. They sign in with those, then choose their own password.
 
 On a phone or a TV, open your computer's address in the browser, such as `http://mac-mini.local:47919`, and sign in. **Keep me signed in on this device** is ticked, so a TV asks only once. The web app works with a touch screen and with a TV remote. Anyone without an account sees the sign-in page and nothing else.
 
 ## Admins and viewers
 
-Each account is an admin or a viewer. A viewer can search, play, play on a TV, play a magnet link without keeping it, and use incognito. An admin can also download to keep, pause and remove downloads, see the storage, and manage people. Each person's Continue watching and saved titles are their own, and not even the admin sees them.
+Each account is an admin or a viewer. A viewer can search, play, play on a TV, play a magnet link without keeping it, and use incognito. An admin can also download to keep, pause and remove downloads, see the storage, and manage people. Each person's Continue watching and saved titles are their own, and no one else's Home shows them. The admin's Activity page does list which titles each person started, how far they got, which they finished, and which they saved.
 
-The admin page also shows how many hours each person watched. The engine counts this watch time itself, and it never leaves the machine. The `telemetry` settings turn it off or change how long it is kept.
+The admin page, `/admin`, is the Activity page. For everyone or for one person, over the last 7 days up to the last year, it shows how many hours each person watched and how that changed over time, what was watched, and what each person did last: plays, saves, downloads and sign-ins. It also shows what is downloading, what fills the storage, and each open session with its IP and browser. The admin can sign out one session, or all of a person's.
+
+The engine counts watch time itself, and it never leaves the machine. The `telemetry` settings turn it off or change how long it is kept.
 
 The same accounts are in the terminal, on the machine that runs torrential:
 
