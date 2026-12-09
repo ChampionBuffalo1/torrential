@@ -1,16 +1,16 @@
 import type { Section } from "./ActivityPage";
 
-/** Access: sign-ins and IPs, with Sign out for each session. The page wraps it in the `#access` anchor. */
+/** Sign-ins and IPs: each open session, the last seen first, with a Sign out for each. */
 export function Access(_props: Section) {
   return null;
 }
 
-/** The picked person's last IP in their card's `<dl>`: `<div>`s, each a `<dt>` and its `<dd>`. */
+/** The picked person's last IP in their card. */
 export function AccessFacts(_props: Section) {
   return null;
 }
 
-/** The picked person's card button that ends all their sessions, after a confirm dialog. */
+/** Ends every session of the person picked, once the admin says so. */
 export function SignOutEverywhere(_props: Section) {
   return null;
 }
