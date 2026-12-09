@@ -1,8 +1,8 @@
 import { type CSSProperties, useEffect, useState } from "react";
-import { type ApiError, asApiError, change, type Job, type Storage, storage } from "../api";
+import { type ApiError, asApiError, change, type Job, type Storage } from "../api";
 import { setTitle } from "../lib/brand";
 import { bytes, count, percent, rate, sentence, span } from "../lib/format";
-import { listed, moving, STATE_WORDS, starter, useJobs, waiting } from "../lib/jobs";
+import { listed, moving, STATE_WORDS, starter, useJobs, useStorage, waiting } from "../lib/jobs";
 import { personColor } from "../lib/people";
 import { readable } from "../lib/release";
 import { downloadsPath, Link, watchPath } from "../router";
@@ -47,22 +47,6 @@ function people(shared: Storage | null): Person[] {
     color: personColor(at),
     bytes: share.bytes,
   }));
-}
-
-/** Shared storage, read again when the downloads listed change and every few seconds as they grow. */
-function useStorage(ids: string): Storage | null {
-  const [shared, setShared] = useState<Storage | null>(null);
-  useEffect(() => {
-    const stop = new AbortController();
-    const read = () => void storage(stop.signal).then(setShared, () => {});
-    read();
-    const every = setInterval(read, 5000);
-    return () => {
-      clearInterval(every);
-      stop.abort();
-    };
-  }, [ids]);
-  return shared;
 }
 
 function Dot({ color, className = "size-2 rounded-xs" }: { color: string; className?: string }) {
@@ -248,7 +232,7 @@ function Row({
 export function DownloadsPage({ user }: { user: string | null }) {
   const { jobs: all, link } = useJobs();
   const downloads = listed(all);
-  const shared = useStorage(downloads.map((job) => job.id).join());
+  const [shared] = useStorage(downloads);
   const persons = people(shared);
   const playersOf = (job: Job) => shared?.played_by[job.id] ?? [];
   const startedBy = (person: Person) => downloads.filter((job) => starter(job, shared) === person.id);
