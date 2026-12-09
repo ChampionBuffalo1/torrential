@@ -214,6 +214,7 @@ fn row(done: Done, whose: &HashMap<&UserId, &str>, names: &HashMap<VideoRef, Str
 #[cfg(test)]
 mod tests {
     use rusqlite::{Connection, params};
+    use torrential_core::ErrorCode;
 
     use super::*;
     use crate::daemon::history::History;
@@ -257,10 +258,15 @@ mod tests {
         let (conn, history, _dir) = db();
         add(&conn, "ada", NOW - 500, Some(NOW));
         let job = "INSERT INTO jobs (id, info_hash, name, dir, selection, max_size, intent, error, added_at) \
-                   VALUES (?1, ?1, ?2, x'', 'all', 0, 'failed', 'the plays folder is full', ?3)";
-        conn.execute(job, params!["a1", "Night.1080p", NOW - 300]).unwrap();
+                   VALUES (?1, ?1, ?2, x'', 'all', 0, 'failed', ?3, ?4)";
+        // As the store writes a failure: the whole error, as JSON.
+        let full = serde_json::to_string(
+            &Error::new(ErrorCode::DiskFull, "the plays folder is full").with_hint("free some space"),
+        )
+        .unwrap();
+        conn.execute(job, params!["a1", "Night.1080p", full, NOW - 300]).unwrap();
         // Handed to Ada long after it was added, so not hers to have started.
-        conn.execute(job, params!["a2", "Handed.Over", NOW - 9000]).unwrap();
+        conn.execute(job, params!["a2", "Handed.Over", full, NOW - 9000]).unwrap();
         conn.execute("INSERT INTO job_users VALUES ('a1', 'ada', 1, ?1)", [NOW - 240]).unwrap();
         conn.execute("INSERT INTO job_users VALUES ('a2', 'ada', 1, ?1)", [NOW - 150]).unwrap();
         conn.execute(

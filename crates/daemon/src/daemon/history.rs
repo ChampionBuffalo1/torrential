@@ -17,7 +17,8 @@ use super::db::{Db, sql_error};
 /// within the hour it was added; later, it was handed to them or no one had played it.
 const DONE: &str = "WITH done (at, user, kind, a, b, position, duration) AS ( \
     SELECT updated_at, user, 0, video, NULL, position, duration FROM watched \
-    UNION ALL SELECT jobs.added_at, job_users.user, 1, coalesce(jobs.name, jobs.id), jobs.error, NULL, NULL \
+    UNION ALL SELECT jobs.added_at, job_users.user, 1, coalesce(jobs.name, jobs.id), \
+        json_extract(jobs.error, '$.message'), NULL, NULL \
         FROM job_users JOIN jobs ON jobs.id = job_users.job WHERE job_users.first = 1 AND jobs.incognito IS NULL \
         AND job_users.added_at < jobs.added_at + 3600 \
     UNION ALL SELECT saved_at, user, 2, name, NULL, NULL, NULL FROM library \
@@ -33,11 +34,25 @@ pub(crate) struct Done {
 }
 
 pub(crate) enum Did {
-    Watched { video: String, position: f64, duration: Option<f64> },
-    Started { name: String, error: Option<String> },
-    Saved { name: String },
-    SignedIn { agent: Option<String> },
-    Added { signed_in: bool },
+    Watched {
+        video: String,
+        position: f64,
+        duration: Option<f64>,
+    },
+    /// `error` is why it failed: its error's message.
+    Started {
+        name: String,
+        error: Option<String>,
+    },
+    Saved {
+        name: String,
+    },
+    SignedIn {
+        agent: Option<String>,
+    },
+    Added {
+        signed_in: bool,
+    },
 }
 
 /// The history, on a connection of its own to the engine's database.
