@@ -18,6 +18,10 @@ expression: value
       }
     ],
     "incognito": 0,
+    "unplayed": {
+      "bytes": 0,
+      "count": 0
+    },
     "played_by": {
       "4c1e9a5d3b8e2f1c4a5d3b8e2f1c4a5d3b8e2f1c": [
         "ada"

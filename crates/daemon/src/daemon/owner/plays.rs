@@ -45,8 +45,17 @@ pub struct Room {
     pub max: u64,
     /// What its disk has free past the reserve, unless the disk does not answer.
     pub free: Option<u64>,
-    /// Each play's bytes, and whether an incognito session started it.
-    pub plays: Vec<(TorrentId, u64, bool)>,
+    pub plays: Vec<Held>,
+}
+
+/// A play the plays folder holds.
+pub struct Held {
+    pub id: TorrentId,
+    pub bytes: u64,
+    /// An incognito session started it.
+    pub incognito: bool,
+    /// Its idle clock: when it started, or later when someone opened a stream of it or resumed it.
+    pub watched_at: SystemTime,
 }
 
 /// Where a play's new download goes. A play that joins a download leaves it where it is.
@@ -410,8 +419,16 @@ impl Owner {
     }
 
     pub(super) fn room(&self) -> Room {
-        let plays = self.jobs.values().filter(|job| matches!(job.record.home, Home::Plays(_)));
-        let plays = plays.map(|job| (job.id(), self.play_bytes(job), job.record.hidden.incognito.is_some())).collect();
+        let plays = self.jobs.values().filter_map(|job| match job.record.home {
+            Home::Plays(play) => Some(Held {
+                id: job.id(),
+                bytes: self.play_bytes(job),
+                incognito: job.record.hidden.incognito.is_some(),
+                watched_at: play.watched_at,
+            }),
+            Home::Folder => None,
+        });
+        let plays = plays.collect();
         let free = self.space(&self.config.plays.root).map(|space| space.free.saturating_sub(reserve(space.total)));
         Room { folder: self.config.plays.root.clone(), max: self.config.plays.max, free, plays }
     }
