@@ -1,9 +1,8 @@
-import { type CSSProperties, useState } from "react";
-import { type ApiError, type Job, type JobState, type Storage, storage } from "../../api";
+import type { CSSProperties } from "react";
+import type { ApiError, Job, JobState, Storage } from "../../api";
 import { bytes, count, percent, rate, sentence } from "../../lib/format";
-import { listed, moving, STATE_WORDS, starter, useJobs, waiting } from "../../lib/jobs";
+import { listed, moving, STATE_WORDS, starter, useJobs, useStorage, waiting } from "../../lib/jobs";
 import { type ReadableName, readable } from "../../lib/release";
-import { useLatest } from "../../lib/useLatest";
 import { Chip } from "../../ui/Chip";
 import { Meter } from "../../ui/Meter";
 import { Problem } from "../../ui/Problem";
@@ -21,22 +20,6 @@ export function counts(jobs: Job[]): string {
     .filter(([, n]) => n > 0)
     .map(([state, n]) => `${n.toLocaleString("en")} ${STATE_WORDS[state].toLowerCase()}`)
     .join(" · ");
-}
-
-/** The plays folder, read again when a download comes, goes or changes state. */
-function useStorage(changes: string): [Storage | null, ApiError | null] {
-  const [shared, setShared] = useState<Storage | null>(null);
-  const [problem, setProblem] = useState<ApiError | null>(null);
-  useLatest(
-    storage,
-    (read) => {
-      setShared(read);
-      setProblem(null);
-    },
-    setProblem,
-    [changes],
-  );
-  return [shared, problem];
 }
 
 const PANEL = `${CARD} flex min-w-0 flex-col`;
@@ -213,7 +196,7 @@ export function parts(shared: Storage, user: string | null): Part[] {
   return [
     ...people,
     { key: "rest", name: "Everyone else", bytes: rest, tone: "bg-pencil", picked: false },
-    { key: "incognito", name: "Incognito", bytes: shared.incognito, tone: "bg-incognito", picked: false },
+    { key: "incognito", name: "Incognito", bytes: shared.incognito, tone: "bg-warn", picked: false },
   ].filter((part) => part.bytes > 0 || part.picked);
 }
 
@@ -296,7 +279,7 @@ function StorageCard({
 export function Server({ person, picked, show, pick, everyone }: Section) {
   const { jobs: all, link } = useJobs();
   const listedJobs = listed(all);
-  const [shared, problem] = useStorage(listedJobs.map((job) => `${job.id}:${job.state}`).join());
+  const [shared, problem] = useStorage(listedJobs);
   const startedBy = (job: Job) => everyone.users.find((user) => user.id === starter(job, shared))?.name ?? null;
   // Whose download each is arrives with the plays folder, so a picked person's list waits for it.
   const loading = link === "connecting" || (picked !== null && !shared && !problem);
