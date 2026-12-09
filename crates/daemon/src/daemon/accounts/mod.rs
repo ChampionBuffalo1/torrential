@@ -583,10 +583,11 @@ impl Accounts {
         Ok(())
     }
 
-    pub(crate) fn end_all(&self, user: &UserId) -> Result<(), Error> {
-        self.conn().execute("DELETE FROM sessions WHERE user = ?1", [user]).map_err(|e| self.fail(e))?;
+    /// Ends every session of `user`, and gives how many were open.
+    pub(crate) fn end_all(&self, user: &UserId) -> Result<usize, Error> {
+        let ended = self.conn().execute("DELETE FROM sessions WHERE user = ?1", [user]).map_err(|e| self.fail(e))?;
         self.ended();
-        Ok(())
+        Ok(ended)
     }
 
     fn ended(&self) {

@@ -177,8 +177,9 @@ pub(super) async fn password(ctx: &Ctx, ResetPassword { name, password }: ResetP
 /// Ends every session of theirs.
 pub(super) fn sign_out(ctx: &Ctx, SignOut { name }: SignOut, asker: &Asker) -> Result<Value, Error> {
     let user = named(ctx, &name)?;
-    ctx.accounts.end_all(&user.id)?;
-    log(&format!("signed {name:?} out everywhere"));
+    if ctx.accounts.end_all(&user.id)? > 0 {
+        log(&format!("signed {name:?} out everywhere"));
+    }
     value(Ended { this_browser: matches!(asker, Asker::Signed(session) if session.user == user.id) })
 }
 
