@@ -54,7 +54,7 @@ export type Column<Row> = {
 };
 
 const CELL =
-  "border-t border-white/6 px-3 py-2.5 whitespace-nowrap max-sm:border-0 max-sm:p-0 max-sm:whitespace-normal max-sm:break-words";
+  "border-t border-white/6 px-3 py-2.5 whitespace-nowrap max-sm:border-0 max-sm:p-0 max-sm:whitespace-normal max-sm:wrap-anywhere";
 const LABEL = "max-sm:before:mr-1.5 max-sm:before:text-pencil max-sm:before:content-[attr(data-label)]";
 
 /**
