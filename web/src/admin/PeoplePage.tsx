@@ -3,7 +3,6 @@ import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import {
   addPerson,
   type ApiError,
-  asApiError,
   type People,
   people,
   type Person,
@@ -19,6 +18,7 @@ import { ago, bytes } from "../lib/format";
 import { ROLES, temporaryPassword } from "../lib/people";
 import { useLatest } from "../lib/useLatest";
 import { adminPath, Link } from "../router";
+import { Actions, useChange } from "../ui/Actions";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Header } from "../ui/Header";
@@ -34,24 +34,6 @@ type Open =
   | { dialog: "reset"; person: Person }
   | { dialog: "remove"; person: Person }
   | { dialog: "edit"; person: Person };
-
-/** A change to the people, and what failed of it. */
-function useChange() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
-  const run = (change: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    change().then(
-      () => setBusy(false),
-      (thrown) => {
-        setBusy(false);
-        setError(asApiError(thrown));
-      },
-    );
-  };
-  return { busy, error, run };
-}
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -86,17 +68,6 @@ function Handover({ name, password, close }: { name: string; password: string; c
       <p className="rounded-xl bg-raised px-3.5 py-3 font-mono text-base text-ink select-all">{password}</p>
       <Button autoFocus onClick={close} className="self-end">
         Done
-      </Button>
-    </div>
-  );
-}
-
-function Actions({ close, busy, action }: { close: () => void; busy: boolean; action: string }) {
-  return (
-    <div className="flex justify-end gap-2">
-      <Button onClick={close}>Cancel</Button>
-      <Button type="submit" variant="primary" disabled={busy}>
-        {action}
       </Button>
     </div>
   );
@@ -213,7 +184,7 @@ function RemoveDialog({
             for {heir ?? "the admin"}.
           </p>
           <Problem problem={error} />
-          <Actions close={close} busy={busy} action="Remove" />
+          <Actions close={close} busy={busy} action="Remove" careful />
         </form>
       )}
     </Dialog>

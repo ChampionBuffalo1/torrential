@@ -5,6 +5,8 @@ const STYLES = {
   primary: "bg-ink text-paper hover:bg-white",
   secondary: "text-ink inset-ring inset-ring-white/15 hover:bg-white/10",
   quiet: "text-soft hover:bg-white/10 hover:text-ink",
+  /** An action that cannot be undone, such as signing someone out. */
+  danger: "text-error inset-ring inset-ring-white/15 hover:bg-error/10",
 };
 
 const SIZES = {
