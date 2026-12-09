@@ -101,7 +101,15 @@ export function Access({ person, picked, pick }: Section) {
       person: true,
       cell: (session) => <PersonButton name={session.person} person={person} pick={pick} />,
     },
-    { head: "IP", cell: (session) => <span className="font-mono text-ink">{session.ip ?? "—"}</span> },
+    {
+      head: "IP",
+      // A long IPv6 address may break after a colon, so the Sign out button stays in view.
+      cell: ({ ip }) => (
+        <span className="font-mono whitespace-normal text-ink">
+          {ip?.split(":").map((part, at) => (at === 0 ? part : [":", <wbr key={at} />, part])) ?? "—"}
+        </span>
+      ),
+    },
     {
       head: "Network",
       label: "bare",
