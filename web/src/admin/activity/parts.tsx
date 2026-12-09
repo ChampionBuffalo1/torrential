@@ -21,8 +21,8 @@ export function Avatar({ name, large = false }: { name: string; large?: boolean 
 }
 
 /**
- * A person's name that shows only them, or everyone again while they are shown.
- * A TV draws its focus ring through the page's `[data-tv] :focus` rule.
+ * A person's name that shows only them, or everyone again while they are shown. From `sm` up a long name
+ * ends in an ellipsis. A TV draws its focus ring through the page's `[data-tv] :focus` rule.
  */
 export function PersonButton({ name, person, pick }: { name: string } & Pick<Section, "person" | "pick">) {
   const shown = person === name;
@@ -32,15 +32,16 @@ export function PersonButton({ name, person, pick }: { name: string } & Pick<Sec
       aria-pressed={shown}
       title={shown ? "Show everyone" : `Show only ${name}`}
       onClick={() => pick(shown ? null : name)}
-      className="inline-flex items-center rounded-sm text-left font-medium text-ink hover:text-action pointer-coarse:min-h-11"
+      className="inline-flex max-w-full items-center rounded-sm text-left font-medium text-ink hover:text-action sm:max-w-36 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
     >
-      {name}
+      <span className="sm:truncate">{name}</span>
     </button>
   );
 }
 
 export type Column<Row> = {
   head: string;
+  /** The row's value, or null for none: a dash in the table, left out on a phone. */
   cell: (row: Row) => ReactNode;
   /**
    * How a phone shows the column: its heading as a label before the value (the default), the value
@@ -51,6 +52,8 @@ export type Column<Row> = {
   person?: boolean;
   /** Figures, lined up on the right. */
   numeric?: boolean;
+  /** Long text, such as a release name, that may break anywhere so the table fits its card. */
+  wrap?: boolean;
 };
 
 const CELL =
@@ -102,12 +105,18 @@ export function Table<Row>({
                     <button
                       type="button"
                       onClick={() => sort.press(column.head)}
-                      className={`inline-flex items-center gap-1 rounded-sm hover:text-ink max-sm:hidden pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${column.numeric ? "flex-row-reverse" : ""}`}
+                      className="relative inline-flex items-center rounded-sm hover:text-ink max-sm:hidden pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                     >
                       {column.head}
-                      <span aria-hidden="true" className={sort.by === column.head ? "text-soft" : "invisible"}>
-                        {sort.down ? "↓" : "↑"}
-                      </span>
+                      {sort.by === column.head && (
+                        // In the cell's padding, so the arrow widens no column and moving it shifts nothing.
+                        <span
+                          aria-hidden="true"
+                          className={`absolute text-soft ${column.numeric ? "right-full mr-0.5" : "left-full ml-0.5"}`}
+                        >
+                          {sort.down ? "↓" : "↑"}
+                        </span>
+                      )}
                     </button>
                     <span className="sm:hidden">{column.head}</span>
                   </>
@@ -126,12 +135,13 @@ export function Table<Row>({
             >
               {shown.map((column, at) => {
                 const value = column.cell(row);
+                const cell = `${CELL} ${column.wrap ? "sm:whitespace-normal sm:wrap-anywhere" : ""}`;
                 if (at === 0) {
                   return (
                     <th
                       key={column.head}
                       scope="row"
-                      className={`${CELL} text-left font-normal max-sm:basis-full sm:sticky sm:left-0 sm:bg-raised`}
+                      className={`${cell} text-left font-normal max-sm:basis-full sm:sticky sm:left-0 sm:bg-raised`}
                     >
                       {value}
                     </th>
@@ -142,9 +152,9 @@ export function Table<Row>({
                   <td
                     key={column.head}
                     data-label={labelled ? column.head : undefined}
-                    className={`${CELL} ${labelled ? LABEL : ""} ${column.label === "hidden" ? "max-sm:ml-auto" : ""} ${column.numeric ? "sm:text-right" : ""}`}
+                    className={`${cell} ${labelled ? LABEL : ""} ${column.label === "hidden" ? "max-sm:ml-auto" : ""} ${column.numeric ? "sm:text-right" : ""} ${value === null ? "max-sm:hidden" : ""}`}
                   >
-                    {value}
+                    {value ?? "—"}
                   </td>
                 );
               })}

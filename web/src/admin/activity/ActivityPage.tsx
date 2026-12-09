@@ -137,7 +137,7 @@ export function ActivityPage({ person: asked, range }: { person: string | null; 
             <a
               key={id}
               href={`#${id}`}
-              className="inline-flex items-center text-action hover:text-ink pointer-coarse:min-h-11"
+              className="inline-flex items-center text-action hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             >
               {label}
             </a>
