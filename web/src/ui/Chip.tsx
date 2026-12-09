@@ -4,6 +4,9 @@ const TONES = {
   plain: "text-soft inset-ring-white/10",
   good: "text-action inset-ring-action/30",
   bad: "text-error inset-ring-error/30",
+  info: "text-info inset-ring-info/30",
+  warn: "text-warn inset-ring-warn/30",
+  accent: "text-accent inset-ring-accent/30",
 };
 
 export function Chip({

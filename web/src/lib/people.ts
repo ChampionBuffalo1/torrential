@@ -1,3 +1,8 @@
+import type { Role } from "../api";
+
+/** How a role reads on a page. */
+export const ROLES: Record<Role, string> = { admin: "Admin", viewer: "Viewer" };
+
 /** Each person's colour comes from their place in the order people were added, and wraps after four. */
 export function personColor(place: number): string {
   return `var(--color-person-${(place % 4) + 1})`;
