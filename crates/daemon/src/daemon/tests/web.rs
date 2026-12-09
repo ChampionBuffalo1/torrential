@@ -664,7 +664,8 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
     let run = &tools.calls()[2];
     let start = format!(
         "ffmpeg -v error -nostdin -ss 3000.500 -copyts -i {url} -map 0:0 -c:v copy -tag:v hvc1 -map 0:2 -c:a copy \
-         -map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f hls -hls_time 4 -hls_segment_type fmp4 \
+         -bsf:a noise=drop=lt(pts\\,0) -map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f hls \
+         -hls_time 4 -hls_segment_type fmp4 \
          -hls_fmp4_init_filename init.mp4 -hls_segment_filename "
     );
     assert!(run.contains(" -hls_segment_options movflags=+frag_discont "), "{run}");
