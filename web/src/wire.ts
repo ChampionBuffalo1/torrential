@@ -683,7 +683,7 @@ by_user: Array<Share>,
  */
 incognito: number,
 /**
- * The plays no one has started, streamed or resumed in `UNPLAYED_AFTER`, 90 days.
+ * The plays no one has started, streamed or resumed in `UNPLAYED_AFTER`.
  */
 unplayed: { bytes: number, count: number, },
 /**

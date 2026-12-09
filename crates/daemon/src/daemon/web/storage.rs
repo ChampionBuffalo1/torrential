@@ -32,7 +32,7 @@ pub(super) struct Storage {
     by_user: Vec<Share>,
     /// The bytes of plays started in incognito, which count for no one.
     incognito: u64,
-    /// The plays no one has started, streamed or resumed in `UNPLAYED_AFTER`, 90 days.
+    /// The plays no one has started, streamed or resumed in `UNPLAYED_AFTER`.
     #[cfg_attr(test, ts(inline))]
     unplayed: Unplayed,
     /// Who played each download no one plays in incognito, by user ID, the one who started it first.
