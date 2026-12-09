@@ -141,6 +141,9 @@ pub fn hls(
             "aac" if track.described => add(&["-c:a", "copy"]),
             _ => add(&["-c:a", "aac", "-ac", "2", "-b:a", "192k"]),
         }
+        // AAC priming puts the first audio of a run from zero before zero, and hls.js reads a
+        // negative fragment time as invalid, so it never buffers that segment.
+        add(&["-bsf:a", "noise=drop=lt(pts\\,0)"]);
     }
     // A chapter list would become a third track, which a Media Source buffer refuses.
     add(&["-map_chapters", "-1", "-map_metadata", "-1", "-avoid_negative_ts", "disabled"]);
@@ -265,6 +268,9 @@ mod tests {
         }
     }
 
+    /// Drops audio that would start before zero.
+    const DROP: &str = "-bsf:a noise=drop=lt(pts\\,0)";
+
     const HLS_TAIL: &str = "-map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f hls -hls_time 4 \
                             -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_segment_filename \
                             /tmp/run/%d.m4s -hls_segment_options movflags=+frag_discont -start_number 7 -hls_list_size 0 -hls_playlist_type event \
@@ -287,13 +293,13 @@ mod tests {
         assert_eq!(
             hls_line(&film, 3000.5, None, Picture::Copy, Encoder::X264, Pacing::Unpaced),
             format!(
-                "-v error -nostdin -ss 3000.500 -copyts -i {URL} -map 0:0 -c:v copy -tag:v hvc1 -map 0:2 -c:a copy {HLS_TAIL}"
+                "-v error -nostdin -ss 3000.500 -copyts -i {URL} -map 0:0 -c:v copy -tag:v hvc1 -map 0:2 -c:a copy {DROP} {HLS_TAIL}"
             )
         );
         assert_eq!(
             hls_line(&media("h264", &[("ac3", false)]), 0.0, Some(1), Picture::Copy, Encoder::X264, Pacing::Unpaced),
             format!(
-                "-v error -nostdin -copyts -i {URL} -map 0:0 -c:v copy -map 0:1 -c:a aac -ac 2 -b:a 192k {HLS_TAIL}"
+                "-v error -nostdin -copyts -i {URL} -map 0:0 -c:v copy -map 0:1 -c:a aac -ac 2 -b:a 192k {DROP} {HLS_TAIL}"
             )
         );
         let fit = "-vf scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:\
