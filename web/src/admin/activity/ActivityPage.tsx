@@ -7,7 +7,7 @@ import { Button } from "../../ui/Button";
 import { Header } from "../../ui/Header";
 import { Problem } from "../../ui/Problem";
 import { Select } from "../../ui/Select";
-import { Access } from "./access";
+import { Access, useSignOuts } from "./access";
 import { PersonCard } from "./card";
 import type { Show } from "./duration";
 import { LastActivity } from "./last";
@@ -71,7 +71,7 @@ function useShow(): [Show, (show: Show) => void] {
 
 /** What the server and every person did, for everyone or one person, over a range. */
 export function ActivityPage({ person: asked, range }: { person: string | null; range: Range }) {
-  const { value: everyone, problem } = useAnswer(people, []);
+  const { value: everyone, problem } = useAnswer(people, [], useSignOuts());
   const [show, setShow] = useShow();
   useEffect(() => setTitle("Activity", true), []);
   const users = everyone?.users ?? [];

@@ -11,7 +11,7 @@ import type { Ended, Network, OpenSession } from "../../wire";
 import type { Section } from "./ActivityPage";
 import { CARD, type Column, PersonButton, Table } from "./parts";
 
-/** Sign-outs made on this page, so every part of it that shows sessions asks for them again. */
+/** Sign-outs made on this page, so every part of it that shows who is signed in asks again. */
 let signOuts = 0;
 const listeners = new Set<() => void>();
 
@@ -20,7 +20,7 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** After a sign-out: this browser goes to sign in if its own session ended, and the page asks for sessions again. */
+/** After a sign-out: this browser goes to sign in if its own session ended, and the page asks again. */
 function after(ended: Ended): void {
   if (ended.this_browser) {
     location.assign(signInPath(location.pathname + location.search));
@@ -30,12 +30,17 @@ function after(ended: Ended): void {
   for (const listener of listeners) listener();
 }
 
+/** How many sign-outs this page has made, for `useAnswer`'s `again`. */
+export function useSignOuts(): number {
+  return useSyncExternalStore(subscribe, () => signOuts);
+}
+
 const ask = sharing(([person]: [string | null, number]) => sessions(person));
 
 /** The open sessions of `person`, or everyone's, in one request for every part of the page that asks at once. */
 function useSessions(person: string | null) {
-  const reload = useSyncExternalStore(subscribe, () => signOuts);
-  return useAnswer(() => ask([person, reload]), [person, reload]);
+  const again = useSignOuts();
+  return useAnswer(() => ask([person, again]), [person], again);
 }
 
 /** Asks before it signs anyone out, and says what failed. */

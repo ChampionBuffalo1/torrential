@@ -44,14 +44,17 @@ export function answerFor<T>(kept: Kept<T> | null, deps: DependencyList): Answer
   return current ? kept.answer : ASKING;
 }
 
-/** `useLatest` for a caller whose state is just the answer. */
-export function useAnswer<T>(ask: (signal: AbortSignal) => Promise<T>, deps: DependencyList): Answer<T> {
+/**
+ * `useLatest` for a caller whose state is just the answer. A change of `again` asks again for the
+ * same `deps`, and the answer already shown stays until the new one comes.
+ */
+export function useAnswer<T>(ask: (signal: AbortSignal) => Promise<T>, deps: DependencyList, again = 0): Answer<T> {
   const [kept, setKept] = useState<Kept<T> | null>(null);
   useLatest(
     ask,
     (value) => setKept({ deps, answer: { value, problem: null } }),
     (problem) => setKept({ deps, answer: { value: null, problem } }),
-    deps,
+    [...deps, again],
   );
   return answerFor(kept, deps);
 }
