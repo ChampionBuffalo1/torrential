@@ -126,7 +126,7 @@ function When({ person, show, report }: Panel) {
       <div
         role="img"
         aria-label={`Watch time by weekday and hour${busy && `. ${busy}`}`}
-        className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-0.75"
+        className="my-auto grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-0.75"
       >
         {heat.map((day, d) => (
           <div key={DAYS[d]} className="contents">
