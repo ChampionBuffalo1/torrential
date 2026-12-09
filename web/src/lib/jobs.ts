@@ -101,15 +101,19 @@ export function starter(job: Job, shared: Storage | null): string | null {
 const GROWING_EVERY = 5000;
 
 /**
- * The plays folder, read again when one of `jobs` comes, goes or changes state, and every few
- * seconds while one of them is moving. The last read stays until the next one answers.
+ * The plays folder, read once the first list of downloads arrives, again when a listed one comes, goes or
+ * changes state, and every few seconds while one of them is moving. The last read stays until the next one answers.
  */
-export function useStorage(jobs: Job[]): [Storage | null, ApiError | null] {
+export function useStorage(): [Storage | null, ApiError | null] {
+  const { link, jobs: all } = useJobs();
   const [shared, setShared] = useState<Storage | null>(null);
   const [problem, setProblem] = useState<ApiError | null>(null);
+  const arrived = link !== "connecting";
+  const jobs = listed(all);
   const changes = jobs.map((job) => `${job.id}:${job.state}`).join();
   const growing = jobs.some(moving);
   useEffect(() => {
+    if (!arrived) return;
     const answered = (read: Storage) => {
       setShared(read);
       setProblem(null);
@@ -124,7 +128,7 @@ export function useStorage(jobs: Job[]): [Storage | null, ApiError | null] {
       clearInterval(every);
       stop();
     };
-  }, [changes, growing]);
+  }, [arrived, changes, growing]);
   return [shared, problem];
 }
 

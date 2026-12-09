@@ -232,7 +232,7 @@ function Row({
 export function DownloadsPage({ user }: { user: string | null }) {
   const { jobs: all, link } = useJobs();
   const downloads = listed(all);
-  const [shared] = useStorage(downloads);
+  const [shared] = useStorage();
   const persons = people(shared);
   const playersOf = (job: Job) => shared?.played_by[job.id] ?? [];
   const startedBy = (person: Person) => downloads.filter((job) => starter(job, shared) === person.id);
