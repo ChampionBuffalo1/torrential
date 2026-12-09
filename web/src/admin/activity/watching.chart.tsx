@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type PointerEvent, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, type KeyboardEvent, type PointerEvent, useRef, useState, useSyncExternalStore } from "react";
 import type { Range, WatchTime } from "../../api";
 import { isTv } from "../../lib/tv";
 import { axisLabel, bucketName } from "../chart";
@@ -201,11 +201,17 @@ export function Chart({ person, range, show, report }: Props) {
           {shown && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute -top-1 rounded-lg border border-rule bg-paper px-2.5 py-1.5 text-xs whitespace-nowrap tabular-nums shadow-lg shadow-black/40"
+              className="pointer-events-none absolute -top-1 w-max max-w-full rounded-lg border border-rule bg-paper px-2.5 py-1.5 text-xs tabular-nums shadow-lg shadow-black/40"
               style={{ left: `${at}%`, transform: `translateX(-${at}%)` }}
             >
-              <span className="font-medium text-ink">{shown.head}</span>
-              {shown.rest.length > 0 && <span className="text-pencil"> · {shown.rest.join(" · ")}</span>}
+              {/* It wraps between parts, never inside one, to stay inside the plot. */}
+              <span className="font-medium whitespace-nowrap text-ink">{shown.head}</span>
+              {shown.rest.map((part) => (
+                <Fragment key={part}>
+                  {" "}
+                  <span className="whitespace-nowrap text-pencil">· {part}</span>
+                </Fragment>
+              ))}
             </div>
           )}
         </div>
