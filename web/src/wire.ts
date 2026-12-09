@@ -680,11 +680,11 @@ busiest?: Busiest,
  */
 titles: Array<TopTitle>,
 /**
- * Films, episodes and link plays watched in the range.
+ * Films, episodes and link plays watched in the range, each counted once a person.
  */
 started: number,
 /**
- * Of those, the ones last left in the credits.
+ * Films and episodes last left in the credits in the range, each counted once a person.
  */
 finished: number,
 /**
@@ -728,6 +728,67 @@ unplayed: { bytes: number, count: number, },
  * Who played each download no one plays in incognito, by user ID, the one who started it first.
  */
 played_by: Record<string, Array<string>>, };
+
+export type ActivityKind = "play" | "download" | "library" | "sign_in" | "account";
+
+export type ActivityRow = {
+/**
+ * Unix seconds.
+ */
+at: number,
+/**
+ * Whose.
+ */
+name: string, kind: ActivityKind, what: string,
+/**
+ * The screen, where the row records one.
+ */
+where: string | null, };
+
+export type ActivityPerson = { name: string,
+/**
+ * Hours watched in the range.
+ */
+hours: number,
+/**
+ * Films and episodes last left in their credits in the range.
+ */
+finished: number,
+/**
+ * Hours watched each of the last 14 days, oldest first, today last.
+ */
+days: Array<number>,
+/**
+ * Hours watched yesterday up to this time of day.
+ */
+yesterday_so_far: number,
+/**
+ * The screens their open sessions are on, A to Z.
+ */
+screens: Array<string>,
+/**
+ * Unix seconds of their newest row.
+ */
+last: number, };
+
+export type Activity = {
+/**
+ * False with `telemetry.watch_time: false` in config.yaml, which leaves every `hours` at 0.
+ */
+watch_time: boolean,
+/**
+ * Everyone, in the order they were added.
+ */
+people: Array<ActivityPerson>,
+/**
+ * With no `person`, each person's latest, newest first. With one, what they did in the range,
+ * newest first, from `before`.
+ */
+rows: Array<ActivityRow>,
+/**
+ * One person did more before the last row: ask again with `before` its `at`.
+ */
+more: boolean, };
 
 export type CastStart = {
 /**

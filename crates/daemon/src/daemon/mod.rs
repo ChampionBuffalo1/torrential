@@ -10,6 +10,7 @@ pub(crate) mod engine_port;
 pub mod fake;
 pub mod files;
 pub(crate) mod gate;
+pub(crate) mod history;
 pub(crate) mod http;
 pub(crate) mod indexers;
 pub(crate) mod libtorrent;
@@ -270,6 +271,7 @@ pub fn start(
         .write(listen.access)
         .map_err(|e| Error::new(ErrorCode::StateCorrupt, format!("cannot write {}: {e}", listen.access.display())))?;
     let shelf = Arc::new(shelf::Shelf::open(db)?);
+    let history = history::History::open(db)?;
     let watch_time = Arc::new(titles::watch_time::WatchTime::open(db, listen.telemetry)?);
     runtime.spawn(watch_time.clone().run());
     let (events_tx, events) = mpsc::unbounded_channel();
@@ -309,6 +311,7 @@ pub fn start(
         indexers: ports.indexers,
         prowlarr: ports.prowlarr,
         branding: listen.branding,
+        history,
     });
     let http = runtime.spawn(http::accept(ctx.clone(), players, reach));
     Ok(Running { ctx, owner: task, engine: thread, http })

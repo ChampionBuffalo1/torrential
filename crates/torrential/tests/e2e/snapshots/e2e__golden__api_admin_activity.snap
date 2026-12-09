@@ -1,0 +1,47 @@
+---
+source: crates/torrential/tests/e2e/golden.rs
+expression: value
+---
+{
+  "status": "200 OK",
+  "type": "application/json",
+  "body": {
+    "watch_time": true,
+    "people": [
+      {
+        "name": "ada",
+        "hours": 0.0,
+        "finished": 0,
+        "days": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "yesterday_so_far": 0.0,
+        "screens": [],
+        "last": "[redacted]"
+      }
+    ],
+    "rows": [
+      {
+        "at": "[redacted]",
+        "name": "ada",
+        "kind": "sign_in",
+        "what": "Signed in",
+        "where": null
+      }
+    ],
+    "more": false
+  }
+}

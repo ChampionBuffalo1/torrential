@@ -38,6 +38,7 @@ const VOLATILE: &[&str] = &[
     "free",
     "http_port",
     "lan_address",
+    "last",
     "last_seen",
     "ms",
     "pid",
@@ -378,6 +379,7 @@ fn every_api_route_answers_as_it_did() {
     let steps: Vec<(&str, &str, String, Option<Value>)> = vec![
         ("version", "GET", "/api/version".into(), None),
         ("me", "GET", "/api/me".into(), None),
+        ("admin_activity", "GET", "/api/admin/activity".into(), None),
         ("password_wrong", "POST", "/api/password".into(), password("incorrect horse battery", "battery staple")),
         ("password_common", "POST", "/api/password".into(), password(PASSWORD, "password1")),
         ("password_keep", "POST", "/api/password/keep".into(), Some(json!({}))),
@@ -459,7 +461,7 @@ fn every_api_route_answers_as_it_did() {
     let viewer = session(port, "login", "cy", "battery staple horse");
     http(&home, port, &viewer, "POST", "/api/password", password("battery staple horse", "staple horse battery"));
     let refs = || Some(json!({ "refs": [running] }));
-    let admin_only: [(&str, &str, &str, Option<Value>); 12] = [
+    let admin_only: [(&str, &str, &str, Option<Value>); 13] = [
         ("admin_users", "GET", "/api/admin/users", None),
         ("admin_users_add", "POST", "/api/admin/users/add", person("dee", "viewer")),
         (
@@ -474,6 +476,7 @@ fn every_api_route_answers_as_it_did() {
         ("get", "POST", "/api/get", Some(json!({ "ref": ARCHIVE }))),
         ("storage", "GET", "/api/storage", None),
         ("admin_watch_time", "GET", "/api/admin/watch-time", None),
+        ("admin_activity", "GET", "/api/admin/activity", None),
         ("pause", "POST", "/api/pause", refs()),
         ("resume", "POST", "/api/resume", refs()),
         ("remove", "POST", "/api/remove", refs()),

@@ -61,4 +61,5 @@ pub struct Ctx {
     /// The trackers Prowlarr sends, and its key.
     pub prowlarr: super::prowlarr::Prowlarr,
     pub branding: crate::config::Branding,
+    pub history: super::history::History,
 }

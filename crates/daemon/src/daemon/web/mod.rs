@@ -6,6 +6,7 @@
 //! waits for a preflight the engine never grants.
 
 pub mod accounts;
+mod activity;
 pub mod assets;
 mod cast;
 mod online;
@@ -141,6 +142,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Post, "admin/users/role") => users::role(ctx, body(request)?).await,
         (Method::Post, "admin/users/rename") => users::rename(ctx, body(request)?).await,
         (Method::Get, "admin/watch-time") => watch_time::report(ctx, request).await,
+        (Method::Get, "admin/activity") => activity::activity(ctx, request).await,
         (Method::Get, "storage") => storage::storage(ctx).await,
         (Method::Get, "tvs") => value(ctx.casts.list()),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,

@@ -384,3 +384,17 @@ async fn removing_someone_gives_the_downloads_they_started_to_the_oldest_admin()
     let jobs: i64 = sql.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0)).unwrap();
     assert_eq!((left, jobs), (0, 3), "their history goes and every download stays");
 }
+
+#[tokio::test]
+async fn screens_name_each_persons_open_sessions_once() {
+    let home = Home::new();
+    let maya = home.add("maya", Role::Admin, NOW - DAY).await;
+    let lg = "mozilla/5.0 (web0s; linux/smarttv) applewebkit/537.36 (khtml, like gecko) chrome/87.0 safari/537.36";
+    home.accounts.sign_in("maya", PASSWORD, false, Some(lg), LAPTOP, NOW - 13 * HOUR).await.unwrap();
+    let firefox = "mozilla/5.0 (x11; linux x86_64; rv:133.0) gecko/20100101 firefox/133.0";
+    for agent in [firefox, firefox, "curl/8.5.0"] {
+        home.accounts.sign_in("maya", PASSWORD, false, Some(agent), PHONE, NOW).await.unwrap();
+    }
+    let screens = home.accounts.screens(NOW).unwrap();
+    assert_eq!(screens[&maya.id].iter().collect::<Vec<_>>(), ["Firefox on Linux"], "the TV's session is closed");
+}
