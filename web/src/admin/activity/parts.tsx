@@ -77,7 +77,8 @@ export function Table<Row>({
   picked?: Person | null;
   /**
    * Makes each heading a button that sorts by its column: `by` is the heading sorted by now, `down` says
-   * largest first, and `press` gets the heading pressed. The caller orders `rows` to match.
+   * largest first, and `press` gets the heading pressed. The caller orders `rows` to match. A phone hides the
+   * headings, so its caller offers another way to sort.
    */
   sort?: { by: string; down: boolean; press: (head: string) => void };
 }) {
@@ -97,16 +98,19 @@ export function Table<Row>({
                 {column.label === "hidden" ? (
                   <span className="sr-only">{column.head}</span>
                 ) : sort ? (
-                  <button
-                    type="button"
-                    onClick={() => sort.press(column.head)}
-                    className={`inline-flex items-center gap-1 rounded-sm hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${column.numeric ? "flex-row-reverse" : ""}`}
-                  >
-                    {column.head}
-                    <span aria-hidden="true" className={sort.by === column.head ? "text-soft" : "invisible"}>
-                      {sort.down ? "↓" : "↑"}
-                    </span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => sort.press(column.head)}
+                      className={`inline-flex items-center gap-1 rounded-sm hover:text-ink max-sm:hidden pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${column.numeric ? "flex-row-reverse" : ""}`}
+                    >
+                      {column.head}
+                      <span aria-hidden="true" className={sort.by === column.head ? "text-soft" : "invisible"}>
+                        {sort.down ? "↓" : "↑"}
+                      </span>
+                    </button>
+                    <span className="sm:hidden">{column.head}</span>
+                  </>
                 ) : (
                   column.head
                 )}
