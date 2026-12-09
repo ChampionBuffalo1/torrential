@@ -680,11 +680,11 @@ busiest?: Busiest,
  */
 titles: Array<TopTitle>,
 /**
- * Films, episodes and link plays watched in the range.
+ * Films, episodes and link plays watched in the range, each counted once a person.
  */
 started: number,
 /**
- * Of those, the ones last left in the credits.
+ * Films and episodes last left in the credits in the range, each counted once a person.
  */
 finished: number,
 /**
@@ -743,7 +743,11 @@ name: string, kind: ActivityKind, what: string,
 /**
  * The screen, where the row records one.
  */
-where: string | null, ip: string | null, };
+where: string | null,
+/**
+ * None yet: no row records an address.
+ */
+ip: string | null, };
 
 export type ActivityPerson = { name: string,
 /**

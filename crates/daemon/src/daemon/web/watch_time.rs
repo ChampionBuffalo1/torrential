@@ -19,7 +19,7 @@ use super::super::owner::Command;
 use super::super::titles::watch_time::Hour;
 use super::{number, users, value};
 
-const DAY: i64 = 86_400;
+pub(super) const DAY: i64 = 86_400;
 /// Titles listed under What was watched.
 const TOP: usize = 5;
 
@@ -49,9 +49,9 @@ pub(super) enum Report {
         busiest: Option<Busiest>,
         /// The films, series and link plays watched most, most first.
         titles: Vec<TopTitle>,
-        /// Films, episodes and link plays watched in the range.
+        /// Films, episodes and link plays watched in the range, each counted once a person.
         started: u32,
-        /// Of those, the ones last left in the credits.
+        /// Films and episodes last left in the credits in the range, each counted once a person.
         finished: u32,
         /// Everyone who watched in the range, whoever `person` is.
         watching: u32,
@@ -139,7 +139,12 @@ pub(super) async fn report(ctx: &Ctx, request: &Request) -> Result<Value, Error>
     let Tally { buckets, kinds, change, heat, busiest, mut titles, watching, share } =
         tally(&span, &rows, person.as_ref());
     name(ctx, &mut titles).await?;
-    let (started, finished) = watch_time.started(span.start(), span.end(), person.as_ref())?;
+    let started = watch_time.started(span.start(), span.end(), person.as_ref())?;
+    let finished = ctx.history.finished(span.start(), span.end())?;
+    let finished = match &person {
+        Some(person) => finished.get(person).copied().unwrap_or(0),
+        None => finished.values().sum(),
+    };
     value(Report::On {
         buckets,
         kinds,
@@ -170,7 +175,7 @@ impl Span {
         Self::new(request.param("range").as_deref(), number(request, "offset")?.unwrap_or(0), now)
     }
 
-    fn new(range: Option<&str>, offset: i64, now: i64) -> Result<Self, Error> {
+    pub(super) fn new(range: Option<&str>, offset: i64, now: i64) -> Result<Self, Error> {
         if offset.abs() > 18 * 60 {
             return Err(Error::new(ErrorCode::Usage, format!("offset={offset} is not minutes from UTC")));
         }

@@ -13,14 +13,16 @@ use super::super::accounts::{User, UserId, screen};
 use super::super::ctx::Ctx;
 use super::super::history::{Did, Done};
 use super::super::http::Request;
-use super::watch_time::Span;
+use super::super::titles::watch_time::Total;
+use super::watch_time::{DAY, Span};
 use super::{number, users, value};
 
-const DAY: i64 = 86_400;
 /// Days of watch time each person's trend reads, today last.
 const TREND_DAYS: i64 = 14;
-const LIMIT: usize = 50;
-const MOST: usize = 200;
+/// One person's rows a page holds, unless `limit` says.
+const PAGE_ROWS: usize = 50;
+/// The most rows `limit` can ask for.
+const MOST_PAGE_ROWS: usize = 200;
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -67,6 +69,7 @@ pub(super) struct Row {
     /// The screen, where the row records one.
     #[serde(rename = "where")]
     place: Option<String>,
+    /// None yet: no row records an address.
     ip: Option<String>,
 }
 
@@ -86,7 +89,7 @@ pub(super) async fn activity(ctx: &Ctx, request: &Request) -> Result<Value, Erro
     let span = Span::parse(request, now)?;
     let picked = request.param("person").map(|name| users::named(ctx, &name)).transpose()?;
     let before = number::<i64>(request, "before")?.unwrap_or(i64::MAX);
-    let limit = number::<usize>(request, "limit")?.unwrap_or(LIMIT).clamp(1, MOST);
+    let limit = number::<usize>(request, "limit")?.unwrap_or(PAGE_ROWS).clamp(1, MOST_PAGE_ROWS);
     let users: Vec<User> = ctx.accounts.users(now)?.into_iter().map(|(user, _)| user).collect();
     let latest = ctx.history.newest()?;
     let last: HashMap<&UserId, i64> = latest.iter().map(|done| (&done.user, done.at)).collect();
@@ -109,42 +112,66 @@ fn people(
     span: &Span,
     now: i64,
 ) -> Result<Vec<Person>, Error> {
-    let place: HashMap<&UserId, usize> = users.iter().enumerate().map(|(i, user)| (&user.id, i)).collect();
-    let first = span.today() - TREND_DAYS + 1;
-    let mut hours = vec![0.0; users.len()];
-    let mut trend = vec![vec![0.0; TREND_DAYS as usize]; users.len()];
-    let mut yesterday = vec![0.0; users.len()];
     let watch_time = &ctx.titles.watch_time;
-    if watch_time.on() {
-        for row in watch_time.rows(span.start().min(span.utc(first)), span.end())? {
-            let Some(&i) = place.get(&row.user) else { continue };
-            let (day, watched) = (span.day(row.hour), row.seconds / 3600.0);
-            if row.hour >= span.start() {
-                hours[i] += watched;
-            }
-            if let Some(cell) = usize::try_from(day - first).ok().and_then(|d| trend[i].get_mut(d)) {
-                *cell += watched;
-            }
-            if day == span.today() - 1 && row.hour < now - DAY {
-                yesterday[i] += watched;
-            }
-        }
-    }
+    let totals = match watch_time.on() {
+        true => watch_time.totals(span.start().min(span.utc(span.today() - TREND_DAYS + 1)), span.end())?,
+        false => Vec::new(),
+    };
+    let mut times = times(span, &totals, now);
     let finished = ctx.history.finished(span.start(), span.end())?;
     let mut screens = ctx.accounts.screens(now)?;
     Ok(users
         .iter()
-        .enumerate()
-        .map(|(i, user)| Person {
-            name: user.name.clone(),
-            hours: hours[i],
-            finished: finished.get(&user.id).copied().unwrap_or(0),
-            days: std::mem::take(&mut trend[i]),
-            yesterday_so_far: yesterday[i],
-            screens: screens.remove(&user.id).unwrap_or_default().into_iter().collect(),
-            last: last.get(&user.id).copied().unwrap_or(user.added_at),
+        .map(|user| {
+            let time = times.remove(&user.id).unwrap_or_else(Time::none);
+            Person {
+                name: user.name.clone(),
+                hours: time.hours,
+                finished: finished.get(&user.id).copied().unwrap_or(0),
+                days: time.days,
+                yesterday_so_far: time.yesterday_so_far,
+                screens: screens.remove(&user.id).unwrap_or_default().into_iter().collect(),
+                last: last.get(&user.id).copied().unwrap_or(user.added_at),
+            }
         })
         .collect())
+}
+
+/// One person's watch time, in hours.
+#[derive(Debug, PartialEq)]
+struct Time {
+    /// In the range.
+    hours: f64,
+    /// Each of the trend's days, today last.
+    days: Vec<f64>,
+    /// Yesterday up to this time of day.
+    yesterday_so_far: f64,
+}
+
+impl Time {
+    fn none() -> Self {
+        Time { hours: 0.0, days: vec![0.0; TREND_DAYS as usize], yesterday_so_far: 0.0 }
+    }
+}
+
+/// Each person's [`Time`] from `totals`, their seconds by the hour, at `now`.
+fn times<'a>(span: &Span, totals: &'a [Total], now: i64) -> HashMap<&'a UserId, Time> {
+    let first = span.today() - TREND_DAYS + 1;
+    let mut times: HashMap<&UserId, Time> = HashMap::new();
+    for total in totals {
+        let time = times.entry(&total.user).or_insert_with(Time::none);
+        let (day, hours) = (span.day(total.hour), total.seconds / 3600.0);
+        if total.hour >= span.start() {
+            time.hours += hours;
+        }
+        if let Some(cell) = usize::try_from(day - first).ok().and_then(|d| time.days.get_mut(d)) {
+            *cell += hours;
+        }
+        if day == span.today() - 1 && total.hour < now - DAY {
+            time.yesterday_so_far += hours;
+        }
+    }
+    times
 }
 
 /// The film or episode `did` played, if it played one.
@@ -158,7 +185,7 @@ fn watched(did: &Did) -> Option<VideoRef> {
 /// `done` as Last activity shows it, its video named from `names`, unless its person is gone.
 fn row(done: Done, whose: &HashMap<&UserId, &str>, names: &HashMap<VideoRef, String>) -> Option<Row> {
     let name = (*whose.get(&done.user)?).to_string();
-    let (mut place, mut ip) = (None, None);
+    let mut place = None;
     let (kind, what) = match &done.did {
         Did::Watched { video, position, duration } => {
             let named = watched(&done.did).and_then(|video| names.get(&video)).unwrap_or(video);
@@ -174,14 +201,14 @@ fn row(done: Done, whose: &HashMap<&UserId, &str>, names: &HashMap<VideoRef, Str
         Did::Started { name, error: None } => (Kind::Download, format!("Started {name}")),
         Did::Started { name, error: Some(error) } => (Kind::Download, format!("{name} failed: {error}")),
         Did::Saved { name } => (Kind::Library, format!("Saved {name}")),
-        Did::SignedIn { agent, ip: from } => {
-            (place, ip) = (agent.as_deref().and_then(screen), from.clone());
+        Did::SignedIn { agent } => {
+            place = agent.as_deref().and_then(screen);
             (Kind::SignIn, "Signed in".to_string())
         }
         Did::Added { signed_in: true } => (Kind::Account, "Added".to_string()),
         Did::Added { signed_in: false } => (Kind::Account, "Added, never signed in".to_string()),
     };
-    Some(Row { at: done.at, name, kind, what, place, ip })
+    Some(Row { at: done.at, name, kind, what, place, ip: None })
 }
 
 #[cfg(test)]
@@ -220,7 +247,7 @@ mod tests {
     }
 
     /// The times of a page of Ada's rows, and whether more follow.
-    fn times(history: &History, before: i64, limit: usize) -> (Vec<i64>, bool) {
+    fn page_times(history: &History, before: i64, limit: usize) -> (Vec<i64>, bool) {
         let (done, more) = history.page(&UserId::from("ada"), 0, before, limit).unwrap();
         (done.iter().map(|done| done.at).collect(), more)
     }
@@ -229,8 +256,13 @@ mod tests {
     fn one_persons_rows_merge_every_source_newest_first() {
         let (conn, history, _dir) = db();
         add(&conn, "ada", NOW - 500, Some(NOW));
-        conn.execute("INSERT INTO jobs (id, info_hash, name, dir, selection, max_size, intent, error, added_at) VALUES ('a1', 'a1', 'Night.1080p', x'', 'all', 0, 'failed', 'the plays folder is full', 0)", []).unwrap();
-        conn.execute("INSERT INTO job_users VALUES ('a1', 'ada', 1, ?1)", [NOW - 300]).unwrap();
+        let job = "INSERT INTO jobs (id, info_hash, name, dir, selection, max_size, intent, error, added_at) \
+                   VALUES (?1, ?1, ?2, x'', 'all', 0, 'failed', 'the plays folder is full', ?3)";
+        conn.execute(job, params!["a1", "Night.1080p", NOW - 300]).unwrap();
+        // Handed to Ada long after it was added, so not hers to have started.
+        conn.execute(job, params!["a2", "Handed.Over", NOW - 9000]).unwrap();
+        conn.execute("INSERT INTO job_users VALUES ('a1', 'ada', 1, ?1)", [NOW - 240]).unwrap();
+        conn.execute("INSERT INTO job_users VALUES ('a2', 'ada', 1, ?1)", [NOW - 150]).unwrap();
         conn.execute(
             "INSERT INTO library (user, title, kind, name, saved_at) VALUES ('ada', 'tt0063350', 'film', 'Night', ?1)",
             [NOW - 200],
@@ -258,10 +290,7 @@ mod tests {
                 (Kind::Account, "Added"),
             ]
         );
-        assert_eq!(
-            (rows[4].place.as_deref(), rows[4].ip.as_deref()),
-            (Some("Firefox on Windows"), Some("192.168.1.5"))
-        );
+        assert_eq!((rows[4].place.as_deref(), rows[4].ip.as_deref()), (Some("Firefox on Windows"), None));
         assert!(!more);
     }
 
@@ -290,8 +319,28 @@ mod tests {
         for (video, at) in [("tt0000001", 100), ("tt0000002", 90), ("tt0000003", 90), ("tt0000004", 80)] {
             play(&conn, "ada", video, 0.0, NOW - at);
         }
-        assert_eq!(times(&history, i64::MAX, 2), (vec![NOW - 80, NOW - 90, NOW - 90], true));
-        assert_eq!(times(&history, NOW - 90, 2), (vec![NOW - 100, NOW - 900], false));
+        assert_eq!(page_times(&history, i64::MAX, 2), (vec![NOW - 80, NOW - 90, NOW - 90], true));
+        assert_eq!(page_times(&history, NOW - 90, 2), (vec![NOW - 100, NOW - 900], false));
+    }
+
+    #[test]
+    fn the_trend_reads_14_days_and_yesterday_up_to_this_time() {
+        let span = Span::new(Some("7d"), 0, NOW).unwrap();
+        let at = |days_ago: i64, hour: i64| Total {
+            user: UserId::from("ada"),
+            hour: span.utc(span.today() - days_ago) + hour * 3600,
+            seconds: 1800.0,
+        };
+        // NOW is 5:46 am UTC, so yesterday so far ends at 5:46 am yesterday.
+        let totals = [at(14, 23), at(13, 0), at(1, 1), at(1, 10), at(0, 0)];
+        let mut days = vec![0.0; 14];
+        days[0] = 0.5;
+        days[12] = 1.0;
+        days[13] = 0.5;
+        assert_eq!(
+            times(&span, &totals, NOW).remove(&UserId::from("ada")),
+            Some(Time { hours: 1.5, days, yesterday_so_far: 0.5 })
+        );
     }
 
     #[test]

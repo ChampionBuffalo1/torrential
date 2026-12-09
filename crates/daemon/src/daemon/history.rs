@@ -13,13 +13,15 @@ use super::accounts::UserId;
 use super::db::{Db, sql_error};
 
 /// Everything Last activity lists, one row each: when, whose, which kind (the order same-second
-/// rows show in), and what the kind needs.
+/// rows show in), and what the kind needs. A download's first player started it if they played it
+/// within the hour it was added; later, it was handed to them or no one had played it.
 const DONE: &str = "WITH done (at, user, kind, a, b, position, duration) AS ( \
     SELECT updated_at, user, 0, video, NULL, position, duration FROM watched \
-    UNION ALL SELECT job_users.added_at, job_users.user, 1, coalesce(jobs.name, jobs.id), jobs.error, NULL, NULL \
+    UNION ALL SELECT jobs.added_at, job_users.user, 1, coalesce(jobs.name, jobs.id), jobs.error, NULL, NULL \
         FROM job_users JOIN jobs ON jobs.id = job_users.job WHERE job_users.first = 1 AND jobs.incognito IS NULL \
+        AND job_users.added_at < jobs.added_at + 3600 \
     UNION ALL SELECT saved_at, user, 2, name, NULL, NULL, NULL FROM library \
-    UNION ALL SELECT added_at, user, 3, agent, seen_from, NULL, NULL FROM sessions \
+    UNION ALL SELECT added_at, user, 3, agent, NULL, NULL, NULL FROM sessions \
     UNION ALL SELECT added_at, id, 4, NULL, seen_at IS NOT NULL, NULL, NULL FROM users)";
 
 /// One thing a person did.
@@ -34,7 +36,7 @@ pub(crate) enum Did {
     Watched { video: String, position: f64, duration: Option<f64> },
     Started { name: String, error: Option<String> },
     Saved { name: String },
-    SignedIn { agent: Option<String>, ip: Option<String> },
+    SignedIn { agent: Option<String> },
     Added { signed_in: bool },
 }
 
@@ -116,7 +118,7 @@ fn done(r: &rusqlite::Row) -> rusqlite::Result<Done> {
         0 => Did::Watched { video: r.get(3)?, position: r.get(5)?, duration: r.get(6)? },
         1 => Did::Started { name: r.get(3)?, error: r.get(4)? },
         2 => Did::Saved { name: r.get(3)? },
-        3 => Did::SignedIn { agent: r.get(3)?, ip: r.get(4)? },
+        3 => Did::SignedIn { agent: r.get(3)? },
         _ => Did::Added { signed_in: r.get(4)? },
     };
     Ok(Done { at: r.get(0)?, user: r.get(1)?, did })
