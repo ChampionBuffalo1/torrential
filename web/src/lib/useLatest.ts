@@ -55,3 +55,20 @@ export function useAnswer<T>(ask: (signal: AbortSignal) => Promise<T>, deps: Dep
   );
   return answerFor(kept, deps);
 }
+
+/**
+ * `ask`, except that callers who ask for the same key while its request is on its way share that
+ * request, which goes on when one of them stops waiting.
+ */
+export function sharing<K, T>(ask: (key: K) => Promise<T>): (key: K) => Promise<T> {
+  const asking = new Map<string, Promise<T>>();
+  return (key) => {
+    const id = JSON.stringify(key);
+    let answer = asking.get(id);
+    if (!answer) {
+      answer = ask(key).finally(() => asking.delete(id));
+      asking.set(id, answer);
+    }
+    return answer;
+  };
+}

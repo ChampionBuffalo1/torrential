@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { ENGINE_UNREACHABLE } from "../api";
-import { answerFor, latest } from "./useLatest";
+import { answerFor, latest, sharing } from "./useLatest";
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -46,4 +46,17 @@ test("an answer shows only for the deps it was asked for", () => {
   expect(answerFor({ deps: ["Ava", "30d"], answer }, ["Ava", "30d"])).toBe(answer);
   expect(answerFor({ deps: ["Ava", "30d"], answer }, ["Ava", "7d"])).toEqual(asking);
   expect(answerFor({ deps: ["Ava"], answer }, ["Ava", "30d"])).toEqual(asking);
+});
+
+test("asks for one key at once share a request, and a later ask makes a new one", async () => {
+  const asked: string[] = [];
+  const ask = sharing(async (name: string) => {
+    asked.push(name);
+    return name.length;
+  });
+  const [ava, again, bo] = [ask("Ava"), ask("Ava"), ask("Bo")];
+  expect(again).toBe(ava);
+  expect(await Promise.all([ava, bo])).toEqual([3, 2]);
+  await ask("Ava");
+  expect(asked).toEqual(["Ava", "Bo", "Ava"]);
 });
