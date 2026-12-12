@@ -239,6 +239,8 @@ struct Run {
     dir: PathBuf,
     /// ffmpeg's number for its first file.
     first: u32,
+    /// The segment the player asked for that started this run.
+    sought: Option<u32>,
     /// What turns ffmpeg's number for a file into the segment it is, once the first file is written.
     shift: Option<i64>,
     complaint: Arc<Mutex<Vec<u8>>>,
@@ -477,42 +479,18 @@ impl Play {
     }
 
     fn segment(&self, n: u32) -> Next {
-        let Some(run) = &self.run else { return Next::Start(n) };
-        let Some(shift) = run.shift else {
-            return match run.exit {
-                _ if run.stopped => Next::Start(n),
-                None if self.grid.is_none() || (run.first..=run.first + NEAR as u32).contains(&n) => Next::Wait,
-                None => Next::Start(n),
-                Some(true) => Next::Fail(ended_early(self.grid.map(|grid| grid.start(n)))),
-                Some(false) => Next::Fail(run.failure()),
-            };
-        };
-        let file = i64::from(n) - shift;
-        if file < i64::from(run.first) {
-            return Next::Start(n);
-        }
-        let path = run.file(file);
-        if path.exists() {
-            return Next::Serve(path);
-        }
-        if run.stopped {
-            return Next::Start(n);
-        }
-        let newest = run.newest().unwrap_or(i64::from(run.first) - 1);
-        match run.exit {
-            None if file <= newest + NEAR => Next::Wait,
+        match &self.run {
+            Some(run) => run.segment(n, self.grid),
             None => Next::Start(n),
-            Some(true) => Next::Fail(ended_early(self.grid.map(|grid| grid.start(n)))),
-            Some(false) => Next::Fail(run.failure()),
         }
     }
 
     /// Stops the running ffmpeg, if any, and starts one at segment `n`.
     fn start(&mut self, n: u32) -> Result<(), Error> {
         self.stop();
-        let (at, first) = match self.grid {
-            Some(grid) => (grid.start(n), n),
-            None => (self.begin, 0),
+        let (at, first, sought) = match self.grid {
+            Some(grid) => (grid.start(n), n, Some(n)),
+            None => (self.begin, 0, None),
         };
         self.runs += 1;
         let dir = self.root.join(format!("{}-{}", self.key, self.runs));
@@ -556,6 +534,7 @@ impl Play {
             child: Some(child),
             dir,
             first,
+            sought,
             shift: None,
             complaint,
             heard,
@@ -630,6 +609,44 @@ impl Run {
 
     fn newest(&self) -> Option<i64> {
         self.files().into_iter().max()
+    }
+
+    /// How to answer a player asking for segment `n`. Waits only for a file this run will still write.
+    fn segment(&self, n: u32, grid: Option<Grid>) -> Next {
+        let ended = || Next::Fail(ended_early(grid.map(|grid| grid.start(n))));
+        let Some(shift) = self.shift else {
+            return match self.exit {
+                _ if self.stopped => Next::Start(n),
+                None if grid.is_none() || (self.first..=self.first + NEAR as u32).contains(&n) => Next::Wait,
+                None => Next::Start(n),
+                Some(true) => ended(),
+                Some(false) => Next::Fail(self.failure()),
+            };
+        };
+        let first = i64::from(self.first);
+        let mut file = i64::from(n) - shift;
+        if file < first {
+            // A run started for `n` that began past it would begin there again if restarted.
+            if self.sought != Some(n) {
+                return Next::Start(n);
+            }
+            file = first;
+        }
+        let path = self.file(file);
+        if path.exists() {
+            return Next::Serve(path);
+        }
+        let newest = self.newest().unwrap_or(first - 1);
+        // Written and since deleted behind the player, or never to come from a stopped run.
+        if self.stopped || file <= newest {
+            return Next::Start(n);
+        }
+        match self.exit {
+            None if file <= newest + NEAR => Next::Wait,
+            None => Next::Start(n),
+            Some(true) => ended(),
+            Some(false) => Next::Fail(self.failure()),
+        }
     }
 
     /// Pauses or resumes ffmpeg. Says whether it worked.
@@ -821,6 +838,90 @@ mod tests {
         let copied = Grid::new(20.0, 60.0).playlist(Picture::Copy, 20.0);
         assert!(!copied.contains("INDEPENDENT"), "{copied}");
         assert!(copied.contains("#EXT-X-START:TIME-OFFSET=20.000,PRECISE=YES\n"), "{copied}");
+    }
+
+    /// A run started at segment `first`, with files `written` on disk.
+    fn run(dir: &Path, first: u32, sought: Option<u32>, shift: Option<i64>, written: &[i64]) -> Run {
+        for file in written {
+            std::fs::write(dir.join(format!("{file}.m4s")), b"").unwrap();
+        }
+        Run {
+            child: None,
+            dir: dir.to_path_buf(),
+            first,
+            sought,
+            shift,
+            complaint: Arc::default(),
+            heard: Arc::default(),
+            exit: None,
+            paused: false,
+            stopped: false,
+        }
+    }
+
+    fn says(next: Next) -> String {
+        match next {
+            Next::Serve(path) => format!("serve {}", path.file_name().unwrap().to_string_lossy()),
+            Next::Wait => "wait".into(),
+            Next::Start(n) => format!("start {n}"),
+            Next::Fail(error) => format!("fail {:?}", error.code),
+            Next::List(..) => "list".into(),
+        }
+    }
+
+    #[test]
+    fn a_segment_is_waited_for_only_while_its_run_will_still_write_it() {
+        let grid = Some(Grid::new(0.0, 5400.0));
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = || {
+            let dir = dir.path().join(format!("{}", std::fs::read_dir(dir.path()).unwrap().count()));
+            std::fs::create_dir(&dir).unwrap();
+            dir
+        };
+        let ask = |run: &Run, n| says(run.segment(n, grid));
+
+        // ffmpeg began at 0 and wrote 20 to 50; tidying deleted what is behind.
+        let at = fresh();
+        let mut playing = run(&at, 0, None, Some(0), &(20..=50).collect::<Vec<_>>());
+        assert_eq!(ask(&playing, 30), "serve 30.m4s");
+        assert_eq!(ask(&playing, 52), "wait", "ffmpeg writes it next");
+        assert_eq!(ask(&playing, 60), "start 60", "too far ahead to wait for");
+        assert_eq!(ask(&playing, 5), "start 5", "deleted behind the player, never to be written again");
+        playing.paused = true;
+        assert_eq!(ask(&playing, 5), "start 5");
+        playing.exit = Some(true);
+        assert_eq!(ask(&playing, 5), "start 5", "a run that finished still restarts for what it deleted");
+        assert_eq!(ask(&playing, 60), "fail NotFound", "a run that finished wrote all there is");
+        playing.exit = Some(false);
+        assert_eq!(ask(&playing, 5), "start 5");
+        assert_eq!(ask(&playing, 60), "fail Internal");
+
+        let at = fresh();
+        let mut stopped = run(&at, 0, None, Some(0), &[10, 11]);
+        stopped.stopped = true;
+        assert_eq!((ask(&stopped, 11), ask(&stopped, 12)), ("serve 11.m4s".into(), "start 12".into()));
+
+        // A seek to 100 started ffmpeg at the keyframe nearest segment 99, so its file 100 is segment 99.
+        let at = fresh();
+        let early = run(&at, 100, Some(100), Some(-1), &[100, 101]);
+        assert_eq!((ask(&early, 99), ask(&early, 100)), ("serve 100.m4s".into(), "serve 101.m4s".into()));
+        assert_eq!(ask(&early, 98), "start 98", "before what this run began at");
+
+        // That keyframe fell nearest segment 101 instead: another run at 100 would begin there too.
+        let at = fresh();
+        let late = run(&at, 100, Some(100), Some(1), &[100, 101]);
+        assert_eq!(ask(&late, 100), "serve 100.m4s", "the run started for it serves its first file");
+        assert_eq!(ask(&late, 101), "serve 100.m4s");
+        let at = fresh();
+        let opening = run(&at, 0, None, Some(750), &[0]);
+        assert_eq!(ask(&opening, 0), "start 0", "the first run began where the player did, not at segment 0");
+
+        // ffmpeg has not written its first file yet.
+        let at = fresh();
+        let mut starting = run(&at, 100, Some(100), None, &[]);
+        assert_eq!((ask(&starting, 102), ask(&starting, 110)), ("wait".into(), "start 110".into()));
+        starting.stopped = true;
+        assert_eq!(ask(&starting, 100), "start 100");
     }
 
     fn mp4_box(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
