@@ -580,12 +580,66 @@ impl StandIns {
 /// The ID a player gives its play of a file.
 const PLAY: &str = "play-0001";
 
-/// The body of an ffmpeg stand-in that writes what ffmpeg writes for HLS, into the folder of the
-/// playlist it is given: an init segment, and the first segment, named by its number.
-const WRITES_HLS: &str = r#"case "$*" in *-hls_segment_filename*)
-  for arg; do [ "$prev" = -start_number ] && n=$arg; prev=$arg; done
-  dir=$(dirname "$arg"); printf init > "$dir/init.mp4"; printf "seg$n" > "$dir/$n.m4s";;
-esac"#;
+/// Writes fragmented MP4 as ffmpeg writes it into `dir`, for `streams` to read: `init.mp4`, and
+/// `<k>.frag` for the keyframe at 2 + 4k seconds of `FILM`, whose `mdat` says `kf<second>` after
+/// `pad` bytes.
+fn keyframes(dir: &Path, pad: usize) {
+    let boxed = |kind: &[u8], parts: &[&[u8]]| {
+        let body = parts.concat();
+        [&(body.len() as u32 + 8).to_be_bytes()[..], kind, &body].concat()
+    };
+    let tkhd = boxed(b"tkhd", &[&[0; 12], &1u32.to_be_bytes(), &[0; 4]]);
+    let mdhd = boxed(b"mdhd", &[&[0; 12], &1000u32.to_be_bytes(), &[0; 8]]);
+    let moov = boxed(b"moov", &[&boxed(b"trak", &[&tkhd, &boxed(b"mdia", &[&mdhd])])]);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("init.mp4"), [boxed(b"ftyp", &[b"iso5"]), moov].concat()).unwrap();
+    for k in 0..1350u64 {
+        let second = 2 + 4 * k;
+        let tfhd = boxed(b"tfhd", &[&[0, 2, 0, 0], &1u32.to_be_bytes()]);
+        let tfdt = boxed(b"tfdt", &[&[1, 0, 0, 0], &(second * 1000).to_be_bytes()]);
+        let moof = boxed(b"moof", &[&boxed(b"traf", &[&tfhd, &tfdt])]);
+        let mdat = boxed(b"mdat", &[&vec![0; pad], format!("kf{second}").as_bytes()]);
+        std::fs::write(dir.join(format!("{k}.frag")), [moof, mdat].concat()).unwrap();
+    }
+}
+
+/// The body of an ffmpeg stand-in that writes to stdout what `keyframes` left in `dir`, from the
+/// keyframe at or before its `-ss`. It runs `first` before, and `then` after.
+fn streams(dir: &Path, first: &str, then: &str) -> String {
+    format!(
+        r#"case "$*" in *frag_keyframe*)
+  {first}
+  t=0; for arg; do [ "$prev" = -ss ] && t=$arg; prev=$arg; done
+  dir='{}'; k=$(( (${{t%.*}} - 2) / 4 )); [ $k -lt 0 ] && k=0
+  cat "$dir/init.mp4"; while [ -f "$dir/$k.frag" ]; do cat "$dir/$k.frag"; k=$((k + 1)); done
+  {then};;
+esac"#,
+        dir.display()
+    )
+}
+
+/// The `kf<second>` marks of the keyframes a segment holds.
+fn keys(segment: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(segment);
+    let marks = text.match_indices("kf").map(|(at, _)| &text[at..]);
+    marks.map(|mark| mark.chars().take_while(|c| *c != '\0' && !c.is_whitespace()).collect::<String>()).collect()
+}
+
+/// The `-ss` of each conversion ffmpeg was asked for, or "0" for one from the start.
+fn runs(tools: &StandIns) -> Vec<String> {
+    let runs = tools.calls().into_iter().filter(|call| call.contains("frag_keyframe"));
+    runs.map(|run| run.split(" -ss ").nth(1).map_or("0".into(), |t| t.split(' ').next().unwrap().to_string())).collect()
+}
+
+/// The segments the play `play` stored.
+fn stored(h: &Harness, play: &str) -> Vec<u32> {
+    let store = h.dir.path().join(format!("hls/{play}.store"));
+    let names = std::fs::read_dir(store).map(|entries| entries.flatten().collect::<Vec<_>>()).unwrap_or_default();
+    let mut stored: Vec<u32> =
+        names.iter().filter_map(|entry| entry.file_name().to_str()?.strip_suffix(".m4s")?.parse().ok()).collect();
+    stored.sort();
+    stored
+}
 
 /// The HLS of file 0 of download `id` with the file's own audio and picture, and `part` of it.
 fn hls(id: &str, play: &str, part: &str) -> String {
@@ -614,7 +668,9 @@ async fn playing(h: &Harness, n: u8) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes() {
     let h = Harness::new();
-    let tools = StandIns::install(&h, FILM, WRITES_HLS);
+    let frames = h.dir.path().join("frames");
+    keyframes(&frames, 0);
+    let tools = StandIns::install(&h, FILM, &streams(&frames, "", "exec sleep 600"));
     // It asks for the file at the URL it is given, as ffprobe does, and fails when that is refused.
     let calls = tools.dir.join("calls").display().to_string();
     let probe = tools.dir.join("probe.json").display().to_string();
@@ -650,29 +706,24 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
     assert_eq!(status, 200, "{playlist}");
     assert!(headers.contains("content-type: application/vnd.apple.mpegurl\n"), "{headers}");
     assert!(headers.contains("cache-control: no-store\n"), "{headers}");
-    // The stand-in writes no MP4, so the grid falls on where the player began.
+    // The grid falls on ffmpeg's first keyframe, the one before where the player began.
     assert!(playlist.starts_with("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n"), "{playlist}");
-    assert!(playlist.contains("#EXT-X-START:TIME-OFFSET=3000.500,PRECISE=YES\n"), "{playlist}");
-    assert!(playlist.contains("#EXTINF:0.500,\n0.m4s\n#EXTINF:4.000,\n1.m4s\n"), "{playlist}");
-    assert!(playlist.ends_with("#EXTINF:3.500,\n1350.m4s\n#EXT-X-ENDLIST\n"), "{playlist}");
+    assert!(playlist.contains("#EXT-X-START:TIME-OFFSET=2998.000,PRECISE=YES\n"), "{playlist}");
+    assert!(playlist.contains("#EXTINF:2.000,\n0.m4s\n#EXTINF:4.000,\n1.m4s\n"), "{playlist}");
+    assert!(playlist.ends_with("#EXTINF:2.000,\n1350.m4s\n#EXT-X-ENDLIST\n"), "{playlist}");
     let (status, headers, init) = fetch(&h, "GET", &format!("{base}/init.mp4"), &[], "").await;
-    assert_eq!((status, init.as_slice()), (200, &b"init"[..]));
+    assert_eq!((status, &init[4..8]), (200, &b"ftyp"[..]));
     assert!(headers.contains("content-type: video/mp4\n"), "{headers}");
-    let (status, _, segment) = fetch(&h, "GET", &format!("{base}/751.m4s"), &[], "").await;
-    assert_eq!((status, segment.as_slice()), (200, &b"seg0"[..]), "ffmpeg's first file is the segment it began in");
+    let (status, _, segment) = fetch(&h, "GET", &format!("{base}/750.m4s"), &[], "").await;
+    assert_eq!((status, keys(&segment)), (200, vec!["kf2998".to_string()]), "the segment the player begins in");
     assert_eq!(tools.calls()[1], "ffmpeg -version", "whether this ffmpeg paces its reading is asked once");
-    let run = &tools.calls()[2];
-    let start = format!(
-        "ffmpeg -v error -nostdin -ss 3000.500 -copyts -i {url} -map 0:0 -c:v copy -tag:v hvc1 -map 0:2 -c:a copy \
-         -bsf:a noise=drop=lt(pts\\,0) -map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f hls \
-         -hls_time 4 -hls_segment_type fmp4 \
-         -hls_fmp4_init_filename init.mp4 -hls_segment_filename "
-    );
-    assert!(run.contains(" -hls_segment_options movflags=+frag_discont "), "{run}");
-    assert!(run.starts_with(&start), "{run}");
-    assert!(
-        run.contains(" -start_number 0 -hls_list_size 0 -hls_playlist_type event -hls_flags split_by_time+temp_file "),
-        "{run}"
+    assert_eq!(
+        tools.calls()[2],
+        format!(
+            "ffmpeg -v error -nostdin -ss 3000.500 -copyts -i {url} -map 0:0 -c:v copy -tag:v hvc1 -map 0:2 -c:a copy \
+             -bsf:a noise=drop=lt(pts\\,0) -map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f mp4 \
+             -movflags +frag_keyframe+empty_moov+default_base_moof+frag_discont pipe:1"
+        )
     );
     let (status, headers, _) = fetch(&h, "GET", &format!("/api/subtitles?id={id}&file=0&stream=3&t=60"), &[], "").await;
     assert_eq!(status, 200);
@@ -798,7 +849,8 @@ const FETCH: [&str; 1] = ["Content-Type: application/json"];
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_file_to_convert_fetches_ffmpeg_once_for_everyone_who_asks() {
     let calls = tempfile::tempdir().unwrap();
-    let archive = archive(&calls.path().join("calls"), FILM, WRITES_HLS);
+    keyframes(calls.path(), 0);
+    let archive = archive(&calls.path().join("calls"), FILM, &streams(calls.path(), "", "exec sleep 600"));
     let (url, asked) = serve(archive.clone()).await;
     let outside = Outside { fetch: Fetch::Build(build(url, &archive)), ..Outside::default() };
     let h = Harness::with_outside(fake::Search::new(fake::isos()), outside);
@@ -1053,9 +1105,10 @@ async fn ffmpeg_is_not_fetched_into_a_folder_other_users_can_change() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_seek_past_what_ffmpeg_wrote_starts_another_in_its_place() {
     let h = Harness::new();
-    let pids = h.dir.path().join("pids");
-    let body = WRITES_HLS.replace(";;", &format!("; echo $$ >> '{}'; exec sleep 600;;", pids.display()));
-    let tools = StandIns::install(&h, FILM, &body);
+    let (pids, frames) = (h.dir.path().join("pids"), h.dir.path().join("frames"));
+    keyframes(&frames, 0);
+    let tools =
+        StandIns::install(&h, FILM, &streams(&frames, &format!("echo $$ >> '{}'", pids.display()), "exec sleep 600"));
     let id = playing(&h, 65).await;
     let (status, _, playlist) = fetch(&h, "GET", &hls(&id, PLAY, "index.m3u8"), &[], "").await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&playlist));
@@ -1064,8 +1117,8 @@ async fn a_seek_past_what_ffmpeg_wrote_starts_another_in_its_place() {
     assert!(running(first));
 
     let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "200.m4s"), &[], "").await;
-    assert_eq!((status, segment.as_slice()), (200, &b"seg200"[..]));
-    assert!(tools.calls().iter().any(|call| call.contains("-ss 800.000 ") && call.contains("-start_number 200 ")));
+    assert_eq!((status, keys(&segment)), (200, vec!["kf798".to_string()]));
+    assert_eq!(runs(&tools), ["0", "794.000"], "from the segment before, which may hold the moment sought");
     let deadline = Instant::now() + Duration::from_secs(10);
     while running(first) {
         assert!(Instant::now() < deadline, "the first ffmpeg (pid {first}) outlived the seek");
@@ -1075,53 +1128,39 @@ async fn a_seek_past_what_ffmpeg_wrote_starts_another_in_its_place() {
     assert!(running(second));
 }
 
-// Its ffmpeg and ffprobe stand-ins are shell scripts, and it reads whether ffmpeg is paused in /proc.
-#[cfg(target_os = "linux")]
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn ffmpeg_far_ahead_of_the_player_pauses_and_goes_on_once_the_player_nears_it() {
+async fn ffmpeg_far_ahead_of_the_player_waits_and_goes_on_once_the_player_nears_it() {
     let h = Harness::new();
-    let pids = h.dir.path().join("pids");
-    let body = format!(
-        r#"case "$*" in *-hls_segment_filename*)
-  for arg; do [ "$prev" = -start_number ] && n=$arg; prev=$arg; done
-  echo $$ >> '{}'; dir=$(dirname "$arg"); printf init > "$dir/init.mp4"
-  i=$n; while [ $i -lt $((n + 60)) ]; do printf "seg$i" > "$dir/$i.m4s"; i=$((i + 1)); done
-  exec sleep 600;;
-esac"#,
-        pids.display()
-    );
-    let tools = StandIns::install(&h, FILM, &body);
+    let frames = h.dir.path().join("frames");
+    // More than the pipe holds, so ffmpeg waits on it.
+    keyframes(&frames, 1024);
+    let tools = StandIns::install(&h, FILM, &streams(&frames, "", "exec sleep 600"));
     let id = playing(&h, 70).await;
     let (status, _, playlist) = fetch(&h, "GET", &hls(&id, PLAY, "index.m3u8"), &[], "").await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&playlist));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let pid = loop {
-        assert!(Instant::now() < deadline, "ffmpeg never started");
-        if let Some(pid) = std::fs::read_to_string(&pids).ok().and_then(|pids| pids.trim().parse::<u32>().ok()) {
-            break pid;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    let state = |pid: u32| {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        stat[stat.rfind(')').unwrap() + 2..].chars().next().unwrap()
-    };
-    let until = move |paused: bool| async move {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while (state(pid) == 'T') != paused {
-            assert!(Instant::now() < deadline, "ffmpeg (pid {pid}) is {:?}, not paused: {paused}", state(pid));
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    let until = |least: u32| {
+        let h = &h;
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while stored(h, PLAY).last().is_none_or(|last| *last < least) {
+                assert!(Instant::now() < deadline, "ffmpeg stored only {:?}", stored(h, PLAY).last());
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     };
-    until(true).await;
-    let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "0.m4s"), &[], "").await;
-    assert_eq!((status, segment.as_slice()), (200, &b"seg0"[..]), "what a paused ffmpeg wrote is served");
+    until(46).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let ahead = *stored(&h, PLAY).last().unwrap();
+    assert!(ahead < 80, "it stores about 45 segments past the player, not {ahead}");
+    let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "1.m4s"), &[], "").await;
+    assert_eq!((status, keys(&segment)), (200, vec!["kf2".to_string()]), "what is stored is served");
 
     let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "20.m4s"), &[], "").await;
-    assert_eq!((status, segment.as_slice()), (200, &b"seg20"[..]));
-    until(false).await;
-    let runs = tools.calls().iter().filter(|call| call.contains("-hls_segment_filename")).count();
-    assert_eq!(runs, 1, "the same ffmpeg goes on, and no other starts");
+    assert_eq!((status, keys(&segment)), (200, vec!["kf78".to_string()]));
+    until(65).await;
+    assert_eq!(runs(&tools), ["0"], "the same ffmpeg goes on, and no other starts");
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
@@ -1129,33 +1168,65 @@ esac"#,
 #[tokio::test(flavor = "multi_thread")]
 async fn a_seek_back_plays_what_an_earlier_ffmpeg_converted() {
     let h = Harness::new();
-    let body = r#"case "$*" in *-hls_segment_filename*)
-  for arg; do [ "$prev" = -start_number ] && n=$arg; prev=$arg; done
-  dir=$(dirname "$arg"); printf init > "$dir/init.mp4"
-  i=$n; while [ $i -lt $((n + 40)) ]; do printf "seg$i" > "$dir/$i.m4s"; i=$((i + 1)); done
-  exec sleep 600;;
-esac"#;
-    let tools = StandIns::install(&h, FILM, body);
+    let frames = h.dir.path().join("frames");
+    keyframes(&frames, 0);
+    let tools = StandIns::install(&h, FILM, &streams(&frames, "", "exec sleep 600"));
     let id = playing(&h, 71).await;
     let (status, _, playlist) = fetch(&h, "GET", &hls(&id, PLAY, "index.m3u8"), &[], "").await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&playlist));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while stored(&h, PLAY).len() < 40 {
+        assert!(Instant::now() < deadline, "ffmpeg stored only {:?}", stored(&h, PLAY));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "30.m4s"), &[], "").await;
-    assert_eq!((status, segment.as_slice()), (200, &b"seg30"[..]));
+    assert_eq!((status, keys(&segment)), (200, vec!["kf118".to_string()]));
     let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "200.m4s"), &[], "").await;
-    assert_eq!((status, segment.as_slice()), (200, &b"seg200"[..]));
-    let runs =
-        || -> Vec<String> { tools.calls().into_iter().filter(|call| call.contains("-hls_segment_filename")).collect() };
-    assert_eq!(runs().len(), 2);
+    assert_eq!((status, keys(&segment)), (200, vec!["kf798".to_string()]));
+    assert_eq!(runs(&tools), ["0", "794.000"]);
 
-    for n in [2, 30, 39] {
+    for (n, key) in [(2, "kf6"), (30, "kf118"), (39, "kf154")] {
         let url = hls(&id, PLAY, &format!("{n}.m4s"));
         let back = tokio::time::timeout(Duration::from_secs(10), fetch(&h, "GET", &url, &[], ""));
         let (status, _, segment) = back.await.expect("a seek back to what was converted waits on nothing");
-        assert_eq!((status, segment), (200, format!("seg{n}").into_bytes()));
+        assert_eq!((status, keys(&segment)), (200, vec![key.to_string()]));
     }
-    let restarted =
-        runs().into_iter().filter(|run| run.contains("-start_number 2 ") || run.contains("-start_number 30 "));
-    assert_eq!(restarted.count(), 0, "{:?}", runs());
+    let behind: Vec<String> =
+        runs(&tools).into_iter().filter(|t| t != "0" && t.parse::<f64>().unwrap() < 160.0).collect();
+    assert!(behind.is_empty(), "what is stored is not converted again: {:?}", runs(&tools));
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_newest_request_moves_ffmpeg() {
+    let h = Harness::new();
+    // The first run streams. A run for a seek writes nothing, so its requests wait.
+    let frames = h.dir.path().join("frames");
+    keyframes(&frames, 0);
+    let seen = frames.join("seen");
+    let first = format!("[ -f '{}' ] && exec sleep 600; touch '{}'", seen.display(), seen.display());
+    let tools = StandIns::install(&h, FILM, &streams(&frames, &first, "exec sleep 600"));
+    let id = playing(&h, 72).await;
+    let (status, _, playlist) = fetch(&h, "GET", &format!("{}?t=3000.5", hls(&id, PLAY, "index.m3u8")), &[], "").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&playlist));
+    let runs = || runs(&tools);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(runs(), ["3000.500"], "ffmpeg stays where the player begins, not at segment 0");
+
+    let (first, later) = (hls(&id, PLAY, "100.m4s"), hls(&id, PLAY, "300.m4s"));
+    let abandoned = tokio::time::timeout(Duration::from_secs(10), get(&h, &first));
+    let newer = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let _ = tokio::time::timeout(Duration::from_millis(1500), get(&h, &later)).await;
+    };
+    let (answer, ()) = tokio::join!(abandoned, newer);
+    let answer = answer.expect("a request a later one replaced ends");
+    assert_eq!(
+        error(&answer),
+        (503, "interrupted", &*format!("a later request of play {PLAY} took the place of segment 100"))
+    );
+    assert_eq!(runs(), ["3000.500", "394.000", "1194.000"], "the request given up on never takes ffmpeg back");
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
@@ -1163,7 +1234,9 @@ esac"#;
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_play_never_takes_the_place_of_one_in_use() {
     let h = Harness::new();
-    StandIns::install(&h, FILM, WRITES_HLS);
+    let frames = h.dir.path().join("frames");
+    keyframes(&frames, 0);
+    StandIns::install(&h, FILM, &streams(&frames, "", "exec sleep 600"));
     let id = playing(&h, 69).await;
     for n in 0..8 {
         let (status, _, body) = fetch(&h, "GET", &hls(&id, &format!("play-{n:04}"), "index.m3u8"), &[], "").await;
@@ -1171,8 +1244,8 @@ async fn a_new_play_never_takes_the_place_of_one_in_use() {
     }
     let refused = get(&h, &hls(&id, "play-0008", "index.m3u8")).await;
     assert_eq!(error(&refused), (503, "interrupted", "the engine is streaming 8 videos already"));
-    let (status, _, segment) = fetch(&h, "GET", &hls(&id, "play-0000", "0.m4s"), &[], "").await;
-    assert_eq!((status, segment.as_slice()), (200, &b"seg0"[..]), "the plays in use keep streaming");
+    let (status, _, segment) = fetch(&h, "GET", &hls(&id, "play-0000", "1.m4s"), &[], "").await;
+    assert_eq!((status, keys(&segment)), (200, vec!["kf2".to_string()]), "the plays in use keep streaming");
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
@@ -1187,12 +1260,18 @@ async fn a_file_ffmpeg_cannot_read_is_an_error_and_not_an_empty_video() {
     assert_eq!(error(&answer), (500, "internal", "ffmpeg cannot convert this file: EBML header parsing failed"));
 
     // ffmpeg failing after it wrote some video fails the segments it did not write.
-    let failing = WRITES_HLS.replace(";;", "; echo 'Invalid data found when processing input' >&2; exit 1;;");
+    let frames = h.dir.path().join("frames");
+    keyframes(&frames, 0);
+    let f = frames.display();
+    let failing = format!(
+        "case \"$*\" in *frag_keyframe*) cat '{f}/init.mp4' '{f}/0.frag' '{f}/1.frag' '{f}/2.frag'; \
+         echo 'Invalid data found when processing input' >&2; exit 1;; esac"
+    );
     StandIns::install(&h, FILM, &failing);
     let (status, _, segment) = fetch(&h, "GET", &hls(&id, "play-0002", "index.m3u8"), &[], "").await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&segment));
-    assert_eq!(fetch(&h, "GET", &hls(&id, "play-0002", "0.m4s"), &[], "").await.2, b"seg0");
-    let answer = get(&h, &hls(&id, "play-0002", "1.m4s")).await;
+    assert_eq!(keys(&fetch(&h, "GET", &hls(&id, "play-0002", "1.m4s"), &[], "").await.2), ["kf2"]);
+    let answer = get(&h, &hls(&id, "play-0002", "3.m4s")).await;
     assert_eq!(
         error(&answer),
         (500, "internal", "ffmpeg cannot convert this file: Invalid data found when processing input")

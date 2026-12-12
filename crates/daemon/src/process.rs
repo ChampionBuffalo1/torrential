@@ -14,19 +14,6 @@ pub fn interrupt(pid: u32) {
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
 }
 
-/// Pauses the process `pid`, or resumes it, as SIGSTOP and SIGCONT do. Says whether it worked.
-#[cfg(unix)]
-pub fn hold(pid: u32, paused: bool) -> bool {
-    let signal = if paused { libc::SIGSTOP } else { libc::SIGCONT };
-    unsafe { libc::kill(pid as libc::pid_t, signal) == 0 }
-}
-
-/// Windows has no signal that pauses a process.
-#[cfg(windows)]
-pub fn hold(_pid: u32, _paused: bool) -> bool {
-    false
-}
-
 /// Waits until this process is asked to stop: SIGTERM, or Ctrl-C in its terminal.
 #[cfg(unix)]
 pub async fn asked_to_stop() {
