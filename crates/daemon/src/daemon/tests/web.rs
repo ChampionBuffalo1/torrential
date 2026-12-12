@@ -1127,6 +1127,40 @@ esac"#,
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn a_seek_back_plays_what_an_earlier_ffmpeg_converted() {
+    let h = Harness::new();
+    let body = r#"case "$*" in *-hls_segment_filename*)
+  for arg; do [ "$prev" = -start_number ] && n=$arg; prev=$arg; done
+  dir=$(dirname "$arg"); printf init > "$dir/init.mp4"
+  i=$n; while [ $i -lt $((n + 40)) ]; do printf "seg$i" > "$dir/$i.m4s"; i=$((i + 1)); done
+  exec sleep 600;;
+esac"#;
+    let tools = StandIns::install(&h, FILM, body);
+    let id = playing(&h, 71).await;
+    let (status, _, playlist) = fetch(&h, "GET", &hls(&id, PLAY, "index.m3u8"), &[], "").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&playlist));
+    let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "30.m4s"), &[], "").await;
+    assert_eq!((status, segment.as_slice()), (200, &b"seg30"[..]));
+    let (status, _, segment) = fetch(&h, "GET", &hls(&id, PLAY, "200.m4s"), &[], "").await;
+    assert_eq!((status, segment.as_slice()), (200, &b"seg200"[..]));
+    let runs =
+        || -> Vec<String> { tools.calls().into_iter().filter(|call| call.contains("-hls_segment_filename")).collect() };
+    assert_eq!(runs().len(), 2);
+
+    for n in [2, 30, 39] {
+        let url = hls(&id, PLAY, &format!("{n}.m4s"));
+        let back = tokio::time::timeout(Duration::from_secs(10), fetch(&h, "GET", &url, &[], ""));
+        let (status, _, segment) = back.await.expect("a seek back to what was converted waits on nothing");
+        assert_eq!((status, segment), (200, format!("seg{n}").into_bytes()));
+    }
+    let restarted =
+        runs().into_iter().filter(|run| run.contains("-start_number 2 ") || run.contains("-start_number 30 "));
+    assert_eq!(restarted.count(), 0, "{:?}", runs());
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_new_play_never_takes_the_place_of_one_in_use() {
     let h = Harness::new();
     StandIns::install(&h, FILM, WRITES_HLS);

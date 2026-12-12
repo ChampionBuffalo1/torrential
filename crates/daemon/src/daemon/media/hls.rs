@@ -7,9 +7,12 @@
 //! seek, begins at a keyframe that may fall between grid lines. Its files are numbered by the grid
 //! line nearest where each starts.
 //!
-//! ffmpeg far ahead of the player is paused, not stopped. With a copied picture, a later run's files
-//! start off the grid, so where they meet the earlier run's, the player drops the picture until the
-//! next keyframe, which can be seconds away.
+//! What every run writes moves to one store per play, named by the grid, so a seek back plays what
+//! was converted. ffmpeg keeps the stretch ahead of the player stored: it is paused far ahead, and
+//! another starts where the stored stretch ends. Stored segments farthest from the player are
+//! deleted only when the disk runs low. With a copied picture, a later run's files start off the
+//! grid, so where they meet an earlier run's, the player drops the picture until the next keyframe,
+//! which can be seconds away.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -29,18 +32,19 @@ use super::super::owner::Command;
 use super::super::playing::Open;
 use super::ffmpeg::{self, Encoder, Pacing, Picture};
 use super::{Kept, Media};
+use crate::disk::{Disk, RealDisk};
 use crate::log::log;
 
 /// Seconds each segment runs.
 pub const SEGMENT: f64 = 4.0;
 /// A segment this many past the newest one written is waited for, not started afresh.
 const NEAR: i64 = 3;
-/// Segments written past the last one asked for before ffmpeg is paused. Paced at 1.5 times the
+/// Segments stored past the last one asked for before ffmpeg is paused. Paced at 1.5 times the
 /// video's speed, it would otherwise fill the disk over a long film.
 const AHEAD: i64 = 45;
-/// Segments written past the last one asked for when a paused ffmpeg goes on.
+/// Segments stored past the last one asked for when ffmpeg goes on, or starts where they end.
 const RESUME: i64 = 40;
-/// Segments kept behind the last one asked for.
+/// Segments behind the last one asked for never deleted for room.
 const BEHIND: i64 = 15;
 /// A play nobody asked anything of for this long is dropped.
 const IDLE: Duration = Duration::from_secs(90);
@@ -225,6 +229,8 @@ struct Play {
     run: Option<Run>,
     runs: u64,
     root: PathBuf,
+    /// Every segment the play's runs wrote, as `<n>.m4s` by the grid, and the first run's `init.mp4`.
+    store: PathBuf,
     name: String,
     /// The segment the player asked for last.
     last: u32,
@@ -233,14 +239,19 @@ struct Play {
     _open: Open,
 }
 
-/// One ffmpeg, writing to a folder of its own so nothing a stopped one writes late mixes in.
+/// One ffmpeg, writing to a folder of its own so nothing a stopped one writes late mixes in. What
+/// it writes moves to the play's store.
 struct Run {
     child: Option<Child>,
     dir: PathBuf,
     /// ffmpeg's number for its first file.
     first: u32,
+    /// The segment the player asked for that started this run.
+    sought: Option<u32>,
     /// What turns ffmpeg's number for a file into the segment it is, once the first file is written.
     shift: Option<i64>,
+    /// ffmpeg's number for the newest file moved to the store.
+    newest: Option<i64>,
     complaint: Arc<Mutex<Vec<u8>>>,
     /// All ffmpeg printed is read, so a failure's reason is whole.
     heard: Arc<AtomicBool>,
@@ -248,9 +259,6 @@ struct Run {
     exit: Option<bool>,
     /// ffmpeg is paused far ahead of the player.
     paused: bool,
-    /// ffmpeg was stopped far ahead of the player, where it cannot be paused. What it wrote is
-    /// still served.
-    stopped: bool,
 }
 
 enum Next {
@@ -259,6 +267,24 @@ enum Next {
     Wait,
     Start(u32),
     Fail(Error),
+}
+
+/// What to do with ffmpeg so the stretch ahead of the player is stored.
+#[derive(Debug, PartialEq)]
+enum Steer {
+    Keep,
+    Pause,
+    Resume,
+    Stop,
+    Start(u32),
+}
+
+/// Where a running ffmpeg writes next, by the grid.
+struct Writing {
+    next: u32,
+    /// An earlier run stored it already.
+    stored: bool,
+    paused: bool,
 }
 
 impl Plays {
@@ -400,6 +426,7 @@ impl Plays {
             opening: None,
             run: None,
             runs: 0,
+            store: root.join(format!("{}.store", asked.play)),
             root,
             name,
             last: 0,
@@ -420,7 +447,8 @@ impl Play {
         Err(Error::new(ErrorCode::Usage, format!("play {} streams another file or track", asked.play)))
     }
 
-    /// Notes whether ffmpeg exited, and reads where its first file starts once it is written.
+    /// Notes whether ffmpeg exited, reads where its first file starts once it is written, and moves
+    /// what it wrote to the store.
     fn tick(&mut self, grids: &mut Kept<String, Grid>) {
         let Some(run) = &mut self.run else { return };
         if run.exit.is_none()
@@ -430,32 +458,60 @@ impl Play {
         {
             run.exit = Some(status.success());
         }
-        if run.shift.is_some() {
-            return;
-        }
-        let first = run.file(i64::from(run.first));
-        if !first.exists() {
-            return;
-        }
-        let read = |path: &Path| {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path).and_then(|file| file.take(HEAD).read_to_end(&mut bytes)).ok().map(|_| bytes)
-        };
-        let real = match (read(&run.dir.join("init.mp4")), read(&first)) {
-            (Some(init), Some(segment)) => start_of(&init, &segment),
-            _ => None,
-        };
-        let real = real.unwrap_or_else(|| self.grid.map_or(self.begin, |grid| grid.start(run.first)));
-        let grid = match self.grid {
-            Some(grid) => grid,
-            None => {
-                let grid = Grid::new(real, self.duration);
-                self.opening = Some(grid.nearest(real));
-                grids.put(self.key.clone(), grid);
-                *self.grid.insert(grid)
+        if run.shift.is_none() {
+            let first = run.file(i64::from(run.first));
+            if !first.exists() {
+                return;
             }
-        };
-        run.shift = Some(i64::from(grid.nearest(real)) - i64::from(run.first));
+            let read = |path: &Path| {
+                let mut bytes = Vec::new();
+                std::fs::File::open(path).and_then(|file| file.take(HEAD).read_to_end(&mut bytes)).ok().map(|_| bytes)
+            };
+            let real = match (read(&run.dir.join("init.mp4")), read(&first)) {
+                (Some(init), Some(segment)) => start_of(&init, &segment),
+                _ => None,
+            };
+            let real = real.unwrap_or_else(|| self.grid.map_or(self.begin, |grid| grid.start(run.first)));
+            let grid = match self.grid {
+                Some(grid) => grid,
+                None => {
+                    let grid = Grid::new(real, self.duration);
+                    self.opening = Some(grid.nearest(real));
+                    grids.put(self.key.clone(), grid);
+                    *self.grid.insert(grid)
+                }
+            };
+            let shift = i64::from(grid.nearest(real)) - i64::from(run.first);
+            // A run started for a segment that began past it stores its first file as that segment,
+            // which another run would not write either.
+            run.shift = Some(if run.sought.is_some() { shift.min(0) } else { shift });
+        }
+        self.collect();
+    }
+
+    /// Moves the files the run wrote whole to the store. A segment stored already stays, since the
+    /// player may have it.
+    fn collect(&mut self) {
+        let Some(run) = &mut self.run else { return };
+        let Some(shift) = run.shift else { return };
+        let count = self.grid.map_or(0, |grid| i64::from(grid.count()));
+        let init = self.store.join("init.mp4");
+        if !init.exists() {
+            let _ = std::fs::copy(run.dir.join("init.mp4"), &init);
+        }
+        for file in run.files() {
+            let from = run.file(file);
+            let n = file + shift;
+            let to = self.store.join(format!("{n}.m4s"));
+            if !(0..count).contains(&n) || to.exists() || std::fs::rename(&from, &to).is_err() {
+                let _ = std::fs::remove_file(&from);
+            }
+            run.newest = run.newest.max(Some(file));
+        }
+    }
+
+    fn stored(&self, n: u32) -> PathBuf {
+        self.store.join(format!("{n}.m4s"))
     }
 
     /// Waits for the first file of the run, which fixes the grid and finishes the init segment.
@@ -471,53 +527,28 @@ impl Play {
     }
 
     fn init(&self) -> Option<PathBuf> {
-        let run = self.run.as_ref()?;
-        run.shift?;
-        Some(run.dir.join("init.mp4"))
+        let init = self.store.join("init.mp4");
+        init.exists().then_some(init)
     }
 
     fn segment(&self, n: u32) -> Next {
-        let Some(run) = &self.run else { return Next::Start(n) };
-        let Some(shift) = run.shift else {
-            return match run.exit {
-                _ if run.stopped => Next::Start(n),
-                None if self.grid.is_none() || (run.first..=run.first + NEAR as u32).contains(&n) => Next::Wait,
-                None => Next::Start(n),
-                Some(true) => Next::Fail(ended_early(self.grid.map(|grid| grid.start(n)))),
-                Some(false) => Next::Fail(run.failure()),
-            };
-        };
-        let file = i64::from(n) - shift;
-        if file < i64::from(run.first) {
-            return Next::Start(n);
-        }
-        let path = run.file(file);
-        if path.exists() {
-            return Next::Serve(path);
-        }
-        if run.stopped {
-            return Next::Start(n);
-        }
-        let newest = run.newest().unwrap_or(i64::from(run.first) - 1);
-        match run.exit {
-            None if file <= newest + NEAR => Next::Wait,
-            None => Next::Start(n),
-            Some(true) => Next::Fail(ended_early(self.grid.map(|grid| grid.start(n)))),
-            Some(false) => Next::Fail(run.failure()),
-        }
+        segment(&self.stored(n), self.run.as_ref(), self.grid, n)
     }
 
     /// Stops the running ffmpeg, if any, and starts one at segment `n`.
     fn start(&mut self, n: u32) -> Result<(), Error> {
+        self.collect();
         self.stop();
-        let (at, first) = match self.grid {
-            Some(grid) => (grid.start(n), n),
-            None => (self.begin, 0),
+        let (at, first, sought) = match self.grid {
+            Some(grid) => (grid.start(n), n, Some(n)),
+            None => (self.begin, 0, None),
         };
         self.runs += 1;
-        let dir = self.root.join(format!("{}-{}", self.key, self.runs));
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot make {}: {e}", dir.display())))?;
+        let dir = self.root.join(format!("{}.{}", self.key, self.runs));
+        for dir in [&self.store, &dir] {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot make {}: {e}", dir.display())))?;
+        }
         let args = ffmpeg::hls(
             &self.url,
             &self.media,
@@ -556,12 +587,13 @@ impl Play {
             child: Some(child),
             dir,
             first,
+            sought,
             shift: None,
+            newest: None,
             complaint,
             heard,
             exit: None,
             paused: false,
-            stopped: false,
         });
         Ok(())
     }
@@ -572,49 +604,154 @@ impl Play {
         }
     }
 
-    /// Pauses ffmpeg once it is far ahead of the player, and resumes it once the player nears what
-    /// it wrote. Where ffmpeg cannot be paused, it is stopped, and what it wrote is kept.
+    /// Keeps the stretch ahead of the player stored: ffmpeg goes on, pauses, stops, or starts where
+    /// that stretch ends.
     fn steer(&mut self) {
-        let last = i64::from(self.last);
-        let Some(run) = &mut self.run else { return };
-        let Some(shift) = run.shift else { return };
-        if run.stopped || run.exit.is_some() {
-            return;
-        }
-        let lead = run.newest().unwrap_or(i64::from(run.first) - 1) + shift - last;
-        if !run.paused && lead > AHEAD {
-            if run.hold(true) {
-                run.paused = true;
-            } else {
-                run.stopped = true;
-                log(&format!("play {} of {}: ffmpeg stops {lead} segments ahead", self.key, self.name));
-                if let Some(child) = &mut run.child {
-                    let _ = child.start_kill();
+        let Some(grid) = self.grid else { return };
+        let end = grid.count().min(self.last + AHEAD as u32 + 1);
+        let gap = (self.last..end).find(|n| !self.stored(*n).exists());
+        let writing = match &self.run {
+            None => None,
+            // A finished or failed run is left to the player's requests, which say so.
+            Some(run) if run.exit.is_some() => return,
+            Some(run) => {
+                let next = match run.shift {
+                    Some(shift) => run.newest.unwrap_or(i64::from(run.first) - 1) + 1 + shift,
+                    None => i64::from(run.first),
+                };
+                let next = u32::try_from(next).unwrap_or(0);
+                Some(Writing { next, stored: self.stored(next).exists(), paused: run.paused })
+            }
+        };
+        match steering(self.last, gap, writing) {
+            Steer::Keep => {}
+            Steer::Pause => {
+                if let Some(run) = &mut self.run {
+                    if run.hold(true) {
+                        run.paused = true;
+                    } else {
+                        // Where ffmpeg cannot be paused, it is stopped, and another starts when needed.
+                        log(&format!("play {} of {}: ffmpeg stops far ahead", self.key, self.name));
+                        self.collect();
+                        self.stop();
+                    }
                 }
             }
-        } else if run.paused && lead <= RESUME && run.hold(false) {
-            run.paused = false;
+            Steer::Resume => {
+                if let Some(run) = &mut self.run
+                    && run.hold(false)
+                {
+                    run.paused = false;
+                }
+            }
+            Steer::Stop => {
+                self.collect();
+                self.stop();
+            }
+            Steer::Start(n) => {
+                if let Err(e) = self.start(n) {
+                    log(&format!("play {} of {}: {}", self.key, self.name, e.message));
+                }
+            }
         }
     }
 
-    /// Keeps ffmpeg near the player and deletes what the player is past.
-    fn tidy(&mut self) {
-        self.steer();
-        let last = i64::from(self.last);
-        let Some(run) = &mut self.run else { return };
-        let Some(shift) = run.shift else { return };
-        for file in run.files() {
-            if file + shift < last - BEHIND {
-                let _ = std::fs::remove_file(run.file(file));
+    /// Deletes stored segments farthest from the player until `bytes` are freed, and says how many were.
+    fn evict(&mut self, bytes: u64) -> u64 {
+        let Ok(entries) = std::fs::read_dir(&self.store) else { return 0 };
+        let stored: Vec<(u32, u64)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let n = entry.file_name().to_str()?.strip_suffix(".m4s")?.parse().ok()?;
+                Some((n, entry.metadata().ok()?.len()))
+            })
+            .collect();
+        let mut freed = 0;
+        for (n, size) in farthest(&stored, self.last, bytes) {
+            if std::fs::remove_file(self.stored(n)).is_ok() {
+                freed += size;
             }
         }
+        freed
     }
 }
 
 impl Drop for Play {
     fn drop(&mut self) {
         self.stop();
+        let _ = std::fs::remove_dir_all(&self.store);
     }
+}
+
+/// How to answer a player asking for segment `n`, stored at `path`. Waits only for a segment the
+/// running ffmpeg writes next.
+fn segment(path: &Path, run: Option<&Run>, grid: Option<Grid>, n: u32) -> Next {
+    if path.exists() {
+        return Next::Serve(path.to_path_buf());
+    }
+    let Some(run) = run else { return Next::Start(n) };
+    let ended = || Next::Fail(ended_early(grid.map(|grid| grid.start(n))));
+    let Some(shift) = run.shift else {
+        return match run.exit {
+            None if grid.is_none() || (run.first..=run.first + NEAR as u32).contains(&n) => Next::Wait,
+            None => Next::Start(n),
+            Some(true) => ended(),
+            Some(false) => Next::Fail(run.failure()),
+        };
+    };
+    let file = i64::from(n) - shift;
+    let newest = run.newest.unwrap_or(i64::from(run.first) - 1);
+    // Before this run began, or written and since deleted for room.
+    if file < i64::from(run.first) || file <= newest {
+        return Next::Start(n);
+    }
+    match run.exit {
+        None if file <= newest + NEAR => Next::Wait,
+        None => Next::Start(n),
+        Some(true) => ended(),
+        Some(false) => Next::Fail(run.failure()),
+    }
+}
+
+/// What to do with ffmpeg, given the player's segment `last` and `gap`, the first segment from
+/// there that is not stored within `AHEAD`.
+fn steering(last: u32, gap: Option<u32>, writing: Option<Writing>) -> Steer {
+    // A run that began at a keyframe a little before the gap writes up to it first.
+    let filling = writing
+        .as_ref()
+        .is_some_and(|writing| gap.is_some_and(|gap| writing.next <= gap && gap - writing.next <= NEAR as u32));
+    if let Some(gap) = gap
+        && gap <= last + RESUME as u32
+        && !filling
+    {
+        return Steer::Start(gap);
+    }
+    let Some(writing) = writing else { return Steer::Keep };
+    if !filling && (writing.stored || gap.is_some_and(|gap| writing.next < gap)) {
+        return Steer::Stop;
+    }
+    let lead = writing.next.saturating_sub(last);
+    match writing.paused {
+        false if lead > AHEAD as u32 => Steer::Pause,
+        true if lead <= RESUME as u32 => Steer::Resume,
+        _ => Steer::Keep,
+    }
+}
+
+/// The stored segments, of `(n, bytes)`, to delete to free `bytes`: farthest from `last` first,
+/// never those just behind or ahead of it.
+fn farthest(stored: &[(u32, u64)], last: u32, bytes: u64) -> Vec<(u32, u64)> {
+    let spared = last.saturating_sub(BEHIND as u32)..=last + AHEAD as u32;
+    let mut far: Vec<(u32, u64)> = stored.iter().copied().filter(|(n, _)| !spared.contains(n)).collect();
+    far.sort_by_key(|(n, _)| std::cmp::Reverse(n.abs_diff(last)));
+    let mut freed = 0;
+    far.into_iter()
+        .take_while(|(_, size)| {
+            let more = freed < bytes;
+            freed += size;
+            more
+        })
+        .collect()
 }
 
 impl Run {
@@ -626,10 +763,6 @@ impl Run {
     fn files(&self) -> Vec<i64> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else { return Vec::new() };
         entries.flatten().filter_map(|entry| entry.file_name().to_str()?.strip_suffix(".m4s")?.parse().ok()).collect()
-    }
-
-    fn newest(&self) -> Option<i64> {
-        self.files().into_iter().max()
     }
 
     /// Pauses or resumes ffmpeg. Says whether it worked.
@@ -692,7 +825,7 @@ async fn tidy(plays: Weak<Mutex<Inner>>) {
         tokio::time::sleep(TIDY_EVERY).await;
         let Some(plays) = plays.upgrade() else { return };
         let mut inner = plays.lock().expect("no holder panics");
-        let Inner { live, grids, .. } = &mut *inner;
+        let Inner { folder, live, grids, .. } = &mut *inner;
         live.retain(|key, play| {
             if play.seen.elapsed() < IDLE {
                 return true;
@@ -704,7 +837,17 @@ async fn tidy(plays: Weak<Mutex<Inner>>) {
         });
         for play in live.values_mut() {
             play.tick(grids);
-            play.tidy();
+            play.steer();
+        }
+        // Stored segments stay until the disk runs low.
+        if let Ok(space) = RealDisk.space(folder) {
+            let mut short = crate::disk::reserve(space.total).saturating_sub(space.free);
+            for play in live.values_mut() {
+                if short == 0 {
+                    break;
+                }
+                short = short.saturating_sub(play.evict(short));
+            }
         }
     }
 }
@@ -821,6 +964,96 @@ mod tests {
         let copied = Grid::new(20.0, 60.0).playlist(Picture::Copy, 20.0);
         assert!(!copied.contains("INDEPENDENT"), "{copied}");
         assert!(copied.contains("#EXT-X-START:TIME-OFFSET=20.000,PRECISE=YES\n"), "{copied}");
+    }
+
+    /// A run started at segment `first` that moved files up to `newest` to the store.
+    fn run(first: u32, sought: Option<u32>, shift: Option<i64>, newest: Option<i64>) -> Run {
+        Run {
+            child: None,
+            dir: PathBuf::from("/nowhere"),
+            first,
+            sought,
+            shift,
+            newest,
+            complaint: Arc::default(),
+            heard: Arc::default(),
+            exit: None,
+            paused: false,
+        }
+    }
+
+    fn says(next: Next) -> String {
+        match next {
+            Next::Serve(path) => format!("serve {}", path.file_name().unwrap().to_string_lossy()),
+            Next::Wait => "wait".into(),
+            Next::Start(n) => format!("start {n}"),
+            Next::Fail(error) => format!("fail {:?}", error.code),
+            Next::List(..) => "list".into(),
+        }
+    }
+
+    #[test]
+    fn a_stored_segment_is_served_and_a_missing_one_waited_for_only_while_ffmpeg_writes_it_next() {
+        let grid = Some(Grid::new(0.0, 5400.0));
+        let store = tempfile::tempdir().unwrap();
+        std::fs::write(store.path().join("30.m4s"), b"").unwrap();
+        let ask = |run: Option<&Run>, n: u32| says(segment(&store.path().join(format!("{n}.m4s")), run, grid, n));
+
+        assert_eq!(ask(None, 30), "serve 30.m4s", "whichever run stored it");
+        assert_eq!(ask(None, 31), "start 31");
+
+        // ffmpeg began at 0 and wrote up to 50.
+        let mut playing = run(0, None, Some(0), Some(50));
+        assert_eq!(ask(Some(&playing), 30), "serve 30.m4s");
+        assert_eq!(ask(Some(&playing), 52), "wait", "ffmpeg writes it next");
+        assert_eq!(ask(Some(&playing), 60), "start 60", "too far ahead to wait for");
+        assert_eq!(ask(Some(&playing), 5), "start 5", "deleted for room, never to be written again");
+        playing.exit = Some(true);
+        assert_eq!(ask(Some(&playing), 5), "start 5");
+        assert_eq!(ask(Some(&playing), 60), "fail NotFound", "a run that finished wrote all there is");
+        playing.exit = Some(false);
+        assert_eq!(ask(Some(&playing), 60), "fail Internal");
+
+        let seek = run(100, Some(100), Some(-1), Some(101));
+        assert_eq!(ask(Some(&seek), 98), "start 98", "before what this run began at");
+        assert_eq!(ask(Some(&seek), 101), "wait", "its file 102 is segment 101");
+
+        // ffmpeg has not written its first file yet.
+        let starting = run(100, Some(100), None, None);
+        assert_eq!((ask(Some(&starting), 102), ask(Some(&starting), 110)), ("wait".into(), "start 110".into()));
+    }
+
+    #[test]
+    fn ffmpeg_keeps_the_stretch_ahead_of_the_player_stored() {
+        let at = |next: u32, stored: bool, paused: bool| Some(Writing { next, stored, paused });
+        use Steer::*;
+        let cases = [
+            (steering(10, Some(20), at(20, false, false)), Keep, "it writes the gap"),
+            (steering(10, Some(56), at(56, false, false)), Pause, "far ahead"),
+            (steering(10, Some(50), at(50, false, true)), Resume, "the player nears it"),
+            (steering(10, Some(55), at(55, false, true)), Keep, "between pausing and going on"),
+            (steering(10, None, at(80, false, false)), Pause, "all ahead is stored"),
+            (steering(10, Some(12), at(300, false, false)), Start(12), "it writes elsewhere after a seek back"),
+            (steering(10, Some(12), None), Start(12), "none runs"),
+            (steering(10, Some(60), None), Keep, "enough is stored ahead"),
+            (steering(10, Some(10), at(8, true, false)), Keep, "it began at a keyframe just before the gap"),
+            (steering(10, Some(60), at(5, false, false)), Stop, "it writes behind the player"),
+            (steering(10, Some(60), at(30, true, false)), Stop, "it writes what an earlier run stored"),
+            (steering(10, None, at(40, true, false)), Stop, "it reached what an earlier run stored"),
+        ];
+        for (steer, want, why) in cases {
+            assert_eq!(steer, want, "{why}");
+        }
+    }
+
+    #[test]
+    fn room_comes_from_the_segments_farthest_from_the_player() {
+        let stored: Vec<(u32, u64)> = (0..200).map(|n| (n, 10)).collect();
+        let deleted: Vec<u32> = farthest(&stored, 100, 35).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(deleted, [0, 1, 199, 2]);
+        let all: Vec<u32> = farthest(&stored, 100, u64::MAX).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(all.len(), 200 - 61, "those just behind and ahead of the player stay");
+        assert!(all.iter().all(|n| !(85..=145).contains(n)));
     }
 
     fn mp4_box(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
