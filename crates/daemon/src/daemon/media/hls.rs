@@ -378,6 +378,7 @@ impl Plays {
                 }
                 Next::List(grid, picture, begin) => return Ok(Answer::Playlist(grid.playlist(picture, begin))),
                 Next::Fail(error) => return Err(error),
+                Next::Failed => return Err(ended_early(None)),
                 Next::Wait | Next::Start(_) => tokio::time::sleep(POLL).await,
             }
         }
@@ -718,7 +719,8 @@ async fn convert(
     let read = async {
         let mut buf = vec![0; 64 * 1024];
         loop {
-            let read = if splitter.held(*allowed.borrow_and_update()) {
+            let limit = *allowed.borrow_and_update();
+            let read = if splitter.held(limit) {
                 if allowed.changed().await.is_err() {
                     return None;
                 }
@@ -729,7 +731,8 @@ async fn convert(
                     Ok(read) => read,
                 }
             };
-            match splitter.feed(&buf[..read], *allowed.borrow()) {
+            let limit = *allowed.borrow();
+            match splitter.feed(&buf[..read], limit) {
                 Ok(pieces) => keep(&store, &progress, pieces).await,
                 Err(broken) => return Some(broken),
             }
