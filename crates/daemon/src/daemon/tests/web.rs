@@ -1161,6 +1161,44 @@ esac"#;
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn only_the_newest_request_moves_ffmpeg() {
+    let h = Harness::new();
+    // The first run writes its first file. A run for a seek writes nothing, so its requests wait.
+    let body = r#"case "$*" in *-hls_segment_filename*)
+  for arg; do [ "$prev" = -start_number ] && n=$arg; prev=$arg; done
+  dir=$(dirname "$arg")
+  [ "$n" = 0 ] && { printf init > "$dir/init.mp4"; printf "seg$n" > "$dir/$n.m4s"; }
+  exec sleep 600;;
+esac"#;
+    let tools = StandIns::install(&h, FILM, body);
+    let id = playing(&h, 72).await;
+    let (status, _, playlist) = fetch(&h, "GET", &format!("{}?t=3000.5", hls(&id, PLAY, "index.m3u8")), &[], "").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&playlist));
+    let runs = || -> Vec<String> {
+        let calls = tools.calls().into_iter().filter(|call| call.contains("-hls_segment_filename"));
+        calls.map(|call| call.split(" -start_number ").nth(1).unwrap().split(' ').next().unwrap().to_string()).collect()
+    };
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(runs(), ["0"], "ffmpeg stays where the player begins, not at segment 0");
+
+    let (first, later) = (hls(&id, PLAY, "100.m4s"), hls(&id, PLAY, "300.m4s"));
+    let abandoned = tokio::time::timeout(Duration::from_secs(10), get(&h, &first));
+    let newer = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let _ = tokio::time::timeout(Duration::from_millis(1500), get(&h, &later)).await;
+    };
+    let (answer, ()) = tokio::join!(abandoned, newer);
+    let answer = answer.expect("a request a later one replaced ends");
+    assert_eq!(
+        error(&answer),
+        (503, "interrupted", &*format!("a later request of play {PLAY} took the place of segment 100"))
+    );
+    assert_eq!(runs(), ["0", "100", "300"], "the request given up on never takes ffmpeg back");
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_new_play_never_takes_the_place_of_one_in_use() {
     let h = Harness::new();
     StandIns::install(&h, FILM, WRITES_HLS);

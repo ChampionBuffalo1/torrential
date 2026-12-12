@@ -232,8 +232,10 @@ struct Play {
     /// Every segment the play's runs wrote, as `<n>.m4s` by the grid, and the first run's `init.mp4`.
     store: PathBuf,
     name: String,
-    /// The segment the player asked for last.
+    /// The segment the player asked for last, or the one it begins in.
     last: u32,
+    /// Segment requests so far. Only the newest one steers ffmpeg.
+    asks: u64,
     seen: Instant,
     _grant: CastGrant,
     _open: Open,
@@ -282,6 +284,8 @@ enum Steer {
 /// Where a running ffmpeg writes next, by the grid.
 struct Writing {
     next: u32,
+    /// Its first file is written, so `next` is exact. Before, it is where the run was started.
+    started: bool,
     /// An earlier run stored it already.
     stored: bool,
     paused: bool,
@@ -297,6 +301,7 @@ impl Plays {
     /// Answers `asked`. `t` is where a player asking for the playlist begins.
     pub async fn answer(&self, ctx: &Ctx, asked: &Asked, t: f64) -> Result<Answer, Error> {
         self.ensure(ctx, asked, t).await?;
+        let mut ticket = None;
         loop {
             let next = {
                 let mut inner = self.0.lock().expect("no holder panics");
@@ -320,9 +325,27 @@ impl Plays {
                         if play.grid.is_some_and(|grid| n >= grid.count()) {
                             return Err(Error::new(ErrorCode::NotFound, format!("{} has no segment {n}", play.name)));
                         }
-                        play.last = n;
-                        play.steer();
-                        play.segment(n)
+                        // Only the newest request steers. One the player gave up on, which a proxy
+                        // may keep open, would otherwise move ffmpeg back to where the player was.
+                        let ticket = *ticket.get_or_insert_with(|| {
+                            play.asks += 1;
+                            play.asks
+                        });
+                        if ticket == play.asks {
+                            play.last = n;
+                            play.steer();
+                            play.segment(n)
+                        } else {
+                            match play.segment(n) {
+                                Next::Start(_) => {
+                                    return Err(Error::new(
+                                        ErrorCode::Interrupted,
+                                        format!("a later request of play {} took the place of segment {n}", asked.play),
+                                    ));
+                                }
+                                next => next,
+                            }
+                        }
                     }
                 };
                 match next {
@@ -429,7 +452,8 @@ impl Plays {
             store: root.join(format!("{}.store", asked.play)),
             root,
             name,
-            last: 0,
+            last: grid.map_or(0, |grid| grid.nearest(if t.is_finite() { t } else { 0.0 })),
+            asks: 0,
             seen: Instant::now(),
             _grant: grant,
             _open: open,
@@ -477,6 +501,7 @@ impl Play {
                 None => {
                     let grid = Grid::new(real, self.duration);
                     self.opening = Some(grid.nearest(real));
+                    self.last = grid.nearest(real);
                     grids.put(self.key.clone(), grid);
                     *self.grid.insert(grid)
                 }
@@ -620,7 +645,12 @@ impl Play {
                     None => i64::from(run.first),
                 };
                 let next = u32::try_from(next).unwrap_or(0);
-                Some(Writing { next, stored: self.stored(next).exists(), paused: run.paused })
+                Some(Writing {
+                    next,
+                    started: run.shift.is_some(),
+                    stored: self.stored(next).exists(),
+                    paused: run.paused,
+                })
             }
         };
         match steering(self.last, gap, writing) {
@@ -693,7 +723,7 @@ fn segment(path: &Path, run: Option<&Run>, grid: Option<Grid>, n: u32) -> Next {
     let ended = || Next::Fail(ended_early(grid.map(|grid| grid.start(n))));
     let Some(shift) = run.shift else {
         return match run.exit {
-            None if grid.is_none() || (run.first..=run.first + NEAR as u32).contains(&n) => Next::Wait,
+            None if grid.is_none() || near(run.first, n) => Next::Wait,
             None => Next::Start(n),
             Some(true) => ended(),
             Some(false) => Next::Fail(run.failure()),
@@ -713,13 +743,23 @@ fn segment(path: &Path, run: Option<&Run>, grid: Option<Grid>, n: u32) -> Next {
     }
 }
 
+/// Whether segment `n` is near enough a run started at `first` to wait for: a copied picture begins
+/// at the keyframe before, a few segments earlier.
+fn near(first: u32, n: u32) -> bool {
+    n.abs_diff(first) <= NEAR as u32
+}
+
 /// What to do with ffmpeg, given the player's segment `last` and `gap`, the first segment from
 /// there that is not stored within `AHEAD`.
 fn steering(last: u32, gap: Option<u32>, writing: Option<Writing>) -> Steer {
-    // A run that began at a keyframe a little before the gap writes up to it first.
-    let filling = writing
-        .as_ref()
-        .is_some_and(|writing| gap.is_some_and(|gap| writing.next <= gap && gap - writing.next <= NEAR as u32));
+    // A run that began at a keyframe a little before the gap writes up to it first. One that has not
+    // written yet may begin a little before where it was started.
+    let filling = writing.as_ref().is_some_and(|writing| {
+        gap.is_some_and(|gap| match writing.started {
+            true => writing.next <= gap && gap - writing.next <= NEAR as u32,
+            false => near(writing.next, gap),
+        })
+    });
     if let Some(gap) = gap
         && gap <= last + RESUME as u32
         && !filling
@@ -1021,11 +1061,13 @@ mod tests {
         // ffmpeg has not written its first file yet.
         let starting = run(100, Some(100), None, None);
         assert_eq!((ask(Some(&starting), 102), ask(Some(&starting), 110)), ("wait".into(), "start 110".into()));
+        assert_eq!(ask(Some(&starting), 98), "wait", "it may begin at a keyframe before 100");
     }
 
     #[test]
     fn ffmpeg_keeps_the_stretch_ahead_of_the_player_stored() {
-        let at = |next: u32, stored: bool, paused: bool| Some(Writing { next, stored, paused });
+        let at = |next: u32, stored: bool, paused: bool| Some(Writing { next, started: true, stored, paused });
+        let starting = |next: u32| Some(Writing { next, started: false, stored: false, paused: false });
         use Steer::*;
         let cases = [
             (steering(10, Some(20), at(20, false, false)), Keep, "it writes the gap"),
@@ -1040,6 +1082,9 @@ mod tests {
             (steering(10, Some(60), at(5, false, false)), Stop, "it writes behind the player"),
             (steering(10, Some(60), at(30, true, false)), Stop, "it writes what an earlier run stored"),
             (steering(10, None, at(40, true, false)), Stop, "it reached what an earlier run stored"),
+            (steering(181, Some(181), starting(183)), Keep, "it may begin at a keyframe before 183"),
+            (steering(185, Some(185), starting(183)), Keep, "it writes 185 soon"),
+            (steering(170, Some(170), starting(183)), Start(170), "too far before where it was started"),
         ];
         for (steer, want, why) in cases {
             assert_eq!(steer, want, "{why}");
