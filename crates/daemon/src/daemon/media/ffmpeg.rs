@@ -84,26 +84,23 @@ pub fn paces(version: &str) -> bool {
     }
 }
 
-/// HLS of the file at `url` from `t` seconds on, written to `dir`: `init.mp4`, then a segment every
-/// `hls::SEGMENT` seconds named by its number from `first`, each renamed into place once whole. It
-/// holds the video and `audio` as AAC. With `pacing`, ffmpeg reads no faster than the video plays,
-/// past a burst.
+/// Fragmented MP4 of the file at `url` from `t` seconds on, written to stdout: `ftyp` and `moov`,
+/// then a fragment at each keyframe, for the engine to group into HLS segments. It holds the video
+/// and `audio` as AAC. With `pacing`, ffmpeg reads no faster than the video plays, past a burst.
 ///
-/// `-copyts` with `-avoid_negative_ts disabled` keeps the file's own timestamps in every segment,
-/// so segments of runs that began at different times line up. Segments are cut by time: a copied
-/// picture would otherwise be cut only at its keyframes, often ten seconds apart. An encoded one
-/// gets a keyframe at each cut.
+/// `-copyts` with `-avoid_negative_ts disabled` keeps the file's own timestamps in every fragment,
+/// so a copied picture's fragments start at the same keyframes whichever second a run began at. An
+/// encoded one gets a keyframe every `hls::SEGMENT` seconds from `lines`, on the play's grid.
 #[expect(clippy::too_many_arguments, reason = "each is a separate choice about the stream")]
 pub fn hls(
     url: &str,
     media: &Media,
     t: f64,
-    first: u32,
+    lines: f64,
     audio: Option<u32>,
     picture: Picture,
     encoder: Encoder,
     pacing: Pacing,
-    dir: &Path,
 ) -> Vec<String> {
     let segment = super::hls::SEGMENT;
     let mut args = strings(&["-v", "error", "-nostdin"]);
@@ -122,7 +119,7 @@ pub fn hls(
                     "scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p"
                 );
                 let between = (video.fps.unwrap_or(24.0) * KEYFRAME_EVERY).round().max(1.0);
-                let cuts = format!("expr:gte(t,{}+n_forced*{segment})", seconds(t));
+                let cuts = format!("expr:gte(t,{lines:.3}+n_forced*{segment})");
                 add(&["-vf", &fit, "-g", &format!("{between}"), "-force_key_frames", &cuts]);
                 match encoder {
                     Encoder::VideoToolbox => {
@@ -147,14 +144,7 @@ pub fn hls(
     }
     // A chapter list would become a third track, which a Media Source buffer refuses.
     add(&["-map_chapters", "-1", "-map_metadata", "-1", "-avoid_negative_ts", "disabled"]);
-    let segments = dir.join("%d.m4s").display().to_string();
-    let playlist = dir.join("ffmpeg.m3u8").display().to_string();
-    add(&["-f", "hls", "-hls_time", &format!("{segment}"), "-hls_segment_type", "fmp4"]);
-    add(&["-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", &segments]);
-    // Without `frag_discont` the segments' timestamps start at zero in every run, whatever `-copyts` says.
-    add(&["-hls_segment_options", "movflags=+frag_discont"]);
-    add(&["-start_number", &first.to_string(), "-hls_list_size", "0", "-hls_playlist_type", "event"]);
-    add(&["-hls_flags", "split_by_time+temp_file", &playlist]);
+    add(&["-f", "mp4", "-movflags", "+frag_keyframe+empty_moov+default_base_moof+frag_discont", "pipe:1"]);
     args
 }
 
@@ -271,10 +261,8 @@ mod tests {
     /// Drops audio that would start before zero.
     const DROP: &str = "-bsf:a noise=drop=lt(pts\\,0)";
 
-    const HLS_TAIL: &str = "-map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f hls -hls_time 4 \
-                            -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_segment_filename \
-                            /tmp/run/%d.m4s -hls_segment_options movflags=+frag_discont -start_number 7 -hls_list_size 0 -hls_playlist_type event \
-                            -hls_flags split_by_time+temp_file /tmp/run/ffmpeg.m3u8";
+    const HLS_TAIL: &str = "-map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f mp4 \
+                            -movflags +frag_keyframe+empty_moov+default_base_moof+frag_discont pipe:1";
 
     fn hls_line(
         media: &Media,
@@ -284,7 +272,7 @@ mod tests {
         encoder: Encoder,
         pacing: Pacing,
     ) -> String {
-        hls(URL, media, t, 7, audio, picture, encoder, pacing, Path::new("/tmp/run")).join(" ")
+        hls(URL, media, t, t, audio, picture, encoder, pacing).join(" ")
     }
 
     #[test]
@@ -305,12 +293,14 @@ mod tests {
         let fit = "-vf scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:\
                    force_divisible_by=2,format=yuv420p -g 48";
         assert_eq!(
-            hls_line(&media("mpeg4", &[]), -4.0, Some(7), Picture::H264, Encoder::VideoToolbox, Pacing::Unpaced),
+            hls_line(&media("mpeg4", &[]), 0.0, Some(7), Picture::H264, Encoder::VideoToolbox, Pacing::Unpaced),
             format!(
                 "-v error -nostdin -copyts -i {URL} -map 0:0 {fit} -force_key_frames expr:gte(t,0.000+n_forced*4) \
                  -c:v h264_videotoolbox -profile:v high -b:v 8M {HLS_TAIL}"
             )
         );
+        let encoded = hls(URL, &media("mpeg4", &[]), 6.5, -1.5, None, Picture::H264, Encoder::X264, Pacing::Unpaced);
+        assert!(encoded.contains(&"expr:gte(t,-1.500+n_forced*4)".to_string()), "keyframes on the play's grid");
         let mut from_ts = media("h264", &[("aac", true)]);
         from_ts.audio[0].described = false;
         assert!(
