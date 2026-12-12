@@ -1152,7 +1152,8 @@ esac"#,
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let back = tokio::time::timeout(Duration::from_secs(10), fetch(&h, "GET", &hls(&id, PLAY, "2.m4s"), &[], ""));
+    let url = hls(&id, PLAY, "2.m4s");
+    let back = tokio::time::timeout(Duration::from_secs(10), fetch(&h, "GET", &url, &[], ""));
     let (status, _, segment) = back.await.expect("the seek back waits on a file no ffmpeg will write");
     assert_eq!((status, segment.as_slice()), (200, &b"seg2"[..]));
     let runs: Vec<String> = tools.calls().into_iter().filter(|call| call.contains("-hls_segment_filename")).collect();
