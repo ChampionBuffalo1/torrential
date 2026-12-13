@@ -648,10 +648,15 @@ impl Rendering {
         flow
     }
 
-    /// Whether the run may read more: it has not reached `AHEAD` past the newest segment asked for.
+    /// Whether the run may read more: it has not reached `AHEAD` past the newest segment asked for,
+    /// and the player has not gone beyond where it waits for the run. A run the player seeked past
+    /// is to be replaced, and reading on to the seek would read the torrent all the way there.
     fn room(&self, source: &Source) -> Flow {
         let Some(run) = &self.run else { return Flow::Stop };
         let segments = &source.segments;
+        if self.wanted > run.next + decide::NEAR {
+            return Flow::Hold;
+        }
         if run.next >= segments.count() || segments.start(run.next) <= segments.start(self.wanted) + AHEAD {
             Flow::Go
         } else {
