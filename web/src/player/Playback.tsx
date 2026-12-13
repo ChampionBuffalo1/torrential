@@ -718,7 +718,17 @@ function Stage({
             onBack={onBack}
           />
         </div>
-        {stats && <Stats media={media} how={how} play={play} subtitle={chosen} offset={offset} audio={heard} />}
+        {stats && (
+          <Stats
+            media={media}
+            how={how}
+            play={play}
+            subtitle={chosen}
+            offset={offset}
+            audio={heard}
+            playId={sourceState.play}
+          />
+        )}
 
         {shown.overlay}
         {failure && <Problem title="The video stopped" error={failure} onRetry={retry} onBack={onBack} back={back} />}

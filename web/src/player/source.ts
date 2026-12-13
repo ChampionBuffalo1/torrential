@@ -1,8 +1,11 @@
-import Hls, { ErrorTypes, Events, type ErrorData, type HlsConfig, type LoaderConfig } from "hls.js";
+import Hls, { ErrorDetails, ErrorTypes, Events, type ErrorData, type HlsConfig, type LoaderConfig } from "hls.js";
 import { type ApiError, errorOf, hlsUrl, mediaErrorCode, STREAM_ENDED_EARLY, STREAM_FAILED } from "../api";
 import type { HlsPlayer } from "./plan";
+import { type Failures, NO_FAILURES, onFatal, RELOADS } from "./reload";
+import { describe, StreamLog, why } from "./report";
 
-export type SourceState = { kind: "streaming" } | { kind: "failed"; error: ApiError };
+/** `play` names an HLS stream's play, which a person can quote from the stats panel in a report. */
+export type SourceState = { kind: "streaming"; play?: string } | { kind: "failed"; error: ApiError; play?: string };
 
 /** Feeds one file to a video element. The element's own events say when it plays, waits, or ends. */
 export interface Source {
@@ -124,17 +127,26 @@ function playId(): string {
  * Plays a file the browser cannot read itself, as HLS the engine converts: with hls.js into a Media
  * Source buffer, or where there is none, by the browser itself. The playlist starts players at the
  * keyframe at or before `start`, and this moves on to `start` once that stretch has arrived.
+ *
+ * A fatal error first gets what a page refresh does: the stream opened again, as a new play, where
+ * the playhead is (see `reload.ts`). The person sees the error only when that keeps failing.
  */
 export class HlsSource implements Source {
   private readonly stop = new AbortController();
+  /** Ends what belongs to the stream open now: its playlist request, and the browser's error listener. */
+  private run = new AbortController();
   private hls: Hls | null = null;
-  private recovered = false;
   private failed = false;
   /** Where the person was, until playback is there. */
   private target: number | null;
-  private readonly opened = Date.now();
+  /** When the stream open now was opened. */
+  private opened = Date.now();
   /** Why no more video will come, reported once playback has used what is buffered. */
   private shortfall: ApiError | null = null;
+  /** The play of the stream open now. Each silent reload opens a new one. */
+  private play = playId();
+  private failures: Failures = NO_FAILURES;
+  private readonly log = new StreamLog();
 
   constructor(
     private readonly element: HTMLVideoElement,
@@ -145,21 +157,24 @@ export class HlsSource implements Source {
     const { signal } = this.stop;
     element.addEventListener("progress", () => this.reachTarget(), { signal });
     element.addEventListener("waiting", () => this.reportShortfall(), { signal });
-    onState({ kind: "streaming" });
-    const { id, file, audio, video, start } = options;
-    void this.open(hlsUrl(id, file, { play: playId(), t: start, audio, video }));
+    void this.open(options.start, false);
   }
 
   destroy(): void {
     this.stop.abort();
+    this.run.abort();
     this.hls?.destroy();
     this.hls = null;
     this.element.removeAttribute("src");
     this.element.load();
   }
 
-  private async open(url: string): Promise<void> {
-    const { signal } = this.stop;
+  /** Opens the stream of `this.play` at `at` seconds, and plays it when `resume`. */
+  private async open(at: number, resume: boolean): Promise<void> {
+    const { signal } = this.run;
+    const { id, file, audio, video, player } = this.options;
+    const url = hlsUrl(id, file, { play: this.play, t: at, audio, video });
+    this.onState({ kind: "streaming", play: this.play });
     // The engine says why it cannot stream, as for a missing audio track. A player only reports a status.
     try {
       const response = await fetch(url, { signal });
@@ -170,20 +185,22 @@ export class HlsSource implements Source {
       return;
     }
     if (signal.aborted) return;
-    if (this.options.player === "native") {
+    if (player === "native") {
       // The browser's own HLS can go to an AirPlay screen.
       this.element.disableRemotePlayback = false;
-      this.element.addEventListener("error", () => this.fail(mediaError(this.element)), { signal });
+      this.element.addEventListener("error", () => this.onNativeError(), { signal });
       this.element.src = url;
-      return;
+    } else {
+      // An iPhone's managed Media Source only opens with remote playback ruled out.
+      this.element.disableRemotePlayback = true;
+      const hls = (this.hls = new Hls(HLS_CONFIG));
+      hls.on(Events.ERROR, (_, data) => this.onError(data));
+      hls.on(Events.FRAG_BUFFERED, () => this.reachTarget());
+      hls.loadSource(url);
+      hls.attachMedia(this.element);
     }
-    // An iPhone's managed Media Source only opens with remote playback ruled out.
-    this.element.disableRemotePlayback = true;
-    const hls = (this.hls = new Hls(HLS_CONFIG));
-    hls.on(Events.ERROR, (_, data) => this.onError(data));
-    hls.on(Events.FRAG_BUFFERED, () => this.reachTarget());
-    hls.loadSource(url);
-    hls.attachMedia(this.element);
+    // A new source pauses the element. A browser that refuses to play without a click keeps the play button.
+    if (resume) this.element.play().catch(() => {});
   }
 
   /** Moves to where the person was once it is buffered. */
@@ -202,33 +219,76 @@ export class HlsSource implements Source {
   }
 
   private onError(data: ErrorData): void {
-    if (!data.fatal || this.failed) return;
-    if (data.type === ErrorTypes.MEDIA_ERROR) {
-      if (!this.recovered) {
-        this.recovered = true;
-        return this.hls?.recoverMediaError();
-      }
-      const error = mediaError(this.element);
-      return this.fail(this.element.error ? error : { ...error, code: mediaErrorCode(3), hint: data.details });
-    }
+    if (this.failed) return;
+    this.say(describe(data));
+    if (!data.fatal) return;
     if (data.type === ErrorTypes.NETWORK_ERROR) return void this.explain(data);
-    this.fail({ code: STREAM_FAILED, message: "The video stream from the engine stopped.", hint: data.details });
+    if (data.type === ErrorTypes.MEDIA_ERROR) {
+      const known = this.element.error !== null;
+      const error = mediaError(this.element);
+      // A segment hls.js cannot parse comes back the same from the same play. Only a new play can mend it.
+      const mendable = data.details !== ErrorDetails.FRAG_PARSING_ERROR;
+      return this.recover({ ...error, code: known ? error.code : mediaErrorCode(3), hint: why(data) }, mendable);
+    }
+    this.recover({ code: STREAM_FAILED, message: "The video stream from the engine stopped.", hint: why(data) }, false);
+  }
+
+  /** The browser's own HLS stopped. It has no lighter way back than a reload. */
+  private onNativeError(): void {
+    if (this.failed) return;
+    const error = mediaError(this.element);
+    this.say(`fatal native error ${this.element.error?.code ?? 0}: ${this.element.error?.message || error.message}`);
+    this.recover(error, false);
+  }
+
+  /** The next step after a fatal error, which shows `error` only when reloading keeps failing. */
+  private recover(error: ApiError, media: boolean): void {
+    const [failures, step] = onFatal(this.failures, { now: Date.now(), media });
+    this.failures = failures;
+    switch (step.kind) {
+      case "recover":
+        this.say("recover media");
+        return this.hls?.recoverMediaError();
+      case "reload":
+        return this.reload(step.n);
+      case "fail":
+        return this.fail(error);
+    }
+  }
+
+  /** Does what a page refresh does: opens the stream again, as a new play, where the playhead is. */
+  private reload(n: number): void {
+    const { element } = this;
+    const at = element.currentTime;
+    const playing = !element.paused && !element.ended;
+    const previous = this.play;
+    this.run.abort();
+    this.run = new AbortController();
+    this.hls?.destroy();
+    this.hls = null;
+    this.play = playId();
+    this.say(`silent reload ${n} of ${RELOADS} at ${at.toFixed(1)} s, after play ${previous}`);
+    this.target = at > 0 ? at : null;
+    this.opened = Date.now();
+    this.shortfall = null;
+    void this.open(at, playing);
   }
 
   /** Asks the engine again for what failed, for its reason. */
   private async explain(data: ErrorData): Promise<void> {
+    const { signal } = this.run;
     const url = data.frag?.url ?? data.url;
     const status = data.response?.code ?? 0;
     let reason: ApiError | null = null;
     if (url) {
       try {
-        const response = await fetch(url, { signal: this.stop.signal });
+        const response = await fetch(url, { signal });
         if (!response.ok) reason = await errorOf(response);
       } catch {
-        if (this.stop.signal.aborted) return;
+        if (signal.aborted) return;
       }
     }
-    if (this.stop.signal.aborted) return;
+    if (signal.aborted) return;
     const segment = data.frag?.start;
     if (status === 404 && segment !== undefined) {
       const { duration } = this.options;
@@ -241,12 +301,13 @@ export class HlsSource implements Source {
       };
       return this.reportShortfall();
     }
-    this.fail(
+    this.recover(
       reason ?? {
         code: STREAM_FAILED,
         message: "The video stream from the engine stopped.",
-        hint: status ? `The engine answered ${status}.` : data.details,
+        hint: status ? `The engine answered ${status}.` : why(data),
       },
+      false,
     );
   }
 
@@ -260,11 +321,17 @@ export class HlsSource implements Source {
     this.fail(this.shortfall);
   }
 
+  /** Writes `message` to the engine's log and the console, under the play open now. */
+  private say(message: string): void {
+    this.log.say(this.play, message);
+  }
+
   private fail(error: ApiError): void {
     if (this.failed) return;
     this.failed = true;
+    this.say(`gave up: ${error.message}${error.hint ? ` ${error.hint}` : ""}`);
     this.hls?.stopLoad();
-    this.onState({ kind: "failed", error });
+    this.onState({ kind: "failed", error, play: this.play });
   }
 }
 
