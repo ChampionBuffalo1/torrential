@@ -13,7 +13,7 @@ use super::super::accounts::UserId;
 use super::super::ctx::Ctx;
 use super::super::downloads::JobEvents;
 use super::super::http::{Connection, Request};
-use super::super::media::hls::{self, Answer};
+use super::super::media::hls::{self, Answer, Opening};
 use super::super::media::{self, Conversion};
 use super::{fail, file_of, number};
 use crate::log::log;
@@ -99,12 +99,12 @@ pub async fn hls(conn: &mut Connection<'_>, request: &Request, route: &str) -> i
         Ok(asked) => asked,
         Err(error) => return fail(conn, request, &error).await,
     };
-    let t = match number::<f64>(request, "t") {
-        Ok(t) => t.unwrap_or(0.0),
-        Err(error) => return fail(conn, request, &error).await,
+    let opening = match (number::<f64>(request, "t"), number::<u32>(request, "audio")) {
+        (Ok(t), Ok(audio)) => Opening { t: t.unwrap_or(0.0), audio },
+        (Err(error), _) | (_, Err(error)) => return fail(conn, request, &error).await,
     };
     let answer = tokio::select! {
-        answer = ctx.media.hls.answer(ctx, &asked, t) => answer,
+        answer = ctx.media.hls.answer(ctx, &asked, opening) => answer,
         gone = conn.gone() => return Err(gone),
     };
     let fresh = "Cache-Control: no-store\r\n";

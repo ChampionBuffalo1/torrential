@@ -4,7 +4,6 @@
 
 pub mod ffmpeg;
 pub mod hls;
-#[cfg_attr(not(test), expect(dead_code, reason = "the HLS renditions change reads keyframes"))]
 pub mod keyframes;
 pub mod thumbnail;
 pub mod tracks;
@@ -27,6 +26,12 @@ pub use tracks::Media;
 
 /// Files whose tracks are kept. Each is about a kilobyte.
 const PROBES_KEPT: usize = 256;
+/// Files whose keyframe times are kept. A two-hour film has a few thousand, tens of kilobytes.
+const KEYFRAMES_KEPT: usize = 64;
+/// How long a play waits for a file's keyframe index, which a Matroska file keeps at its end. A
+/// torrent whose last pieces don't come by then has its picture encoded instead of copied. hls.js
+/// gives up on a playlist after 20 s, and probing the file comes first.
+const INDEX_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 /// ffmpeg prints its version at once. One that has not in this long converts unpaced this time
 /// and is asked again the next.
 const VERSION_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
@@ -45,6 +50,8 @@ pub struct State {
     /// ffmpeg and ffprobe, installed or fetched.
     pub ffmpeg: Ffmpeg,
     probes: Mutex<Kept<(TorrentId, u32), Arc<Media>>>,
+    /// Keyframe times by file, `None` for a file without an index this engine reads.
+    keyframes: Mutex<Kept<(TorrentId, u32), Option<Arc<[f64]>>>>,
     /// Thumbnails, by file and the start of the seconds each stands for.
     thumbnails: Mutex<Kept<(TorrentId, u32, u32), Made>>,
     thumbnailing: tokio::sync::Semaphore,
@@ -56,14 +63,15 @@ pub struct State {
 
 impl State {
     pub fn new(ffmpeg: Ffmpeg) -> Self {
-        let hls = hls::Plays::new(ffmpeg.state().join("hls"));
+        hls::forget(ffmpeg.state().join("hls"));
         Self {
             ffmpeg,
             probes: Mutex::new(Kept::new(PROBES_KEPT)),
+            keyframes: Mutex::new(Kept::new(KEYFRAMES_KEPT)),
             thumbnails: Mutex::new(Kept::new(thumbnail::KEPT)),
             thumbnailing: tokio::sync::Semaphore::new(thumbnail::AT_ONCE),
             paces: Mutex::default(),
-            hls,
+            hls: hls::Plays::new(),
         }
     }
 
@@ -156,6 +164,44 @@ pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, E
     let media = Arc::new(Media::from_ffprobe(&output.stdout, &name)?);
     ctx.media.probes.lock().expect("no holder panics").put((id, index), media.clone());
     Ok(media)
+}
+
+/// A file of a download, read through the engine, which fetches the pieces it asks for first.
+struct Torrent<'a> {
+    ctx: &'a Ctx,
+    id: TorrentId,
+    index: u32,
+    file: StreamFile,
+}
+
+impl keyframes::ReadAt for Torrent<'_> {
+    fn size(&self) -> u64 {
+        self.file.size
+    }
+
+    fn read_at(&self, start: u64, end: u64) -> impl std::future::Future<Output = std::io::Result<Vec<u8>>> + Send {
+        http::read(self.ctx, self.id, self.index, &self.file, start, end)
+    }
+}
+
+/// The keyframe times of file `index` of a download, read from its own index, or `None` when it
+/// has none this engine reads or its pieces don't come within `INDEX_WAIT`. A file read whole is
+/// remembered; one that timed out is tried again by the next play.
+pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Arc<[f64]>>, Error> {
+    if let Some(known) = ctx.media.keyframes.lock().expect("no holder panics").get(&(id, index)) {
+        return Ok(known);
+    }
+    let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
+    let torrent = Torrent { ctx, id, index, file };
+    let Ok(found) = tokio::time::timeout(INDEX_WAIT, keyframes::read(&torrent)).await else {
+        return Err(Error::new(
+            ErrorCode::Interrupted,
+            format!("the keyframe index of {} did not arrive in {} s", name(&torrent.file), INDEX_WAIT.as_secs()),
+        ));
+    };
+    let found: Option<Arc<[f64]>> = found.map(Arc::from);
+    ctx.media.keyframes.lock().expect("no holder panics").put((id, index), found.clone());
+    Ok(found)
 }
 
 /// What `probe` has already read about the file, without reading it now.
