@@ -40,7 +40,7 @@ pub(super) async fn read(file: &impl ReadAt, head: &[u8]) -> Option<Vec<f64>> {
     // A file over a gigabyte goes on in `AVIX` RIFFs past this end, which only OpenDML reaches.
     let riff_end = u64::from(u32_le(head, 4)?).checked_add(8)?.min(file.size());
     let mut stream = None;
-    let mut at = 12;
+    let mut at: u64 = 12;
     for _ in 0..MOST_CHUNKS {
         if at.checked_add(8)? > riff_end {
             return None;
