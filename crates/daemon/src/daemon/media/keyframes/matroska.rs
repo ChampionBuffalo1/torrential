@@ -333,7 +333,8 @@ mod tests {
         element(CUES, &points.collect::<Vec<_>>().concat())
     }
 
-    /// A SeekHead of `(id, position)`. Positions take 8 bytes, so its length does not depend on them.
+    /// A SeekHead of `(id, position)`. Positions take 8 bytes, so its length does not depend on them,
+    /// and a SeekHead with every position 0 is as long as the real one.
     fn seek_head_of(seeks: &[(u64, u64)]) -> Vec<u8> {
         let seeks = seeks.iter().map(|&(id, position)| {
             element(SEEK, &[element(SEEK_ID, &bytes_of(id)), element(SEEK_POSITION, &position.to_be_bytes())].concat())
@@ -355,7 +356,7 @@ mod tests {
     async fn cues_are_found_through_the_seek_head() {
         let (info, tracks) = (info_of(None), tracks_of(&[(1, VIDEO)]));
         let (cluster, cues) = (filler(CLUSTER, 4096), cues_of(&[(0, 1), (2002, 1), (4004, 1)]));
-        let at_info = seek_head_of(&[(0, 0); 3]).len() as u64;
+        let at_info = seek_head_of(&[(INFO, 0), (TRACKS, 0), (CUES, 0)]).len() as u64;
         let at_tracks = at_info + info.len() as u64;
         let at_cues = at_tracks + (tracks.len() + cluster.len()) as u64;
         let seek_head = seek_head_of(&[(INFO, at_info), (TRACKS, at_tracks), (CUES, at_cues)]);
@@ -368,7 +369,7 @@ mod tests {
     async fn cues_are_found_through_a_second_seek_head() {
         let (info, tracks) = (info_of(None), tracks_of(&[(1, VIDEO)]));
         let (cluster, cues) = (filler(CLUSTER, 4096), cues_of(&[(0, 1), (5005, 1)]));
-        let at_info = seek_head_of(&[(0, 0); 3]).len() as u64;
+        let at_info = seek_head_of(&[(INFO, 0), (TRACKS, 0), (SEEK_HEAD, 0)]).len() as u64;
         let at_tracks = at_info + info.len() as u64;
         let at_cues = at_tracks + (tracks.len() + cluster.len()) as u64;
         let at_second = at_cues + cues.len() as u64;
@@ -417,7 +418,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_without_cues_has_no_list() {
         let (info, tracks) = (info_of(None), tracks_of(&[(1, VIDEO)]));
-        let at_info = seek_head_of(&[(0, 0); 2]).len() as u64;
+        let at_info = seek_head_of(&[(INFO, 0), (TRACKS, 0)]).len() as u64;
         let seek_head = seek_head_of(&[(INFO, at_info), (TRACKS, at_info + info.len() as u64)]);
         let segment = [seek_head, info, tracks, filler(CLUSTER, 4096)].concat();
         assert_eq!(keyframes(file(&segment), 256).await, None);
@@ -426,7 +427,7 @@ mod tests {
     #[tokio::test]
     async fn cues_past_the_end_of_the_file_are_no_list() {
         let (info, tracks) = (info_of(None), tracks_of(&[(1, VIDEO)]));
-        let at_info = seek_head_of(&[(0, 0); 3]).len() as u64;
+        let at_info = seek_head_of(&[(INFO, 0), (TRACKS, 0), (CUES, 0)]).len() as u64;
         let at_tracks = at_info + info.len() as u64;
         let seek_head = seek_head_of(&[(INFO, at_info), (TRACKS, at_tracks), (CUES, 1_000_000)]);
         let segment = [seek_head, info, tracks, filler(CLUSTER, 4096)].concat();
