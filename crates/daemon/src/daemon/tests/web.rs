@@ -1157,7 +1157,8 @@ fn runs(tools: &StandIns) -> Vec<String> {
 /// Asks for `part` of `play`, which must be a segment, and gives up after 10 seconds.
 #[cfg(unix)]
 async fn segment(h: &Harness, id: &str, play: &str, part: &str) -> (u16, Vec<u8>) {
-    let asked = fetch(h, "GET", &hls(id, play, part), &[], "");
+    let path = hls(id, play, part);
+    let asked = fetch(h, "GET", &path, &[], "");
     let (status, _, body) = tokio::time::timeout(Duration::from_secs(10), asked).await.expect("it comes in time");
     assert_eq!(status, 200, "{part}: {}", String::from_utf8_lossy(&body));
     assert_eq!(&body[4..8], b"moof", "{part}");
