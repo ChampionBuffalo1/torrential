@@ -22,10 +22,12 @@ interface Props {
   offset: number;
   /** The audio stream being heard. */
   audio: number | null;
+  /** The HLS stream's play ID, which the engine's log lines carry. None for a file the browser reads itself. */
+  playId: string | undefined;
 }
 
 /** Playback details for the curious, behind `I`. Reads the element twice a second. */
-export function Stats({ media, how, play, subtitle, offset, audio }: Props) {
+export function Stats({ media, how, play, subtitle, offset, audio, playId }: Props) {
   const { element } = usePlayer();
   const job = usePlayingJob(play);
   const [, refresh] = useState(0);
@@ -60,6 +62,7 @@ export function Stats({ media, how, play, subtitle, offset, audio }: Props) {
       subtitle ? `${subtitle.label} · ${subtitle.source?.kind ?? "none"} · ${offsetText(offset).toLowerCase()}` : "Off",
     ],
   ];
+  if (playId) rows.push(["Play", playId]);
 
   return (
     <dl

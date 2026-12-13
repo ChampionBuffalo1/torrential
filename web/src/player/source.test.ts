@@ -39,7 +39,8 @@ class FakeHls {
 
 const Events = { ERROR: "hlsError", FRAG_BUFFERED: "hlsFragBuffered" };
 const ErrorTypes = { NETWORK_ERROR: "networkError", MEDIA_ERROR: "mediaError", OTHER_ERROR: "otherError" };
-mock.module("hls.js", () => ({ default: FakeHls, Events, ErrorTypes }));
+const ErrorDetails = { FRAG_PARSING_ERROR: "fragParsingError" };
+mock.module("hls.js", () => ({ default: FakeHls, Events, ErrorTypes, ErrorDetails }));
 const { HlsSource } = await import("./source");
 
 class FakeElement extends EventTarget {
@@ -48,6 +49,9 @@ class FakeElement extends EventTarget {
   disableRemotePlayback = false;
   error: { code: number } | null = null;
   ranges: [number, number][] = [];
+  paused = true;
+  ended = false;
+  played = 0;
 
   get buffered() {
     const ranges = this.ranges;
@@ -57,6 +61,10 @@ class FakeElement extends EventTarget {
     if (name === "src") this.src = "";
   }
   load(): void {}
+  play(): Promise<void> {
+    this.played += 1;
+    return Promise.resolve();
+  }
 }
 
 const realFetch = globalThis.fetch;
@@ -64,14 +72,21 @@ let asked: string[];
 let answers: Response[];
 let element: FakeElement;
 let states: SourceState[];
+/** What the source wrote to the engine's log, as `{ play, message }`. */
+let reports: { play: string; message: string }[];
 
 beforeEach(() => {
   FakeHls.made = [];
   asked = [];
   answers = [];
   states = [];
+  reports = [];
   element = new FakeElement();
-  globalThis.fetch = (async (url: string) => {
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (url === "/api/player/report") {
+      reports.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    }
     asked.push(url);
     return answers.shift() ?? new Response("#EXTM3U\n");
   }) as typeof fetch;
@@ -123,22 +138,85 @@ test("the engine's reason for refusing a stream is the failure", async () => {
   open();
   await settle();
   expect(FakeHls.made).toHaveLength(0);
-  expect(failure()).toEqual({
-    kind: "failed",
-    error: { code: "usage", message: "film.mkv has no audio track at stream 2" },
-  });
+  expect(failure()?.error).toEqual({ code: "usage", message: "film.mkv has no audio track at stream 2" });
 });
 
-test("a media error is recovered once, and the second fails", async () => {
+/** The play a stream URL names. */
+const playOf = (url: string | null) => url?.split("/")[6];
+
+test("a media error is recovered once, and the next reloads the stream at the playhead as a new play", async () => {
   open();
   await settle();
-  const hls = FakeHls.made[0]!;
+  const first = FakeHls.made[0]!;
   const error = { fatal: true, type: ErrorTypes.MEDIA_ERROR, details: "bufferAppendError" };
-  hls.emit(Events.ERROR, error);
-  expect([hls.recovered, failure()]).toEqual([1, undefined]);
-  hls.emit(Events.ERROR, error);
-  expect(failure()).toMatchObject({ error: { code: "media_error_3" } });
-  expect(hls.stopped).toBe(true);
+  first.emit(Events.ERROR, error);
+  expect([first.recovered, FakeHls.made.length]).toEqual([1, 1]);
+
+  element.currentTime = 1234.5;
+  element.paused = false;
+  first.emit(Events.ERROR, error);
+  await settle();
+  const second = FakeHls.made[1]!;
+  expect(first.destroyed).toBe(true);
+  expect(second.loaded).toMatch(/^\/api\/stream\/ab12\/0\/2-copy\/[0-9a-f]{16}\/index\.m3u8\?t=1234\.500$/);
+  expect(playOf(second.loaded)).not.toBe(playOf(first.loaded));
+  expect(states.at(-1)).toEqual({ kind: "streaming", play: playOf(second.loaded) });
+  expect(element.played).toBe(1);
+  expect(failure()).toBeUndefined();
+
+  element.currentTime = 1232;
+  element.ranges = [[1232, 1240]];
+  second.emit(Events.FRAG_BUFFERED);
+  expect(element.currentTime).toBe(1234.5);
+});
+
+test("a segment hls.js cannot parse reloads at once, and the error shows after three reloads, with hls.js's reason", async () => {
+  open();
+  await settle();
+  const parsing = {
+    fatal: true,
+    type: ErrorTypes.MEDIA_ERROR,
+    details: ErrorDetails.FRAG_PARSING_ERROR,
+    reason: "no moof box",
+    frag: { sn: 41, url: "/api/stream/ab12/0/2-copy/x/41.m4s", start: 164 },
+  };
+  for (let n = 0; n < 3; n++) {
+    FakeHls.made.at(-1)!.emit(Events.ERROR, parsing);
+    await settle();
+  }
+  expect(FakeHls.made.map((hls) => hls.recovered)).toEqual([0, 0, 0, 0]);
+  expect(failure()).toBeUndefined();
+
+  const last = FakeHls.made.at(-1)!;
+  last.emit(Events.ERROR, parsing);
+  expect(failure()).toMatchObject({ error: { code: "media_error_3", hint: "no moof box (segment 41)" } });
+  expect(last.stopped).toBe(true);
+});
+
+test("errors and each step taken go to the engine's log under the play, at most 20 a minute", async () => {
+  open();
+  await settle();
+  const first = FakeHls.made[0]!;
+  const firstPlay = playOf(first.loaded)!;
+  const frag = { sn: 7, url: "http://192.168.1.4:47919/api/stream/ab12/0/2-copy/x/7.m4s?y=1", start: 28 };
+  const retried = { fatal: false, type: ErrorTypes.NETWORK_ERROR, details: "fragLoadError", frag };
+  first.emit(Events.ERROR, { ...retried, error: new Error("HTTP Error 503") });
+  expect(FakeHls.made).toHaveLength(1);
+  element.currentTime = 31.25;
+  first.emit(Events.ERROR, { fatal: true, type: ErrorTypes.OTHER_ERROR, details: "internalException", reason: "boom" });
+  await settle();
+  const secondPlay = playOf(FakeHls.made[1]!.loaded)!;
+  expect(reports).toEqual([
+    {
+      play: firstPlay,
+      message: "retried networkError fragLoadError: HTTP Error 503 (segment 7) at /api/stream/ab12/0/2-copy/x/7.m4s",
+    },
+    { play: firstPlay, message: "fatal otherError internalException: boom" },
+    { play: secondPlay, message: `silent reload 1 of 3 at 31.3 s, after play ${firstPlay}` },
+  ]);
+
+  for (let n = 0; n < 30; n++) FakeHls.made[1]!.emit(Events.ERROR, retried);
+  expect(reports.filter((report) => report.play === secondPlay)).toHaveLength(20);
 });
 
 test("a stream that ended early plays out what is buffered before it fails", async () => {
@@ -155,14 +233,12 @@ test("a stream that ended early plays out what is buffered before it fails", asy
   expect(failure()).toBeUndefined();
   element.currentTime = 119.8;
   element.dispatchEvent(new Event("waiting"));
-  expect(failure()).toEqual({
-    kind: "failed",
-    error: {
-      code: "stream_ended_early",
-      message: "The video stream stopped before the end of the file.",
-      hint: "the video stream ended before 120 s",
-    },
+  expect(failure()?.error).toEqual({
+    code: "stream_ended_early",
+    message: "The video stream stopped before the end of the file.",
+    hint: "the video stream ended before 120 s",
   });
+  expect(FakeHls.made).toHaveLength(1);
 });
 
 test("a missing segment in the last minute is the end of a file a little shorter than it says", async () => {
@@ -178,13 +254,20 @@ test("a missing segment in the last minute is the end of a file a little shorter
   expect(failure()).toBeUndefined();
 });
 
-test("a browser without a Media Source plays the playlist itself", async () => {
+test("a browser without a Media Source plays the playlist itself, and reloads it when it stops", async () => {
   const source = open({ player: "native", start: 0 });
   await settle();
   expect(FakeHls.made).toHaveLength(0);
   expect(element.src).toBe(asked[0]!);
   expect(element.disableRemotePlayback).toBe(false);
   element.error = { code: 4 };
+  for (let n = 0; n < 3; n++) {
+    element.dispatchEvent(new Event("error"));
+    await settle();
+  }
+  expect(new Set(asked.map(playOf)).size).toBe(4);
+  expect(element.src).toBe(asked[3]!);
+  expect(failure()).toBeUndefined();
   element.dispatchEvent(new Event("error"));
   expect(failure()).toMatchObject({ error: { code: "media_error_4" } });
   source.destroy();
