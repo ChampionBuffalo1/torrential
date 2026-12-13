@@ -351,6 +351,28 @@ async fn a_search_takes_a_json_post_so_another_website_cannot_start_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_player_reports_its_stream_errors_to_the_log_20_a_minute() {
+    let h = Harness::new();
+    let report =
+        |play: &str| json!({ "play": play, "message": "fatal mediaError fragParsingError: no moof, segment 41" });
+    for n in 0..21 {
+        let (status, _, body) =
+            fetch(&h, "POST", "/api/player/report", &FETCH, &report("3f9a01c2d4e5b6a7").to_string()).await;
+        assert_eq!((status, body.len()), (204, 0), "report {n}");
+    }
+    let late = h.running.ctx.web.reports.line("3f9a01c2d4e5b6a7", "late", Instant::now()).unwrap();
+    assert_eq!(late, None, "past 20 lines and the note that the rest are dropped, a report writes nothing");
+
+    assert_eq!(
+        error(&post(&h, "/api/player/report", report("not a play")).await),
+        (400, "usage", "not a play is not a play ID")
+    );
+    assert_eq!(error(&post(&h, "/api/player/report", json!({ "play": "3f9a01c2d4e5b6a7" })).await).0, 400);
+    let form = fetch(&h, "POST", "/api/player/report", &["Content-Type: text/plain"], &report("3f9a01c2").to_string());
+    assert_eq!(form.await.0, 415, "a form another website can send is refused");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_download_started_unlisted_stays_off_the_list_until_asked_for_in_the_open() {
     let h = Harness::new();
     let film = torrent(65, "film", &[("Film.mkv", GIB)]);

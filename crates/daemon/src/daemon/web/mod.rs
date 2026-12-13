@@ -11,6 +11,7 @@ pub mod assets;
 mod cast;
 mod online;
 pub mod play;
+pub mod report;
 mod segments;
 mod sessions;
 mod storage;
@@ -68,6 +69,8 @@ pub struct State {
     found: Mutex<Kept<(TorrentId, u32), Arc<online::Searched>>>,
     /// Online subtitles as WebVTT, by file and subtitle ID.
     converted: Mutex<Kept<(TorrentId, u32, String), Made>>,
+    /// How many lines each play's player wrote to the log lately.
+    pub reports: report::Reports,
 }
 
 impl State {
@@ -77,6 +80,7 @@ impl State {
             segments: Cached::new(segments),
             found: Mutex::new(Kept::new(FOUND_KEPT)),
             converted: Mutex::new(Kept::new(SUBTITLES_KEPT)),
+            reports: report::Reports::default(),
         }
     }
 }
@@ -104,6 +108,7 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
             return watch::hls(conn, request, &stream["stream/".len()..]).await;
         }
         (Method::Get, "subtitles") => return watch::subtitles(conn, request).await,
+        (Method::Post, "player/report") => return report::report(conn, request).await,
         (Method::Get, "title/sources") => return titles::sources(conn, request, asker).await,
         (Method::Post, "title/play") => return titles::play(conn, request, asker).await,
         (Method::Get, "title/art") => return titles::art(conn, request).await,

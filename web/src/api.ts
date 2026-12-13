@@ -10,6 +10,7 @@
 //   GET  /api/media?id=&file=                           MediaInfo
 //   GET  /api/stream/{id}/{file}/{audio}-{video}/{play}/index.m3u8?t=  HLS playlist, see hlsUrl
 //   GET  /api/stream/{id}/{file}/{audio}-{video}/{play}/init.mp4 | {n}.m4s  its segments
+//   POST /api/player/report  { play, message }          204, a line in the engine's log, 20 a minute per play, see reportPlayer
 //   GET  /api/subtitles?id=&file=[&stream=&t=]          WebVTT, see subtitleUrl
 //   GET  /api/subtitles/online?id=&file=                 OnlineSubtitles
 //   GET  /api/subtitles/online/fetch?id=&file=&subtitle= WebVTT, see onlineSubtitleUrl
@@ -572,6 +573,23 @@ export function played(beat: Omit<Beat, "incognito">): Promise<void> {
     keepalive: true,
   };
   return request<object>("/api/played", init).then(() => {});
+}
+
+/**
+ * Writes a line to the engine's log about the stream of `play`, as an error hls.js met. Sent even as
+ * the page closes, never throws, and nothing waits on it: the log is for a person reading it later.
+ */
+export function reportPlayer(play: string, message: string): void {
+  try {
+    void fetch("/api/player/report", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ play, message }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // A browser that refuses the request, as with too many kept alive, loses the line.
+  }
 }
 
 export function forgetWatched(video: string): Promise<void> {
