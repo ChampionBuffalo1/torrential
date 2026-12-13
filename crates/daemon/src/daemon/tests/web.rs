@@ -1204,8 +1204,9 @@ async fn ffmpeg_is_read_only_as_far_ahead_as_the_player_needs() {
     segment(&h, &id, PLAY, "video/0.m4s").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!wrote_all.exists(), "ffmpeg waits on its pipe rather than write the whole film");
+    // Held at 30 s ahead of segment 0, then let go to 30 s ahead of segment 7.
     segment(&h, &id, PLAY, "video/7.m4s").await;
-    segment(&h, &id, PLAY, "video/20.m4s").await;
+    segment(&h, &id, PLAY, "video/10.m4s").await;
     assert_eq!(runs(&tools).len(), 1, "the same ffmpeg goes on, and no other starts");
 }
 
@@ -1250,6 +1251,7 @@ async fn a_file_ffmpeg_cannot_read_is_an_error_and_not_an_empty_video() {
     std::fs::write(&partial, ffmpeg_output(b"avc1", &every_four()[..3], 12.0, SEGMENT_BYTES)).unwrap();
     let failing = format!("cat '{}'; echo 'Invalid data found when processing input' >&2; exit 1", partial.display());
     let tools = StandIns::install(&h, FILM, &failing);
+    let before = runs(&tools).len();
     segment(&h, &id, "play-0002", "video/0.m4s").await;
     let answer = get(&h, &hls(&id, "play-0002", "video/2.m4s")).await;
     assert_eq!(
@@ -1261,7 +1263,7 @@ async fn a_file_ffmpeg_cannot_read_is_an_error_and_not_an_empty_video() {
              Invalid data found when processing input"
         )
     );
-    assert_eq!(runs(&tools).len(), 2, "one more try, and no third");
+    assert_eq!(runs(&tools).len() - before, 2, "one more try, and no third");
 }
 
 /// When each fragment of each track in a fragmented MP4 starts, in seconds.
