@@ -598,7 +598,7 @@ impl Rendering {
             let (plays, key, rendition) = (plays.clone(), source.key.clone(), self.rendition);
             Arc::new(move |report| hear(&plays, &key, rendition, serial, report))
         };
-        let command = args.join(" ").replace(&source.url, "<file>");
+        let command = shown_command(&args, &source.url);
         log(&format!("{prefix}: starts ffmpeg at segment {n}, {at:.3} s: {command}"));
         self.started = Some(Instant::now());
         let run = Run::start(&source.program, &args, source.starts.clone(), n, serial, listener)
@@ -798,6 +798,24 @@ fn hear(plays: &Weak<Mutex<Inner>>, key: &str, rendition: Rendition, serial: u64
     rendering.hear(&source, serial, report)
 }
 
+/// A run's command for the log: the file's lent URL as `<file>`, and a long list, as an encoded
+/// picture's keyframe times, as its first and last entries and how many there are.
+fn shown_command(args: &[String], url: &str) -> String {
+    const MOST: usize = 120;
+    let shown = args.iter().map(|arg| {
+        if arg == url {
+            return "<file>".to_string();
+        }
+        let entries: Vec<&str> = arg.split(',').collect();
+        if arg.len() <= MOST || entries.len() < 5 {
+            return arg.clone();
+        }
+        let last = entries[entries.len() - 1];
+        format!("{},…,{last} ({} times)", entries[..3].join(","), entries.len())
+    });
+    shown.collect::<Vec<_>>().join(" ")
+}
+
 fn ended() -> Error {
     Error::new(ErrorCode::NotFound, "this stream has ended").with_hint("start the video again")
 }
@@ -873,6 +891,19 @@ mod tests {
         assert!((audio_from(&track("eac3", 12_000), 8.0, 2) - (369.0 * frame + 0.012)).abs() < 1e-9);
         assert_eq!(audio_from(&track("eac3", 0), 0.0, 0), 0.0, "no seek from the start");
         assert_eq!(audio_from(&track("aac", 0), 8.0, 2), 7.5, "a copied track lands before the start");
+    }
+
+    #[test]
+    fn the_log_shows_a_command_without_its_file_url_or_a_long_keyframe_list() {
+        let cuts: Vec<String> = (1..=4000).map(|n| format!("{}.000", n * 4)).collect();
+        let args: Vec<String> =
+            ["-ss", "3.500", "-i", "http://127.0.0.1:47919/cast/token/film.mkv", "-force_key_frames", &cuts.join(",")]
+                .map(String::from)
+                .into();
+        assert_eq!(
+            shown_command(&args, &args[3]),
+            "-ss 3.500 -i <file> -force_key_frames 4.000,8.000,12.000,…,16000.000 (4000 times)"
+        );
     }
 
     #[test]
