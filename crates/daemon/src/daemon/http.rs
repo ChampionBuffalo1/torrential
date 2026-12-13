@@ -183,8 +183,7 @@ impl Peer {
     /// a proxy in `trusted_proxies`.
     fn of_request(self, request: &Request, addressing: &Addressing) -> Self {
         let exposure = &addressing.exposure;
-        let public = exposure.public_address.as_ref();
-        let names_public = public.is_some_and(|public| request.from.host.as_deref() == Some(public.host.as_str()));
+        let names_public = request.from.host.as_deref().is_some_and(|host| exposure.public(host).is_some());
         let unspecified = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
         let (local, remote) = match self {
             Self::Loopback => (IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V4(Ipv4Addr::LOCALHOST)),
@@ -1072,7 +1071,7 @@ fn ask(peer: Peer, request: &Request, ctx: &Ctx, now: i64) -> Result<Asker, Refu
                 if request.from.home_named(port, local, &addressing) {
                     return Err(Refusal::Forbidden);
                 }
-                let address = match &addressing.exposure.public_address {
+                let address = match addressing.exposure.public_addresses.first() {
                     Some(public) => public.origin.clone(),
                     None => format!("http://{}:{port}", name.unwrap_or_else(|| local.to_string())),
                 };
@@ -1153,7 +1152,7 @@ impl Sender {
     /// cookie.
     fn home_allowed(&self, port: u16, local: IpAddr, addressing: &Addressing) -> bool {
         let Some(host) = self.host.as_deref() else { return false };
-        let public = addressing.exposure.public_address.as_ref().filter(|public| public.host == host);
+        let public = addressing.exposure.public(host);
         let same_origin = self.origin.as_deref().is_none_or(|origin| {
             origin.strip_prefix("http://") == Some(host) || public.is_some_and(|public| public.origin == origin)
         });
@@ -1167,7 +1166,7 @@ impl Sender {
         let names = [&addressing.local, &addressing.tailnet];
         let ours = host_name.parse::<IpAddr>().is_ok_and(|ip| ip.to_canonical() == local)
             || names.iter().any(|name| name.as_deref() == Some(host_name));
-        let public = addressing.exposure.public_address.as_ref().is_some_and(|public| public.host == host);
+        let public = addressing.exposure.public(host).is_some();
         addressing.exposure.server || public || ours && host_port == Some(port)
     }
 
@@ -1244,11 +1243,11 @@ mod tests {
     use crate::config::{Exposure, PublicAddress};
 
     fn addressing(local: Option<&str>, server: bool, public: Option<&str>) -> Addressing {
-        let public_address = public.map(|public| PublicAddress::parse(public).unwrap());
+        let public_addresses = public.iter().map(|public| PublicAddress::parse(public).unwrap()).collect();
         Addressing {
             local: local.map(String::from),
             tailnet: Some("studio-mac.tail1234.ts.net".into()),
-            exposure: Exposure { server, public_address, trusted_proxies: Vec::new() },
+            exposure: Exposure { server, public_addresses, trusted_proxies: Vec::new() },
         }
     }
 
@@ -1408,6 +1407,26 @@ mod tests {
         assert!(!allowed(Some("tv.example.com"), Some("cross-site"), None));
         assert!(!allowed(Some("tv.example.com"), None, Some("https://example.org")));
         assert!(!allowed(Some("other.example.com"), None, None));
+    }
+
+    #[test]
+    fn each_public_address_lets_its_own_https_page_in() {
+        let proxy: IpAddr = Ipv4Addr::LOCALHOST.into();
+        let mut addressing = addressing(None, false, Some("https://tv.example.com"));
+        addressing.exposure.public_addresses.push(PublicAddress::parse("https://watch.example.org").unwrap());
+        let allowed = |host: &str, origin: &str| {
+            let from = Sender {
+                host: Some(host.into()),
+                site: Some("same-origin".into()),
+                origin: Some(origin.into()),
+                page_load: false,
+            };
+            from.home_allowed(47919, proxy, &addressing)
+        };
+        assert!(allowed("tv.example.com", "https://tv.example.com"));
+        assert!(allowed("watch.example.org", "https://watch.example.org"));
+        assert!(!allowed("watch.example.org", "https://tv.example.com"));
+        assert!(!allowed("other.example.org", "https://other.example.org"));
     }
 
     #[test]
