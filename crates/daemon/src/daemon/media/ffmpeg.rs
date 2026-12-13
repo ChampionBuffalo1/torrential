@@ -4,7 +4,7 @@ use std::path::Path;
 
 use torrential_core::filetype::{FileType, Kind};
 
-use super::Media;
+use super::tracks::{Audio, Video};
 
 /// Seconds between keyframes when the engine encodes the video, which is how far a seek can miss by.
 const KEYFRAME_EVERY: f64 = 2.0;
@@ -84,85 +84,98 @@ pub fn paces(version: &str) -> bool {
     }
 }
 
-/// HLS of the file at `url` from `t` seconds on, written to `dir`: `init.mp4`, then a segment every
-/// `hls::SEGMENT` seconds named by its number from `first`, each renamed into place once whole. It
-/// holds the video and `audio` as AAC. With `pacing`, ffmpeg reads no faster than the video plays,
-/// past a burst.
+/// The picture of the file at `url` as fragmented MP4 on stdout, for an HLS run that starts at
+/// `from` seconds, no seek at 0. `mark` is where the run's first segment starts: ffmpeg lands a
+/// little before it, and what comes before is dropped.
 ///
-/// `-copyts` with `-avoid_negative_ts disabled` keeps the file's own timestamps in every segment,
-/// so segments of runs that began at different times line up. Segments are cut by time: a copied
-/// picture would otherwise be cut only at its keyframes, often ten seconds apart. An encoded one
-/// gets a keyframe at each cut.
-#[expect(clippy::too_many_arguments, reason = "each is a separate choice about the stream")]
-pub fn hls(
+/// `-copyts` with `-avoid_negative_ts disabled` keeps the file's own timestamps, so runs that
+/// began at different points give the same segments. A copied picture is fragmented at each
+/// keyframe, which are the only places it can be cut. An encoded one gets a keyframe at every
+/// segment start, counted from `mark` on the file's clock. Only an encoded one is paced: copying is
+/// disk work, and the engine stops reading the pipe once it holds enough ahead of the player.
+pub fn hls_video(
     url: &str,
-    media: &Media,
-    t: f64,
-    first: u32,
-    audio: Option<u32>,
+    video: &Video,
+    from: f64,
+    mark: f64,
     picture: Picture,
     encoder: Encoder,
     pacing: Pacing,
-    dir: &Path,
 ) -> Vec<String> {
-    let segment = super::hls::SEGMENT;
     let mut args = strings(&["-v", "error", "-nostdin"]);
-    args.extend(from(t));
-    args.extend(pace(pacing));
-    args.extend(strings(&["-copyts", "-i", url]));
+    args.extend(seek(from));
+    if picture == Picture::H264 {
+        args.extend(pace(pacing));
+    }
+    args.extend(strings(&["-copyts", "-i", url, "-map", &format!("0:{}", video.stream), "-an", "-sn", "-dn"]));
     let mut add = |more: &[&str]| args.extend(strings(more));
-    if let Some(video) = &media.video {
-        add(&["-map", &format!("0:{}", video.stream)]);
-        match picture {
-            Picture::Copy if video.codec == "hevc" => add(&["-c:v", "copy", "-tag:v", "hvc1"]),
-            Picture::Copy => add(&["-c:v", "copy"]),
-            Picture::H264 => {
-                let (width, height) = HIGHEST;
-                let fit = format!(
-                    "scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p"
-                );
-                let between = (video.fps.unwrap_or(24.0) * KEYFRAME_EVERY).round().max(1.0);
-                let cuts = format!("expr:gte(t,{}+n_forced*{segment})", seconds(t));
-                add(&["-vf", &fit, "-g", &format!("{between}"), "-force_key_frames", &cuts]);
-                match encoder {
-                    Encoder::VideoToolbox => {
-                        add(&["-c:v", "h264_videotoolbox", "-profile:v", "high", "-b:v", bitrate(video.height)])
-                    }
-                    Encoder::X264 => {
-                        add(&["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-profile:v", "high"])
-                    }
+    match picture {
+        Picture::Copy if video.codec == "hevc" => add(&["-c:v", "copy", "-tag:v", "hvc1"]),
+        Picture::Copy => add(&["-c:v", "copy"]),
+        Picture::H264 => {
+            let (width, height) = HIGHEST;
+            let fit = format!(
+                "scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p"
+            );
+            let between = (video.fps.unwrap_or(24.0) * KEYFRAME_EVERY).round().max(1.0);
+            let cuts = format!("expr:gte(t,{}+n_forced*{})", seconds(mark), super::hls::TARGET);
+            add(&["-vf", &fit, "-g", &format!("{between}"), "-force_key_frames", &cuts]);
+            match encoder {
+                Encoder::VideoToolbox => {
+                    add(&["-c:v", "h264_videotoolbox", "-profile:v", "high", "-b:v", bitrate(video.height)])
                 }
+                Encoder::X264 => add(&["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-profile:v", "high"]),
             }
         }
     }
-    if let Some(track) = media.audio_track(audio) {
-        add(&["-map", &format!("0:{}", track.stream)]);
-        match track.codec.as_str() {
-            "aac" if track.described => add(&["-c:a", "copy"]),
-            _ => add(&["-c:a", "aac", "-ac", "2", "-b:a", "192k"]),
-        }
-        // AAC priming puts the first audio of a run from zero before zero, and hls.js reads a
-        // negative fragment time as invalid, so it never buffers that segment.
-        add(&["-bsf:a", "noise=drop=lt(pts\\,0)"]);
-    }
-    // A chapter list would become a third track, which a Media Source buffer refuses.
-    add(&["-map_chapters", "-1", "-map_metadata", "-1", "-avoid_negative_ts", "disabled"]);
-    let segments = dir.join("%d.m4s").display().to_string();
-    let playlist = dir.join("ffmpeg.m3u8").display().to_string();
-    add(&["-f", "hls", "-hls_time", &format!("{segment}"), "-hls_segment_type", "fmp4"]);
-    add(&["-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename", &segments]);
-    // Without `frag_discont` the segments' timestamps start at zero in every run, whatever `-copyts` says.
-    add(&["-hls_segment_options", "movflags=+frag_discont"]);
-    add(&["-start_number", &first.to_string(), "-hls_list_size", "0", "-hls_playlist_type", "event"]);
-    add(&["-hls_flags", "split_by_time+temp_file", &playlist]);
+    // `negative_cts_offsets` keeps a B-frame picture's times as they are, rather than shifting it
+    // later against the sound.
+    args.extend(fragmented("+frag_keyframe+negative_cts_offsets"));
     args
+}
+
+/// Audio track `track` of the file at `url` as fragmented MP4 on stdout, from `from` seconds, no
+/// seek at 0: as it is when it is AAC an MP4 can carry, else as stereo AAC. Each AAC frame is a
+/// fragment of its own, so where a segment starts never depends on where the run began.
+pub fn hls_audio(url: &str, track: &Audio, from: f64) -> Vec<String> {
+    let mut args = strings(&["-v", "error", "-nostdin"]);
+    args.extend(seek(from));
+    args.extend(strings(&["-copyts", "-i", url, "-map", &format!("0:{}", track.stream), "-vn", "-sn", "-dn"]));
+    let mut add = |more: &[&str]| args.extend(strings(more));
+    if copies_audio(track) {
+        add(&["-c:a", "copy"]);
+    } else {
+        add(&["-c:a", "aac", "-ac", "2", "-b:a", "192k"]);
+    }
+    // AAC priming puts the first audio of a run from zero before zero, and hls.js reads a
+    // negative fragment time as invalid, so it never buffers that segment.
+    add(&["-bsf:a", "noise=drop=lt(pts\\,0)"]);
+    args.extend(fragmented("+frag_every_frame"));
+    args
+}
+
+/// Whether an HLS run carries audio track `track` as it is: AAC whose settings are in the file's
+/// header, which an MP4's init must hold.
+pub fn copies_audio(track: &Audio) -> bool {
+    track.codec == "aac" && track.described
+}
+
+/// The end of an HLS run's command: one track, no chapters (a chapter list would become a track
+/// a Media Source buffer refuses), timestamps kept, fragmented MP4 on stdout with `fragments`.
+/// Without `frag_discont` every run's fragments would count from zero, whatever `-copyts` says.
+fn fragmented(fragments: &str) -> Vec<String> {
+    let flags = format!("{fragments}+empty_moov+default_base_moof+frag_discont");
+    strings(&["-map_chapters", "-1", "-map_metadata", "-1", "-avoid_negative_ts", "disabled"])
+        .into_iter()
+        .chain(strings(&["-f", "mp4", "-movflags", &flags, "pipe:1"]))
+        .collect()
 }
 
 /// WebVTT of the subtitle track `stream` of the file at `url` from `t` seconds on, on the file's
 /// own timeline. With `pacing`, ffmpeg reads no faster than the video plays, past a burst.
 pub fn embedded_subtitles(url: &str, stream: u32, t: f64, pacing: Pacing) -> Vec<String> {
     let mut args = strings(&["-v", "error", "-nostdin"]);
-    args.extend(from(t));
+    args.extend(seek(t));
     args.extend(pace(pacing));
     args.extend(strings(&["-copyts", "-i", url]));
     args.extend(strings(&["-map", &format!("0:{stream}"), "-c:s", "webvtt", "-avoid_negative_ts", "disabled"]));
@@ -213,7 +226,7 @@ fn bitrate(height: u32) -> &'static str {
 /// The seek that starts a conversion `t` seconds in. A conversion from the start has none: a seek
 /// reads the file's index, which a Matroska file keeps at its end, and playing from the beginning
 /// would wait for the last piece of the download.
-fn from(t: f64) -> Vec<String> {
+fn seek(t: f64) -> Vec<String> {
     if t.is_finite() && t > 0.0 { strings(&["-ss", &seconds(t)]) } else { Vec::new() }
 }
 
@@ -227,26 +240,12 @@ fn strings(args: &[&str]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tracks::{Audio, Video};
     use super::*;
-    use crate::ffmpeg::fetch::Readiness;
 
     const URL: &str = "http://127.0.0.1:47919/ab/0/film.mkv";
 
-    fn media(codec: &str, audio: &[(&str, bool)]) -> Media {
-        let audio = (1..)
-            .zip(audio)
-            .map(|(stream, &(codec, default))| Audio {
-                stream,
-                codec: codec.into(),
-                channels: 6,
-                language: None,
-                title: None,
-                default,
-                described: true,
-            })
-            .collect();
-        let video = Video {
+    fn video(codec: &str) -> Video {
+        Video {
             stream: 0,
             codec: codec.into(),
             mime: None,
@@ -255,104 +254,99 @@ mod tests {
             bit_depth: 10,
             hdr: false,
             fps: Some(23.976),
-        };
-        Media {
-            duration: Some(60.0),
-            container: "matroska".into(),
-            video: Some(video),
-            audio,
-            subtitles: Vec::new(),
-            direct: None,
-            ffmpeg: Readiness::Ready,
-            chapters: Vec::new(),
+        }
+    }
+
+    fn audio(stream: u32, codec: &str, described: bool) -> Audio {
+        Audio {
+            stream,
+            codec: codec.into(),
+            channels: 6,
+            language: None,
+            title: None,
+            default: false,
+            described,
+            start: 0,
+            sample_rate: 48_000,
         }
     }
 
     /// Drops audio that would start before zero.
     const DROP: &str = "-bsf:a noise=drop=lt(pts\\,0)";
+    const TAIL: &str = "-map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f mp4 -movflags";
 
-    const HLS_TAIL: &str = "-map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f hls -hls_time 4 \
-                            -hls_segment_type fmp4 -hls_fmp4_init_filename init.mp4 -hls_segment_filename \
-                            /tmp/run/%d.m4s -hls_segment_options movflags=+frag_discont -start_number 7 -hls_list_size 0 -hls_playlist_type event \
-                            -hls_flags split_by_time+temp_file /tmp/run/ffmpeg.m3u8";
-
-    fn hls_line(
-        media: &Media,
-        t: f64,
-        audio: Option<u32>,
-        picture: Picture,
-        encoder: Encoder,
-        pacing: Pacing,
-    ) -> String {
-        hls(URL, media, t, 7, audio, picture, encoder, pacing, Path::new("/tmp/run")).join(" ")
+    #[test]
+    fn a_copied_picture_is_cut_at_its_keyframes_and_never_paced() {
+        let line = hls_video(URL, &video("hevc"), 2999.5, 3000.0, Picture::Copy, Encoder::X264, Pacing::CatchesUp);
+        assert_eq!(
+            line.join(" "),
+            format!(
+                "-v error -nostdin -ss 2999.500 -copyts -i {URL} -map 0:0 -an -sn -dn -c:v copy -tag:v hvc1 {TAIL} \
+                 +frag_keyframe+negative_cts_offsets+empty_moov+default_base_moof+frag_discont pipe:1"
+            )
+        );
+        let from_zero = hls_video(URL, &video("h264"), 0.0, 0.0, Picture::Copy, Encoder::X264, Pacing::Unpaced);
+        assert!(from_zero.join(" ").starts_with(&format!("-v error -nostdin -copyts -i {URL} -map 0:0 -an")));
     }
 
     #[test]
-    fn a_stream_copies_what_browsers_decode_and_converts_the_rest() {
-        let film = media("hevc", &[("ac3", false), ("aac", true)]);
-        assert_eq!(
-            hls_line(&film, 3000.5, None, Picture::Copy, Encoder::X264, Pacing::Unpaced),
-            format!(
-                "-v error -nostdin -ss 3000.500 -copyts -i {URL} -map 0:0 -c:v copy -tag:v hvc1 -map 0:2 -c:a copy {DROP} {HLS_TAIL}"
-            )
-        );
-        assert_eq!(
-            hls_line(&media("h264", &[("ac3", false)]), 0.0, Some(1), Picture::Copy, Encoder::X264, Pacing::Unpaced),
-            format!(
-                "-v error -nostdin -copyts -i {URL} -map 0:0 -c:v copy -map 0:1 -c:a aac -ac 2 -b:a 192k {DROP} {HLS_TAIL}"
-            )
-        );
+    fn an_encoded_picture_gets_a_keyframe_at_every_segment_start_and_is_paced() {
         let fit = "-vf scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:\
                    force_divisible_by=2,format=yuv420p -g 48";
+        let line = hls_video(URL, &video("mpeg4"), 0.0, 0.0, Picture::H264, Encoder::VideoToolbox, Pacing::Unpaced);
         assert_eq!(
-            hls_line(&media("mpeg4", &[]), -4.0, Some(7), Picture::H264, Encoder::VideoToolbox, Pacing::Unpaced),
+            line.join(" "),
             format!(
-                "-v error -nostdin -copyts -i {URL} -map 0:0 {fit} -force_key_frames expr:gte(t,0.000+n_forced*4) \
-                 -c:v h264_videotoolbox -profile:v high -b:v 8M {HLS_TAIL}"
+                "-v error -nostdin -copyts -i {URL} -map 0:0 -an -sn -dn {fit} \
+                 -force_key_frames expr:gte(t,0.000+n_forced*4) -c:v h264_videotoolbox -profile:v high -b:v 8M \
+                 {TAIL} +frag_keyframe+negative_cts_offsets+empty_moov+default_base_moof+frag_discont pipe:1"
             )
         );
-        let mut from_ts = media("h264", &[("aac", true)]);
-        from_ts.audio[0].described = false;
-        assert!(
-            hls_line(&from_ts, 0.0, None, Picture::Copy, Encoder::X264, Pacing::Unpaced)
-                .contains("-map 0:1 -c:a aac -ac 2 -b:a 192k "),
-            "AAC without its settings in the header cannot start an MP4"
-        );
-        assert!(hls_line(&film, 61.25, None, Picture::H264, Encoder::X264, Pacing::Unpaced).contains(&format!(
-            "{fit} -force_key_frames expr:gte(t,61.250+n_forced*4) -c:v libx264 -preset veryfast -crf 21 \
-                 -profile:v high -map 0:2"
-        )));
-    }
-
-    #[test]
-    fn a_paced_conversion_reads_at_one_and_a_half_times_its_speed_after_a_minute() {
-        let film = media("h264", &[("aac", true)]);
-        let paced = hls_line(&film, 600.0, None, Picture::Copy, Encoder::X264, Pacing::Paced);
+        let paced = hls_video(URL, &video("vc1"), 59.5, 60.0, Picture::H264, Encoder::X264, Pacing::CatchesUp);
+        let paced = paced.join(" ");
         assert!(
             paced.starts_with(&format!(
-                "-v error -nostdin -ss 600.000 -readrate 1.5 -readrate_initial_burst 60 -copyts -i {URL}"
+                "-v error -nostdin -ss 59.500 -readrate 1.5 -readrate_initial_burst 60 -readrate_catchup 100 \
+                 -copyts -i {URL}"
             )),
             "{paced}"
         );
+        assert!(
+            paced.contains(&format!(
+                "{fit} -force_key_frames expr:gte(t,60.000+n_forced*4) -c:v libx264 -preset veryfast -crf 21 \
+                 -profile:v high {TAIL}"
+            )),
+            "{paced}"
+        );
+    }
+
+    #[test]
+    fn an_audio_track_is_copied_when_it_is_aac_an_mp4_can_carry_and_encoded_otherwise() {
+        let tail = format!("{DROP} {TAIL} +frag_every_frame+empty_moov+default_base_moof+frag_discont pipe:1");
+        assert_eq!(
+            hls_audio(URL, &audio(2, "aac", true), 0.0).join(" "),
+            format!("-v error -nostdin -copyts -i {URL} -map 0:2 -vn -sn -dn -c:a copy {tail}")
+        );
+        assert_eq!(
+            hls_audio(URL, &audio(1, "ac3", true), 803.968).join(" "),
+            format!(
+                "-v error -nostdin -ss 803.968 -copyts -i {URL} -map 0:1 -vn -sn -dn -c:a aac -ac 2 -b:a 192k {tail}"
+            )
+        );
+        assert!(
+            hls_audio(URL, &audio(1, "aac", false), 0.0).join(" ").contains(" -c:a aac -ac 2 -b:a 192k "),
+            "AAC without its settings in the header cannot start an MP4"
+        );
+    }
+
+    #[test]
+    fn a_subtitle_track_is_read_at_one_and_a_half_times_its_speed_after_a_minute() {
         assert_eq!(
             embedded_subtitles(URL, 3, 0.0, Pacing::Paced).join(" "),
             format!(
                 "-v error -nostdin -readrate 1.5 -readrate_initial_burst 60 -copyts -i {URL} -map 0:3 -c:s webvtt \
                  -avoid_negative_ts disabled -flush_packets 1 -f webvtt pipe:1"
             )
-        );
-    }
-
-    #[test]
-    fn an_ffmpeg_that_catches_up_reads_fast_after_the_player_held_it_back() {
-        let film = media("h264", &[("aac", true)]);
-        let paced = hls_line(&film, 600.0, None, Picture::Copy, Encoder::X264, Pacing::CatchesUp);
-        assert!(
-            paced.starts_with(&format!(
-                "-v error -nostdin -ss 600.000 -readrate 1.5 -readrate_initial_burst 60 -readrate_catchup 100 \
-                 -copyts -i {URL}"
-            )),
-            "{paced}"
         );
         let help = "-readrate <speed>   read input at specified rate\n\
                     -readrate_catchup <speed>  Temporary readrate used to catch up if an input lags behind\n";

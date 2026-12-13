@@ -60,6 +60,13 @@ pub struct Audio {
     /// in MPEG-TS keeps them in each frame instead.
     #[serde(skip)]
     pub described: bool,
+    /// Microseconds into the file where the track starts. An audio rendition re-encoded to AAC
+    /// starts each run on this track's own frame grid, which counts from here.
+    #[serde(skip)]
+    pub start: i64,
+    /// Samples a second, or 0 when ffprobe does not say.
+    #[serde(skip)]
+    pub sample_rate: u32,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
@@ -118,6 +125,8 @@ struct Stream {
     color_transfer: Option<String>,
     avg_frame_rate: Option<String>,
     channels: u32,
+    sample_rate: Option<String>,
+    start_time: Option<String>,
     extradata_size: u32,
     disposition: Disposition,
     tags: Tags,
@@ -170,6 +179,13 @@ impl Media {
                 title: text(&s.tags.title),
                 default: s.disposition.default == 1,
                 described: s.extradata_size > 0,
+                start: s
+                    .start_time
+                    .as_deref()
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .filter(|t| t.is_finite())
+                    .map_or(0, |t| (t * 1e6).round() as i64),
+                sample_rate: s.sample_rate.as_deref().and_then(|rate| rate.parse().ok()).unwrap_or(0),
             })
             .collect();
         let subtitles = of("subtitle")

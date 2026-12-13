@@ -8,7 +8,7 @@
 //   POST /api/search      { q, category?, limit?, fresh? }   NDJSON stream of SearchMessage
 //   POST /api/play        { ref, file?, unlisted?, incognito? }  PlayInfo
 //   GET  /api/media?id=&file=                           MediaInfo
-//   GET  /api/stream/{id}/{file}/{audio}-{video}/{play}/index.m3u8?t=  HLS playlist, see hlsUrl
+//   GET  /api/stream/{id}/{file}/{video}/{play}/index.m3u8?t=&audio=  HLS playlist, see hlsUrl
 //   GET  /api/stream/{id}/{file}/{audio}-{video}/{play}/init.mp4 | {n}.m4s  its segments
 //   POST /api/player/report  { play, message }          204, a line in the engine's log, 20 a minute per play, see reportPlayer
 //   GET  /api/subtitles?id=&file=[&stream=&t=]          WebVTT, see subtitleUrl
@@ -406,17 +406,19 @@ export async function* fetchFfmpeg(signal?: AbortSignal): AsyncGenerator<FfmpegM
 }
 
 /**
- * The HLS playlist of `file` as the engine converts it, starting players at the keyframe at or before
- * `t`. `play` names this play, so the engine keeps one ffmpeg for it. `audio` is a stream index, or the
- * file's own choice when undefined. `video` copies the picture or encodes it as H.264.
+ * The HLS multivariant playlist of `file`, which starts players at `t` seconds. It lists the picture
+ * and every audio track as renditions; `audio`, a stream index, is the one a player picks, or the
+ * file's own choice when undefined. `play` names this play, so the engine keeps its segments for it.
+ * `video` copies the picture or encodes it as H.264.
  */
 export function hlsUrl(
   id: string,
   file: number,
   options: { play: string; t: number; audio?: number; video: "copy" | "h264" },
 ): string {
-  const audio = options.audio === undefined ? "d" : String(options.audio);
-  return `/api/stream/${id}/${file}/${audio}-${options.video}/${options.play}/index.m3u8?t=${options.t.toFixed(3)}`;
+  const params = new URLSearchParams({ t: options.t.toFixed(3) });
+  if (options.audio !== undefined) params.set("audio", String(options.audio));
+  return `/api/stream/${id}/${file}/${options.video}/${options.play}/index.m3u8?${params}`;
 }
 
 /**

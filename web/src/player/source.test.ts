@@ -118,7 +118,7 @@ test("hls.js plays the playlist the engine began, then moves on to where the per
   open();
   await settle();
   const [hls] = FakeHls.made;
-  expect(asked[0]).toMatch(/^\/api\/stream\/ab12\/0\/2-copy\/[0-9a-f]{16}\/index\.m3u8\?t=30\.500$/);
+  expect(asked[0]).toMatch(/^\/api\/stream\/ab12\/0\/copy\/[0-9a-f]{16}\/index\.m3u8\?t=30\.500&audio=2$/);
   expect(hls?.loaded).toBe(asked[0]!);
   expect(hls?.attached).toBe(element);
   expect(element.disableRemotePlayback).toBe(true);
@@ -158,7 +158,7 @@ test("a media error is recovered once, and the next reloads the stream at the pl
   await settle();
   const second = FakeHls.made[1]!;
   expect(first.destroyed).toBe(true);
-  expect(second.loaded).toMatch(/^\/api\/stream\/ab12\/0\/2-copy\/[0-9a-f]{16}\/index\.m3u8\?t=1234\.500$/);
+  expect(second.loaded).toMatch(/^\/api\/stream\/ab12\/0\/copy\/[0-9a-f]{16}\/index\.m3u8\?t=1234\.500&audio=2$/);
   expect(playOf(second.loaded)).not.toBe(playOf(first.loaded));
   expect(states.at(-1)).toEqual({ kind: "streaming", play: playOf(second.loaded) });
   expect(element.played).toBe(1);
@@ -178,7 +178,7 @@ test("a segment hls.js cannot parse reloads at once, and the error shows after t
     type: ErrorTypes.MEDIA_ERROR,
     details: ErrorDetails.FRAG_PARSING_ERROR,
     reason: "no moof box",
-    frag: { sn: 41, url: "/api/stream/ab12/0/2-copy/x/41.m4s", start: 164 },
+    frag: { sn: 41, url: "/api/stream/ab12/0/copy/x/video/41.m4s", start: 164 },
   };
   for (let n = 0; n < 3; n++) {
     FakeHls.made.at(-1)!.emit(Events.ERROR, parsing);
@@ -198,7 +198,7 @@ test("errors and each step taken go to the engine's log under the play, at most 
   await settle();
   const first = FakeHls.made[0]!;
   const firstPlay = playOf(first.loaded)!;
-  const frag = { sn: 7, url: "http://192.168.1.4:47919/api/stream/ab12/0/2-copy/x/7.m4s?y=1", start: 28 };
+  const frag = { sn: 7, url: "http://192.168.1.4:47919/api/stream/ab12/0/copy/x/video/7.m4s?y=1", start: 28 };
   const retried = { fatal: false, type: ErrorTypes.NETWORK_ERROR, details: "fragLoadError", frag };
   first.emit(Events.ERROR, { ...retried, error: new Error("HTTP Error 503") });
   expect(FakeHls.made).toHaveLength(1);
@@ -209,7 +209,8 @@ test("errors and each step taken go to the engine's log under the play, at most 
   expect(reports).toEqual([
     {
       play: firstPlay,
-      message: "retried networkError fragLoadError: HTTP Error 503 (segment 7) at /api/stream/ab12/0/2-copy/x/7.m4s",
+      message:
+        "retried networkError fragLoadError: HTTP Error 503 (segment 7) at /api/stream/ab12/0/copy/x/video/7.m4s",
     },
     { play: firstPlay, message: "fatal otherError internalException: boom" },
     { play: secondPlay, message: `silent reload 1 of 3 at 31.3 s, after play ${firstPlay}` },
@@ -226,7 +227,7 @@ test("a stream that ended early plays out what is buffered before it fails", asy
   answers = [engineError(404, "not_found", "the video stream ended before 120 s")];
   element.ranges = [[100, 120]];
   element.currentTime = 110;
-  const frag = { url: "/api/stream/ab12/0/2-copy/x/30.m4s", start: 120 };
+  const frag = { url: "/api/stream/ab12/0/copy/x/video/30.m4s", start: 120 };
   hls.emit(Events.ERROR, { fatal: true, type: ErrorTypes.NETWORK_ERROR, frag, response: { code: 404 } });
   await settle();
   expect(asked.at(-1)).toBe(frag.url);
