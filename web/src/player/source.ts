@@ -9,6 +9,8 @@ export type SourceState = { kind: "streaming"; play?: string } | { kind: "failed
 
 /** Feeds one file to a video element. The element's own events say when it plays, waits, or ends. */
 export interface Source {
+  /** Plays audio track `stream` of the file, or the file's own choice when undefined. */
+  hear(stream: number | undefined): void;
   destroy(): void;
 }
 
@@ -59,6 +61,9 @@ export class DirectSource implements Source {
     this.open(start);
   }
 
+  /** The browser plays the file's own track. Another one needs HLS, which `plan` picks instead. */
+  hear(): void {}
+
   private open(at: number): void {
     // A file the browser reads itself can go to an AirPlay screen. A Media Source cannot.
     this.element.disableRemotePlayback = false;
@@ -90,8 +95,8 @@ export interface HlsOptions {
 const BUFFER_AHEAD = 60;
 /** Bytes buffered at most, whatever BUFFER_AHEAD allows. Firefox and Chrome refuse past 150 MB. */
 const BUDGET = 80_000_000;
-/** Seconds kept behind the playhead for short seeks back. */
-const BUFFER_BEHIND = 10;
+/** Seconds kept behind the playhead, so a short seek back needs nothing from the engine, which keeps only what is ahead. */
+const BUFFER_BEHIND = 60;
 /** A segment, or the playlist before the first one, can wait on pieces the torrent has not downloaded yet. */
 const ENGINE_WAIT_MS = 120_000;
 /** A starting point not reached by then is given up, as after a seek of the person's own. */
@@ -117,6 +122,14 @@ export const HLS_CONFIG: Partial<HlsConfig> = {
   playlistLoadPolicy: { default: PATIENT },
 };
 
+/**
+ * Where hls.js lists the audio track at stream `stream` of the file, or -1. The engine names each
+ * track's playlist `audio/<stream>.m3u8`.
+ */
+export function audioTrackOf(tracks: readonly { url: string }[], stream: number): number {
+  return tracks.findIndex((track) => track.url.split("?")[0]!.endsWith(`/audio/${stream}.m3u8`));
+}
+
 /** The engine keeps one ffmpeg for each play, named by the player. */
 function playId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8));
@@ -127,6 +140,8 @@ function playId(): string {
  * Plays a file the browser cannot read itself, as HLS the engine converts: with hls.js into a Media
  * Source buffer, or where there is none, by the browser itself. The playlist starts players at the
  * keyframe at or before `start`, and this moves on to `start` once that stretch has arrived.
+ *
+ * Each audio track is a rendition of its own, so hls.js changes track without stopping the picture.
  *
  * A fatal error first gets what a page refresh does: the stream opened again, as a new play, where
  * the playhead is (see `reload.ts`). The person sees the error only when that keeps failing.
@@ -147,6 +162,8 @@ export class HlsSource implements Source {
   private play = playId();
   private failures: Failures = NO_FAILURES;
   private readonly log = new StreamLog();
+  /** The audio track to hear, which the stream opens with. */
+  private audio: number | undefined;
 
   constructor(
     private readonly element: HTMLVideoElement,
@@ -154,10 +171,20 @@ export class HlsSource implements Source {
     private readonly onState: OnState,
   ) {
     this.target = options.start > 0 ? options.start : null;
+    this.audio = options.audio;
     const { signal } = this.stop;
     element.addEventListener("progress", () => this.reachTarget(), { signal });
     element.addEventListener("waiting", () => this.reportShortfall(), { signal });
     void this.open(options.start, false);
+  }
+
+  hear(stream: number | undefined): void {
+    if (stream === this.audio) return;
+    this.audio = stream;
+    // The browser's own HLS has no track switch this can drive, so it opens the stream again.
+    if (!this.hls) return this.restart(`audio to stream ${stream ?? "default"}: reopen`);
+    this.say(`audio to stream ${stream ?? "default"}`);
+    this.pickAudio();
   }
 
   destroy(): void {
@@ -172,8 +199,8 @@ export class HlsSource implements Source {
   /** Opens the stream of `this.play` at `at` seconds, and plays it when `resume`. */
   private async open(at: number, resume: boolean): Promise<void> {
     const { signal } = this.run;
-    const { id, file, audio, video, player } = this.options;
-    const url = hlsUrl(id, file, { play: this.play, t: at, audio, video });
+    const { id, file, video, player } = this.options;
+    const url = hlsUrl(id, file, { play: this.play, t: at, audio: this.audio, video });
     this.onState({ kind: "streaming", play: this.play });
     // The engine says why it cannot stream, as for a missing audio track. A player only reports a status.
     try {
@@ -196,6 +223,8 @@ export class HlsSource implements Source {
       const hls = (this.hls = new Hls(HLS_CONFIG));
       hls.on(Events.ERROR, (_, data) => this.onError(data));
       hls.on(Events.FRAG_BUFFERED, () => this.reachTarget());
+      // A track picked before hls.js listed the tracks.
+      hls.on(Events.AUDIO_TRACKS_UPDATED, () => this.pickAudio());
       hls.loadSource(url);
       hls.attachMedia(this.element);
     }
@@ -216,6 +245,14 @@ export class HlsSource implements Source {
         return;
       }
     }
+  }
+
+  /** Has hls.js play `this.audio`, once it lists that track. */
+  private pickAudio(): void {
+    const { hls, audio } = this;
+    if (!hls || audio === undefined) return;
+    const index = audioTrackOf(hls.audioTracks, audio);
+    if (index !== -1 && index !== hls.audioTrack) hls.audioTrack = index;
   }
 
   private onError(data: ErrorData): void {
@@ -258,6 +295,11 @@ export class HlsSource implements Source {
 
   /** Does what a page refresh does: opens the stream again, as a new play, where the playhead is. */
   private reload(n: number): void {
+    this.restart(`silent reload ${n} of ${RELOADS}`);
+  }
+
+  /** Opens the stream again, as a new play, where the playhead is, and says `why` in the log. */
+  private restart(why: string): void {
     const { element } = this;
     const at = element.currentTime;
     const playing = !element.paused && !element.ended;
@@ -267,7 +309,7 @@ export class HlsSource implements Source {
     this.hls?.destroy();
     this.hls = null;
     this.play = playId();
-    this.say(`silent reload ${n} of ${RELOADS} at ${at.toFixed(1)} s, after play ${previous}`);
+    this.say(`${why} at ${at.toFixed(1)} s, after play ${previous}`);
     this.target = at > 0 ? at : null;
     this.opened = Date.now();
     this.shortfall = null;

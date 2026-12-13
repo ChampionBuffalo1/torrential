@@ -57,7 +57,7 @@ import { SeekBar } from "./SeekBar";
 import { audioLabel, offsetText, Settings, type SettingsPage } from "./Settings";
 import { Shortcuts } from "./Shortcuts";
 import { fitting, type Part, useSegments, useSkipping } from "./skip";
-import { DirectSource, HlsSource, type SourceState } from "./source";
+import { DirectSource, HlsSource, type Source, type SourceState } from "./source";
 import { Unsaved } from "./saving";
 import { Stats } from "./Stats";
 import { SubtitleLayer } from "./SubtitleLayer";
@@ -249,6 +249,10 @@ function Stage({
   const [directWorks, setDirectWorks] = useState(true);
   const how = useMemo(() => plan(media, audio, directWorks), [media, audio, directWorks]);
   const heard = audio ?? defaultAudio(media.audio)?.stream ?? null;
+  /** What a new source starts with. A change of track later goes to the source itself. */
+  const heardAtStart = useRef(heard);
+  heardAtStart.current = heard;
+  const source = useRef<Source | null>(null);
   const [sourceState, setSourceState] = useState<SourceState>({ kind: "streaming" });
   /** Counts Try agains. Each builds the source anew, since a phone that locked can leave the old one dead. */
   const [attempt, setAttempt] = useState(0);
@@ -271,7 +275,7 @@ function Stage({
               file: file.index,
               duration: media.duration,
               video: videoMode!,
-              audio: heard ?? undefined,
+              audio: heardAtStart.current ?? undefined,
               start,
               player: player!,
             },
@@ -285,10 +289,14 @@ function Stage({
       () => setNeedsClick(false),
       (refused: DOMException) => setNeedsClick(refused.name === "NotAllowedError"),
     );
+    source.current = made;
     return () => {
+      source.current = null;
       made.destroy();
     };
-  }, [element, howKind, videoMode, player, heard, id, file.index, file.url, media.duration, attempt]);
+  }, [element, howKind, videoMode, player, id, file.index, file.url, media.duration, attempt]);
+  // Another audio track is another rendition of the same stream: the picture plays on.
+  useEffect(() => source.current?.hear(heard ?? undefined), [heard]);
 
   // A file the browser said it could read, but could not: let the engine repackage it.
   const failure = sourceState.kind === "failed" ? sourceState.error : null;

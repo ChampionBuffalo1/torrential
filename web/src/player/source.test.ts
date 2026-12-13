@@ -9,6 +9,8 @@ class FakeHls {
   recovered = 0;
   stopped = false;
   destroyed = false;
+  audioTracks: { url: string }[] = [];
+  audioTrack = -1;
   private handlers = new Map<string, ((event: string, data: unknown) => void)[]>();
 
   constructor(readonly config: unknown) {
@@ -37,11 +39,15 @@ class FakeHls {
   }
 }
 
-const Events = { ERROR: "hlsError", FRAG_BUFFERED: "hlsFragBuffered" };
+const Events = {
+  ERROR: "hlsError",
+  FRAG_BUFFERED: "hlsFragBuffered",
+  AUDIO_TRACKS_UPDATED: "hlsAudioTracksUpdated",
+};
 const ErrorTypes = { NETWORK_ERROR: "networkError", MEDIA_ERROR: "mediaError", OTHER_ERROR: "otherError" };
 const ErrorDetails = { FRAG_PARSING_ERROR: "fragParsingError" };
 mock.module("hls.js", () => ({ default: FakeHls, Events, ErrorTypes, ErrorDetails }));
-const { HlsSource } = await import("./source");
+const { HlsSource, audioTrackOf } = await import("./source");
 
 class FakeElement extends EventTarget {
   currentTime = 0;
@@ -294,4 +300,57 @@ test("destroying the source stops hls.js and a playlist still loading", async ()
   await settle();
   playing.destroy();
   expect(FakeHls.made[0]?.destroyed).toBe(true);
+});
+
+/** The audio tracks hls.js lists from the engine's playlist, for streams 1 and 2. */
+const TRACKS = [
+  { url: "http://192.168.1.4:47919/api/stream/ab12/0/copy/x/audio/1.m3u8" },
+  { url: "http://192.168.1.4:47919/api/stream/ab12/0/copy/x/audio/2.m3u8" },
+];
+
+test("hls.js's audio tracks are found by the stream their playlist names", () => {
+  expect(audioTrackOf(TRACKS, 2)).toBe(1);
+  expect(audioTrackOf(TRACKS, 1)).toBe(0);
+  expect(audioTrackOf(TRACKS, 12)).toBe(-1);
+  expect(audioTrackOf([{ url: "/api/stream/ab12/0/copy/x/audio/3.m3u8?y=1" }], 3)).toBe(0);
+});
+
+test("another audio track is switched in hls.js, with no new play and the picture going on", async () => {
+  const source = open();
+  await settle();
+  const hls = FakeHls.made[0]!;
+  hls.audioTracks = TRACKS;
+  hls.audioTrack = 1;
+  source.hear(1);
+  expect(hls.audioTrack).toBe(0);
+  expect([FakeHls.made.length, asked.length, hls.destroyed]).toEqual([1, 1, false]);
+  source.hear(1);
+  expect(asked).toHaveLength(1);
+});
+
+test("a track picked before hls.js lists the tracks is picked once it does, and a reload opens with it", async () => {
+  const source = open();
+  await settle();
+  const first = FakeHls.made[0]!;
+  source.hear(1);
+  expect(first.audioTrack).toBe(-1);
+  first.audioTracks = TRACKS;
+  first.emit(Events.AUDIO_TRACKS_UPDATED);
+  expect(first.audioTrack).toBe(0);
+
+  first.emit(Events.ERROR, { fatal: true, type: ErrorTypes.MEDIA_ERROR, details: ErrorDetails.FRAG_PARSING_ERROR });
+  await settle();
+  expect(FakeHls.made[1]?.loaded).toMatch(/\/index\.m3u8\?t=0\.000&audio=1$/);
+});
+
+test("the browser's own HLS opens the stream again with the other track, where the playhead is", async () => {
+  const source = open({ player: "native" });
+  await settle();
+  const first = element.src;
+  element.currentTime = 412.25;
+  source.hear(1);
+  await settle();
+  expect(element.src).toMatch(/\/index\.m3u8\?t=412\.250&audio=1$/);
+  expect(playOf(element.src)).not.toBe(playOf(first));
+  expect(reports.at(-1)?.message).toBe(`audio to stream 1: reopen at 412.3 s, after play ${playOf(first)}`);
 });
