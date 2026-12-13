@@ -368,8 +368,9 @@ async fn the_player_reports_its_stream_errors_to_the_log_20_a_minute() {
         (400, "usage", "not a play is not a play ID")
     );
     assert_eq!(error(&post(&h, "/api/player/report", json!({ "play": "3f9a01c2d4e5b6a7" })).await).0, 400);
-    let form = fetch(&h, "POST", "/api/player/report", &["Content-Type: text/plain"], &report("3f9a01c2").to_string());
-    assert_eq!(form.await.0, 415, "a form another website can send is refused");
+    let body = report("3f9a01c2").to_string();
+    let form = fetch(&h, "POST", "/api/player/report", &["Content-Type: text/plain"], &body).await;
+    assert_eq!(form.0, 415, "a form another website can send is refused");
 }
 
 #[tokio::test(flavor = "multi_thread")]
