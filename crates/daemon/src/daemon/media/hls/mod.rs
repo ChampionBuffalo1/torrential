@@ -579,7 +579,8 @@ impl Rendering {
             Rendition::Video => {
                 let video = source.media.video.as_ref().ok_or_else(|| Error::internal("a play lost its picture"))?;
                 let from = if n == 0 { 0.0 } else { (at - LEAD).max(0.0) };
-                ffmpeg::hls_video(&source.url, video, from, at, source.picture, Encoder::of_host(), source.pacing)
+                let cuts = &source.starts[n as usize..];
+                ffmpeg::hls_video(&source.url, video, from, cuts, source.picture, Encoder::of_host(), source.pacing)
             }
             Rendition::Audio(stream) => {
                 let track = source

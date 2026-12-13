@@ -85,19 +85,21 @@ pub fn paces(version: &str) -> bool {
 }
 
 /// The picture of the file at `url` as fragmented MP4 on stdout, for an HLS run that starts at
-/// `from` seconds, no seek at 0. `mark` is where the run's first segment starts: ffmpeg lands a
-/// little before it, and what comes before is dropped.
+/// `from` seconds, no seek at 0. `cuts` are the starts of the run's segments on: ffmpeg lands a
+/// little before the first, and what comes before is dropped.
 ///
 /// `-copyts` with `-avoid_negative_ts disabled` keeps the file's own timestamps, so runs that
 /// began at different points give the same segments. A copied picture is fragmented at each
-/// keyframe, which are the only places it can be cut. An encoded one gets a keyframe at every
-/// segment start, counted from `mark` on the file's clock. Only an encoded one is paced: copying is
-/// disk work, and the engine stops reading the pipe once it holds enough ahead of the player.
+/// keyframe, which are the only places it can be cut. An encoded one gets a keyframe at each of
+/// `cuts`, the first `MOST_CUTS` of them. They are a list and not an expression because ffmpeg
+/// times an expression from the run's first frame, and a list on the file's own clock. Only an
+/// encoded picture is paced: copying is disk work, and the engine stops reading the pipe once it
+/// holds enough ahead of the player.
 pub fn hls_video(
     url: &str,
     video: &Video,
     from: f64,
-    mark: f64,
+    cuts: &[f64],
     picture: Picture,
     encoder: Encoder,
     pacing: Pacing,
@@ -118,7 +120,8 @@ pub fn hls_video(
                 "scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p"
             );
             let between = (video.fps.unwrap_or(24.0) * KEYFRAME_EVERY).round().max(1.0);
-            let cuts = format!("expr:gte(t,{}+n_forced*{})", seconds(mark), super::hls::TARGET);
+            let cuts: Vec<String> = cuts.iter().take(MOST_CUTS).map(|t| seconds(*t)).collect();
+            let cuts = cuts.join(",");
             add(&["-vf", &fit, "-g", &format!("{between}"), "-force_key_frames", &cuts]);
             match encoder {
                 Encoder::VideoToolbox => {
@@ -134,12 +137,21 @@ pub fn hls_video(
     args
 }
 
+/// Keyframes forced in one run of an encoded picture: 4000 segments, over four hours. Their list is
+/// one argument, which Linux caps at 128 KiB. A run that outlasts them makes a segment without a
+/// keyframe at its start, which the engine refuses, and a run started there takes over.
+const MOST_CUTS: usize = 4000;
+
 /// Audio track `track` of the file at `url` as fragmented MP4 on stdout, from `from` seconds, no
 /// seek at 0: as it is when it is AAC an MP4 can carry, else as stereo AAC. Each AAC frame is a
 /// fragment of its own, so where a segment starts never depends on where the run began.
 pub fn hls_audio(url: &str, track: &Audio, from: f64) -> Vec<String> {
     let mut args = strings(&["-v", "error", "-nostdin"]);
-    args.extend(seek(from));
+    // To the microsecond: an AAC frame is 21.333… ms at 48 kHz, and a start rounded to the
+    // millisecond moves every frame of the run up to 16 samples off the frame grid.
+    if from.is_finite() && from > 0.0 {
+        args.extend(strings(&["-ss", &format!("{from:.6}")]));
+    }
     args.extend(strings(&["-copyts", "-i", url, "-map", &format!("0:{}", track.stream), "-vn", "-sn", "-dn"]));
     let mut add = |more: &[&str]| args.extend(strings(more));
     if copies_audio(track) {
@@ -277,7 +289,7 @@ mod tests {
 
     #[test]
     fn a_copied_picture_is_cut_at_its_keyframes_and_never_paced() {
-        let line = hls_video(URL, &video("hevc"), 2999.5, 3000.0, Picture::Copy, Encoder::X264, Pacing::CatchesUp);
+        let line = hls_video(URL, &video("hevc"), 2999.5, &[3000.0], Picture::Copy, Encoder::X264, Pacing::CatchesUp);
         assert_eq!(
             line.join(" "),
             format!(
@@ -285,7 +297,7 @@ mod tests {
                  +frag_keyframe+negative_cts_offsets+empty_moov+default_base_moof+frag_discont pipe:1"
             )
         );
-        let from_zero = hls_video(URL, &video("h264"), 0.0, 0.0, Picture::Copy, Encoder::X264, Pacing::Unpaced);
+        let from_zero = hls_video(URL, &video("h264"), 0.0, &[0.0], Picture::Copy, Encoder::X264, Pacing::Unpaced);
         assert!(from_zero.join(" ").starts_with(&format!("-v error -nostdin -copyts -i {URL} -map 0:0 -an")));
     }
 
@@ -293,16 +305,25 @@ mod tests {
     fn an_encoded_picture_gets_a_keyframe_at_every_segment_start_and_is_paced() {
         let fit = "-vf scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:\
                    force_divisible_by=2,format=yuv420p -g 48";
-        let line = hls_video(URL, &video("mpeg4"), 0.0, 0.0, Picture::H264, Encoder::VideoToolbox, Pacing::Unpaced);
+        let line = hls_video(
+            URL,
+            &video("mpeg4"),
+            0.0,
+            &[0.0, 4.0, 8.0],
+            Picture::H264,
+            Encoder::VideoToolbox,
+            Pacing::Unpaced,
+        );
         assert_eq!(
             line.join(" "),
             format!(
                 "-v error -nostdin -copyts -i {URL} -map 0:0 -an -sn -dn {fit} \
-                 -force_key_frames expr:gte(t,0.000+n_forced*4) -c:v h264_videotoolbox -profile:v high -b:v 8M \
+                 -force_key_frames 0.000,4.000,8.000 -c:v h264_videotoolbox -profile:v high -b:v 8M \
                  {TAIL} +frag_keyframe+negative_cts_offsets+empty_moov+default_base_moof+frag_discont pipe:1"
             )
         );
-        let paced = hls_video(URL, &video("vc1"), 59.5, 60.0, Picture::H264, Encoder::X264, Pacing::CatchesUp);
+        let cuts: Vec<f64> = (15..5000).map(|n| f64::from(n) * 4.0).collect();
+        let paced = hls_video(URL, &video("vc1"), 59.5, &cuts, Picture::H264, Encoder::X264, Pacing::CatchesUp);
         let paced = paced.join(" ");
         assert!(
             paced.starts_with(&format!(
@@ -311,13 +332,12 @@ mod tests {
             )),
             "{paced}"
         );
-        assert!(
-            paced.contains(&format!(
-                "{fit} -force_key_frames expr:gte(t,60.000+n_forced*4) -c:v libx264 -preset veryfast -crf 21 \
-                 -profile:v high {TAIL}"
-            )),
-            "{paced}"
-        );
+        assert!(paced.contains(&format!("{fit} -force_key_frames 60.000,64.000,68.000,")), "{paced}");
+        assert!(paced.contains(" -c:v libx264 -preset veryfast -crf 21 -profile:v high "), "{paced}");
+        let forced = paced.split(" -force_key_frames ").nth(1).unwrap().split(' ').next().unwrap();
+        assert_eq!(forced.split(',').count(), MOST_CUTS);
+        assert!(forced.ends_with(",16056.000"), "the first 4000 from 60 s");
+        assert!(forced.len() < 64 * 1024, "one argument well under Linux's 128 KiB");
     }
 
     #[test]
@@ -330,7 +350,7 @@ mod tests {
         assert_eq!(
             hls_audio(URL, &audio(1, "ac3", true), 803.968).join(" "),
             format!(
-                "-v error -nostdin -ss 803.968 -copyts -i {URL} -map 0:1 -vn -sn -dn -c:a aac -ac 2 -b:a 192k {tail}"
+                "-v error -nostdin -ss 803.968000 -copyts -i {URL} -map 0:1 -vn -sn -dn -c:a aac -ac 2 -b:a 192k {tail}"
             )
         );
         assert!(

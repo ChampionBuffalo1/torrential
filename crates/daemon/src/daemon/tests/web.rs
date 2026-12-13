@@ -734,7 +734,8 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
     let run = &tools.calls()[2];
     assert!(run.starts_with("ffmpeg -v error -nostdin -ss 2999.500 "), "{run}");
     assert!(run.contains(&format!(" -copyts -i {url} -map 0:0 -an -sn -dn -vf ")), "{run}");
-    assert!(run.contains(" -force_key_frames expr:gte(t,3000.000+n_forced*4) -c:v libx264 "), "{run}");
+    assert!(run.contains(" -force_key_frames 3000.000,3004.000,3008.000,"), "{run}");
+    assert!(run.contains(",5396.000 -c:v libx264 "), "a keyframe at each start to the end: {run}");
     assert!(
         run.ends_with(
             " -map_chapters -1 -map_metadata -1 -avoid_negative_ts disabled -f mp4 \
@@ -753,7 +754,7 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
                 -movflags +frag_every_frame+empty_moov+default_base_moof+frag_discont pipe:1";
     assert_eq!(
         tools.calls()[3],
-        format!("ffmpeg -v error -nostdin -ss 2999.500 -copyts -i {url} -map 0:2 -vn -sn -dn -c:a copy {tail}"),
+        format!("ffmpeg -v error -nostdin -ss 2999.500000 -copyts -i {url} -map 0:2 -vn -sn -dn -c:a copy {tail}"),
         "AAC is copied, and the picture's ffmpeg goes on alone"
     );
     let (status, _, segment) = fetch(&h, "GET", &format!("{base}/audio/1/751.m4s"), &[], "").await;
@@ -761,7 +762,7 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
     assert_eq!(
         tools.calls()[4],
         format!(
-            "ffmpeg -v error -nostdin -ss 3003.500 -copyts -i {url} -map 0:1 -vn -sn -dn -c:a aac -ac 2 -b:a 192k {tail}"
+            "ffmpeg -v error -nostdin -ss 3003.500000 -copyts -i {url} -map 0:1 -vn -sn -dn -c:a aac -ac 2 -b:a 192k {tail}"
         ),
         "another track is another rendition, and the picture goes on"
     );
