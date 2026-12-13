@@ -4,6 +4,8 @@
 
 pub mod ffmpeg;
 pub mod hls;
+#[cfg_attr(not(test), expect(dead_code, reason = "the HLS renditions change reads keyframes"))]
+pub mod keyframes;
 pub mod thumbnail;
 pub mod tracks;
 
