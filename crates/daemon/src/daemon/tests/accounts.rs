@@ -518,8 +518,8 @@ async fn a_request_from_the_network_must_name_this_mac_and_come_from_its_own_pag
 /// Caddy in front of the engine on the same machine, at the public address.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_signs_in_through_a_proxy_at_the_public_address_with_a_host_only_secure_cookie() {
-    let public_address = PublicAddress::parse("https://tv.example.com");
-    let exposure = Exposure { server: false, public_address, ..Exposure::default() };
+    let public_addresses = PublicAddress::parse("https://tv.example.com").into_iter().collect();
+    let exposure = Exposure { server: false, public_addresses, ..Exposure::default() };
     let h = Harness::with_outside(fake::Search::new(fake::isos()), Outside { exposure, ..Outside::default() });
     let port = h.running.ctx.http_port;
     set_up(&h).await;
@@ -553,8 +553,8 @@ async fn a_phone_signs_in_through_a_proxy_at_the_public_address_with_a_host_only
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_link_tapped_in_another_app_opens_the_sign_in_page_at_the_public_address() {
-    let public_address = PublicAddress::parse("https://tv.example.com");
-    let exposure = Exposure { server: true, public_address, ..Exposure::default() };
+    let public_addresses = PublicAddress::parse("https://tv.example.com").into_iter().collect();
+    let exposure = Exposure { server: true, public_addresses, ..Exposure::default() };
     let h = Harness::with_outside(fake::Search::new(fake::isos()), Outside { exposure, ..Outside::default() });
     let port = h.running.ctx.http_port;
     listening(&h, lan(), true).await;

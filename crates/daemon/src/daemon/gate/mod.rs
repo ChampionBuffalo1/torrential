@@ -147,7 +147,7 @@ impl State {
         // one offers that address.
         let home = lan.is_none_or(|ip| ip.is_private() || ip.is_link_local());
         let local = self.names.local.as_ref().filter(|_| home).map(|name| format!("http://{name}:{port}"));
-        let public = self.exposure.public_address.as_ref().map(|public| public.origin.clone());
+        let public = self.exposure.public_addresses.first().map(|public| public.origin.clone());
         // A server is reached through its tailnet, at home and away; a computer at home by its .local name.
         let tailnet = self.exposure.server.then(|| tailnet_address.clone()).flatten();
         public.or(tailnet).or(local).or(lan_address).or(tailnet_address)

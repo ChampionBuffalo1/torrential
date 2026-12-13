@@ -224,7 +224,7 @@ updates: notify
 | `torrent.play_wait` | `5m` | How long a play goes on trying sources before it gives up. Default: `3m`. |
 | `torrent.tries` | `8` | How many sources a play tries, best first, before it gives up: 1 to 12. Default: `6`. |
 | `server` | `true` | `true` makes the engine listen on the network even before any account exists. `install.sh --server` sets this. Default: `false`. |
-| `public_address` | `https://tv.example.com` | The `http://` or `https://` address, with no path, that people use to reach the server, such as a domain behind Caddy or a tailnet name with a port. |
+| `public_address` | `https://tv.example.com` | The `http://` or `https://` address, with no path, that people use to reach the server, such as a domain behind Caddy or a tailnet name with a port. Takes a list, such as `[https://tv.example.com, https://watch.example.org]`, for more than one; links name the first. |
 | `trusted_proxies` | `[172.17.0.1, 10.0.0.0/8]` | IP addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` header is trusted. Loopback is always trusted. Default: none. |
 | `prowlarr.api_key_env` | `PROWLARR_SYNC_KEY` | Turns on Prowlarr's sync: Prowlarr adds torrential as a Radarr app at `/prowlarr/radarr` and a Sonarr app at `/prowlarr/sonarr`, and pushes its trackers to it. Names an environment variable that holds the key Prowlarr sends, at least 16 characters (make one with `openssl rand -hex 16`). The key itself can't be written in this file. Default: off. |
 | `turnstile.appearance` | `interaction-only` | When the sign-in page shows the Turnstile box: `always`, `execute` (only while it checks) or `interaction-only` (only when Cloudflare asks for a click). Default: `always`. |

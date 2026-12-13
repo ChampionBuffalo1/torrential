@@ -147,8 +147,8 @@ pub struct Exposure {
     /// `server: true`: the engine listens on the network before anyone has an account, and lets a
     /// signed-in browser in by whatever address it uses.
     pub server: bool,
-    /// `public_address`, the HTTPS address in front of the engine, such as a domain.
-    pub public_address: Option<PublicAddress>,
+    /// `public_address`, the addresses in front of the engine, such as domains. Links name the first.
+    pub public_addresses: Vec<PublicAddress>,
     /// `trusted_proxies`: addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` is trusted.
     pub trusted_proxies: Vec<IpNet>,
 }
@@ -157,7 +157,12 @@ impl Exposure {
     /// Whether a request that names `host` came through the HTTPS public address, so the device
     /// cookie it gets must say `Secure`.
     pub fn secure(&self, host: Option<&str>) -> bool {
-        self.public_address.as_ref().is_some_and(|public| public.https && host == Some(public.host.as_str()))
+        host.and_then(|host| self.public(host)).is_some_and(|public| public.https)
+    }
+
+    /// The public address whose `Host` is `host`.
+    pub fn public(&self, host: &str) -> Option<&PublicAddress> {
+        self.public_addresses.iter().find(|public| public.host == host)
     }
 
     /// Whether a connection from `ip` is a trusted proxy or a loopback address.
@@ -220,6 +225,14 @@ impl Default for PlaysMax {
     }
 }
 
+/// One address, or a list of them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct File {
@@ -238,7 +251,7 @@ struct File {
     /// Moved to `torrent`, named here to say so.
     torrent_interface: Option<Spanned<String>>,
     torrent_port: Option<Spanned<i64>>,
-    public_address: Option<Spanned<String>>,
+    public_address: Option<Spanned<OneOrMany>>,
     trusted_proxies: Vec<Spanned<String>>,
     branding: BrandingFile,
     telemetry: TelemetryFile,
@@ -991,17 +1004,26 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
             })
         })
         .transpose()?;
-    let public_address = file
-        .public_address
-        .map(|Spanned { value, referenced, .. }| {
-            PublicAddress::parse(&value).ok_or_else(|| {
-                let message = format!(
-                    "public_address {value:?} is not an address such as https://tv.example.com or http://box.tailnet.ts.net:47919"
-                );
-                (Some(referenced.line()), message)
-            })
-        })
-        .transpose()?;
+    let public_addresses = match file.public_address {
+        None => Vec::new(),
+        Some(Spanned { value, referenced, .. }) => {
+            let texts = match value {
+                OneOrMany::One(text) => vec![text],
+                OneOrMany::Many(texts) => texts,
+            };
+            texts
+                .iter()
+                .map(|text| {
+                    PublicAddress::parse(text).ok_or_else(|| {
+                        let message = format!(
+                            "public_address {text:?} is not an address such as https://tv.example.com or http://box.tailnet.ts.net:47919"
+                        );
+                        (Some(referenced.line()), message)
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
     let trusted_proxies = file
         .trusted_proxies
         .into_iter()
@@ -1016,7 +1038,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
             })
         })
         .collect::<Result<_, _>>()?;
-    let exposure = Exposure { server: file.server.unwrap_or_default(), public_address, trusted_proxies };
+    let exposure = Exposure { server: file.server.unwrap_or_default(), public_addresses, trusted_proxies };
     let image = |key: &str, spanned: Option<Spanned<String>>| {
         spanned
             .map(|Spanned { value: raw, referenced, .. }| {
@@ -1805,7 +1827,9 @@ sources:
 
     #[test]
     fn reads_the_public_address_as_an_origin() {
-        let read = |text: &str| parse(&format!("public_address: {text}\n"), &env()).map(|c| c.exposure.public_address);
+        let read = |text: &str| {
+            parse(&format!("public_address: {text}\n"), &env()).map(|c| c.exposure.public_addresses.into_iter().next())
+        };
         let address =
             |origin: &str, host: &str, https| Some(PublicAddress { origin: origin.into(), host: host.into(), https });
         assert_eq!(read("https://TV.example.com/"), Ok(address("https://tv.example.com", "tv.example.com", true)));
@@ -1837,6 +1861,25 @@ sources:
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn reads_a_list_of_public_addresses_in_order() {
+        let read = |text: &str| parse(text, &env()).map(|c| c.exposure);
+        let exposure = read("public_address:\n  - https://tv.example.com\n  - https://watch.example.org\n").unwrap();
+        let hosts: Vec<&str> = exposure.public_addresses.iter().map(|public| public.host.as_str()).collect();
+        assert_eq!(hosts, ["tv.example.com", "watch.example.org"]);
+        assert!(exposure.secure(Some("watch.example.org")));
+        assert!(!exposure.secure(Some("other.example.org")));
+        assert!(read("public_address: []\n").unwrap().public_addresses.is_empty());
+        assert_eq!(
+            read("public_address: [https://tv.example.com, tv.example.org]\n"),
+            Err((
+                Some(1),
+                "public_address \"tv.example.org\" is not an address such as https://tv.example.com or http://box.tailnet.ts.net:47919"
+                    .into()
+            ))
+        );
     }
 
     #[test]
