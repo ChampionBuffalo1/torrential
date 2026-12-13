@@ -616,11 +616,14 @@ impl Rendering {
         format!("hls {} {}", source.key, self.rendition)
     }
 
-    /// Drops segments the player is past, and those far ahead of it, left from before a seek back.
+    /// Drops segments the player is past, and those far ahead of it that the running ffmpeg did not
+    /// make, left from before a seek back. What the run made stays: one read of its pipe can run a
+    /// little past `AHEAD`.
     fn prune(&mut self, source: &Source) {
         let segments = &source.segments;
         let (wanted, limit) = (self.wanted, segments.start(self.wanted) + AHEAD);
-        self.ready.retain(|&n, _| n + BEHIND >= wanted && segments.start(n) <= limit);
+        let made = self.run.as_ref().map_or(0..0, |run| run.first..run.next);
+        self.ready.retain(|&n, _| n + BEHIND >= wanted && (made.contains(&n) || segments.start(n) <= limit));
     }
 
     /// What a report from run `serial` gets.
