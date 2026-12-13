@@ -36,6 +36,10 @@ use crate::disk::{Disk, RealDisk};
 use crate::log::log;
 
 mod boxes;
+#[cfg_attr(not(test), expect(dead_code, reason = "the HLS renditions change uses them"))]
+mod segments;
+#[cfg_attr(not(test), expect(dead_code, reason = "the HLS renditions change uses them"))]
+mod splitter;
 
 /// Seconds each segment runs.
 pub const SEGMENT: f64 = 4.0;
