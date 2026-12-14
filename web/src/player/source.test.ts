@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import type { HlsOptions, SourceState } from "./source";
 
 /** Stands in for hls.js: records what the source asks of it, and lets a test raise its events. */
@@ -13,7 +13,10 @@ class FakeHls {
   audioTrack = -1;
   private handlers = new Map<string, ((event: string, data: unknown) => void)[]>();
 
-  constructor(readonly config: unknown) {
+  readonly config: Record<string, unknown>;
+
+  constructor(config: object) {
+    this.config = { ...config };
     FakeHls.made.push(this);
   }
   on(event: string, handler: (event: string, data: unknown) => void): void {
@@ -47,7 +50,7 @@ const Events = {
 const ErrorTypes = { NETWORK_ERROR: "networkError", MEDIA_ERROR: "mediaError", OTHER_ERROR: "otherError" };
 const ErrorDetails = { FRAG_PARSING_ERROR: "fragParsingError" };
 mock.module("hls.js", () => ({ default: FakeHls, Events, ErrorTypes, ErrorDetails }));
-const { HlsSource, audioTrackOf } = await import("./source");
+const { HlsSource, audioTrackOf, SEEK_AHEAD, SETTLE_MS } = await import("./source");
 
 class FakeElement extends EventTarget {
   currentTime = 0;
@@ -300,6 +303,32 @@ test("destroying the source stops hls.js and a playlist still loading", async ()
   await settle();
   playing.destroy();
   expect(FakeHls.made[0]?.destroyed).toBe(true);
+});
+
+test("seeking buffers about a segment ahead until the seeks stop, then the full minute", async () => {
+  const source = open();
+  await settle();
+  const config = FakeHls.made[0]!.config;
+  const ahead = () => [config.maxBufferLength, config.maxMaxBufferLength];
+  expect(ahead()).toEqual([60, 60]);
+  jest.useFakeTimers();
+  try {
+    for (let i = 0; i < 5; i++) {
+      element.dispatchEvent(new Event("seeking"));
+      expect(ahead()).toEqual([SEEK_AHEAD, SEEK_AHEAD]);
+      jest.advanceTimersByTime(SETTLE_MS - 1);
+    }
+    expect(ahead()).toEqual([SEEK_AHEAD, SEEK_AHEAD]);
+    jest.advanceTimersByTime(1);
+    expect(ahead()).toEqual([60, 60]);
+
+    element.dispatchEvent(new Event("seeking"));
+    source.destroy();
+    jest.advanceTimersByTime(SETTLE_MS);
+    expect(ahead()).toEqual([SEEK_AHEAD, SEEK_AHEAD]);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 /** The audio tracks hls.js lists from the engine's playlist, for streams 1 and 2. */

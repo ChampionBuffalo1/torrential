@@ -243,7 +243,10 @@ function Stage({
 
   const timeline = useRef({ duration, fps: media.video?.fps ?? null, chapters: media.chapters });
   timeline.current = { duration, fps: media.video?.fps ?? null, chapters: media.chapters };
-  const actions = useMemo(() => new PlayerActions(element, feedback, () => timeline.current), [element, feedback]);
+  const actions = useMemo(
+    () => new PlayerActions(element, feedback, scrub, () => timeline.current),
+    [element, feedback, scrub],
+  );
 
   const [audio, setAudio] = useState<number | null>(null);
   const [directWorks, setDirectWorks] = useState(true);

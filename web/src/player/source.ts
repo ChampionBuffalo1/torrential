@@ -93,6 +93,13 @@ export interface HlsOptions {
 
 /** Seconds buffered ahead of the playhead. */
 const BUFFER_AHEAD = 60;
+/**
+ * Seconds buffered ahead while the person is still seeking: about a segment. Filling BUFFER_AHEAD
+ * after every jump fetches a burst of segments that a proxy's rate limit can take for a crawler.
+ */
+export const SEEK_AHEAD = 10;
+/** Quiet after the last seek before the buffer fills to BUFFER_AHEAD again. */
+export const SETTLE_MS = 3000;
 /** Bytes buffered at most, whatever BUFFER_AHEAD allows. Firefox and Chrome refuse past 150 MB. */
 const BUDGET = 80_000_000;
 /** Seconds kept behind the playhead, so a short seek back needs nothing from the engine, which keeps only what is ahead. */
@@ -164,6 +171,7 @@ export class HlsSource implements Source {
   private readonly log = new StreamLog();
   /** The audio track to hear, which the stream opens with. */
   private audio: number | undefined;
+  private settling?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly element: HTMLVideoElement,
@@ -175,6 +183,7 @@ export class HlsSource implements Source {
     const { signal } = this.stop;
     element.addEventListener("progress", () => this.reachTarget(), { signal });
     element.addEventListener("waiting", () => this.reportShortfall(), { signal });
+    element.addEventListener("seeking", () => this.holdBuffer(), { signal });
     void this.open(options.start, false);
   }
 
@@ -188,6 +197,7 @@ export class HlsSource implements Source {
   }
 
   destroy(): void {
+    clearTimeout(this.settling);
     this.stop.abort();
     this.run.abort();
     this.hls?.destroy();
@@ -245,6 +255,20 @@ export class HlsSource implements Source {
         return;
       }
     }
+  }
+
+  /** Buffers only SEEK_AHEAD until seeking has stopped for SETTLE_MS, so each jump fetches about one segment. */
+  private holdBuffer(): void {
+    this.bufferAhead(SEEK_AHEAD);
+    clearTimeout(this.settling);
+    this.settling = setTimeout(() => this.bufferAhead(BUFFER_AHEAD), SETTLE_MS);
+  }
+
+  /** hls.js reads its config each time it picks what to load. The byte budget can raise the length up to the cap, so both change. */
+  private bufferAhead(seconds: number): void {
+    if (!this.hls) return;
+    this.hls.config.maxBufferLength = seconds;
+    this.hls.config.maxMaxBufferLength = seconds;
   }
 
   /** Has hls.js play `this.audio`, once it lists that track. */

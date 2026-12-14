@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { type FilePieces, type Job, pieces, type StreamedFile } from "../api";
+import { EngineError, type FilePieces, type Job, type JobState, pieces, type StreamedFile } from "../api";
 import { arrived } from "../lib/pieces";
 import { PIECE_RUNS } from "../wire";
 
@@ -7,6 +7,10 @@ import { PIECE_RUNS } from "../wire";
 export type Downloaded = number[];
 
 const POLL_MS = 1000;
+/** The longest wait between tries while the engine keeps failing. */
+export const BACKOFF_MS = 30_000;
+/** The engine knows what has arrived only while the download runs. Asked about a stopped one, it answers 404. */
+const RUNNING: readonly JobState[] = ["queued", "metadata", "checking", "downloading"];
 const WHOLE: Downloaded = Array.from({ length: PIECE_RUNS }, () => 1);
 
 /** The torrent-wide map, read for this file: coarse for a small file in a large torrent, but always there. */
@@ -24,29 +28,51 @@ interface Poll {
   last: FilePieces | null;
   stop: AbortController;
   timer?: ReturnType<typeof setTimeout>;
+  wait: number;
 }
 
 const polls = new Map<string, Poll>();
 
-/** Calls `listener` with each answer for file `index` of `id` until the returned function is called. */
-function watchPieces(id: string, index: number, listener: (own: FilePieces | null) => void): () => void {
+/** Asking again would answer the same: the engine has no such file, or no download for it. */
+const gone = (error: unknown) => error instanceof EngineError && (error.status === 404 || error.status === 410);
+
+/**
+ * Calls `listener` with each answer for file `index` of `id` until the returned function is called.
+ * Stops asking when the engine says the file is gone, waits longer after each other failure, and
+ * waits while the page is hidden.
+ */
+export function watchPieces(id: string, index: number, listener: (own: FilePieces | null) => void): () => void {
   const key = `${id}:${index}`;
   let poll = polls.get(key);
   if (poll) {
     listener(poll.last);
   } else {
-    const started: Poll = { listeners: new Set(), last: null, stop: new AbortController() };
+    const started: Poll = { listeners: new Set(), last: null, stop: new AbortController(), wait: POLL_MS };
+    const { signal } = started.stop;
     const tell = (own: FilePieces | null) => {
       started.last = own;
       for (const listen of started.listeners) listen(own);
     };
+    const next = () => {
+      if (signal.aborted) return;
+      if (document.hidden) return document.addEventListener("visibilitychange", next, { once: true, signal });
+      started.timer = setTimeout(ask, started.wait);
+    };
     const ask = () =>
-      pieces(id, index, started.stop.signal)
-        .then(tell)
-        .catch(() => tell(null))
-        .finally(() => {
-          if (!started.stop.signal.aborted) started.timer = setTimeout(ask, POLL_MS);
-        });
+      pieces(id, index, signal).then(
+        (own) => {
+          started.wait = POLL_MS;
+          tell(own);
+          next();
+        },
+        (error: unknown) => {
+          if (signal.aborted) return;
+          tell(null);
+          if (gone(error)) return;
+          started.wait = Math.min(started.wait * 2, BACKOFF_MS);
+          next();
+        },
+      );
     polls.set(key, (poll = started));
     void ask();
   }
@@ -63,19 +89,19 @@ function watchPieces(id: string, index: number, listener: (own: FilePieces | nul
 
 /**
  * What the engine says has arrived of the playing file, asked about once a second while the
- * download runs. Nothing while the engine does not answer, and once the download is done.
+ * download runs. Nothing while the engine does not answer, and while the download is stopped or done.
  */
 function usePieces(job: Job, file: StreamedFile): FilePieces | null {
   const [own, setOwn] = useState<FilePieces | null>(null);
-  const done = job.state === "done";
+  const running = RUNNING.includes(job.state);
   const { id } = job;
 
   useEffect(() => {
-    if (done) return;
+    if (!running) return;
     return watchPieces(id, file.index, setOwn);
-  }, [id, file.index, done]);
+  }, [id, file.index, running]);
 
-  return done ? null : own;
+  return running ? own : null;
 }
 
 /**
