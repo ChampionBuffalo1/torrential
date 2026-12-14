@@ -1,12 +1,18 @@
 import type { Chapter } from "../api";
 import { clock } from "../lib/format";
 import { savePreferences } from "../lib/storage";
+import type { Scrub } from "./context";
 import type { FeedbackStore } from "./feedback";
 
 export const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 
 /** Going back from this early in a chapter goes to the one before it. */
 const CHAPTER_GRACE = 3;
+/**
+ * Seeks this close together become one, so clicking along the bar or holding a skip key loads the
+ * stretch where it stops, not every stretch on the way.
+ */
+export const GATHER_MS = 400;
 
 /** What the video is, which the element does not know by itself. */
 export interface Timeline {
@@ -19,9 +25,14 @@ export interface Timeline {
 
 /** Everything a key, a button, or a media key can ask of the video, each with its on-screen answer. */
 export class PlayerActions {
+  /** Where a seek that follows another closely will go, shown on the bar until it does. */
+  private pending: number | null = null;
+  private gathering?: ReturnType<typeof setTimeout>;
+
   constructor(
     private readonly element: HTMLVideoElement,
     private readonly feedback: FeedbackStore,
+    private readonly scrub: Scrub,
     private readonly timeline: () => Timeline,
   ) {}
 
@@ -40,12 +51,36 @@ export class PlayerActions {
     return Math.min(Math.max(0, time), Math.max(0, (duration ?? Infinity) - 0.25));
   }
 
+  /** The playhead, or where a gathered seek will put it. */
+  private get at(): number {
+    return this.pending ?? this.element.currentTime;
+  }
+
+  /** The first seek goes at once. Those that follow within GATHER_MS of the last one go together when they stop. */
   seekTo = (time: number): void => {
-    this.element.currentTime = this.land(time);
+    const target = this.land(time);
+    if (this.gathering === undefined) {
+      this.element.currentTime = target;
+    } else {
+      this.pending = target;
+      this.scrub.set(target);
+    }
+    clearTimeout(this.gathering);
+    this.gathering = setTimeout(() => this.flush(), GATHER_MS);
+  };
+
+  /** Makes a gathered seek now. */
+  flush = (): void => {
+    clearTimeout(this.gathering);
+    this.gathering = undefined;
+    if (this.pending === null) return;
+    this.element.currentTime = this.pending;
+    this.pending = null;
+    this.scrub.set(null);
   };
 
   seekBy = (seconds: number): void => {
-    this.seekTo(this.element.currentTime + seconds);
+    this.seekTo(this.at + seconds);
     this.feedback.seek(seconds);
   };
 
@@ -59,15 +94,16 @@ export class PlayerActions {
   /** One frame forward or back, while paused. */
   step = (direction: 1 | -1): void => {
     if (!this.element.paused) return;
+    this.flush();
     const frame = 1 / (this.timeline().fps ?? 24);
-    this.seekTo(this.element.currentTime + direction * frame);
+    this.element.currentTime = this.land(this.element.currentTime + direction * frame);
     const time = this.element.currentTime;
     this.feedback.note(`${clock(time)}.${String(Math.floor((time % 1) * 1000)).padStart(3, "0")}`);
   };
 
   chapter = (direction: 1 | -1): void => {
     const { chapters } = this.timeline();
-    const time = this.element.currentTime;
+    const time = this.at;
     const now = chapters.findIndex((chapter) => chapter.start <= time && time < chapter.end);
     if (chapters.length === 0 || now === -1) return this.feedback.note("This video has no chapters");
     const restart = direction === -1 && time - chapters[now]!.start > CHAPTER_GRACE;
