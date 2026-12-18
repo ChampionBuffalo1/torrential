@@ -480,7 +480,6 @@ impl From<Error> for Failure {
 /// failure leaves nothing.
 async fn fetch(build: &Build, root: &Path, report: &watch::Sender<Stage>) -> Result<Programs, Failure> {
     let folder = root.join(&build.version);
-    let started = Instant::now();
     let fetched: Result<Programs, Failure> = async {
         let partial = Partial::create(root)?;
         log(&format!("fetching ffmpeg {} from {}", build.version, build.url));
@@ -513,7 +512,7 @@ async fn fetch(build: &Build, root: &Path, report: &watch::Sender<Stage>) -> Res
     .await;
     match &fetched {
         Ok(_) => {
-            log(&format!("fetched ffmpeg {} in {} s", build.version, started.elapsed().as_secs()));
+            log(&format!("fetched ffmpeg {}", build.version));
         }
         Err(Failure::Again(error) | Failure::Refused(error) | Failure::Blocked(error)) => {
             log(&format!("cannot fetch ffmpeg: {}", error.message));

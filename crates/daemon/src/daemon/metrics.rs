@@ -77,7 +77,12 @@ pub(crate) fn spawn(
             return None;
         }
     };
-    Some(runtime.spawn(serve(listener, handle)))
+    Some(runtime.spawn(async move {
+        tokio::select! {
+            () = serve(listener, handle) => {}
+            () = super::resources::run() => {}
+        }
+    }))
 }
 
 /// Drains recorded histogram samples between scrapes, so they don't pile up when nothing scrapes.

@@ -16,6 +16,7 @@ use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{oneshot, watch};
 use torrential_core::filetype::FileType;
+use torrential_core::metrics::{self, HttpMethod, HttpRouteClass, HttpStatusClass};
 use torrential_core::{ErrorCode, TorrentId};
 
 use super::cast::{Dlna, HELLO};
@@ -288,6 +289,7 @@ fn spawn(ctx: &Arc<Ctx>, strangers: &Arc<Strangers>, stream: TcpStream, remote: 
             pending: Vec::new(),
             chunked: false,
             stranger,
+            exchange: None,
         };
         match stranger {
             None => drop(connection(None).serve().await),
@@ -487,6 +489,14 @@ enum Head {
     Refused(&'static str),
 }
 
+struct Exchange {
+    started: Instant,
+    method: HttpMethod,
+    route: HttpRouteClass,
+    status: Option<u16>,
+    bytes: u64,
+}
+
 pub struct Connection<'a> {
     pub ctx: &'a Ctx,
     /// Where the request being answered comes from.
@@ -502,19 +512,54 @@ pub struct Connection<'a> {
     /// Counts against the limit on strangers until a request head on this connection shows a
     /// session's cookie or a cast grant.
     stranger: Option<Stranger>,
+    exchange: Option<Exchange>,
 }
 
 impl Connection<'_> {
+    fn begin_exchange(&mut self, method: HttpMethod, route: HttpRouteClass) {
+        self.finish_exchange();
+        self.exchange = Some(Exchange { started: Instant::now(), method, route, status: None, bytes: 0 });
+    }
+
+    fn finish_exchange(&mut self) {
+        let Some(exchange) = self.exchange.take() else { return };
+        let status = HttpStatusClass::of_code(exchange.status.unwrap_or(0));
+        metrics::http_request(
+            exchange.method,
+            exchange.route,
+            status,
+            exchange.started.elapsed().as_secs_f64(),
+            exchange.bytes,
+        );
+    }
+
+    fn answered(&mut self, status: &str, bytes: u64) {
+        let code = status.split(' ').next().and_then(|code| code.parse().ok()).unwrap_or(0);
+        if let Some(exchange) = &mut self.exchange {
+            if exchange.status.is_none() {
+                exchange.status = Some(code);
+            }
+            exchange.bytes = exchange.bytes.saturating_add(bytes);
+        }
+    }
+
+    fn sent_bytes(&mut self, bytes: u64) {
+        if let Some(exchange) = &mut self.exchange {
+            exchange.bytes = exchange.bytes.saturating_add(bytes);
+        }
+    }
+
     async fn serve(mut self) -> io::Result<()> {
         loop {
             let by = tokio::time::Instant::now() + REQUEST_WAIT;
             let keep_alive = match self.read_head(by).await? {
                 None => return Ok(()),
                 Some(Head::Refused(status)) => {
-                    self.empty(status, "", false).await?;
-                    false
+                    self.begin_exchange(HttpMethod::Other, HttpRouteClass::Other);
+                    self.empty(status, "", false).await?
                 }
                 Some(Head::Request(mut request)) => {
+                    self.begin_exchange(metric_method(request.method), classify_route(&request.path));
                     let ctx = self.ctx;
                     self.peer = self.accepted.of_request(&request, &ctx.gate.addressing());
                     let peer = self.peer;
@@ -572,6 +617,7 @@ impl Connection<'_> {
                     }
                 }
             };
+            self.finish_exchange();
             if !keep_alive {
                 return Ok(());
             }
@@ -689,7 +735,9 @@ impl Connection<'_> {
             text.len()
         );
         self.wr.write_all(head.as_bytes()).await?;
-        self.wr.write_all(text.as_bytes()).await
+        self.wr.write_all(text.as_bytes()).await?;
+        self.answered(status, text.len() as u64);
+        Ok(())
     }
 
     /// Answers with a whole body.
@@ -710,6 +758,7 @@ impl Connection<'_> {
         if !request.head_only() {
             self.wr.write_all(body).await?;
         }
+        self.answered(status, if request.head_only() { 0 } else { body.len() as u64 });
         Ok(request.keep_alive)
     }
 
@@ -726,7 +775,9 @@ impl Connection<'_> {
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\n{NOSNIFF}{encoding}Connection: close\r\n\r\n"
         );
-        self.wr.write_all(head.as_bytes()).await
+        self.wr.write_all(head.as_bytes()).await?;
+        self.answered("200 OK", 0);
+        Ok(())
     }
 
     pub async fn chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -734,15 +785,20 @@ impl Connection<'_> {
             return Ok(());
         }
         if !self.chunked {
-            return self.wr.write_all(bytes).await;
+            self.wr.write_all(bytes).await?;
+            self.sent_bytes(bytes.len() as u64);
+            return Ok(());
         }
         let size = format!("{:x}\r\n", bytes.len());
         if bytes.len() <= ONE_WRITE {
-            return self.wr.write_all(&[size.as_bytes(), bytes, b"\r\n"].concat()).await;
+            self.wr.write_all(&[size.as_bytes(), bytes, b"\r\n"].concat()).await?;
+        } else {
+            self.wr.write_all(size.as_bytes()).await?;
+            self.wr.write_all(bytes).await?;
+            self.wr.write_all(b"\r\n").await?;
         }
-        self.wr.write_all(size.as_bytes()).await?;
-        self.wr.write_all(bytes).await?;
-        self.wr.write_all(b"\r\n").await
+        self.sent_bytes(bytes.len() as u64);
+        Ok(())
     }
 
     /// Marks a streamed answer as complete. An answer cut short ends without this, so the client
@@ -802,6 +858,7 @@ impl Connection<'_> {
             if keep { "" } else { "Connection: close\r\n" },
         );
         self.wr.write_all(head.as_bytes()).await?;
+        self.answered(status, 0);
         if !request.head_only() {
             let ctx = self.ctx;
             lease.waiting(start);
@@ -835,6 +892,7 @@ impl Connection<'_> {
         let close = if request.keep_alive { "" } else { "Connection: close\r\n" };
         let head = format!("HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n{NOSNIFF}{extra}{close}\r\n");
         self.wr.write_all(head.as_bytes()).await?;
+        self.answered("204 No Content", 0);
         Ok(request.keep_alive)
     }
 
@@ -843,6 +901,7 @@ impl Connection<'_> {
         let head =
             format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\n{NOSNIFF}{extra}{close}\r\n");
         self.wr.write_all(head.as_bytes()).await?;
+        self.answered(status, 0);
         Ok(keep)
     }
 
@@ -865,7 +924,10 @@ impl Connection<'_> {
             let ready = if complete {
                 length
             } else {
-                match self.arrived(id, index, offset, length).await? {
+                let waited = Instant::now();
+                let arrived = self.arrived(id, index, offset, length).await?;
+                metrics::stream_wait(waited.elapsed().as_secs_f64());
+                match arrived {
                     Arrived::Bytes(bytes) => bytes,
                     Arrived::Done => {
                         complete = true;
@@ -882,6 +944,8 @@ impl Connection<'_> {
             disk.read_exact(chunk).await?;
             lease.writing(offset);
             self.wr.write_all(chunk).await?;
+            metrics::stream_bytes_served(ready);
+            self.sent_bytes(ready);
             offset += ready;
         }
         Ok(())
@@ -895,6 +959,12 @@ impl Connection<'_> {
             arrived = arrived(ctx, id, index, offset, length) => arrived,
             gone = self.gone() => Err(gone),
         }
+    }
+}
+
+impl Drop for Connection<'_> {
+    fn drop(&mut self) {
+        self.finish_exchange();
     }
 }
 
@@ -1195,6 +1265,52 @@ pub(super) fn split_host(host: &str) -> (&str, Option<u16>) {
         },
     };
     (name, port.and_then(|port| port.parse().ok()))
+}
+
+fn metric_method(method: Method) -> HttpMethod {
+    match method {
+        Method::Get => HttpMethod::Get,
+        Method::Head => HttpMethod::Head,
+        Method::Post => HttpMethod::Post,
+        Method::Put => HttpMethod::Put,
+        Method::Delete => HttpMethod::Delete,
+    }
+}
+
+fn classify_route(path: &str) -> HttpRouteClass {
+    if path == HELLO {
+        return HttpRouteClass::CastHello;
+    }
+    if path.starts_with(prowlarr::PREFIX) {
+        return HttpRouteClass::Prowlarr;
+    }
+    if path.starts_with(CAST) {
+        return HttpRouteClass::Cast;
+    }
+    if let Some(rest) = path.strip_prefix("/api/") {
+        return if rest.starts_with("stream/") {
+            HttpRouteClass::Hls
+        } else {
+            match rest {
+                "events" => HttpRouteClass::Events,
+                "player/report" => HttpRouteClass::PlayerReport,
+                "title/play" => HttpRouteClass::TitlePlay,
+                "search" => HttpRouteClass::Search,
+                "play" => HttpRouteClass::Play,
+                "ffmpeg" => HttpRouteClass::Ffmpeg,
+                rest if rest == "title" || rest.starts_with("title/") => HttpRouteClass::Title,
+                rest if rest == "subtitles" || rest.starts_with("subtitles/") => HttpRouteClass::Subtitles,
+                _ => HttpRouteClass::Api,
+            }
+        };
+    }
+    if route(path).is_some() {
+        HttpRouteClass::Stream
+    } else if path.starts_with('/') {
+        HttpRouteClass::Web
+    } else {
+        HttpRouteClass::Other
+    }
 }
 
 /// The torrent ID and file index of a path `url` built.

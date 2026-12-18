@@ -7,6 +7,7 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use torrential_core::metrics::{self, StreamHoldDirection};
 use torrential_core::{Error, Slice, TorrentId};
 
 use super::super::book::{Intent, JobEntry, Observed, Phase};
@@ -120,6 +121,9 @@ impl Lease {
                 // The engine lets go of a download once it is done, and has nothing past the end.
                 Err(_) => Duration::MAX,
             };
+            if measured != Duration::MAX {
+                metrics::stream_lead(measured.as_secs_f64());
+            }
             self.reading.lock().expect("no holder panics").lead = Some(measured);
             if window > 0 && measured != Duration::MAX {
                 ahead.fetch(at, window, rate);
@@ -317,14 +321,20 @@ impl Owner {
         let before = streams.others;
         streams.others = decide(before, downloading.iter().filter_map(|(_, lead)| *lead));
         match (before, streams.others) {
-            (Others::Free, Others::Held) => log(&format!(
-                "a film is less than {}s ahead of its player, so the other downloads trickle",
-                HOLD_UNDER.as_secs()
-            )),
-            (Others::Held, Others::Free) => log(&format!(
-                "no film is less than {}s ahead of its player, so the other downloads go",
-                FREE_OVER.as_secs()
-            )),
+            (Others::Free, Others::Held) => {
+                metrics::stream_hold(StreamHoldDirection::Hold);
+                log(&format!(
+                    "a film is less than {}s ahead of its player, so the other downloads trickle",
+                    HOLD_UNDER.as_secs()
+                ));
+            }
+            (Others::Held, Others::Free) => {
+                metrics::stream_hold(StreamHoldDirection::Free);
+                log(&format!(
+                    "no film is less than {}s ahead of its player, so the other downloads go",
+                    FREE_OVER.as_secs()
+                ));
+            }
             _ => {}
         }
         let held: BTreeSet<TorrentId> = match streams.others {

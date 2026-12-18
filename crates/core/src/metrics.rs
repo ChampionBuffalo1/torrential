@@ -19,6 +19,41 @@ pub const TRACKER_ZERO_SUPPRESSION_TOTAL: &str = "torrential_tracker_zero_suppre
 pub const DHT_PEERS: &str = "torrential_dht_peers";
 pub const TITLE_CACHE_TOTAL: &str = "torrential_title_cache_total";
 pub const TITLE_CACHE_REFRESH_DURATION_SECONDS: &str = "torrential_title_cache_refresh_duration_seconds";
+pub const DOWNLOAD_RATE_BYTES_PER_SECOND: &str = "torrential_download_rate_bytes_per_second";
+pub const UPLOAD_RATE_BYTES_PER_SECOND: &str = "torrential_upload_rate_bytes_per_second";
+pub const PEERS: &str = "torrential_peers";
+pub const SEEDS: &str = "torrential_seeds";
+pub const ACTIVE_DOWNLOADS: &str = "torrential_active_downloads";
+pub const VERIFIED_BYTES: &str = "torrential_verified_bytes";
+pub const STREAM_LEAD_SECONDS: &str = "torrential_stream_lead_seconds";
+pub const STREAM_HOLDS_TOTAL: &str = "torrential_stream_holds_total";
+pub const STREAM_BYTES_SERVED_TOTAL: &str = "torrential_stream_bytes_served_total";
+pub const STREAM_WAIT_SECONDS: &str = "torrential_stream_wait_seconds";
+pub const HLS_FFMPEG_RUN_DURATION_SECONDS: &str = "torrential_hls_ffmpeg_run_duration_seconds";
+pub const HLS_SEGMENTS_TOTAL: &str = "torrential_hls_segments_total";
+pub const HLS_STARTUP_DURATION_SECONDS: &str = "torrential_hls_startup_duration_seconds";
+pub const HLS_SEEK_DURATION_SECONDS: &str = "torrential_hls_seek_duration_seconds";
+pub const FFMPEG_RESTARTS_TOTAL: &str = "torrential_ffmpeg_restarts_total";
+pub const HTTP_REQUEST_DURATION_SECONDS: &str = "torrential_http_request_duration_seconds";
+pub const HTTP_REQUESTS_TOTAL: &str = "torrential_http_requests_total";
+pub const HTTP_RESPONSE_BYTES_TOTAL: &str = "torrential_http_response_bytes_total";
+pub const PLAYER_REPORTS_TOTAL: &str = "torrential_player_reports_total";
+pub const PLAYER_REPORTS_DROPPED_TOTAL: &str = "torrential_player_reports_dropped_total";
+pub const PROCESS_CPU_SECONDS_TOTAL: &str = "process_cpu_seconds_total";
+pub const PROCESS_RESIDENT_MEMORY_BYTES: &str = "process_resident_memory_bytes";
+pub const PROCESS_VIRTUAL_MEMORY_BYTES: &str = "process_virtual_memory_bytes";
+pub const PROCESS_THREADS: &str = "process_threads";
+pub const FFMPEG_CPU_SECONDS_TOTAL: &str = "torrential_ffmpeg_cpu_seconds_total";
+pub const FFMPEG_RESIDENT_MEMORY_BYTES: &str = "torrential_ffmpeg_resident_memory_bytes";
+pub const HOST_CPU_SECONDS_TOTAL: &str = "torrential_host_cpu_seconds_total";
+pub const HOST_MEMORY_TOTAL_BYTES: &str = "torrential_host_memory_total_bytes";
+pub const HOST_MEMORY_AVAILABLE_BYTES: &str = "torrential_host_memory_available_bytes";
+pub const HOST_CPU_CORES: &str = "torrential_host_cpu_cores";
+pub const CGROUP_MEMORY_WORKING_SET_BYTES: &str = "torrential_cgroup_memory_working_set_bytes";
+pub const CGROUP_MEMORY_LIMIT_BYTES: &str = "torrential_cgroup_memory_limit_bytes";
+pub const CGROUP_CPU_SECONDS_TOTAL: &str = "torrential_cgroup_cpu_seconds_total";
+pub const CGROUP_CPU_CORES: &str = "torrential_cgroup_cpu_cores";
+pub const RESOURCE_SAMPLER_UP: &str = "torrential_resource_sampler_up";
 
 const PLAY_BUCKETS: &[f64] =
     &[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 15.0, 30.0, 60.0, 120.0, 180.0, 300.0, 600.0, 1800.0];
@@ -30,6 +65,12 @@ const SEARCH_BUCKETS: &[f64] = &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 6.0,
 const LIVE_BUCKETS: &[f64] = &[0.05, 0.1, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 10.0];
 const DHT_BUCKETS: &[f64] = &[1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 5000.0];
 const REFRESH_BUCKETS: &[f64] = &[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 60.0];
+const STREAM_LEAD_BUCKETS: &[f64] =
+    &[0.0, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0, 300.0, 600.0];
+const STREAM_WAIT_BUCKETS: &[f64] = &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0];
+const HLS_RUN_BUCKETS: &[f64] = &[0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0];
+const HLS_START_BUCKETS: &[f64] = &[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 15.0, 20.0, 30.0, 60.0];
+const HTTP_BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MetricKind {
@@ -158,6 +199,245 @@ pub const METRICS: &[Metric] = &[
         help: "Title source answer cache refresh durations in seconds.",
         labels: &[],
         buckets: REFRESH_BUCKETS,
+    },
+    Metric {
+        name: DOWNLOAD_RATE_BYTES_PER_SECOND,
+        kind: MetricKind::Gauge,
+        help: "Total download rate across torrents, in bytes per second.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: UPLOAD_RATE_BYTES_PER_SECOND,
+        kind: MetricKind::Gauge,
+        help: "Total upload rate across torrents, in bytes per second.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: PEERS,
+        kind: MetricKind::Gauge,
+        help: "Connected peers across torrents.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: SEEDS,
+        kind: MetricKind::Gauge,
+        help: "Connected seeds across torrents.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: ACTIVE_DOWNLOADS,
+        kind: MetricKind::Gauge,
+        help: "Unpaused torrents in the engine.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: VERIFIED_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Verified bytes across torrents.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: STREAM_LEAD_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Stream lead ahead of the player, in seconds.",
+        labels: &[],
+        buckets: STREAM_LEAD_BUCKETS,
+    },
+    Metric {
+        name: STREAM_HOLDS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Times streaming downloads held or freed the other downloads.",
+        labels: &["direction"],
+        buckets: &[],
+    },
+    Metric {
+        name: STREAM_BYTES_SERVED_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Bytes streamed to players.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: STREAM_WAIT_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time a player waited for stream bytes, in seconds.",
+        labels: &[],
+        buckets: STREAM_WAIT_BUCKETS,
+    },
+    Metric {
+        name: HLS_FFMPEG_RUN_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "HLS ffmpeg run durations in seconds.",
+        labels: &["outcome"],
+        buckets: HLS_RUN_BUCKETS,
+    },
+    Metric {
+        name: HLS_SEGMENTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "HLS segments produced, refused, or skipped.",
+        labels: &["kind", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: HLS_STARTUP_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time from a play's first request to its first media, in seconds.",
+        labels: &[],
+        buckets: HLS_START_BUCKETS,
+    },
+    Metric {
+        name: HLS_SEEK_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time from a seek request to its requested media, in seconds.",
+        labels: &[],
+        buckets: HLS_START_BUCKETS,
+    },
+    Metric {
+        name: FFMPEG_RESTARTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "HLS ffmpeg runs restarted after a first start.",
+        labels: &["reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: HTTP_REQUEST_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "HTTP request durations in seconds.",
+        labels: &["method", "route_class", "status"],
+        buckets: HTTP_BUCKETS,
+    },
+    Metric {
+        name: HTTP_REQUESTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "HTTP requests by method, route class, and status.",
+        labels: &["method", "route_class", "status"],
+        buckets: &[],
+    },
+    Metric {
+        name: HTTP_RESPONSE_BYTES_TOTAL,
+        kind: MetricKind::Counter,
+        help: "HTTP response body bytes sent.",
+        labels: &["method", "route_class", "status"],
+        buckets: &[],
+    },
+    Metric {
+        name: PLAYER_REPORTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Player reports by result.",
+        labels: &["result"],
+        buckets: &[],
+    },
+    Metric {
+        name: PLAYER_REPORTS_DROPPED_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Player reports dropped by throttling.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: PROCESS_CPU_SECONDS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Total user and system CPU time spent in seconds.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: PROCESS_RESIDENT_MEMORY_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Resident memory size in bytes.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: PROCESS_VIRTUAL_MEMORY_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Virtual memory size in bytes.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: PROCESS_THREADS,
+        kind: MetricKind::Gauge,
+        help: "Number of OS threads in the process.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: FFMPEG_CPU_SECONDS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Total CPU time of ffmpeg and ffprobe children, in seconds.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: FFMPEG_RESIDENT_MEMORY_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Resident memory of live ffmpeg and ffprobe children, in bytes.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: HOST_CPU_SECONDS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Host CPU time not idle, in seconds.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: HOST_MEMORY_TOTAL_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Host memory total, in bytes.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: HOST_MEMORY_AVAILABLE_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Host memory available, in bytes.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric { name: HOST_CPU_CORES, kind: MetricKind::Gauge, help: "Host CPU cores.", labels: &[], buckets: &[] },
+    Metric {
+        name: CGROUP_MEMORY_WORKING_SET_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Cgroup memory working set in bytes.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: CGROUP_MEMORY_LIMIT_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Cgroup memory limit in bytes.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: CGROUP_CPU_SECONDS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Cgroup CPU time in seconds.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: CGROUP_CPU_CORES,
+        kind: MetricKind::Gauge,
+        help: "Cgroup CPU quota in cores.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: RESOURCE_SAMPLER_UP,
+        kind: MetricKind::Gauge,
+        help: "Whether a resource sampler scope read data, 1 or 0.",
+        labels: &["scope"],
+        buckets: &[],
     },
 ];
 
@@ -539,6 +819,222 @@ impl CacheEvent {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StreamHoldDirection {
+    Hold,
+    Free,
+}
+
+impl StreamHoldDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hold => "hold",
+            Self::Free => "free",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HlsRunOutcome {
+    Clean,
+    Failed,
+    Broken,
+    Stopped,
+}
+
+impl HlsRunOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Failed => "failed",
+            Self::Broken => "broken",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HlsSegmentKind {
+    Video,
+    Audio,
+}
+
+impl HlsSegmentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Audio => "audio",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HlsSegmentOutcome {
+    Ok,
+    Unfit,
+    Skipped,
+}
+
+impl HlsSegmentOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Unfit => "unfit",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HlsRestartReason {
+    Seek,
+    Retry,
+}
+
+impl HlsRestartReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Seek => "seek",
+            Self::Retry => "retry",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HttpMethod {
+    Get,
+    Head,
+    Post,
+    Put,
+    Delete,
+    Other,
+}
+
+impl HttpMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Head => "HEAD",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Delete => "DELETE",
+            Self::Other => "OTHER",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HttpRouteClass {
+    Stream,
+    Hls,
+    Events,
+    PlayerReport,
+    TitlePlay,
+    Title,
+    Search,
+    Play,
+    Subtitles,
+    Ffmpeg,
+    Api,
+    CastHello,
+    Cast,
+    Prowlarr,
+    Web,
+    Other,
+}
+
+impl HttpRouteClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stream => "stream",
+            Self::Hls => "hls",
+            Self::Events => "events",
+            Self::PlayerReport => "player_report",
+            Self::TitlePlay => "title_play",
+            Self::Title => "title",
+            Self::Search => "search",
+            Self::Play => "play",
+            Self::Subtitles => "subtitles",
+            Self::Ffmpeg => "ffmpeg",
+            Self::Api => "api",
+            Self::CastHello => "cast_hello",
+            Self::Cast => "cast",
+            Self::Prowlarr => "prowlarr",
+            Self::Web => "web",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HttpStatusClass {
+    Success,
+    Redirect,
+    ClientError,
+    ServerError,
+    Other,
+}
+
+impl HttpStatusClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "2xx",
+            Self::Redirect => "3xx",
+            Self::ClientError => "4xx",
+            Self::ServerError => "5xx",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn of_code(code: u16) -> Self {
+        match code {
+            200..=299 => Self::Success,
+            300..=399 => Self::Redirect,
+            400..=499 => Self::ClientError,
+            500..=599 => Self::ServerError,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayerReportResult {
+    Logged,
+    Muted,
+    Dropped,
+    Invalid,
+}
+
+impl PlayerReportResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Logged => "logged",
+            Self::Muted => "muted",
+            Self::Dropped => "dropped",
+            Self::Invalid => "invalid",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResourceScope {
+    Process,
+    Children,
+    Host,
+    Cgroup,
+}
+
+impl ResourceScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Process => "process",
+            Self::Children => "children",
+            Self::Host => "host",
+            Self::Cgroup => "cgroup",
+        }
+    }
+}
+
 pub fn title_play_duration(phase: Phase, result: PlayResult, cached: Cached, trigger: Trigger, secs: f64) {
     metrics::histogram!(
         TITLE_PLAY_DURATION_SECONDS,
@@ -650,4 +1146,146 @@ pub fn title_cache_event(event: CacheEvent) {
 
 pub fn title_cache_refresh_duration(secs: f64) {
     metrics::histogram!(TITLE_CACHE_REFRESH_DURATION_SECONDS).record(secs);
+}
+
+pub fn engine_stats(down_rate: u64, up_rate: u64, peers: u32, seeds: u32, active_downloads: u64, verified_bytes: u64) {
+    metrics::gauge!(DOWNLOAD_RATE_BYTES_PER_SECOND).set(down_rate as f64);
+    metrics::gauge!(UPLOAD_RATE_BYTES_PER_SECOND).set(up_rate as f64);
+    metrics::gauge!(PEERS).set(f64::from(peers));
+    metrics::gauge!(SEEDS).set(f64::from(seeds));
+    metrics::gauge!(ACTIVE_DOWNLOADS).set(active_downloads as f64);
+    metrics::gauge!(VERIFIED_BYTES).set(verified_bytes as f64);
+}
+
+pub fn stream_lead(secs: f64) {
+    metrics::histogram!(STREAM_LEAD_SECONDS).record(secs);
+}
+
+pub fn stream_hold(direction: StreamHoldDirection) {
+    metrics::counter!(STREAM_HOLDS_TOTAL, "direction" => direction.as_str()).increment(1);
+}
+
+pub fn stream_bytes_served(bytes: u64) {
+    metrics::counter!(STREAM_BYTES_SERVED_TOTAL).increment(bytes);
+}
+
+pub fn stream_wait(secs: f64) {
+    metrics::histogram!(STREAM_WAIT_SECONDS).record(secs);
+}
+
+pub fn hls_ffmpeg_run_duration(outcome: HlsRunOutcome, secs: f64) {
+    metrics::histogram!(HLS_FFMPEG_RUN_DURATION_SECONDS, "outcome" => outcome.as_str()).record(secs);
+}
+
+pub fn hls_segment(kind: HlsSegmentKind, outcome: HlsSegmentOutcome) {
+    metrics::counter!(
+        HLS_SEGMENTS_TOTAL,
+        "kind" => kind.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+}
+
+pub fn hls_startup_duration(secs: f64) {
+    metrics::histogram!(HLS_STARTUP_DURATION_SECONDS).record(secs);
+}
+
+pub fn hls_seek_duration(secs: f64) {
+    metrics::histogram!(HLS_SEEK_DURATION_SECONDS).record(secs);
+}
+
+pub fn ffmpeg_restart(reason: HlsRestartReason) {
+    metrics::counter!(FFMPEG_RESTARTS_TOTAL, "reason" => reason.as_str()).increment(1);
+}
+
+pub fn http_request(method: HttpMethod, route: HttpRouteClass, status: HttpStatusClass, secs: f64, bytes: u64) {
+    metrics::counter!(
+        HTTP_REQUESTS_TOTAL,
+        "method" => method.as_str(),
+        "route_class" => route.as_str(),
+        "status" => status.as_str()
+    )
+    .increment(1);
+    metrics::histogram!(
+        HTTP_REQUEST_DURATION_SECONDS,
+        "method" => method.as_str(),
+        "route_class" => route.as_str(),
+        "status" => status.as_str()
+    )
+    .record(secs);
+    metrics::counter!(
+        HTTP_RESPONSE_BYTES_TOTAL,
+        "method" => method.as_str(),
+        "route_class" => route.as_str(),
+        "status" => status.as_str()
+    )
+    .increment(bytes);
+}
+
+pub fn player_report(result: PlayerReportResult) {
+    metrics::counter!(PLAYER_REPORTS_TOTAL, "result" => result.as_str()).increment(1);
+    if result == PlayerReportResult::Dropped {
+        metrics::counter!(PLAYER_REPORTS_DROPPED_TOTAL).increment(1);
+    }
+}
+
+fn whole_seconds(secs: f64) -> u64 {
+    if secs.is_finite() && secs > 0.0 { secs.floor() as u64 } else { 0 }
+}
+
+pub fn process_cpu_seconds(secs: f64) {
+    metrics::counter!(PROCESS_CPU_SECONDS_TOTAL).absolute(whole_seconds(secs));
+}
+
+pub fn process_resident_memory(bytes: u64) {
+    metrics::gauge!(PROCESS_RESIDENT_MEMORY_BYTES).set(bytes as f64);
+}
+
+pub fn process_virtual_memory(bytes: u64) {
+    metrics::gauge!(PROCESS_VIRTUAL_MEMORY_BYTES).set(bytes as f64);
+}
+
+pub fn process_threads(threads: u64) {
+    metrics::gauge!(PROCESS_THREADS).set(threads as f64);
+}
+
+pub fn ffmpeg_cpu_seconds(secs: f64) {
+    metrics::counter!(FFMPEG_CPU_SECONDS_TOTAL).absolute(whole_seconds(secs));
+}
+
+pub fn ffmpeg_resident_memory(bytes: u64) {
+    metrics::gauge!(FFMPEG_RESIDENT_MEMORY_BYTES).set(bytes as f64);
+}
+
+pub fn host_cpu_seconds(secs: f64) {
+    metrics::counter!(HOST_CPU_SECONDS_TOTAL).absolute(whole_seconds(secs));
+}
+
+pub fn host_memory(total_bytes: u64, available_bytes: u64) {
+    metrics::gauge!(HOST_MEMORY_TOTAL_BYTES).set(total_bytes as f64);
+    metrics::gauge!(HOST_MEMORY_AVAILABLE_BYTES).set(available_bytes as f64);
+}
+
+pub fn host_cpu_cores(cores: f64) {
+    metrics::gauge!(HOST_CPU_CORES).set(cores);
+}
+
+pub fn cgroup_memory_working_set(bytes: u64) {
+    metrics::gauge!(CGROUP_MEMORY_WORKING_SET_BYTES).set(bytes as f64);
+}
+
+pub fn cgroup_memory_limit(bytes: u64) {
+    metrics::gauge!(CGROUP_MEMORY_LIMIT_BYTES).set(bytes as f64);
+}
+
+pub fn cgroup_cpu_seconds(secs: f64) {
+    metrics::counter!(CGROUP_CPU_SECONDS_TOTAL).absolute(whole_seconds(secs));
+}
+
+pub fn cgroup_cpu_cores(cores: f64) {
+    metrics::gauge!(CGROUP_CPU_CORES).set(cores);
+}
+
+pub fn resource_sampler_up(scope: ResourceScope, up: bool) {
+    metrics::gauge!(RESOURCE_SAMPLER_UP, "scope" => scope.as_str()).set(if up { 1.0 } else { 0.0 });
 }

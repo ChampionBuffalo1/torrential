@@ -23,6 +23,7 @@ pub(crate) mod owner;
 pub(crate) mod playing;
 pub(crate) mod prowlarr;
 pub mod resolve;
+pub(crate) mod resources;
 pub(crate) mod search_port;
 pub(crate) mod segment_port;
 pub(crate) mod server;

@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use torrential_core::metrics::{self, HlsRestartReason, HlsRunOutcome, HlsSegmentKind, HlsSegmentOutcome};
 use torrential_core::{Error, ErrorCode, TorrentId};
 
 use super::super::ctx::Ctx;
@@ -195,6 +196,8 @@ struct Play {
     audio: HashMap<u32, Rendering>,
     /// Runs started for the play, which number them.
     runs: u64,
+    /// When the first request for the play started, until its first media is served.
+    startup: Option<Instant>,
     seen: Instant,
     _grant: CastGrant,
     _open: Open,
@@ -229,6 +232,8 @@ struct Rendering {
     trouble: Option<String>,
     run: Option<Run>,
     started: Option<Instant>,
+    /// A seek request's start and target segment, until that segment is served.
+    seek: Option<(Instant, u32)>,
     /// The newest segment the player asked for, or where it begins.
     wanted: u32,
     /// Requests for segments so far, which tell the newest one.
@@ -246,8 +251,26 @@ impl Plays {
         match asked.part {
             Part::Main => self.with_play(asked, |play| Ok(play.main(opening))).map(Answer::Playlist),
             Part::Playlist(rendition) => self.with_play(asked, |play| play.playlist(rendition)).map(Answer::Playlist),
-            Part::Init(rendition) => self.media(asked, rendition, None).await,
-            Part::Segment(rendition, n) => self.media(asked, rendition, Some(n)).await,
+            Part::Init(rendition) => {
+                let answer = self.media(asked, rendition, None).await?;
+                self.mark_started(asked);
+                Ok(answer)
+            }
+            Part::Segment(rendition, n) => {
+                let answer = self.media(asked, rendition, Some(n)).await?;
+                self.mark_started(asked);
+                Ok(answer)
+            }
+        }
+    }
+
+    fn mark_started(&self, asked: &Asked) {
+        let began = {
+            let mut inner = self.0.lock().expect("no holder panics");
+            inner.live.get_mut(&asked.play).and_then(|play| play.startup.take())
+        };
+        if let Some(began) = began {
+            metrics::hls_startup_duration(began.elapsed().as_secs_f64());
         }
     }
 
@@ -284,6 +307,7 @@ impl Plays {
             }
             inner.pictures.get(&asked.play)
         };
+        let began = Instant::now();
         let program = ctx.media.ffmpeg.now()?.ffmpeg;
         let media = super::probe(ctx, asked.id, asked.index).await?;
         let (id, index) = (asked.id, asked.index);
@@ -355,6 +379,7 @@ impl Plays {
             video: Rendering::new(Rendition::Video, wanted),
             audio: HashMap::new(),
             runs: 0,
+            startup: Some(began),
             seen: Instant::now(),
             _grant: grant,
             _open: open,
@@ -492,6 +517,11 @@ impl Play {
         let source = self.source.clone();
         let rendering = self.rendering(rendition)?;
         let since_start = rendering.started.map(|started| started.elapsed());
+        let started_before = rendering.started.is_some();
+        let retrying = match n {
+            Some(n) => rendering.failures.get(&n).copied().unwrap_or(0) > 0,
+            None => rendering.init_failures > 0,
+        };
         let running = rendering.run.as_ref().filter(|run| !run.ended);
         let (step, at) = match (n, ticket) {
             (Some(n), Some(ticket)) => {
@@ -511,13 +541,33 @@ impl Play {
             }
         };
         match step {
-            Step::Serve => Ok(match n {
-                Some(n) => rendering.ready.get(&n).cloned(),
-                None => rendering.init.clone(),
-            }),
+            Step::Serve => {
+                if let Some((began, target)) = rendering.seek
+                    && n == Some(target)
+                {
+                    metrics::hls_seek_duration(began.elapsed().as_secs_f64());
+                    rendering.seek = None;
+                }
+                Ok(match n {
+                    Some(n) => rendering.ready.get(&n).cloned(),
+                    None => rendering.init.clone(),
+                })
+            }
             Step::Wait => Ok(None),
-            Step::Fail => Err(rendering.failure(&source, n)),
+            Step::Fail => {
+                if rendering.seek.is_some_and(|(_, target)| n == Some(target)) {
+                    rendering.seek = None;
+                }
+                Err(rendering.failure(&source, n))
+            }
             Step::Start => {
+                if started_before {
+                    let reason = if retrying { HlsRestartReason::Retry } else { HlsRestartReason::Seek };
+                    metrics::ffmpeg_restart(reason);
+                }
+                if let Some(n) = n.filter(|_| started_before && !retrying) {
+                    rendering.seek = Some((Instant::now(), n));
+                }
                 if let Rendition::Audio(stream) = rendition {
                     // The player hears one track at a time: the one it left needs no ffmpeg.
                     for (_, other) in self.audio.iter_mut().filter(|(other, _)| **other != stream) {
@@ -553,6 +603,7 @@ impl Rendering {
             trouble: None,
             run: None,
             started: None,
+            seek: None,
             wanted,
             tickets: 0,
         }
@@ -592,6 +643,7 @@ impl Rendering {
         };
         let prefix = self.prefix(source);
         if let Some(run) = self.run.take().filter(|run| !run.ended) {
+            metrics::hls_ffmpeg_run_duration(HlsRunOutcome::Stopped, run.started.elapsed().as_secs_f64());
             log(&format!("{prefix}: stops ffmpeg at segment {} for a seek to {n}", run.next));
         }
         let listener: Listener = {
@@ -609,6 +661,7 @@ impl Rendering {
 
     fn stop(&mut self, source: &Source, why: &str) {
         if let Some(run) = self.run.take().filter(|run| !run.ended) {
+            metrics::hls_ffmpeg_run_duration(HlsRunOutcome::Stopped, run.started.elapsed().as_secs_f64());
             log(&format!("{}: stops ffmpeg at segment {}: {why}", self.prefix(source), run.next));
         }
     }
@@ -686,7 +739,11 @@ impl Rendering {
             },
             Event::Segment { n, bytes } => {
                 run.next = n + 1;
-                let kind = if self.rendition == Rendition::Video { Kind::Video } else { Kind::Audio };
+                let (kind, segment_kind) = if self.rendition == Rendition::Video {
+                    (Kind::Video, HlsSegmentKind::Video)
+                } else {
+                    (Kind::Audio, HlsSegmentKind::Audio)
+                };
                 let checked = match &self.init {
                     Some(init) => splitter::check(init, &bytes, n, &source.starts, kind),
                     None => Err(Unfit(format!("segment {n} came before an init"))),
@@ -696,10 +753,12 @@ impl Rendering {
                         run.made += 1;
                         self.failures.remove(&n);
                         self.ready.insert(n, Arc::new(bytes));
+                        metrics::hls_segment(segment_kind, HlsSegmentOutcome::Ok);
                     }
                     Err(Unfit(why)) => {
                         log(&format!("{prefix}: {why}"));
                         self.failed(n, why);
+                        metrics::hls_segment(segment_kind, HlsSegmentOutcome::Unfit);
                     }
                 }
             }
@@ -708,8 +767,11 @@ impl Rendering {
                 let (start, end) = (source.segments.start(from), source.segments.start(to));
                 let why = format!("ffmpeg wrote nothing for segments {from} to {} ({start:.3} to {end:.3} s)", to - 1);
                 log(&format!("{prefix}: {why}"));
+                let segment_kind =
+                    if self.rendition == Rendition::Video { HlsSegmentKind::Video } else { HlsSegmentKind::Audio };
                 for n in from..to {
                     self.failed(n, why.clone());
+                    metrics::hls_segment(segment_kind, HlsSegmentOutcome::Skipped);
                 }
             }
         }
@@ -720,12 +782,17 @@ impl Rendering {
         let prefix = self.prefix(source);
         let Some(run) = &mut self.run else { return };
         run.ended = true;
+        let (elapsed, next) = (run.started.elapsed().as_secs_f64(), run.next);
+        let kind = match &outcome {
+            Outcome::Clean => HlsRunOutcome::Clean,
+            Outcome::Failed { .. } => HlsRunOutcome::Failed,
+            Outcome::Broken(_) => HlsRunOutcome::Broken,
+        };
+        metrics::hls_ffmpeg_run_duration(kind, elapsed);
         let count = source.segments.count();
-        let (first, next, made) = (run.first, run.next, run.made);
-        let ran = format!("segments {first} to {next}, {made} served, in {:.1} s", run.started.elapsed().as_secs_f64());
         let why = match outcome {
             Outcome::Clean if next >= count => {
-                log(&format!("{prefix}: ffmpeg finished the file: {ran}"));
+                log(&format!("{prefix}: ffmpeg finished the file"));
                 return;
             }
             Outcome::Clean => {
@@ -738,7 +805,7 @@ impl Rendering {
             }
             Outcome::Broken(why) => format!("ffmpeg's output can't be cut: {why}"),
         };
-        log(&format!("{prefix}: {why}; {ran}"));
+        log(&format!("{prefix}: {why}"));
         if self.init.is_none() {
             self.init_failures += 1;
         }
