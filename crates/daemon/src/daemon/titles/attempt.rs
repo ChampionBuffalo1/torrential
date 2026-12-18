@@ -333,7 +333,7 @@ async fn walk_started(
     let request_choose_by = if beside.is_some() {
         None
     } else {
-        let already = started.elapsed().min(CHOOSE_BY);
+        let already = play.started.elapsed().min(CHOOSE_BY);
         Some(TokioInstant::now() + (CHOOSE_BY - already))
     };
     let mut walk = Walk {
