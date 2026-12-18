@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use futures_util::FutureExt;
 use tokio::sync::mpsc;
 use torrential_core::metrics::{self, FetchKind, FetchOutcome};
 use torrential_core::{
@@ -100,7 +99,7 @@ impl Search {
         let weak = Arc::downgrade(&state);
         let fetch = move |url: String| -> BoxFuture<'static, Result<ResolvedLocator, Error>> {
             let weak = weak.clone();
-            async move { fake_locator_fetch(weak, url).await }.boxed()
+            Box::pin(async move { fake_locator_fetch(weak, url).await })
         };
         let locators = LocatorCache::new(fetch);
         Search { state, locators }
