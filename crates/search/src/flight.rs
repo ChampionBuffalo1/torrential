@@ -37,7 +37,7 @@ impl<K, V: 'static> Drop for SingleFlight<K, V> {
 impl<K, V> SingleFlight<K, V>
 where
     K: Clone + Eq + Hash,
-    V: Clone + Send + 'static,
+    V: Clone + Send + Sync + 'static,
 {
     /// The running flight for `key`, if one is already started.
     pub(crate) fn join(&self, key: &K) -> Option<FlightFuture<V>> {
