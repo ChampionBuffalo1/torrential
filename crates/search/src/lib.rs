@@ -30,25 +30,26 @@ use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use futures_util::future::{BoxFuture, Shared};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 use torrential_core::metrics::{self, SearchCached, SearchOutcome};
 use torrential_core::{Error, ErrorCode, Profile, Release, ReleaseId, SearchQuery, SearchResult, text};
 use url::Url;
 
-use crate::assemble::{Answer, Linked, Run, assemble, merged, vet};
+use crate::assemble::{Answer, Linked, Run, assemble_for, assemble_report, merged, vet};
 use crate::cache::AnswerKey;
 pub use crate::cache::ResultCache;
 pub use crate::http::Fetched;
 use crate::http::{FetchError, Http};
 use crate::live::Checks;
-pub use crate::live::{CheckState, Dht};
+pub use crate::live::{CheckInfo, CheckPriority, CheckState, Dht};
 use crate::sources::{Ctx, Failure, Source, Stores, archive_org};
 pub use crate::sources::{SavedLink, builtin, lawful};
 use crate::terms::Terms;
@@ -150,7 +151,7 @@ pub struct SourceInfo {
 }
 
 /// What is known of each shown release's live check, by release ID.
-pub type CheckStates = HashMap<ReleaseId, CheckState>;
+pub type CheckStates = HashMap<ReleaseId, CheckInfo>;
 
 /// A search under way, with answers merged and ranked like the final result.
 /// Pending sources follow the query's source order, or authority order when it
@@ -213,8 +214,8 @@ struct Servers {
     lookup: Lookup,
 }
 
-/// Times a search counts its top releases' swarms before its final ranking.
-const LIVE_ROUNDS: usize = 3;
+/// How long live checks keep running for a search after its sources have answered.
+const BACKGROUND_CHECKS_FOR: Duration = Duration::from_secs(60);
 /// Lookups begun with a `.torrent` fetch whose download has not started yet.
 const SERVERS_KEPT: usize = 8;
 /// How long a lookup's answer is used for a download that starts after it.
@@ -243,6 +244,21 @@ impl Search {
         self.inner.checks.set_dht(dht);
     }
 
+    /// Whether every source that listed a release is a known private tracker.
+    pub fn known_private(&self, sources: &[String]) -> bool {
+        if sources.is_empty() {
+            return false;
+        }
+        let registry = self.inner.registry();
+        sources.iter().all(|name| {
+            registry
+                .enabled
+                .iter()
+                .find(|source| source.meta.name == *name)
+                .is_some_and(|source| source.meta.tracker_privacy == Privacy::Private)
+        })
+    }
+
     /// Every enabled source, most authoritative first.
     pub fn sources(&self) -> Vec<SourceInfo> {
         let registry = self.inner.registry();
@@ -263,7 +279,8 @@ impl Search {
     /// when no source answered, and with `usage` for a query without words or an unknown
     /// source.
     pub async fn search(&self, query: &SearchQuery) -> Result<SearchResult, Error> {
-        self.search_with_progress(query, || query.profile.clone(), |_| {}).await
+        let profile = query.profile.clone();
+        self.search_with_progress(query, move || profile.clone(), |_| {}).await
     }
 
     /// Like [`Search::search`], ranked for what `rank_for` returns each time results
@@ -275,8 +292,8 @@ impl Search {
     pub async fn search_with_progress(
         &self,
         query: &SearchQuery,
-        rank_for: impl Fn() -> Profile + Send,
-        progress: impl FnMut(Progress) + Send,
+        rank_for: impl Fn() -> Profile + Send + Sync + 'static,
+        progress: impl FnMut(Progress) + Send + 'static,
     ) -> Result<SearchResult, Error> {
         self.search_with_checks(query, rank_for, progress).await.map(|snapshot| snapshot.result)
     }
@@ -286,8 +303,19 @@ impl Search {
     pub async fn search_with_checks(
         &self,
         query: &SearchQuery,
-        rank_for: impl Fn() -> Profile + Send,
-        mut progress: impl FnMut(Progress) + Send,
+        rank_for: impl Fn() -> Profile + Send + Sync + 'static,
+        progress: impl FnMut(Progress) + Send + 'static,
+    ) -> Result<Snapshot, Error> {
+        self.search_with_checks_for(query, rank_for, progress, CheckPriority::Background).await
+    }
+
+    /// Like [`Search::search_with_checks`], with the priority of the checks it starts.
+    pub async fn search_with_checks_for(
+        &self,
+        query: &SearchQuery,
+        rank_for: impl Fn() -> Profile + Send + Sync + 'static,
+        progress: impl FnMut(Progress) + Send + 'static,
+        priority: CheckPriority,
     ) -> Result<Snapshot, Error> {
         let started = Instant::now();
         let texts: Vec<Terms> = match &query.wanted {
@@ -303,6 +331,9 @@ impl Search {
         let terms = &texts[0];
         let deadline = started + Duration::from_millis(query.timeout_ms.into());
         let cache = &self.inner.cache;
+        let rank_for: Arc<dyn Fn() -> Profile + Send + Sync> = Arc::new(rank_for);
+        let progress: Box<dyn FnMut(Progress) + Send> = Box::new(progress);
+        let progress = Arc::new(Mutex::new(progress));
         let mut selected = self.select(&query.sources)?;
         if query.wanted.is_some() {
             selected.retain(|source| source.video);
@@ -343,72 +374,122 @@ impl Search {
                 (index, Run { source: source.meta.clone(), answer, elapsed_ms: elapsed })
             }
         });
-        let mut lookups: FuturesUnordered<_> = lookups.collect();
         // By source, then by text, so runs merge in the same order however they finish.
+        let mut lookups: FuturesUnordered<_> = lookups.collect();
         let mut runs: Vec<Option<Run>> = vec![None; selected.len() * texts.len()];
-        while let Some((index, run)) = lookups.next().await {
-            runs[index] = Some(run);
+        let checks = &self.inner.checks;
+        let archive_org = self.inner.archive_org;
+        let mut landed = checks.subscribe();
+        let mut last_states: Option<CheckStates> = None;
+        while !lookups.is_empty() {
+            let (mut answer, mut check_landing): (Option<Option<(usize, Run)>>, Option<bool>) = (None, None);
+            tokio::select! {
+                biased;
+                next = lookups.next() => answer = Some(next),
+                changed = landed.changed(), if last_states.is_some() => check_landing = Some(changed.is_ok()),
+            }
+            if let Some(changed) = check_landing {
+                if !changed {
+                    break;
+                }
+                let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
+                let elapsed = millis(started.elapsed());
+                let (result, linked, states, _) =
+                    merged(query, rank_for(), terms, &answered_runs, elapsed, checks, archive_org, priority);
+                if last_states.as_ref() != Some(&states) {
+                    cache.remember(self.inner.saved_links(linked));
+                    let pending: Vec<String> = selected
+                        .iter()
+                        .zip(runs.chunks(texts.len()))
+                        .filter(|(_, runs)| runs.iter().any(Option::is_none))
+                        .map(|(s, _)| s.meta.name.clone())
+                        .collect();
+                    emit(&progress, Progress { result, pending, checks: states.clone(), check_only: true });
+                    last_states = Some(states);
+                }
+                continue;
+            }
+            let Some(answer) = answer else { break };
+            if let Some((index, run)) = answer {
+                runs[index] = Some(run);
+            }
+            // Coalesce answers that arrived together before ranking them.
             while let Some(Some((index, run))) = lookups.next().now_or_never() {
                 runs[index] = Some(run);
             }
             if !lookups.is_empty() {
-                let answered: Vec<Run> = runs.iter().flatten().cloned().collect();
-                let checks = &self.inner.checks;
+                let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
                 let elapsed = millis(started.elapsed());
-                let archive_org = self.inner.archive_org;
-                let (result, linked, states) =
-                    merged(query, rank_for(), terms, &answered, elapsed, checks, archive_org);
+                let (result, linked, states, _) =
+                    merged(query, rank_for(), terms, &answered_runs, elapsed, checks, archive_org, priority);
                 cache.remember(self.inner.saved_links(linked));
-                let pending = selected
+                let pending: Vec<String> = selected
                     .iter()
                     .zip(runs.chunks(texts.len()))
                     .filter(|(_, runs)| runs.iter().any(Option::is_none))
                     .map(|(s, _)| s.meta.name.clone())
                     .collect();
-                progress(Progress { result, pending, checks: states, check_only: false });
+                emit(&progress, Progress { result, pending, checks: states.clone(), check_only: false });
+                last_states = Some(states);
             }
         }
         let runs: Vec<Run> = runs.into_iter().flatten().collect();
-        let checks = &self.inner.checks;
-        let archive_org = self.inner.archive_org;
-        let mut landed = checks.subscribe();
-        let mut last_states: Option<CheckStates> = None;
-        // Counts move releases into the top, so it is counted again until each there is.
-        for round in 0..LIVE_ROUNDS {
-            let (result, linked, states) = merged(query, rank_for(), terms, &runs, 0, checks, archive_org);
-            let counting: Vec<_> = linked
-                .iter()
-                .filter_map(|(release, _)| match release.id {
-                    ReleaseId::Torrent(id) => checks.counting(id),
-                    ReleaseId::Locator(_) => None,
-                })
-                .collect();
-            if counting.is_empty() {
+        if query.wanted.is_some() {
+            let elapsed = millis(started.elapsed());
+            let (result, linked, states, covered) =
+                assemble_report(query, rank_for(), terms, &runs, elapsed, checks, archive_org, priority)?;
+            cache.remember(self.inner.saved_links(linked));
+            let snapshot = Snapshot { result, checks: states };
+            if !covered {
+                let inner = Arc::downgrade(&self.inner);
+                let query = query.clone();
+                let terms = terms.clone();
+                let runs = runs.clone();
+                let rank_for = rank_for.clone();
+                let progress = progress.clone();
+                tokio::spawn(background(
+                    inner,
+                    query,
+                    rank_for,
+                    terms,
+                    runs,
+                    started,
+                    archive_org,
+                    priority,
+                    progress,
+                    snapshot.checks.clone(),
+                    landed,
+                ));
+            }
+            return Ok(snapshot);
+        }
+        let background_end = started + BACKGROUND_CHECKS_FOR;
+        loop {
+            let elapsed = millis(started.elapsed());
+            let (result, linked, states, covered) =
+                merged(query, rank_for(), terms, &runs, elapsed, checks, archive_org, priority);
+            let changed = last_states.as_ref() != Some(&states);
+            let checking =
+                !covered || last_states.as_ref().is_some_and(|last| last.values().any(|info| info.in_flight()));
+            if changed && checking {
+                cache.remember(self.inner.saved_links(linked));
+                emit(
+                    &progress,
+                    Progress { result, pending: Vec::new(), checks: states.clone(), check_only: last_states.is_some() },
+                );
+                last_states = Some(states);
+            }
+            if covered || Instant::now() >= background_end {
                 break;
             }
-            if round == 0 {
-                cache.remember(self.inner.saved_links(linked));
-                progress(Progress { result, pending: Vec::new(), checks: states.clone(), check_only: false });
-                last_states = Some(states);
-            } else if last_states.as_ref() != Some(&states) {
-                cache.remember(self.inner.saved_links(linked));
-                progress(Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });
-                last_states = Some(states);
-            }
-            while counting.iter().any(|check| check.peek().is_none()) {
-                if landed.changed().await.is_err() {
-                    break;
-                }
-                let (result, linked, states) = merged(query, rank_for(), terms, &runs, 0, checks, archive_org);
-                if last_states.as_ref() != Some(&states) {
-                    cache.remember(self.inner.saved_links(linked));
-                    progress(Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });
-                    last_states = Some(states);
-                }
+            tokio::select! {
+                changed = landed.changed() => if changed.is_err() { break; },
+                () = tokio::time::sleep_until(background_end) => break,
             }
         }
         let elapsed = millis(started.elapsed());
-        let (result, linked, states) = assemble(query, rank_for(), terms, &runs, elapsed, checks, archive_org)?;
+        let (result, linked, states) =
+            assemble_for(query, rank_for(), terms, &runs, elapsed, checks, archive_org, priority)?;
         cache.remember(self.inner.saved_links(linked));
         Ok(Snapshot { result, checks: states })
     }
@@ -580,6 +661,49 @@ fn fetch_reason(e: FetchError) -> String {
     }
 }
 
+fn emit(progress: &Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>, update: Progress) {
+    let mut progress = progress.lock().unwrap_or_else(|e| e.into_inner());
+    (&mut **progress)(update);
+}
+
+/// Keeps ranking and caching a title's results as its background checks land, until its checked
+/// candidates are covered or the background cap passes.
+#[allow(clippy::too_many_arguments)]
+async fn background(
+    inner: Weak<Inner>,
+    query: SearchQuery,
+    rank_for: Arc<dyn Fn() -> Profile + Send + Sync>,
+    terms: Terms,
+    runs: Vec<Run>,
+    started: Instant,
+    archive_org: ArchiveOrg,
+    priority: CheckPriority,
+    progress: Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>,
+    mut last: CheckStates,
+    mut landed: watch::Receiver<u64>,
+) {
+    let end = started + BACKGROUND_CHECKS_FOR;
+    loop {
+        let Some(inner) = inner.upgrade() else { break };
+        let elapsed = millis(started.elapsed());
+        let (result, linked, states, covered) =
+            merged(&query, rank_for(), &terms, &runs, elapsed, &inner.checks, archive_org, priority);
+        if last != states {
+            inner.cache.remember(inner.saved_links(linked));
+            emit(&progress, Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });
+            last = states;
+        }
+        drop(inner);
+        if covered || Instant::now() >= end {
+            break;
+        }
+        tokio::select! {
+            changed = landed.changed() => if changed.is_err() { break; },
+            () = tokio::time::sleep_until(end) => break,
+        }
+    }
+}
+
 fn millis(d: Duration) -> u32 {
     u32::try_from(d.as_millis()).unwrap_or(u32::MAX)
 }
@@ -692,19 +816,19 @@ mod tests {
         let answered = rx.recv().await.unwrap();
         assert!(answered.pending.is_empty());
         assert!(!answered.check_only);
-        assert_eq!(answered.checks.get(&ReleaseId::Torrent(id)), Some(&CheckState::Counting));
+        assert_eq!(answered.checks.get(&ReleaseId::Torrent(id)).map(|info| info.state), Some(CheckState::Counting));
         assert_eq!(answered.result.releases[0].live, None);
 
         called.notified().await;
         ready_tx.send(true).unwrap();
         let landed = rx.recv().await.unwrap();
         assert!(landed.check_only);
-        assert_eq!(landed.checks.get(&ReleaseId::Torrent(id)), Some(&CheckState::Positive));
+        assert_eq!(landed.checks.get(&ReleaseId::Torrent(id)).map(|info| info.state), Some(CheckState::Positive));
         assert_eq!(landed.result.releases[0].live, Some(Live::Dht { peers: 7 }));
         assert_eq!((landed.result.releases[0].seeders, landed.result.releases[0].leechers), (Some(7), None));
 
         let snapshot = running.await.unwrap().unwrap();
-        assert_eq!(snapshot.checks.get(&ReleaseId::Torrent(id)), Some(&CheckState::Positive));
+        assert_eq!(snapshot.checks.get(&ReleaseId::Torrent(id)).map(|info| info.state), Some(CheckState::Positive));
         assert_eq!(snapshot.result.releases[0].live, Some(Live::Dht { peers: 7 }));
     }
 }

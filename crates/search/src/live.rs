@@ -2,10 +2,10 @@
 //! peers the DHT knows.
 
 use std::collections::hash_map::RandomState;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
@@ -15,7 +15,10 @@ use futures_util::stream::FuturesUnordered;
 use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
-use torrential_core::metrics::{self, LiveKind, LiveOutcome, TrackerOutcome, TrackerProtocol};
+use tokio::task::AbortHandle;
+use torrential_core::metrics::{
+    self, LiveKind, LiveOutcome, LivePriority, LiveQueueEvent, TrackerOutcome, TrackerProtocol,
+};
 use torrential_core::{Live, TorrentId};
 use url::Url;
 
@@ -123,46 +126,129 @@ impl CheckState {
     }
 }
 
+/// What is known of one shown release's live check and whether its evidence can be trusted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CheckInfo {
+    pub state: CheckState,
+    /// Lawful, known-private, checks off, or a fresh non-unreachable live result.
+    pub verified: bool,
+    /// Every checkable release was unreachable, so the indexer counts stand as a fallback.
+    pub network_down: bool,
+}
+
+impl CheckInfo {
+    pub fn settled(self) -> bool {
+        self.state.settled()
+    }
+
+    pub fn in_flight(self) -> bool {
+        self.state.in_flight()
+    }
+}
+
+/// Who is waiting for a check. A play's top candidate goes ahead of its other candidates, which
+/// go ahead of prefetch and then background search work.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum CheckPriority {
+    Play,
+    Prefetch,
+    Background,
+}
+
+impl CheckPriority {
+    fn metric(self) -> LivePriority {
+        match self {
+            Self::Play => LivePriority::Play,
+            Self::Prefetch => LivePriority::Prefetch,
+            Self::Background => LivePriority::Background,
+        }
+    }
+}
+
+/// Checks running at once across every search in the engine. Each opens at most [`MOST_TRACKERS`]
+/// tracker sockets and one DHT lookup.
+const MAX_ACTIVE_CHECKS: usize = 4;
+/// Queued checks older than this are dropped instead of starting late.
+const QUEUED_FOR: Duration = Duration::from_secs(60);
+
 type Check = Shared<BoxFuture<'static, Live>>;
 
 pub(crate) struct Checks {
-    /// How many of the top candidates a search checks. 0 checks none.
+    /// How many of the top candidates a generic search checks. 0 checks none.
     pub top: usize,
-    http: Option<Http>,
-    dht: RwLock<Option<Dht>>,
-    kept: Mutex<HashMap<TorrentId, (Instant, Check)>>,
-    /// Bumped each time a check lands.
-    landed: watch::Sender<u64>,
+    shared: Arc<Pool>,
     #[cfg(test)]
     started: Mutex<Vec<(TorrentId, Vec<String>)>>,
 }
 
+struct Pool {
+    http: Option<Http>,
+    dht: RwLock<Option<Dht>>,
+    state: Mutex<Schedule>,
+    /// Bumped each time a check lands.
+    landed: watch::Sender<u64>,
+}
+
+#[derive(Default)]
+struct Schedule {
+    kept: HashMap<TorrentId, (Instant, Check)>,
+    queued: VecDeque<Waiting>,
+    /// Running checks, by token, so shutdown stops them.
+    active: HashMap<u64, AbortHandle>,
+    next_token: u64,
+    next_seq: u64,
+    stopped: bool,
+}
+
+struct Waiting {
+    id: TorrentId,
+    trackers: Vec<String>,
+    priority: CheckPriority,
+    rank: u16,
+    at: Instant,
+    seq: u64,
+}
+
+impl Pool {
+    fn lock(&self) -> MutexGuard<'_, Schedule> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 impl Checks {
     pub fn new(top: usize, http: Http) -> Checks {
-        Checks { top, http: Some(http), ..Checks::off() }
+        let mut checks = Checks::off();
+        checks.top = top;
+        checks.shared = Arc::new(Pool::new(Some(http)));
+        checks
     }
 
     pub fn off() -> Checks {
         Checks {
             top: 0,
-            http: None,
-            dht: RwLock::default(),
-            kept: Mutex::default(),
-            landed: watch::channel(0u64).0,
+            shared: Arc::new(Pool::new(None)),
             #[cfg(test)]
             started: Mutex::default(),
         }
     }
 
+    /// Checks are on and can answer.
+    pub(crate) fn enabled(&self) -> bool {
+        self.top > 0 && self.shared.http.is_some()
+    }
+
     /// A receiver whose value changes each time a check lands.
     pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
-        self.landed.subscribe()
+        self.shared.landed.subscribe()
     }
 
     /// What is known of a check of `id` now.
     pub(crate) fn state(&self, id: TorrentId) -> CheckState {
-        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, check)) = kept.get(&id) {
+        let state = self.shared.lock();
+        if state.queued.iter().any(|waiting| waiting.id == id) {
+            return CheckState::Queued;
+        }
+        if let Some((at, check)) = state.kept.get(&id) {
             return match check.peek() {
                 None => CheckState::Counting,
                 Some(live) if at.elapsed() < kept_for(*live) => {
@@ -175,50 +261,52 @@ impl Checks {
                 Some(_) => CheckState::Expired,
             };
         }
-        if self.top == 0 || self.http.is_none() { CheckState::Uncheckable } else { CheckState::Unchecked }
+        if self.enabled() { CheckState::Unchecked } else { CheckState::Uncheckable }
     }
 
     pub fn set_dht(&self, dht: Dht) {
-        *self.dht.write().unwrap_or_else(|e| e.into_inner()) = Some(dht);
+        *self.shared.dht.write().unwrap_or_else(|e| e.into_inner()) = Some(dht);
     }
 
     /// The count taken of `id` lately, once it is in.
     pub fn known(&self, id: TorrentId) -> Option<Live> {
-        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let (at, check) = kept.get(&id)?;
+        let state = self.shared.lock();
+        let (at, check) = state.kept.get(&id)?;
         check.peek().copied().filter(|live| at.elapsed() < kept_for(*live))
     }
 
-    /// The count of `id` on its way, if one is.
-    pub fn counting(&self, id: TorrentId) -> Option<Check> {
-        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        kept.get(&id).map(|(_, check)| check).filter(|check| check.peek().is_none()).cloned()
-    }
-
-    /// Starts counting `id`'s swarm through `trackers` unless a count is in or on its way.
-    pub fn start(&self, id: TorrentId, trackers: &[String]) {
-        let Some(http) = self.http.as_ref() else { return };
-        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, check)) = kept.get(&id)
+    /// Queues counting `id`'s swarm through `trackers` unless a count is in or on its way. A
+    /// running or queued check at a better priority is kept, and a queued one moves up.
+    pub fn start(&self, id: TorrentId, trackers: &[String], priority: CheckPriority, rank: u16) {
+        if !self.enabled() {
+            return;
+        }
+        let mut state = self.shared.lock();
+        if state.stopped {
+            return;
+        }
+        if let Some((at, check)) = state.kept.get(&id)
             && check.peek().is_none_or(|live| at.elapsed() < kept_for(*live))
         {
             return;
         }
-        if kept.len() >= MOST_KEPT {
-            kept.retain(|_, (at, check)| check.peek().is_some_and(|live| at.elapsed() < kept_for(*live)));
+        if let Some(waiting) = state.queued.iter_mut().find(|waiting| waiting.id == id) {
+            if (priority, rank) < (waiting.priority, waiting.rank) {
+                waiting.priority = priority;
+                waiting.rank = rank;
+            }
+            return;
         }
-        let dht = self.dht.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let trackers = trackers.to_vec();
+        if state.kept.len() >= MOST_KEPT {
+            state.kept.retain(|_, (at, check)| check.peek().is_some_and(|live| at.elapsed() < kept_for(*live)));
+        }
         #[cfg(test)]
-        self.started.lock().unwrap_or_else(|e| e.into_inner()).push((id, trackers.clone()));
-        let task = tokio::spawn(count(http.detached(), dht, id, trackers));
-        let check = task.map(|joined| joined.unwrap_or(Live::Unreachable)).boxed().shared();
-        kept.insert(id, (Instant::now(), check.clone()));
-        let landed = self.landed.clone();
-        tokio::spawn(async move {
-            let _ = check.await;
-            landed.send_modify(|seen| *seen = seen.wrapping_add(1));
-        });
+        self.started.lock().unwrap_or_else(|e| e.into_inner()).push((id, trackers.to_vec()));
+        let seq = state.next_seq;
+        state.next_seq = state.next_seq.wrapping_add(1);
+        state.queued.push_back(Waiting { id, trackers: trackers.to_vec(), priority, rank, at: Instant::now(), seq });
+        metrics::live_check_queue(LiveQueueEvent::Queued, priority.metric());
+        pump(&self.shared, &mut *state);
     }
 
     #[cfg(test)]
@@ -230,8 +318,70 @@ impl Checks {
     pub fn taken(&self, id: TorrentId, live: Live) {
         let check = futures_util::future::ready(live).boxed().shared();
         let _ = check.clone().now_or_never();
-        self.kept.lock().unwrap().insert(id, (Instant::now(), check));
-        self.landed.send_modify(|seen| *seen = seen.wrapping_add(1));
+        let mut state = self.shared.lock();
+        state.queued.retain(|waiting| waiting.id != id);
+        state.kept.insert(id, (Instant::now(), check));
+        self.shared.landed.send_modify(|seen| *seen = seen.wrapping_add(1));
+    }
+}
+
+impl Pool {
+    fn new(http: Option<Http>) -> Pool {
+        Pool { http, dht: RwLock::default(), state: Mutex::default(), landed: watch::channel(0u64).0 }
+    }
+}
+
+impl Drop for Checks {
+    fn drop(&mut self) {
+        let mut state = self.shared.lock();
+        state.stopped = true;
+        state.queued.clear();
+        for (_, abort) in state.active.drain() {
+            abort.abort();
+        }
+    }
+}
+
+/// Starts queued checks in priority order while there is room, dropping any that waited too long.
+fn pump(shared: &Arc<Pool>, state: &mut Schedule) {
+    if state.stopped {
+        state.queued.clear();
+        return;
+    }
+    let now = Instant::now();
+    while let Some(position) = state.queued.iter().position(|waiting| now.duration_since(waiting.at) >= QUEUED_FOR) {
+        if let Some(dropped) = state.queued.remove(position) {
+            metrics::live_check_queue(LiveQueueEvent::Dropped, dropped.priority.metric());
+        }
+    }
+    while state.active.len() < MAX_ACTIVE_CHECKS {
+        let Some(position) = state
+            .queued
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, waiting)| (waiting.priority, waiting.rank, waiting.seq))
+            .map(|(position, _)| position)
+        else {
+            break;
+        };
+        let Some(waiting) = state.queued.remove(position) else { break };
+        let Some(http) = shared.http.as_ref() else { break };
+        let dht = shared.dht.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let task = tokio::spawn(count(http.detached(), dht, waiting.id, waiting.trackers));
+        let abort = task.abort_handle();
+        let check = task.map(|joined| joined.unwrap_or(Live::Unreachable)).boxed().shared();
+        let token = state.next_token;
+        state.next_token = state.next_token.wrapping_add(1);
+        state.active.insert(token, abort);
+        state.kept.insert(waiting.id, (Instant::now(), check.clone()));
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let _ = check.await;
+            shared.landed.send_modify(|seen| *seen = seen.wrapping_add(1));
+            let mut state = shared.lock();
+            state.active.remove(&token);
+            pump(&shared, &mut *state);
+        });
     }
 }
 
@@ -523,5 +673,47 @@ mod tests {
         let (live, took) = timed(vec![(100, Some((0, 5))), (400, Some((8, 2))), (3000, None)], never).await;
         assert_eq!(live, Live::Trackers { seeders: 8, leechers: 2 });
         assert_eq!(took, Duration::from_millis(600));
+    }
+
+    #[tokio::test]
+    async fn queued_checks_start_in_priority_order() {
+        let checks = Checks::new(5, Http::new().unwrap());
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<TorrentId>();
+        let gates: Arc<Mutex<HashMap<TorrentId, Arc<tokio::sync::Notify>>>> = Arc::default();
+        let dht: Dht = {
+            let started_tx = started_tx.clone();
+            let gates = gates.clone();
+            Arc::new(move |id: TorrentId| -> BoxFuture<'static, Option<u32>> {
+                let _ = started_tx.send(id);
+                let gate = gates.lock().unwrap().entry(id).or_default().clone();
+                Box::pin(async move {
+                    gate.notified().await;
+                    None
+                })
+            })
+        };
+        checks.set_dht(dht);
+        let id = |byte: u8| TorrentId::from_bytes([byte; 20]);
+        let blockers: Vec<TorrentId> = (1..=MAX_ACTIVE_CHECKS as u8).map(id).collect();
+        for blocker in &blockers {
+            checks.start(*blocker, &[], CheckPriority::Background, 0);
+        }
+        for _ in 0..MAX_ACTIVE_CHECKS {
+            tokio::time::timeout(Duration::from_secs(2), started_rx.recv()).await.unwrap().unwrap();
+        }
+        let (top, other, prefetch, background) = (id(10), id(11), id(12), id(13));
+        checks.start(other, &[], CheckPriority::Play, 1);
+        checks.start(background, &[], CheckPriority::Background, 254);
+        checks.start(prefetch, &[], CheckPriority::Prefetch, 0);
+        checks.start(top, &[], CheckPriority::Play, 0);
+        for waiting in [top, other, prefetch, background] {
+            assert_eq!(checks.state(waiting), CheckState::Queued);
+        }
+        for (index, expected) in [top, other, prefetch, background].into_iter().enumerate() {
+            let gate = gates.lock().unwrap().get(&blockers[index]).unwrap().clone();
+            gate.notify_one();
+            let started = tokio::time::timeout(Duration::from_secs(2), started_rx.recv()).await.unwrap().unwrap();
+            assert_eq!(started, expected, "priority {index}");
+        }
     }
 }

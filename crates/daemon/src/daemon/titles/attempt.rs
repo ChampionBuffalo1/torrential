@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::playback::stream::{self, Playable};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
+use tokio::time::Instant as TokioInstant;
 use torrential_core::catalog::Episode;
 use torrential_core::filetype;
 use torrential_core::metrics::{
@@ -28,8 +29,8 @@ use super::super::downloads::{self, Answer};
 use super::super::magnet::{self, Magnet};
 use super::super::metainfo::Metainfo;
 use super::super::owner::plays::Destination;
-use super::super::owner::{Command, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
-use super::super::search_port::{CheckStates, Progress};
+use super::super::owner::{Command, FilesInfo, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
+use super::super::search_port::{CheckPriority, CheckStates, Progress};
 use super::prefetch::{self, Seed};
 use super::{Resolved, contents};
 use crate::log::log;
@@ -45,6 +46,13 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// How long a title's search runs before a strong swarm from any index may go first. The quick
 /// indexes have answered by then, and a lawful catalog among them would lead.
 const STRONG_AFTER: Duration = Duration::from_millis(2500);
+/// From a title play request to its first source trial: the whole wait before it, shared by the
+/// gate, metadata race, and locator resolution.
+const CHOOSE_BY: Duration = Duration::from_secs(8);
+/// How long a higher-ranked source gets to answer its file list before a lower rank may try.
+const LISTED_AFTER: Duration = Duration::from_secs(4);
+/// How long the gate waits on an unresolved locator before choosing now anyway.
+const LOCATOR_AFTER: Duration = Duration::from_secs(3);
 
 /// What a caller asks a title play for.
 pub struct PlayTitle {
@@ -226,7 +234,8 @@ async fn walk(
     if let Outcome::Played(played) = &outcome
         && let Some(seeders) = played.release.seeders
     {
-        metrics::title_play_chosen_seeders(confidence(&played.release), seeders);
+        let private = ctx.search.known_private(&played.release.sources);
+        metrics::title_play_chosen_seeders(confidence(&played.release, private), seeders);
     }
     let result = match &outcome {
         Outcome::Played(_) => PlayResult::Playing,
@@ -236,7 +245,7 @@ async fn walk(
     outcome
 }
 
-fn confidence(release: &Release) -> Confidence {
+fn confidence(release: &Release, private: bool) -> Confidence {
     match release.live {
         Some(Live::Trackers { seeders, .. }) if seeders > 0 => Confidence::Tracker,
         Some(Live::Trackers { leechers, .. }) if leechers > 0 => Confidence::TrackerZero,
@@ -245,6 +254,8 @@ fn confidence(release: &Release) -> Confidence {
         None if release.seeders.is_some() => {
             if release.sources.iter().any(|source| torrential_search::lawful(source)) {
                 Confidence::Lawful
+            } else if private {
+                Confidence::Private
             } else {
                 Confidence::Indexer
             }
@@ -319,6 +330,12 @@ async fn walk_started(
         Err(error) => return ended(&mut report, Outcome::Failed { error, tried: Vec::new() }),
     };
     let here: BTreeSet<TorrentId> = jobs.iter().map(|j| j.id).collect();
+    let request_choose_by = if beside.is_some() {
+        None
+    } else {
+        let already = started.elapsed().min(CHOOSE_BY);
+        Some(TokioInstant::now() + (CHOOSE_BY - already))
+    };
     let mut walk = Walk {
         ctx,
         ask,
@@ -330,6 +347,9 @@ async fn walk_started(
         asked: HashMap::new(),
         metrics: play,
         searched: false,
+        choose_by: request_choose_by,
+        search_started: None,
+        trial_started: false,
     };
     // While no peer can be reached, only a finished download plays.
     let healthy: Vec<Job> = jobs
@@ -366,9 +386,11 @@ async fn walk_started(
         }
     };
     walk.searched = true;
+    walk.search_started = Some(TokioInstant::now());
     walk.metrics.set_cached(Cached::None);
+    let priority = if beside.is_some() { CheckPriority::Prefetch } else { CheckPriority::Play };
     let mut search = Searching {
-        search: downloads::Searching::start(ctx, query),
+        search: downloads::Searching::start_with(ctx, query, priority),
         started: Instant::now(),
         releases: Vec::new(),
         sources: Vec::new(),
@@ -380,16 +402,40 @@ async fn walk_started(
         let line = ctx.titles.line(&jobs, &title.video, search.releases.clone(), ask.player, ffmpeg);
         next_up(ask, line, tried, ctx.titles.timing.tries)
     };
+    let mut locator_wait: Option<TokioInstant> = None;
+    let end_at = TokioInstant::from_std(end);
     loop {
+        let now = TokioInstant::now();
         let ran = search.started.elapsed();
         let first = line_up(&search, &walk.tried).into_iter().next();
-        if may_start(first.as_ref(), ran, search.over()) {
+        let (verified, network_down) = first.as_ref().map_or((false, false), |release| {
+            search.checks.get(&release.id).map_or((false, false), |info| (info.verified, info.network_down))
+        });
+        let trusted = verified || network_down;
+        let answered = search.sources_answered() || search.over();
+        let locator =
+            answered && !trusted && matches!(first.as_ref().map(|release| &release.id), Some(ReleaseId::Locator(_)));
+        let locator_spent = if locator {
+            let at = *locator_wait.get_or_insert(now + LOCATOR_AFTER);
+            now >= at
+        } else {
+            locator_wait = None;
+            false
+        };
+        let choose_now_done = answered && !locator && search.choose_now_done(ctx.titles.timing.tries);
+        let spent = walk.choose_spent(now) || locator_spent || choose_now_done || now >= end_at;
+        if may_start(first.as_ref(), trusted, ran, answered, spent) {
             break;
         }
-        let strong_after = tokio::time::Instant::from_std(search.started + STRONG_AFTER);
+        let strong_after = TokioInstant::from_std(search.started + STRONG_AFTER);
+        let choose_at = walk.choose_deadline();
+        let locator_at = locator.then_some(locator_wait).flatten();
         tokio::select! {
             () = search.next() => {}
             () = tokio::time::sleep_until(strong_after), if ran < STRONG_AFTER => {}
+            () = sleep_until_opt(choose_at) => {}
+            () = sleep_until_opt(locator_at), if locator => {}
+            () = tokio::time::sleep_until(end_at), if now < end_at => {}
         }
     }
     walk.metrics.record_phase(Phase::SearchWait, search_started.elapsed());
@@ -404,7 +450,7 @@ async fn walk_started(
         walk.metrics.set_cached(cached);
         let candidates = line_up(&search, &walk.tried);
         let Some(release) = candidates.first().cloned() else {
-            if search.over() {
+            if search.over() || walk.choose_spent(TokioInstant::now()) {
                 break;
             }
             search.next().await;
@@ -449,14 +495,35 @@ fn unreachable(interface: &str) -> Error {
     ))
 }
 
-/// Whether a title play may stop waiting for its search and try `first`, the best of its sources
-/// so far, `ran` into the search. A strong swarm in a lawful catalog leads whatever slower
-/// indexes find. Any strong swarm may go once the quick indexes have answered. Anything goes once
-/// the search is `over`.
-fn may_start(first: Option<&Release>, ran: Duration, over: bool) -> bool {
+/// Whether a title play may stop waiting for its sources and try `first`, the best of its sources
+/// so far, `ran` into the search. Before every source has answered (`answered` false), only a
+/// lawful strong release may start at once, and any other verified strong release (known-private,
+/// checks off, or network-down fallback) after [`STRONG_AFTER`]; a checked new fair or weak
+/// release, and any unverified one, waits. Once sources have answered or the search deadline
+/// passed, a verified top release of any tier may start, while an unverified one waits for its
+/// check to land or for the choose-now budget (`spent`) to run out, when the best-ranked
+/// candidate left starts. With no candidate it waits until sources finish and then fails.
+fn may_start(first: Option<&Release>, verified: bool, ran: Duration, answered: bool, spent: bool) -> bool {
+    let Some(first) = first else { return answered || spent };
+    if spent {
+        return true;
+    }
     let lawful = |r: &Release| r.sources.iter().any(|source| torrential_search::lawful(source));
-    let strong = first.filter(|r| r.swarm == Some(Swarm::Strong));
-    over || strong.is_some_and(|r| lawful(r) || ran >= STRONG_AFTER)
+    let strong = first.swarm == Some(Swarm::Strong);
+    if answered { verified } else { strong && (lawful(first) || (verified && ran >= STRONG_AFTER)) }
+}
+
+/// The earlier of a wait's own cap and the choose-now budget, if one applies.
+fn within(now: TokioInstant, own: Duration, choose_by: Option<TokioInstant>) -> TokioInstant {
+    let own = now + own;
+    choose_by.map_or(own, |budget| own.min(budget))
+}
+
+async fn sleep_until_opt(at: Option<TokioInstant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// A title's search as it runs, and the best of what it has found so far.
@@ -485,7 +552,6 @@ impl Searching<'_> {
     }
 
     /// The checks of the releases at the top `tries` positions are done or uncheckable.
-    #[allow(dead_code)]
     fn choose_now_done(&self, tries: usize) -> bool {
         self.releases
             .iter()
@@ -547,46 +613,131 @@ struct Walk<'a, 'm> {
     asked: HashMap<ReleaseId, Instant>,
     metrics: &'m mut PlayMetrics,
     searched: bool,
+    /// Request time plus [`CHOOSE_BY`], unless this is a prefetch with its own budget.
+    choose_by: Option<TokioInstant>,
+    /// When this play's search started, the clock for later choices' fresh budget.
+    search_started: Option<TokioInstant>,
+    trial_started: bool,
 }
 
 impl Walk<'_, '_> {
-    /// Asks for the file lists of the first [`RACED`] of `candidates` at once, and answers which
-    /// to try first: the first whose list arrives and matches its listing, else the first whose
-    /// list arrives with a video, else the first. A download here, or a release with a .torrent file, needs no
-    /// peers, so it answers at once.
+    fn choose_deadline(&self) -> Option<TokioInstant> {
+        if self.choose_by.is_none() {
+            return None;
+        }
+        if self.trial_started { self.search_started.map(|start| start + CHOOSE_BY) } else { self.choose_by }
+    }
+
+    fn choose_spent(&self, now: TokioInstant) -> bool {
+        self.choose_deadline().is_some_and(|deadline| now >= deadline)
+    }
+
+    fn within_choose(&self, now: TokioInstant, own: Duration) -> TokioInstant {
+        within(now, own, self.choose_deadline())
+    }
+
+    /// The std deadline matching `at`, for the owner's metadata probes.
+    fn std_at(&self, at: TokioInstant) -> Instant {
+        let now = TokioInstant::now();
+        if at <= now { Instant::now() } else { Instant::now() + (at - now) }
+    }
+
+    /// Asks for the file lists of the first [`RACED`] of `candidates` in parallel as prefetch, and
+    /// answers which to try first in rank order. A higher-ranked source is given a realistic
+    /// deadline to answer before a lower one may go first; a download here, a `.torrent` release,
+    /// a locator, or a release whose link lost its key is not an answer that can jump the queue.
+    /// If nothing answered by the deadline, the first successful answer wins; only when all fail
+    /// does the first rank go.
     async fn first_listed(&mut self, candidates: &[Release]) -> usize {
         let started = Instant::now();
+        if self.choose_spent(TokioInstant::now()) {
+            metrics::first_listed_delay(started.elapsed().as_secs_f64());
+            return 0;
+        }
+        let started_at = TokioInstant::now();
         let raced = &candidates[..candidates.len().min(RACED)];
         let episode = self.title.video.episode;
+        let wait_cap = self.ctx.titles.timing.file_list.min(LISTED_AFTER);
+        let hard_until = self.within_choose(started_at, self.ctx.titles.timing.file_list);
+        let deadline = self.end.min(self.std_at(hard_until));
+        let choose_by = self.choose_deadline();
+        let mut state: Vec<Listed> = vec![Listed::Pending; raced.len()];
+        let mut grace: Vec<TokioInstant> = vec![started_at; raced.len()];
         let mut asking = JoinSet::new();
         for (index, release) in raced.iter().enumerate() {
             let Some(magnet) = magnet_for(self.ctx, self.here, release) else {
-                metrics::first_listed_delay(started.elapsed().as_secs_f64());
-                return index;
+                state[index] = Listed::Ready;
+                continue;
             };
             let asked = *self.asked.entry(release.id).or_insert_with(Instant::now);
-            let deadline = self.end.min(asked + self.ctx.titles.timing.file_list);
+            let remaining = wait_cap.saturating_sub(asked.elapsed());
+            grace[index] = within(started_at, remaining, choose_by);
             let (reply, answer) = oneshot::channel();
             self.ctx.owner.tell(Command::Metadata { target: MetaTarget::Magnet(magnet), deadline, reply });
-            asking.spawn(async move { (index, answer.await) });
+            asking.spawn(async move { (index, answer.await.ok().and_then(Result::ok)) });
         }
-        let mut listed = None;
-        while let Some(joined) = asking.join_next().await {
-            let Ok((index, Ok(Ok(info)))) = joined else { continue };
-            let release = &raced[index];
-            self.ctx.titles.listed(release, &info.metainfo, episode);
-            match contents::mismatch(&release.name, release.size, &info.metainfo, episode) {
-                None => {
-                    metrics::first_listed_delay(started.elapsed().as_secs_f64());
-                    return index;
+        let chosen = 'chosen: {
+            for index in 0..raced.len() {
+                loop {
+                    match state[index] {
+                        Listed::Matched | Listed::Ready => break 'chosen index,
+                        Listed::Mismatch | Listed::NoVideo | Listed::Failed => break,
+                        Listed::Pending => {
+                            if asking.is_empty() {
+                                state[index] = Listed::Failed;
+                                break;
+                            }
+                            let until = grace[index];
+                            if TokioInstant::now() >= until {
+                                break;
+                            }
+                            match tokio::time::timeout_at(until, asking.join_next()).await {
+                                Ok(Some(joined)) => {
+                                    record_listed(&mut state, joined, self.ctx, self.title, raced, episode);
+                                }
+                                Ok(None) => {
+                                    state[index] = Listed::Failed;
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
                 }
-                Some(why) if why != contents::NO_VIDEO => _ = listed.get_or_insert(index),
-                Some(_) => {}
+            }
+            self.after_deadline(&mut asking, &mut state, raced, episode, hard_until).await
+        };
+        metrics::first_listed_delay(started.elapsed().as_secs_f64());
+        chosen
+    }
+
+    async fn after_deadline(
+        &mut self,
+        asking: &mut JoinSet<(usize, Option<FilesInfo>)>,
+        state: &mut [Listed],
+        raced: &[Release],
+        episode: Option<Episode>,
+        hard_until: TokioInstant,
+    ) -> usize {
+        for index in 0..state.len() {
+            match state[index] {
+                Listed::Matched | Listed::Ready => return index,
+                Listed::Mismatch | Listed::NoVideo | Listed::Failed | Listed::Pending => {}
             }
         }
-        let index = listed.unwrap_or(0);
-        metrics::first_listed_delay(started.elapsed().as_secs_f64());
-        index
+        while !asking.is_empty() && TokioInstant::now() < hard_until {
+            match tokio::time::timeout_at(hard_until, asking.join_next()).await {
+                Ok(Some(joined)) => {
+                    let index = joined.as_ref().ok().map(|(index, _)| *index);
+                    record_listed(state, joined, self.ctx, self.title, raced, episode);
+                    if index.is_some_and(|index| state.get(index) == Some(&Listed::Matched)) {
+                        return index.unwrap_or(0);
+                    }
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+        first_rank(state, Listed::Mismatch).unwrap_or(0)
     }
 
     /// Tries `release` as the next of `of` sources, and answers how the play ended once it is over:
@@ -603,6 +754,7 @@ impl Walk<'_, '_> {
             ReleaseId::Locator(_) => PlayPath::Locator,
             _ => PlayPath::Search,
         };
+        self.trial_started = true;
         self.metrics.set_path(path);
         if path == PlayPath::Held && !self.searched {
             self.metrics.set_cached(Cached::Local);
@@ -673,6 +825,44 @@ impl PlayTitle {
             && self.pin.map_or(!rejected, |pin| release.id == pin)
             && self.plays.decodes(Quality::parse(&release.name))
     }
+}
+
+/// What the metadata race knows of one ranked candidate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Listed {
+    Pending,
+    Ready,
+    Matched,
+    Mismatch,
+    NoVideo,
+    Failed,
+}
+
+fn first_rank(state: &[Listed], kind: Listed) -> Option<usize> {
+    state.iter().position(|listed| *listed == kind)
+}
+
+fn record_listed(
+    state: &mut [Listed],
+    joined: Result<(usize, Option<FilesInfo>), tokio::task::JoinError>,
+    ctx: &Ctx,
+    title: &Resolved,
+    raced: &[Release],
+    episode: Option<Episode>,
+) {
+    let Ok((index, info)) = joined else { return };
+    let Some(slot) = state.get_mut(index) else { return };
+    let Some(info) = info else {
+        *slot = Listed::Failed;
+        return;
+    };
+    let release = &raced[index];
+    ctx.titles.listed(release, &info.metainfo, episode);
+    *slot = match contents::mismatch(&release.name, release.size, &info.metainfo, episode) {
+        None => Listed::Matched,
+        Some(why) if why == contents::NO_VIDEO => Listed::NoVideo,
+        Some(_) => Listed::Mismatch,
+    };
 }
 
 /// The magnet a trial of `release` asks peers for its file list with. `None` for a download in
@@ -1083,21 +1273,45 @@ mod tests {
         let counted_none = listed("archive.org", Some(0));
         let here = release(2);
         let ms = Duration::from_millis;
-        let table = [
-            (Some(&archive), ms(0), false, true),
-            (Some(&crowded), ms(0), false, false),
-            (Some(&crowded), ms(2499), false, false),
-            (Some(&crowded), ms(2500), false, true),
-            (Some(&fair), ms(7000), false, false),
-            (Some(&fair), ms(10), true, true),
-            (Some(&counted_none), ms(7000), false, false),
-            (Some(&here), ms(7000), false, false),
-            (None, ms(7000), false, false),
-            (None, ms(10), true, true),
+        type Row<'a> = (Option<&'a Release>, bool, Duration, bool, bool, bool);
+        let table: [Row; 15] = [
+            (Some(&archive), true, ms(0), false, false, true),
+            (Some(&crowded), false, ms(0), false, false, false),
+            (Some(&crowded), true, ms(0), false, false, false),
+            (Some(&crowded), true, ms(2499), false, false, false),
+            (Some(&crowded), true, ms(2500), false, false, true),
+            (Some(&crowded), false, ms(2500), false, false, false),
+            (Some(&crowded), false, ms(0), false, true, true),
+            (Some(&fair), true, ms(7000), false, false, false),
+            (Some(&fair), false, ms(10), true, false, false),
+            (Some(&fair), true, ms(10), true, false, true),
+            (Some(&fair), false, ms(10), true, true, true),
+            (Some(&counted_none), true, ms(7000), false, false, false),
+            (Some(&counted_none), true, ms(10), true, false, true),
+            (Some(&here), false, ms(7000), true, false, false),
+            (None, false, ms(10), false, false, false),
         ];
-        for (n, (first, ran, over, expected)) in table.into_iter().enumerate() {
-            assert_eq!(may_start(first, ran, over), expected, "row {n}");
+        for (n, (first, verified, ran, answered, spent, expected)) in table.into_iter().enumerate() {
+            assert_eq!(may_start(first, verified, ran, answered, spent), expected, "row {n}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_pre_trial_wait_is_capped_by_one_choose_by_budget() {
+        let start = TokioInstant::now();
+        let budget = Some(start + CHOOSE_BY);
+        tokio::time::advance(Duration::from_secs(6)).await;
+        let now = TokioInstant::now();
+        let metadata = within(now, Duration::from_secs(20), budget);
+        assert_eq!(metadata, start + CHOOSE_BY);
+        tokio::time::sleep_until(metadata).await;
+        assert_eq!(TokioInstant::now(), start + CHOOSE_BY, "one budget, never stacked waits");
+        assert_eq!(within(TokioInstant::now(), Duration::from_secs(3), budget), TokioInstant::now());
+        assert_eq!(
+            within(start, Duration::from_secs(30), None),
+            start + Duration::from_secs(30),
+            "a prefetch keeps its own budget"
+        );
     }
 
     fn torrent(name: &str, files: &[(&str, u64)]) -> Metainfo {

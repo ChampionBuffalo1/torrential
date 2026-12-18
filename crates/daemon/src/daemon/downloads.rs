@@ -29,7 +29,7 @@ use super::owner::plays::Destination;
 use super::owner::{
     Command, FileBytes, FilesInfo, Finish, GetCommand, MetaTarget, Origin, PlayCommand, Resolved, Source, Update,
 };
-use super::search_port::{Fetched, Progress, Snapshot};
+use super::search_port::{CheckPriority, Fetched, Progress, RankFor, Snapshot};
 use crate::log::log;
 
 const MAX_TORRENT_BYTES: u64 = 16 * 1024 * 1024;
@@ -38,8 +38,10 @@ const HEARTBEAT: Duration = Duration::from_secs(15);
 
 pub(super) async fn search(ctx: &Ctx, query: SearchQuery) -> Result<SearchResult, Error> {
     let (preferences, player) = ((ctx.preferences)(), query.profile.player);
-    let rank_for = || ctx.machine.profile(preferences, player);
-    let mut snapshot = ctx.search.search_stream(query, &rank_for, tokio::sync::mpsc::unbounded_channel().0).await?;
+    let machine = ctx.machine.clone();
+    let rank_for: RankFor = Arc::new(move || machine.profile(preferences, player));
+    let progress = tokio::sync::mpsc::unbounded_channel().0;
+    let mut snapshot = ctx.search.search_stream(query, rank_for, progress, CheckPriority::Background).await?;
     record(ctx, &mut snapshot.result);
     Ok(snapshot.result)
 }
@@ -66,11 +68,16 @@ pub(super) enum Answer {
 
 impl<'a> Searching<'a> {
     pub(super) fn start(ctx: &'a Ctx, query: SearchQuery) -> Self {
+        Self::start_with(ctx, query, CheckPriority::Background)
+    }
+
+    pub(super) fn start_with(ctx: &'a Ctx, query: SearchQuery, priority: CheckPriority) -> Self {
         let (progress, answers) = mpsc::unbounded_channel();
         let running = Box::pin(async move {
             let (preferences, player) = ((ctx.preferences)(), query.profile.player);
-            let rank_for = || ctx.machine.profile(preferences, player);
-            ctx.search.search_stream(query, &rank_for, progress).await
+            let machine = ctx.machine.clone();
+            let rank_for: RankFor = Arc::new(move || machine.profile(preferences, player));
+            ctx.search.search_stream(query, rank_for, progress, priority).await
         });
         Self { ctx, running: Some(running), answers, done: None }
     }
@@ -88,7 +95,12 @@ impl<'a> Searching<'a> {
             }
             return self.answer(Answer::Done(done));
         }
-        let Some(running) = &mut self.running else { return std::future::pending().await };
+        let Some(running) = &mut self.running else {
+            return match self.answers.recv().await {
+                Some(progress) => self.answer(Answer::SoFar(progress)),
+                None => std::future::pending().await,
+            };
+        };
         let mut answer = tokio::select! {
             biased;
             Some(progress) = self.answers.recv() => Answer::SoFar(progress),

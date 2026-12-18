@@ -216,6 +216,8 @@ struct PlayRank {
     /// Neither its seeders nor its resolution is known, and it is not in the public domain.
     unproven: bool,
     swarm: Swarm,
+    /// An unverified release ranks just below verified ones of the same swarm tier.
+    unverified: bool,
     undated: bool,
     standing: Reverse<u8>,
     /// Ahead of the screen's resolution: a remux that fits the screen still does not stream.
@@ -244,6 +246,16 @@ fn breadth(span: Option<Span>) -> u8 {
 /// names the year, standing, bitrate, a plain name, span, how the player decodes it, its
 /// container, screen, picture, and seeders. The chain after it orders every search.
 pub(crate) fn rank(candidates: &mut [Candidate], sort: Sort, profile: &Profile) {
+    rank_with(candidates, sort, profile, false);
+}
+
+/// Like [`rank`], with the swarm evidence key neutralized so stale indexer counts do not bias
+/// which title candidates are checked in the burst.
+pub(crate) fn rank_neutral(candidates: &mut [Candidate], sort: Sort, profile: &Profile) {
+    rank_with(candidates, sort, profile, true);
+}
+
+fn rank_with(candidates: &mut [Candidate], sort: Sort, profile: &Profile, neutral: bool) {
     let fits = |c: &Candidate| fits(profile, c.release.size, c.quality, c.title.as_ref().and_then(|t| t.mbps));
     let is_video = |c: &Candidate| c.release.category == Some(Category::Video) || c.quality.resolution.is_some();
     let video_search = candidates.iter().filter(|c| is_video(c)).count() * 2 > candidates.len();
@@ -259,7 +271,8 @@ pub(crate) fn rank(candidates: &mut [Candidate], sort: Sort, profile: &Profile) 
             unproven: c.release.seeders.is_none()
                 && resolution.is_none()
                 && !c.release.flags.contains(&Flag::PublicDomain),
-            swarm: t.swarm,
+            swarm: if neutral { Swarm::Fair } else { t.swarm },
+            unverified: !neutral && !(c.verified || c.network_down),
             undated: t.undated,
             standing: Reverse(standing(c)),
             off_band: t.mbps.is_some_and(|mbps| !band(c.quality.resolution).contains(&mbps)),
@@ -269,13 +282,14 @@ pub(crate) fn rank(candidates: &mut [Candidate], sort: Sort, profile: &Profile) 
             old_container: old_container(opened),
             closeness: closeness(profile, resolution),
             picture: picture_fit(profile, opened),
-            seeders: Reverse(c.release.seeders),
+            seeders: if neutral { Reverse(None) } else { Reverse(c.release.seeders) },
         })
     };
     candidates.sort_by(|a, b| {
         let (ra, rb) = (&a.release, &b.release);
         let primary = play(a).cmp(&play(b)).then(match sort {
             Sort::Relevance => Ordering::Equal,
+            Sort::Seeds if neutral => Ordering::Equal,
             Sort::Seeds => known_first_desc(ra.seeders, rb.seeders),
             Sort::Size => known_first_desc(ra.size, rb.size),
             Sort::Age => known_first_desc(ra.published, rb.published),
@@ -287,7 +301,7 @@ pub(crate) fn rank(candidates: &mut [Candidate], sort: Sort, profile: &Profile) 
             .then_with(|| closeness_here(a).cmp(&closeness_here(b)))
             .then_with(|| arch_rank(profile, &a.arches).cmp(&arch_rank(profile, &b.arches)))
             .then_with(|| language_rank(profile, &a.languages).cmp(&language_rank(profile, &b.languages)))
-            .then_with(|| known_first_desc(ra.seeders, rb.seeders))
+            .then_with(|| if neutral { Ordering::Equal } else { known_first_desc(ra.seeders, rb.seeders) })
             .then_with(|| a.extra_words.cmp(&b.extra_words))
             .then_with(|| known_first_desc(a.downloads, b.downloads))
             .then_with(|| terms::newer_first(&ra.name, &rb.name))
