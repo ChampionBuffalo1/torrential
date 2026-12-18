@@ -10,6 +10,7 @@ mod cache;
 pub mod catalog;
 mod classify;
 mod dates;
+mod flight;
 mod http;
 mod imdb;
 pub mod indexers;
@@ -354,11 +355,14 @@ impl Search {
                 text: terms.text().to_string(),
                 adult: query.adult,
                 title: query.wanted.is_some(),
+                timeout_ms: query.timeout_ms,
             };
             let fresh = query.fresh;
-            let fetch = {
-                let http = self.inner.http.detached();
-                let stores = self.inner.stores.clone();
+            let meta = source.meta.clone();
+            let inner = &self.inner;
+            let fetch = move || {
+                let http = inner.http.detached();
+                let stores = inner.stores.clone();
                 let source = Arc::clone(source);
                 let terms = (*terms).clone();
                 let query = (*query).clone();
@@ -394,7 +398,7 @@ impl Search {
             async move {
                 let (answer, cached) = cache.lookup(key, fresh, fetch).await;
                 let elapsed = if cached { 0 } else { millis(started.elapsed()) };
-                (index, Run { source: source.meta.clone(), answer, elapsed_ms: elapsed })
+                (index, Run { source: meta, answer, elapsed_ms: elapsed })
             }
         });
         // By source, then by text, so runs merge in the same order however they finish.
@@ -780,6 +784,7 @@ mod tests {
             text: "ubuntu".into(),
             adult: false,
             title: false,
+            timeout_ms: 6000,
         };
         cache.store(key, Arc::new(vec![row]), tokio::time::Instant::now());
 
