@@ -18,8 +18,8 @@ use torrential_core::metrics::{
 use torrential_core::text::sanitize;
 use torrential_core::title::Span;
 use torrential_core::{
-    AttemptEvent, Check, Error, ErrorCode, InfoHash, Job, JobStatus, Live, Opens, Player, Plays, Quality, Release,
-    ReleaseId, Skip, SourceOutcome, SourceReport, Swarm, TitleLink, TorrentId, Tried, VideoRef,
+    AttemptEvent, Check, Error, ErrorCode, InfoHash, Job, JobStatus, Live, LocatorId, Opens, Player, Plays, Quality,
+    Release, ReleaseId, Skip, SourceOutcome, SourceReport, Swarm, TitleLink, TorrentId, Tried, VideoRef,
 };
 
 use super::super::accounts::UserId;
@@ -356,7 +356,9 @@ async fn walk_started(
     let ffmpeg = ask.plays.remux && ctx.media.ffmpeg.converts();
     let held = ctx.titles.line(&healthy, &title.video, Vec::new(), ask.player, ffmpeg);
     let reused = |r: &Release| ask.player.reuses(Quality::parse(&r.name), ffmpeg);
-    if let Some(release) = held.into_iter().find(|r| r.failed.is_none() && ask.may_try_in(ctx, r) && reused(r))
+    if let Some(release) = held
+        .into_iter()
+        .find(|r| r.failed.is_none() && ask.may_try(r, |id: &LocatorId| resolved_torrent(ctx, id)) && reused(r))
         && let Some(outcome) = walk.try_source(release, 1, &mut report).await
     {
         return outcome;
@@ -392,7 +394,9 @@ async fn walk_started(
     };
     let line_up = |search: &Searching, tried: &[Tried]| {
         let line = ctx.titles.line(&jobs, &title.video, search.releases.clone(), ask.player, ffmpeg);
-        next_up(line, tried, ctx.titles.timing.tries, |release| ask.may_try_in(ctx, release))
+        next_up(line, tried, ctx.titles.timing.tries, |release| {
+            ask.may_try(release, |id: &LocatorId| resolved_torrent(ctx, id))
+        })
     };
     let mut locator_wait: Option<TokioInstant> = None;
     let mut locator_started: Option<TokioInstant> = None;
@@ -778,30 +782,24 @@ impl PlayTitle {
     /// Whether this play may try `release`: never the download it replaces, only the pinned
     /// release when one is, one likely not the title only when pinned, and never one whose name
     /// says a codec the screen does not decode, held here or not. A trial checks again once it
-    /// knows the release's torrent.
-    fn may_try(&self, release: &Release) -> bool {
+    /// knows the release's torrent. A resolved locator also matches its torrent's hash, so
+    /// replacing a stalled torrent skips its locator row and a pin on its old locator ID still
+    /// plays it.
+    fn may_try(&self, release: &Release, resolve: impl Fn(&LocatorId) -> Option<TorrentId>) -> bool {
         let rejected = release.demoted.as_ref().is_some_and(|demoted| demoted.rejected);
-        self.replace.is_none_or(|old| release.id != ReleaseId::Torrent(old))
-            && self.pin.map_or(!rejected, |pin| release.id == pin)
-            && self.plays.decodes(Quality::parse(&release.name))
-    }
-
-    /// Like [`PlayTitle::may_try`], also matching a resolved locator's hash so replacing a
-    /// stalled torrent skips its locator row and a pin on its old locator ID still plays it.
-    fn may_try_in(&self, ctx: &Ctx, release: &Release) -> bool {
-        let rejected = release.demoted.as_ref().is_some_and(|demoted| demoted.rejected);
-        let resolved = resolved_torrent(ctx, release);
+        let resolved = match release.id {
+            ReleaseId::Torrent(id) => Some(id),
+            ReleaseId::Locator(id) => resolve(&id),
+        };
         let replaces = self.replace.is_some_and(|old| release.id == ReleaseId::Torrent(old) || resolved == Some(old));
         let pinned = match self.pin {
             None => !rejected,
             Some(pin) => {
                 release.id == pin
                     || match pin {
-                        ReleaseId::Locator(id) => ctx
-                            .search
-                            .locators()
-                            .cached_by_locator(&id)
-                            .is_some_and(|found| release.id == ReleaseId::Torrent(found.hash.id())),
+                        ReleaseId::Locator(id) => {
+                            resolve(&id).is_some_and(|found| release.id == ReleaseId::Torrent(found))
+                        }
                         ReleaseId::Torrent(_) => false,
                     }
             }
@@ -810,12 +808,9 @@ impl PlayTitle {
     }
 }
 
-/// The torrent identity a release resolves to, including a locator resolved in the burst.
-fn resolved_torrent(ctx: &Ctx, release: &Release) -> Option<TorrentId> {
-    match release.id {
-        ReleaseId::Torrent(id) => Some(id),
-        ReleaseId::Locator(id) => ctx.search.locators().cached_by_locator(&id).map(|found| found.hash.id()),
-    }
+/// The torrent identity a locator release resolves to, including one resolved in the burst.
+fn resolved_torrent(ctx: &Ctx, id: &LocatorId) -> Option<TorrentId> {
+    ctx.search.locators().cached_by_locator(id).map(|found| found.hash.id())
 }
 
 /// What the metadata race knows of one ranked candidate.
@@ -1186,7 +1181,7 @@ fn failure(name: &str, tried: &[Tried], pinned: bool, replacing: bool) -> Error 
 mod tests {
     use super::*;
     use crate::daemon::fake;
-    use torrential_core::InfoHash;
+    use torrential_core::{InfoHash, LocatorId};
 
     /// What a play tries unless config.yaml says.
     const TRIES: usize = 6;
@@ -1245,7 +1240,8 @@ mod tests {
             let tried: Vec<Tried> =
                 tried.iter().map(|n| Tried { release: release(*n).id, reason: Skip::NoVideo }).collect();
             let ask = ask(replace, pin);
-            let next = numbers(next_up(line.clone(), &tried, TRIES, |release| ask.may_try(release)));
+            let next =
+                numbers(next_up(line.clone(), &tried, TRIES, |release| ask.may_try(release, |_: &LocatorId| None)));
             assert_eq!(next, expected, "replacing {replace:?}, pinned to {pin:?}, {} tried", tried.len());
         }
     }
@@ -1269,9 +1265,12 @@ mod tests {
         };
         let line = vec![release(1), demoted(2, false), demoted(3, true)];
         let none = ask(None);
-        assert_eq!(numbers(next_up(line.clone(), &[], TRIES, |release| none.may_try(release))), [1, 2]);
+        assert_eq!(
+            numbers(next_up(line.clone(), &[], TRIES, |release| none.may_try(release, |_: &LocatorId| None))),
+            [1, 2]
+        );
         let pinned = ask(Some(3));
-        assert_eq!(numbers(next_up(line, &[], TRIES, |release| pinned.may_try(release))), [3]);
+        assert_eq!(numbers(next_up(line, &[], TRIES, |release| pinned.may_try(release, |_: &LocatorId| None))), [3]);
     }
 
     #[test]

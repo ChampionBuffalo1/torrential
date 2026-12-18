@@ -706,12 +706,7 @@ impl Owner {
         Ok(self.store.alias_owners(hash)?.into_iter().find(|id| self.jobs.contains_key(id)))
     }
 
-    fn resolve_any(
-        &mut self,
-        prefix: &HexPrefix,
-        results: &[Release],
-        command: &'static str,
-    ) -> Result<Resolved, Error> {
+    fn resolve_any(&self, prefix: &HexPrefix, results: &[Release], command: &'static str) -> Result<Resolved, Error> {
         let jobs: Vec<(TorrentId, Option<&str>)> =
             self.jobs.values().map(|j| (j.id(), j.record.name.as_deref())).collect();
         match resolve::prefix(prefix, &jobs, results, Scope::DownloadsAndResults, command)? {
@@ -727,26 +722,24 @@ impl Owner {
     }
 
     /// The file list kept from an earlier fetch, if it is there and still parses.
-    fn cached(&mut self, id: TorrentId) -> Result<Option<Arc<Metainfo>>, Error> {
+    fn cached(&self, id: TorrentId) -> Result<Option<Arc<Metainfo>>, Error> {
         if let Some(bytes) = self.store.metainfo(id)? {
             return Ok((self.parse)(&bytes).ok().map(Arc::new));
         }
         Ok(self.cached_locator_by_torrent(&id))
     }
 
-    fn cached_locator(&mut self, id: &LocatorId) -> Option<Arc<Metainfo>> {
+    fn cached_locator(&self, id: &LocatorId) -> Option<Arc<Metainfo>> {
         let found = self.locators.cached_by_locator(id)?;
         let bytes = found.bytes.as_ref()?;
         let metainfo = (self.parse)(bytes.as_slice()).ok()?;
-        self.cache_metainfo(metainfo.info_hash.id(), bytes.as_slice());
         Some(Arc::new(metainfo))
     }
 
-    fn cached_locator_by_torrent(&mut self, id: &TorrentId) -> Option<Arc<Metainfo>> {
+    fn cached_locator_by_torrent(&self, id: &TorrentId) -> Option<Arc<Metainfo>> {
         let found = self.locators.cached_by_torrent(id)?;
         let bytes = found.bytes.as_ref()?;
         let metainfo = (self.parse)(bytes.as_slice()).ok()?;
-        self.cache_metainfo(*id, bytes.as_slice());
         Some(Arc::new(metainfo))
     }
 

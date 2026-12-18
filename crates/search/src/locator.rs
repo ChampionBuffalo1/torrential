@@ -1,17 +1,17 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared};
+use futures_util::future::BoxFuture;
 use sha1::{Digest, Sha1};
 use tokio::sync::{Semaphore, watch};
-use tokio::task::AbortHandle;
 use tokio::time::Instant;
 use torrential_core::{Error, ErrorCode, InfoHash, LocatorId, TorrentId};
 use url::Url;
 
+use crate::flight::{FlightFuture, SingleFlight};
 use crate::observation::hex;
 
 /// How long a successful locator resolution is reused.
@@ -21,6 +21,8 @@ const FAILED_FOR: Duration = Duration::from_secs(60);
 /// How long a queued fetch waits for its host's slot.
 const PERMIT_FOR: Duration = Duration::from_secs(8);
 const MAX_ENTRIES: usize = 512;
+/// Total `.torrent` bytes kept across cached entries.
+const MAX_BYTES: usize = 64 << 20;
 const MAX_FLIGHTS: usize = 256;
 const HOST_LIMIT: usize = 2;
 const MAX_HOSTS: usize = 256;
@@ -77,84 +79,94 @@ impl LocatorKey {
     }
 }
 
-type FlightFuture = Shared<BoxFuture<'static, Result<Arc<ResolvedLocator>, Error>>>;
+type Resolution = Result<Arc<ResolvedLocator>, Error>;
+type ResolutionFuture = FlightFuture<Resolution>;
 type Fetcher = Arc<dyn Fn(String) -> BoxFuture<'static, Result<ResolvedLocator, Error>> + Send + Sync>;
 
 struct Entry {
     at: Instant,
-    result: Result<Arc<ResolvedLocator>, Error>,
-}
-
-struct Flight {
-    id: u64,
-    shared: FlightFuture,
-    task: Option<u64>,
+    result: Resolution,
 }
 
 struct State {
     entries: HashMap<LocatorKey, Entry>,
-    flights: HashMap<LocatorKey, Flight>,
-    tasks: HashMap<u64, AbortHandle>,
+    flights: SingleFlight<LocatorKey, Resolution>,
     by_locator: HashMap<LocatorId, LocatorKey>,
     by_torrent: HashMap<TorrentId, LocatorKey>,
     changed: watch::Sender<u64>,
-    next_flight: u64,
-    next_task: u64,
+    bytes: usize,
     fetch: Option<Fetcher>,
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        for (_, task) in self.tasks.drain() {
-            task.abort();
-        }
-    }
 }
 
 impl State {
     fn new() -> State {
         State {
             entries: HashMap::new(),
-            flights: HashMap::new(),
-            tasks: HashMap::new(),
+            flights: SingleFlight::default(),
             by_locator: HashMap::new(),
             by_torrent: HashMap::new(),
             changed: watch::channel(0u64).0,
-            next_flight: 0,
-            next_task: 0,
+            bytes: 0,
             fetch: None,
         }
     }
 
-    fn store(&mut self, key: LocatorKey, result: Result<Arc<ResolvedLocator>, Error>, now: Instant) {
+    fn store(&mut self, key: LocatorKey, result: Resolution, now: Instant) {
+        let existed = self.forget(&key);
+        if !existed && self.entries.len() >= MAX_ENTRIES {
+            let expired: Vec<LocatorKey> =
+                self.entries.iter().filter(|(_, entry)| !fresh(entry, now)).map(|(key, _)| key.clone()).collect();
+            for key in expired {
+                self.forget(&key);
+            }
+        }
+        while !existed && self.entries.len() >= MAX_ENTRIES && self.evict_oldest() {}
+        let bytes = entry_bytes(&result);
+        while self.bytes.saturating_add(bytes) > MAX_BYTES && self.evict_oldest() {}
+        let torrent = result.as_ref().ok().map(|found| found.hash.id());
+        self.bytes += bytes;
+        self.entries.insert(key.clone(), Entry { at: now, result });
         self.by_locator.insert(key.id, key.clone());
-        if let Ok(found) = &result {
-            self.by_torrent.insert(found.hash.id(), key.clone());
+        if let Some(id) = torrent {
+            self.by_torrent.insert(id, key);
         }
-        if !self.entries.contains_key(&key) && self.entries.len() >= MAX_ENTRIES {
-            self.entries.retain(|_, entry| fresh(entry, now));
-        }
-        while !self.entries.contains_key(&key) && self.entries.len() >= MAX_ENTRIES {
-            let Some(oldest) = self.entries.iter().min_by_key(|(_, entry)| entry.at).map(|(key, _)| key.clone()) else {
-                break;
-            };
-            self.entries.remove(&oldest);
-        }
-        self.entries.insert(key, Entry { at: now, result });
-        let entries = &self.entries;
-        self.by_locator.retain(|_, key| entries.contains_key(key));
-        self.by_torrent.retain(|_, key| entries.contains_key(key));
         self.changed.send_modify(|seen| *seen = seen.wrapping_add(1));
     }
 
-    fn peek(&self, key: &LocatorKey, now: Instant) -> Option<Result<Arc<ResolvedLocator>, Error>> {
+    fn forget(&mut self, key: &LocatorKey) -> bool {
+        let Some(entry) = self.entries.remove(key) else { return false };
+        self.bytes = self.bytes.saturating_sub(entry_bytes(&entry.result));
+        if self.by_locator.get(&key.id).is_some_and(|stored| stored == key) {
+            self.by_locator.remove(&key.id);
+        }
+        if let Ok(found) = &entry.result
+            && self.by_torrent.get(&found.hash.id()).is_some_and(|stored| stored == key)
+        {
+            self.by_torrent.remove(&found.hash.id());
+        }
+        true
+    }
+
+    fn evict_oldest(&mut self) -> bool {
+        let Some(oldest) = self.entries.iter().min_by_key(|(_, entry)| entry.at).map(|(key, _)| key.clone()) else {
+            return false;
+        };
+        self.forget(&oldest);
+        true
+    }
+
+    fn peek(&self, key: &LocatorKey, now: Instant) -> Option<Resolution> {
         self.entries.get(key).filter(|entry| fresh(entry, now)).map(|entry| entry.result.clone())
     }
 
-    fn peek_locator(&self, id: &LocatorId, now: Instant) -> Option<Result<Arc<ResolvedLocator>, Error>> {
+    fn peek_locator(&self, id: &LocatorId, now: Instant) -> Option<Resolution> {
         let key = self.by_locator.get(id)?;
         self.peek(key, now)
     }
+}
+
+fn entry_bytes(result: &Resolution) -> usize {
+    result.as_ref().ok().and_then(|found| found.bytes.as_ref()).map_or(0, |bytes| bytes.len())
 }
 
 fn fresh(entry: &Entry, now: Instant) -> bool {
@@ -201,11 +213,12 @@ impl LocatorCache {
         *self.lock().changed.borrow()
     }
 
-    pub(crate) fn in_flight(&self) -> bool {
-        !self.lock().flights.is_empty()
+    pub(crate) fn in_flight_for(&self, keys: &HashSet<LocatorKey>) -> bool {
+        let state = self.lock();
+        keys.iter().any(|key| state.flights.join(key).is_some())
     }
 
-    pub(crate) fn peek(&self, key: &LocatorKey) -> Option<Result<Arc<ResolvedLocator>, Error>> {
+    pub(crate) fn peek(&self, key: &LocatorKey) -> Option<Resolution> {
         self.lock().peek(key, Instant::now())
     }
 
@@ -213,7 +226,7 @@ impl LocatorCache {
         self.peek(key).and_then(Result::ok)
     }
 
-    pub(crate) fn peek_by_locator(&self, id: &LocatorId) -> Option<Result<Arc<ResolvedLocator>, Error>> {
+    pub(crate) fn peek_by_locator(&self, id: &LocatorId) -> Option<Resolution> {
         self.lock().peek_locator(id, Instant::now())
     }
 
@@ -259,7 +272,7 @@ impl LocatorCache {
             if let Some(Ok(found)) = state.peek(&key, now) {
                 return Ok(found);
             }
-            state.flights.get(&key).map(|flight| flight.shared.clone())
+            state.flights.join(&key)
         };
         if let Some(shared) = joined {
             return shared.await;
@@ -279,7 +292,7 @@ impl LocatorCache {
 
     /// Starts fetching `key` unless an answer is kept. A kept failure holds back only a speculative
     /// fetch: one asked for by a person or a trial (`retry_failed`) tries again.
-    fn start(&self, key: LocatorKey, url: String, retry_failed: bool) -> Option<FlightFuture> {
+    fn start(&self, key: LocatorKey, url: String, retry_failed: bool) -> Option<ResolutionFuture> {
         let host = Url::parse(&url).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
         let gate = host.map(|host| self.host_gate(&host));
         let now = Instant::now();
@@ -287,8 +300,8 @@ impl LocatorCache {
         if state.peek(&key, now).is_some_and(|kept| kept.is_ok() || !retry_failed) {
             return None;
         }
-        if let Some(flight) = state.flights.get(&key) {
-            return Some(flight.shared.clone());
+        if let Some(shared) = state.flights.join(&key) {
+            return Some(shared);
         }
         let fetch = state.fetch.clone()?;
         let future = (fetch)(url);
@@ -308,56 +321,29 @@ impl LocatorCache {
             };
             future.await
         };
-        state.next_flight += 1;
-        let id = state.next_flight;
         let weak = Arc::downgrade(&self.state);
         let store_key = key.clone();
-        let wrapped = async move {
-            let result = match run.await {
-                Ok(found) => Ok(Arc::new(found)),
-                Err(error) => Err(error),
-            };
-            let stored = result.clone();
-            if let Some(state_arc) = weak.upgrade() {
-                let mut state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
-                if state.flights.get(&store_key).is_some_and(|flight| flight.id == id) {
-                    state.store(store_key.clone(), stored, Instant::now());
-                    state.flights.remove(&store_key);
+        let shared = state.flights.start(key, MAX_FLIGHTS, |id| -> BoxFuture<'static, Resolution> {
+            async move {
+                let result = run.await.map(Arc::new);
+                let stored = result.clone();
+                if let Some(state_arc) = weak.upgrade() {
+                    let mut state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.flights.finish(&store_key, id) {
+                        state.store(store_key.clone(), stored, Instant::now());
+                    }
                 }
+                result
             }
-            result
-        }
-        .boxed()
-        .shared();
-        state.next_task += 1;
-        let task_id = state.next_task;
-        let task_weak = Arc::downgrade(&self.state);
-        let task_shared = wrapped.clone();
-        let task = tokio::spawn(async move {
-            let _ = task_shared.await;
-            if let Some(state_arc) = task_weak.upgrade() {
-                let mut state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
-                state.tasks.remove(&task_id);
-            }
+            .boxed()
         });
-        state.tasks.insert(task_id, task.abort_handle());
-        if !state.flights.contains_key(&key) && state.flights.len() >= MAX_FLIGHTS {
-            if let Some(oldest) = state.flights.iter().min_by_key(|(_, flight)| flight.id).map(|(key, _)| key.clone())
-                && let Some(old) = state.flights.remove(&oldest)
-                && let Some(task) = old.task
-                && let Some(abort) = state.tasks.remove(&task)
-            {
-                abort.abort();
-            }
-        }
-        state.flights.insert(key, Flight { id, shared: wrapped.clone(), task: Some(task_id) });
-        Some(wrapped)
+        Some(shared)
     }
 
     fn host_gate(&self, host: &str) -> Arc<Semaphore> {
         let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
         if hosts.len() >= MAX_HOSTS && !hosts.contains_key(host) {
-            hosts.clear();
+            hosts.retain(|_, gate| Arc::strong_count(gate) > 1 || gate.available_permits() < HOST_LIMIT);
         }
         hosts.entry(host.to_string()).or_insert_with(|| Arc::new(Semaphore::new(HOST_LIMIT))).clone()
     }

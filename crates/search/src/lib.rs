@@ -27,7 +27,7 @@ pub mod subtitles;
 mod terms;
 mod web_seeds;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -240,7 +240,9 @@ impl Search {
     /// Fails with `usage` when the config names an unknown source or a bad URL.
     pub fn new(config: &SearchConfig, cache: ResultCache) -> Result<Search, Error> {
         let http = Http::new().map_err(no_client)?;
-        Inner::new(config, cache, http).map(|inner| Search { inner: Arc::new(inner) })
+        let inner = Arc::new(Inner::new(config, cache, http)?);
+        inner.set_locator_fetch();
+        Ok(Search { inner })
     }
 
     /// The results this search keeps for later lookups by ID.
@@ -416,6 +418,7 @@ impl Search {
         let mut landed = checks.subscribe();
         let mut locator_landed = locators.subscribe();
         let mut last_states: Option<CheckStates> = None;
+        let mut last_result: Option<SearchResult> = None;
         while !lookups.is_empty() {
             let (mut answer, mut check_landing, mut locator_landing): (
                 Option<Option<(usize, Run)>>,
@@ -426,7 +429,12 @@ impl Search {
                 biased;
                 next = lookups.next() => answer = Some(next),
                 changed = landed.changed(), if last_states.is_some() => check_landing = Some(changed.is_ok()),
-                changed = locator_landed.changed() => locator_landing = changed.is_ok(),
+                changed = locator_landed.changed(), if last_states.is_some() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    locator_landing = true;
+                }
             }
             if check_landing.is_some() || locator_landing {
                 if check_landing == Some(false) {
@@ -437,7 +445,9 @@ impl Search {
                 let Merged { result, linked, states, .. } =
                     MergeContext { query, terms, runs: &answered_runs, checks, locators, archive_org, priority }
                         .merge(rank_for(), elapsed);
-                if locator_landing || last_states.as_ref() != Some(&states) {
+                let changed = last_states.as_ref() != Some(&states)
+                    || last_result.as_ref().is_none_or(|last| result_changed(last, &result));
+                if last_states.is_some() && changed {
                     cache.remember(self.inner.saved_links(linked));
                     let pending: Vec<String> = selected
                         .iter()
@@ -445,8 +455,9 @@ impl Search {
                         .filter(|(_, runs)| runs.iter().any(Option::is_none))
                         .map(|(s, _)| s.meta.name.clone())
                         .collect();
-                    emit(&progress, Progress { result, pending, checks: states.clone(), check_only: true });
-                    last_states = Some(states);
+                    last_states = Some(states.clone());
+                    last_result = Some(result.clone());
+                    emit(&progress, Progress { result, pending, checks: states, check_only: true });
                 }
                 continue;
             }
@@ -471,8 +482,9 @@ impl Search {
                     .filter(|(_, runs)| runs.iter().any(Option::is_none))
                     .map(|(s, _)| s.meta.name.clone())
                     .collect();
-                emit(&progress, Progress { result, pending, checks: states.clone(), check_only: false });
-                last_states = Some(states);
+                last_states = Some(states.clone());
+                last_result = Some(result.clone());
+                emit(&progress, Progress { result, pending, checks: states, check_only: false });
             }
         }
         let runs: Vec<Run> = runs.into_iter().flatten().collect();
@@ -486,7 +498,8 @@ impl Search {
             cache.remember(self.inner.saved_links(linked));
             let snapshot = Snapshot { result, checks: states };
             let locator_changed = locators.version() != before_locator;
-            if !covered || locators.in_flight() || locator_changed {
+            let keys = locator_keys(&runs);
+            if !covered || locators.in_flight_for(&keys) || locator_changed {
                 let inner = Arc::downgrade(&self.inner);
                 let query = query.clone();
                 let terms = terms.clone();
@@ -503,8 +516,7 @@ impl Search {
                     archive_org,
                     priority,
                     progress,
-                    snapshot.checks.clone(),
-                    before_locator,
+                    snapshot.clone(),
                     landed,
                     locators.subscribe(),
                 ));
@@ -581,21 +593,12 @@ impl Search {
     /// The `.torrent` file at `url`, or the magnet link it leads to. `url` may be a private link
     /// from [`ResultCache::find`], so errors never quote it.
     pub async fn fetch_torrent(&self, url: &str) -> Result<Fetched, Error> {
-        const CAP: usize = 16 << 20;
         const WITHIN: Duration = Duration::from_secs(20);
-        let url = Url::parse(url)
-            .ok()
-            .filter(|u| matches!(u.scheme(), "http" | "https"))
-            .ok_or_else(|| Error::new(ErrorCode::InvalidRef, "a .torrent URL must start with http:// or https://"))?;
+        let url = torrent_url(url)?;
         if let Some(item) = self.inner.registry().enabled.iter().find_map(|s| s.archive_item_of_link(&url)) {
             self.inner.ask_servers(item);
         }
-        // A private tracker may count each request for a .torrent as a grab.
-        let body = self.inner.links.torrent(&url, CAP, Instant::now() + WITHIN).await;
-        body.map_err(|e| {
-            Error::new(ErrorCode::FetchFailed, format!("could not fetch the .torrent file: {}", fetch_reason(e)))
-                .with_hint("check the network connection, or download by magnet link")
-        })
+        fetch_torrent_bytes(&self.inner.links, &url, Instant::now() + WITHIN).await
     }
 
     fn select(&self, names: &[String]) -> Result<Vec<Arc<Source>>, Error> {
@@ -631,11 +634,6 @@ impl Inner {
         let stores = Stores::new(config.cache_dir.clone());
         let checks = Checks::new(config.live_checks, seeds.detached());
         let locators = cache.locators();
-        let locator_http = links.detached();
-        locators.set_fetch(move |url: String| -> BoxFuture<'static, Result<ResolvedLocator, Error>> {
-            let http = locator_http.detached();
-            async move { fetch_locator(http, url).await }.boxed()
-        });
         let archive_org = config.archive_org;
         Ok(Inner {
             http,
@@ -649,6 +647,28 @@ impl Inner {
             locators,
             archive_org,
         })
+    }
+
+    fn set_locator_fetch(self: &Arc<Self>) {
+        let locator_http = self.links.detached();
+        let weak = Arc::downgrade(self);
+        self.locators.set_fetch(move |url: String| -> BoxFuture<'static, Result<ResolvedLocator, Error>> {
+            let http = locator_http.detached();
+            let weak = weak.clone();
+            async move {
+                let ask = move |url: &Url| {
+                    if let Some(inner) = weak.upgrade() {
+                        let registry = inner.registry();
+                        if let Some(item) = registry.enabled.iter().find_map(|source| source.archive_item_of_link(url))
+                        {
+                            inner.ask_servers(item);
+                        }
+                    }
+                };
+                fetch_locator(http, url, ask).await
+            }
+            .boxed()
+        });
     }
 
     fn registry(&self) -> Arc<Registry> {
@@ -731,22 +751,45 @@ impl Inner {
     }
 }
 
+const TORRENT_CAP: usize = 16 << 20;
+const TORRENT_HINT: &str = "check the network connection, or download by magnet link";
+
+fn torrent_url(url: &str) -> Result<Url, Error> {
+    Url::parse(url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .ok_or_else(|| Error::new(ErrorCode::InvalidRef, "a .torrent URL must start with http:// or https://"))
+}
+
+/// Fetches a `.torrent` file or the magnet link it redirects to. A private tracker may count each
+/// request as a grab.
+async fn fetch_torrent_bytes(http: &Http, url: &Url, deadline: Instant) -> Result<Fetched, Error> {
+    let body = http.torrent(url, TORRENT_CAP, deadline).await;
+    body.map_err(|e| {
+        Error::new(ErrorCode::FetchFailed, format!("could not fetch the .torrent file: {}", fetch_reason(e)))
+            .with_hint(TORRENT_HINT)
+    })
+}
+
 /// Fetches and parses a locator's `.torrent` file with a shorter deadline than a download's own
 /// fetch, or reads the magnet link it redirects to.
-async fn fetch_locator(http: Http, url: String) -> Result<ResolvedLocator, Error> {
-    const CAP: usize = 16 << 20;
+async fn fetch_locator(
+    http: Http,
+    url: String,
+    on_archive: impl FnOnce(&Url) + Send,
+) -> Result<ResolvedLocator, Error> {
     const WITHIN: Duration = Duration::from_secs(8);
     let started = Instant::now();
     let deadline = started + WITHIN;
     let outcome = async {
-        let url = Url::parse(&url).ok().filter(|url| matches!(url.scheme(), "http" | "https")).ok_or_else(|| {
-            (
-                Error::new(ErrorCode::InvalidRef, "a .torrent URL must start with http:// or https://"),
-                FetchOutcome::Failed,
-            )
+        let url = torrent_url(&url).map_err(|error| (error, FetchOutcome::Failed))?;
+        on_archive(&url);
+        let fetched = fetch_torrent_bytes(&http, &url, deadline).await.map_err(|error| {
+            let outcome = if timed_out(&error) { FetchOutcome::Timeout } else { FetchOutcome::Failed };
+            (error, outcome)
         })?;
-        match http.torrent(&url, CAP, deadline).await {
-            Ok(Fetched::Torrent(bytes)) => match crate::metainfo::torrent(&bytes) {
+        match fetched {
+            Fetched::Torrent(bytes) => match crate::metainfo::torrent(&bytes) {
                 Some(torrent) => Ok((
                     ResolvedLocator {
                         hash: torrent.hash,
@@ -758,35 +801,21 @@ async fn fetch_locator(http: Http, url: String) -> Result<ResolvedLocator, Error
                 )),
                 None => Err((
                     Error::new(ErrorCode::InvalidTorrent, "the .torrent response was not a valid torrent file")
-                        .with_hint("check the network connection, or download by magnet link"),
+                        .with_hint(TORRENT_HINT),
                     FetchOutcome::Failed,
                 )),
             },
-            Ok(Fetched::Magnet(uri)) => match crate::observation::parse_magnet(&uri) {
+            Fetched::Magnet(uri) => match crate::observation::parse_magnet(&uri) {
                 Some(magnet) => Ok((
                     ResolvedLocator { hash: magnet.hash, trackers: magnet.trackers, bytes: None, magnet: Some(uri) },
                     FetchOutcome::MagnetRedirect,
                 )),
                 None => Err((
                     Error::new(ErrorCode::InvalidTorrent, "the .torrent link led to an invalid magnet link")
-                        .with_hint("check the network connection, or download by magnet link"),
+                        .with_hint(TORRENT_HINT),
                     FetchOutcome::Failed,
                 )),
             },
-            Err(error) => {
-                let outcome = match error {
-                    FetchError::Timeout(_) => FetchOutcome::Timeout,
-                    _ => FetchOutcome::Failed,
-                };
-                Err((
-                    Error::new(
-                        ErrorCode::FetchFailed,
-                        format!("could not fetch the .torrent file: {}", fetch_reason(error)),
-                    )
-                    .with_hint("check the network connection, or download by magnet link"),
-                    outcome,
-                ))
-            }
         }
     }
     .await;
@@ -836,12 +865,12 @@ async fn background(
     archive_org: ArchiveOrg,
     priority: CheckPriority,
     progress: Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>,
-    mut last: CheckStates,
-    mut last_locator: u64,
+    mut last: Snapshot,
     mut landed: watch::Receiver<u64>,
     mut locator_landed: watch::Receiver<u64>,
 ) {
     let end = started + BACKGROUND_CHECKS_FOR;
+    let keys = locator_keys(&runs);
     loop {
         let Some(inner) = inner.upgrade() else { break };
         let elapsed = millis(started.elapsed());
@@ -855,14 +884,12 @@ async fn background(
             priority,
         }
         .merge(rank_for(), elapsed);
-        let locator_now = inner.locators.version();
-        if last != states || locator_now != last_locator {
+        if last.checks != states || result_changed(&last.result, &result) {
             inner.cache.remember(inner.saved_links(linked));
-            emit(&progress, Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });
-            last = states;
-            last_locator = locator_now;
+            last = Snapshot { result: result.clone(), checks: states.clone() };
+            emit(&progress, Progress { result, pending: Vec::new(), checks: states, check_only: true });
         }
-        let finishing = covered && !inner.locators.in_flight();
+        let finishing = covered && !inner.locators.in_flight_for(&keys);
         drop(inner);
         if finishing || Instant::now() >= end {
             break;
@@ -873,6 +900,27 @@ async fn background(
             () = tokio::time::sleep_until(end) => break,
         }
     }
+}
+
+fn locator_keys(runs: &[Run]) -> HashSet<LocatorKey> {
+    let mut keys = HashSet::new();
+    for run in runs {
+        match &run.answer {
+            Answer::Fresh(rows) | Answer::Cached(rows) => {
+                keys.extend(rows.iter().filter_map(|row| row.locator.clone()));
+            }
+            Answer::Failed(_) => {}
+        }
+    }
+    keys
+}
+
+fn result_changed(last: &SearchResult, result: &SearchResult) -> bool {
+    last.query != result.query
+        || last.releases != result.releases
+        || last.total != result.total
+        || last.hidden_adult != result.hidden_adult
+        || last.sources != result.sources
 }
 
 fn millis(d: Duration) -> u32 {
@@ -1023,7 +1071,8 @@ mod tests {
             let _ = socket.shutdown().await;
         });
         let http = Http::unfollowed(crate::http::USER_AGENT).unwrap();
-        let found = fetch_locator(http, format!("http://{address}/dl/night.torrent?apikey=secret")).await.unwrap();
+        let found =
+            fetch_locator(http, format!("http://{address}/dl/night.torrent?apikey=secret"), |_| {}).await.unwrap();
 
         assert_eq!(found.hash, torrential_core::id::parse_full_infohash(hash).unwrap());
         assert_eq!(found.trackers, ["udp://tracker.example:1337/announce"]);

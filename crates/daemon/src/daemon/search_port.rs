@@ -27,9 +27,7 @@ pub trait SearchPort: Send + Sync {
     fn saved_link(&self, id: &ReleaseId) -> Option<SavedLink>;
     fn restore(&self, saved: Vec<(Release, Option<SavedLink>)>);
     /// The shared locator resolution cache.
-    fn locators(&self) -> LocatorCache {
-        LocatorCache::default()
-    }
+    fn locators(&self) -> LocatorCache;
     /// Resolves a locator release to its hash and trackers, or `None` when it has no link.
     fn resolve_locator(&self, _release: Release) -> BoxFuture<'_, Result<Option<Arc<ResolvedLocator>>, Error>> {
         Box::pin(async { Ok(None) })
