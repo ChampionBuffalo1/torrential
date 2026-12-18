@@ -1058,17 +1058,17 @@ impl Owner {
             Source::Magnet(m) => self.find_job(&m.info_hash)?.unwrap_or(m.info_hash.id()),
             Source::Torrent { metainfo, .. } => self.find_job(&metainfo.info_hash)?.unwrap_or(metainfo.info_hash.id()),
         };
+        let metainfo = match (self.jobs.get(&id).and_then(|j| j.metainfo.clone()), &source) {
+            (Some(metainfo), _) => Some(metainfo),
+            (None, Source::Torrent { metainfo, .. }) => Some(Arc::new(metainfo.clone())),
+            (None, _) => self.cached(id)?,
+        };
         let job = self.jobs.get(&id);
         let before = match job.map(|job| &job.record.intent) {
             None => Before::Absent,
             Some(Intent::Paused) => Before::Paused,
             Some(Intent::Failed { error }) => Before::Failed(error.clone()),
             Some(Intent::Running | Intent::Done { .. }) => Before::Kept,
-        };
-        let metainfo = match (job.and_then(|j| j.metainfo.clone()), &source) {
-            (Some(metainfo), _) => Some(metainfo),
-            (None, Source::Torrent { metainfo, .. }) => Some(Arc::new(metainfo.clone())),
-            (None, _) => self.cached(id)?,
         };
         let short = id.to_hex()[..6].to_string();
         let see_files = |e: Error| {
