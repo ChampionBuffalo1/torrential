@@ -493,13 +493,6 @@ impl Searching<'_> {
             .all(|release| self.checks.get(&release.id).is_some_and(|state| state.settled()))
     }
 
-    /// Every background check started for the shown releases is done.
-    #[allow(dead_code)]
-    fn background_done(&self) -> bool {
-        self.search.over()
-            && self.releases.iter().all(|release| !self.checks.get(&release.id).is_some_and(|state| state.in_flight()))
-    }
-
     /// Waits for the next source answer or check update, and keeps what the search has found by
     /// then. Once the search is over it never returns.
     async fn next(&mut self) {

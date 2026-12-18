@@ -373,6 +373,14 @@ impl Search {
         let archive_org = self.inner.archive_org;
         let mut landed = checks.subscribe();
         let mut last_states: Option<CheckStates> = None;
+        let mut emit_if_changed = |result: SearchResult, linked: Linked, states: CheckStates, check_only: bool| {
+            if check_only && last_states.as_ref() == Some(&states) {
+                return;
+            }
+            cache.remember(self.inner.saved_links(linked));
+            progress(Progress { result, pending: Vec::new(), checks: states.clone(), check_only });
+            last_states = Some(states);
+        };
         // Counts move releases into the top, so it is counted again until each there is.
         for round in 0..LIVE_ROUNDS {
             let (result, linked, states) = merged(query, rank_for(), terms, &runs, 0, checks, archive_org);
@@ -386,25 +394,13 @@ impl Search {
             if counting.is_empty() {
                 break;
             }
-            if round == 0 {
-                cache.remember(self.inner.saved_links(linked));
-                progress(Progress { result, pending: Vec::new(), checks: states.clone(), check_only: false });
-                last_states = Some(states);
-            } else if last_states.as_ref() != Some(&states) {
-                cache.remember(self.inner.saved_links(linked));
-                progress(Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });
-                last_states = Some(states);
-            }
+            emit_if_changed(result, linked, states, round > 0);
             while counting.iter().any(|check| check.peek().is_none()) {
                 if landed.changed().await.is_err() {
                     break;
                 }
                 let (result, linked, states) = merged(query, rank_for(), terms, &runs, 0, checks, archive_org);
-                if last_states.as_ref() != Some(&states) {
-                    cache.remember(self.inner.saved_links(linked));
-                    progress(Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });
-                    last_states = Some(states);
-                }
+                emit_if_changed(result, linked, states, true);
             }
         }
         let elapsed = millis(started.elapsed());
