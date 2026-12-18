@@ -208,11 +208,8 @@ async fn fetch(ctx: &Ctx, url: String) -> Result<Source, Error> {
     let (source, outcome) = match result {
         Ok((source, outcome)) => (Ok(source), outcome),
         Err(error) => {
-            let outcome = if error.code == ErrorCode::FetchFailed && error.message.contains("no response in") {
-                FetchOutcome::Timeout
-            } else {
-                FetchOutcome::Failed
-            };
+            let outcome =
+                if torrential_search::timed_out(&error) { FetchOutcome::Timeout } else { FetchOutcome::Failed };
             (Err(error), outcome)
         }
     };

@@ -112,8 +112,8 @@ pub(crate) async fn serve(listener: TcpListener, handle: PrometheusHandle) {
                 tokio::spawn(answer(stream, handle.clone()));
             }
             Err(error) => {
-                log(&format!("the metrics listener stopped: {error}"));
-                return;
+                log(&format!("cannot accept a metrics connection: {error}"));
+                continue;
             }
         }
     }
@@ -130,10 +130,10 @@ async fn answer(mut stream: TcpStream, handle: PrometheusHandle) -> io::Result<(
                 let method = request.method.unwrap_or("");
                 let path = request.path.unwrap_or("");
                 if method != "GET" && method != "HEAD" {
-                    return respond(&mut stream, "405 Method Not Allowed", b"", false).await;
+                    return respond(&mut stream, "405 Method Not Allowed").await;
                 }
                 if path != "/metrics" {
-                    return respond(&mut stream, "404 Not Found", b"", false).await;
+                    return respond(&mut stream, "404 Not Found").await;
                 }
                 let body = handle.render();
                 let head = format!(
@@ -147,7 +147,7 @@ async fn answer(mut stream: TcpStream, handle: PrometheusHandle) -> io::Result<(
                 return stream.shutdown().await;
             }
             Ok(httparse::Status::Partial) if pending.len() < MAX_HEAD => {}
-            _ => return respond(&mut stream, "400 Bad Request", b"", false).await,
+            _ => return respond(&mut stream, "400 Bad Request").await,
         }
         let read = tokio::time::timeout_at(by, stream.read_buf(&mut pending)).await;
         match read {
@@ -159,15 +159,11 @@ async fn answer(mut stream: TcpStream, handle: PrometheusHandle) -> io::Result<(
     }
 }
 
-async fn respond(stream: &mut TcpStream, status: &str, body: &[u8], head_only: bool) -> io::Result<()> {
+async fn respond(stream: &mut TcpStream, status: &str) -> io::Result<()> {
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).await?;
-    if !head_only {
-        stream.write_all(body).await?;
-    }
     stream.shutdown().await
 }
 
