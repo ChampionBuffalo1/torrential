@@ -55,7 +55,7 @@ impl SearchPort for Search {
         priority: CheckPriority,
     ) -> BoxFuture<'a, Result<Snapshot, Error>> {
         Box::pin(async move {
-            self.search_with_checks_for(
+            self.search_with_checks(
                 &query,
                 move || rank_for.as_ref()(),
                 move |update| {

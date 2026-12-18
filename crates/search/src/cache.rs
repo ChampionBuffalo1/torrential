@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
-use tokio::task::AbortHandle;
 use tokio::time::Instant;
 use torrential_core::metrics::{self, CacheEvent, SearchCached, SearchOutcome};
 use torrential_core::{HexPrefix, Release, ReleaseId};
 
 use crate::assemble::Answer;
+use crate::flight::SingleFlight;
 use crate::observation::Observation;
 use crate::sources::{Failure, SavedLink};
 
@@ -45,12 +45,9 @@ type FlightFuture = Shared<BoxFuture<'static, FetchedAnswer>>;
 #[derive(Default)]
 struct State {
     answers: HashMap<AnswerKey, Entry>,
-    flights: HashMap<AnswerKey, Flight>,
-    tasks: HashMap<u64, AbortHandle>,
+    flights: SingleFlight<AnswerKey, FetchedAnswer>,
     recent: HashMap<ReleaseId, Recent>,
     seq: u64,
-    next_flight: u64,
-    next_task: u64,
 }
 
 struct Entry {
@@ -63,24 +60,10 @@ enum Stored {
     Failed(Failure),
 }
 
-struct Flight {
-    id: u64,
-    shared: FlightFuture,
-    task: Option<u64>,
-}
-
 #[derive(Clone)]
 pub(crate) struct FetchedAnswer {
     pub answer: Answer,
     pub complete: bool,
-}
-
-impl Drop for State {
-    fn drop(&mut self) {
-        for (_, task) in self.tasks.drain() {
-            task.abort();
-        }
-    }
 }
 
 struct Recent {
@@ -152,6 +135,7 @@ pub(crate) struct AnswerKey {
     pub adult: bool,
     /// A title's search, whose answers also list the items' files.
     pub title: bool,
+    pub timeout_ms: u32,
 }
 
 fn fresh_for(key: &AnswerKey) -> Duration {
@@ -220,7 +204,7 @@ impl ResultCache {
         &self,
         key: AnswerKey,
         fresh: bool,
-        fetch: BoxFuture<'static, FetchedAnswer>,
+        fetch: impl FnOnce() -> BoxFuture<'static, FetchedAnswer>,
     ) -> (Answer, bool) {
         let now = Instant::now();
         let mut fetch = Some(fetch);
@@ -248,8 +232,8 @@ impl ResultCache {
                     }
                     Cached::Stale(rows) => {
                         metrics::title_cache_event(CacheEvent::StaleServe);
-                        if !state.flights.contains_key(&key) {
-                            let fetch = fetch.take().expect("a fetch for a background refresh");
+                        if state.flights.join(&key).is_none() {
+                            let fetch = (fetch.take().expect("a fetch for a background refresh"))();
                             metrics::title_cache_event(CacheEvent::RefreshStart);
                             let _ = self.start_flight(&mut state, &key, fetch, true);
                         }
@@ -257,7 +241,7 @@ impl ResultCache {
                         return (Answer::Cached(rows), true);
                     }
                     Cached::Failed(failure) => {
-                        metrics::title_cache_event(CacheEvent::Hit);
+                        metrics::title_cache_event(CacheEvent::FailureHit);
                         let answer = Answer::Failed(failure);
                         record_search_finished(&key.source, &answer, true, Duration::ZERO);
                         return (answer, true);
@@ -271,7 +255,7 @@ impl ResultCache {
             } else if state.answers.contains_key(&key) {
                 metrics::title_cache_event(CacheEvent::Invalidation);
             }
-            let joined = state.flights.get(&key).map(|flight| flight.shared.clone());
+            let joined = state.flights.join(&key);
             let (shared, leader) = if let Some(shared) = joined {
                 metrics::title_cache_event(CacheEvent::SingleFlightJoin);
                 (shared, false)
@@ -279,7 +263,7 @@ impl ResultCache {
                 if !fresh {
                     metrics::title_cache_event(CacheEvent::Miss);
                 }
-                let fetch = fetch.take().expect("a fetch for a new lookup");
+                let fetch = (fetch.take().expect("a fetch for a new lookup"))();
                 (self.start_flight(&mut state, &key, fetch, false), true)
             };
             (shared, leader)
@@ -334,57 +318,29 @@ impl ResultCache {
         fetch: BoxFuture<'static, FetchedAnswer>,
         background: bool,
     ) -> FlightFuture {
-        state.next_flight += 1;
-        let id = state.next_flight;
         let weak = Arc::downgrade(&self.state);
         let store_key = key.clone();
         let source = key.source.clone();
-        let wrapped = async move {
-            let began = Instant::now();
-            let fetched = fetch.await;
-            let elapsed = began.elapsed();
-            record_search_finished(&source, &fetched.answer, false, elapsed);
-            if background {
-                metrics::title_cache_event(CacheEvent::RefreshDone);
-                metrics::title_cache_refresh_duration(elapsed.as_secs_f64());
-            }
-            if let Some(state_arc) = weak.upgrade() {
-                let mut state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
-                let superseded = state.flights.get(&store_key).is_some_and(|flight| flight.id != id);
-                if !superseded {
-                    state.store_fetched(&store_key, fetched.clone(), Instant::now());
+        state.flights.start(key.clone(), MAX_FLIGHTS, |id| -> BoxFuture<'static, FetchedAnswer> {
+            async move {
+                let began = Instant::now();
+                let fetched = fetch.await;
+                let elapsed = began.elapsed();
+                record_search_finished(&source, &fetched.answer, false, elapsed);
+                if background {
+                    metrics::title_cache_event(CacheEvent::RefreshDone);
+                    metrics::title_cache_refresh_duration(elapsed.as_secs_f64());
                 }
-                if state.flights.get(&store_key).is_some_and(|flight| flight.id == id) {
-                    state.flights.remove(&store_key);
+                if let Some(state_arc) = weak.upgrade() {
+                    let mut state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.flights.finish(&store_key, id) {
+                        state.store_fetched(&store_key, fetched.clone(), Instant::now());
+                    }
                 }
+                fetched
             }
-            fetched
-        }
-        .boxed()
-        .shared();
-        state.next_task += 1;
-        let task_id = state.next_task;
-        let task_weak = Arc::downgrade(&self.state);
-        let task_shared = wrapped.clone();
-        let task = tokio::spawn(async move {
-            let _ = task_shared.await;
-            if let Some(state_arc) = task_weak.upgrade() {
-                let mut state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
-                state.tasks.remove(&task_id);
-            }
-        });
-        state.tasks.insert(task_id, task.abort_handle());
-        if !state.flights.contains_key(key) && state.flights.len() >= MAX_FLIGHTS {
-            if let Some(oldest) = state.flights.iter().min_by_key(|(_, flight)| flight.id).map(|(key, _)| key.clone())
-                && let Some(old) = state.flights.remove(&oldest)
-                && let Some(task) = old.task
-                && let Some(abort) = state.tasks.remove(&task)
-            {
-                abort.abort();
-            }
-        }
-        state.flights.insert(key.clone(), Flight { id, shared: wrapped.clone(), task: Some(task_id) });
-        wrapped
+            .boxed()
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -413,6 +369,7 @@ mod tests {
             text: "ubuntu".into(),
             adult: false,
             title,
+            timeout_ms: 6000,
         }
     }
 
@@ -458,11 +415,11 @@ mod tests {
         let cache = ResultCache::new();
         let key = key(false);
         cache.store(key.clone(), rows("old"), Instant::now());
-        let (answer, cached) = cache.lookup(key.clone(), false, ready("ignored")).await;
+        let (answer, cached) = cache.lookup(key.clone(), false, || ready("ignored")).await;
         assert!(cached);
         assert!(matches!(answer, Answer::Cached(rows) if rows[0].name() == "old"));
         tokio::time::advance(Duration::from_secs(301)).await;
-        let (answer, cached) = cache.lookup(key, false, ready("new")).await;
+        let (answer, cached) = cache.lookup(key, false, || ready("new")).await;
         assert!(!cached);
         assert!(matches!(answer, Answer::Fresh(rows) if rows[0].name() == "new"));
     }
@@ -471,11 +428,11 @@ mod tests {
     async fn a_title_answer_is_fresh_for_fifteen_minutes() {
         let cache = ResultCache::new();
         let key = key(true);
-        let (_, cached) = cache.lookup(key.clone(), false, ready("first")).await;
+        let (_, cached) = cache.lookup(key.clone(), false, || ready("first")).await;
         assert!(!cached);
         tokio::time::advance(Duration::from_secs(14 * 60)).await;
         let calls = Arc::new(AtomicUsize::new(0));
-        let (answer, cached) = cache.lookup(key, false, counted(&calls, "second")).await;
+        let (answer, cached) = cache.lookup(key, false, || counted(&calls, "second")).await;
         assert!(cached);
         assert_eq!(row_name(&answer), "first");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "a fresh title answer does not ask the source");
@@ -491,7 +448,7 @@ mod tests {
         let gate = Arc::new(Notify::new());
         for _ in 0..2 {
             let (answer, cached) = cache
-                .lookup(key.clone(), false, gated(&calls, &gate, "new"))
+                .lookup(key.clone(), false, || gated(&calls, &gate, "new"))
                 .now_or_never()
                 .expect("stale served at once");
             assert!(cached);
@@ -504,8 +461,10 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1, "one background refresh for stale lookups");
-        let (answer, cached) =
-            cache.lookup(key.clone(), false, gated(&calls, &gate, "new")).now_or_never().expect("stale served at once");
+        let (answer, cached) = cache
+            .lookup(key.clone(), false, || gated(&calls, &gate, "new"))
+            .now_or_never()
+            .expect("stale served at once");
         assert!(cached);
         assert_eq!(row_name(&answer), "old");
         tokio::task::yield_now().await;
@@ -514,7 +473,8 @@ mod tests {
         let mut refreshed = false;
         for _ in 0..100 {
             tokio::task::yield_now().await;
-            if let Some((answer, true)) = cache.lookup(key.clone(), false, gated(&calls, &gate, "new")).now_or_never()
+            if let Some((answer, true)) =
+                cache.lookup(key.clone(), false, || gated(&calls, &gate, "new")).now_or_never()
                 && row_name(&answer) == "new"
             {
                 refreshed = true;
@@ -540,14 +500,14 @@ mod tests {
             }
             .boxed()
         };
-        let (answer, cached) = cache.lookup(key.clone(), false, fail).await;
+        let (answer, cached) = cache.lookup(key.clone(), false, move || fail).await;
         assert!(cached);
         assert_eq!(row_name(&answer), "old");
         for _ in 0..20 {
             tokio::task::yield_now().await;
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        let (answer, cached) = cache.lookup(key, false, ready("unused")).await;
+        let (answer, cached) = cache.lookup(key, false, || ready("unused")).await;
         assert!(cached);
         assert!(matches!(answer, Answer::Cached(rows) if rows[0].name() == "old"));
     }
@@ -565,15 +525,15 @@ mod tests {
             }
             .boxed()
         };
-        let (answer, cached) = cache.lookup(key.clone(), false, fail).await;
+        let (answer, cached) = cache.lookup(key.clone(), false, move || fail).await;
         assert!(!cached);
         assert!(matches!(answer, Answer::Failed(Failure::Timeout)));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        let (answer, cached) = cache.lookup(key.clone(), false, counted(&calls, "unused")).await;
+        let (answer, cached) = cache.lookup(key.clone(), false, || counted(&calls, "unused")).await;
         assert!(cached);
         assert!(matches!(answer, Answer::Failed(Failure::Timeout)));
         assert_eq!(calls.load(Ordering::SeqCst), 1, "a remembered failure does not wait on the source");
-        let (answer, cached) = cache.lookup(key.clone(), true, counted(&calls, "fresh")).await;
+        let (answer, cached) = cache.lookup(key.clone(), true, || counted(&calls, "fresh")).await;
         assert!(!cached);
         assert_eq!(row_name(&answer), "fresh");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -586,10 +546,10 @@ mod tests {
             }
             .boxed()
         };
-        let (answer, _) = cache.lookup(expired.clone(), false, fail).await;
+        let (answer, _) = cache.lookup(expired.clone(), false, move || fail).await;
         assert!(matches!(answer, Answer::Failed(Failure::Http(503))));
         tokio::time::advance(Duration::from_secs(3 * 60)).await;
-        let (answer, cached) = cache.lookup(expired, false, counted(&calls, "retried")).await;
+        let (answer, cached) = cache.lookup(expired, false, || counted(&calls, "retried")).await;
         assert!(!cached);
         assert_eq!(row_name(&answer), "retried");
     }
@@ -604,13 +564,13 @@ mod tests {
             let cache = cache.clone();
             let key = key.clone();
             let fetch = gated(&calls, &gate, "shared");
-            tokio::spawn(async move { cache.lookup(key, false, fetch).await })
+            tokio::spawn(async move { cache.lookup(key, false, move || fetch).await })
         };
         let second = {
             let cache = cache.clone();
             let key = key.clone();
             let fetch = gated(&calls, &gate, "shared");
-            tokio::spawn(async move { cache.lookup(key, false, fetch).await })
+            tokio::spawn(async move { cache.lookup(key, false, move || fetch).await })
         };
         for _ in 0..10 {
             tokio::task::yield_now().await;

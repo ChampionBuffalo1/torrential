@@ -847,6 +847,7 @@ impl TrackerOutcome {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CacheEvent {
     Hit,
+    FailureHit,
     Miss,
     StaleServe,
     RefreshStart,
@@ -859,6 +860,7 @@ impl CacheEvent {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Hit => "hit",
+            Self::FailureHit => "failure_hit",
             Self::Miss => "miss",
             Self::StaleServe => "stale_serve",
             Self::RefreshStart => "refresh_start",

@@ -5,8 +5,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use torrential_core::metrics::{self, FetchKind, FetchOutcome};
 use torrential_core::{
-    Error, ErrorCode, HexPrefix, Live, Profile, Release, ReleaseId, SearchQuery, SearchResult, SourceOutcome,
-    SourceReport,
+    Error, ErrorCode, HexPrefix, Profile, Release, ReleaseId, SearchQuery, SearchResult, SourceOutcome, SourceReport,
 };
 use torrential_search::{
     CheckInfo, CheckPriority, CheckState, CheckStates, LocatorCache, ResolvedLocator, SearchConfig, Snapshot, rank,
@@ -217,23 +216,12 @@ fn compose(
 }
 
 fn uncheckable_info(release: &Release) -> CheckInfo {
-    CheckInfo {
-        state: CheckState::Uncheckable,
-        verified: release.live.is_none_or(|live| live != Live::Unreachable),
-        network_down: false,
-    }
+    CheckInfo::from_live(CheckState::Uncheckable, release.live, release.live.is_none(), false)
 }
 
 fn check_info(state: CheckState, release: &Release) -> CheckInfo {
-    let fresh = release.live.is_some_and(|live| live != Live::Unreachable);
-    let verified = fresh
-        || match state {
-            CheckState::Positive => true,
-            CheckState::Unreachable | CheckState::Queued | CheckState::Counting | CheckState::Unchecked => false,
-            CheckState::Expired => false,
-            CheckState::Uncheckable => uncheckable_info(release).verified,
-        };
-    CheckInfo { state, verified, network_down: false }
+    let trusted = state == CheckState::Positive || (state == CheckState::Uncheckable && release.live.is_none());
+    CheckInfo::from_live(state, release.live, trusted, false)
 }
 
 fn base_checks(result: &SearchResult, pending: &[ReleaseId]) -> CheckStates {

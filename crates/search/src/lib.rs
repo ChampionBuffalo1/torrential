@@ -10,6 +10,7 @@ mod cache;
 pub mod catalog;
 mod classify;
 mod dates;
+mod flight;
 mod http;
 mod imdb;
 pub mod indexers;
@@ -44,7 +45,7 @@ use torrential_core::metrics::{self, FetchKind, FetchOutcome};
 use torrential_core::{Error, ErrorCode, Profile, Release, ReleaseId, SearchQuery, SearchResult, text};
 use url::Url;
 
-use crate::assemble::{Answer, Linked, Run, assemble_for, assemble_report, merged, vet};
+use crate::assemble::{Answer, Linked, MergeContext, Merged, Run, vet};
 pub use crate::cache::ResultCache;
 use crate::cache::{AnswerKey, FetchedAnswer};
 pub use crate::http::Fetched;
@@ -314,37 +315,18 @@ impl Search {
     /// source.
     pub async fn search(&self, query: &SearchQuery) -> Result<SearchResult, Error> {
         let profile = query.profile.clone();
-        self.search_with_progress(query, move || profile.clone(), |_| {}).await
+        self.search_with_checks(query, move || profile.clone(), |_| {}, CheckPriority::Background)
+            .await
+            .map(|snapshot| snapshot.result)
     }
 
-    /// Like [`Search::search`], ranked for what `rank_for` returns each time results
-    /// change, so a profile that becomes known during the search applies. Calls
-    /// `progress` each time sources answer while others are still pending, when every
-    /// source has answered, and when live checks land. Answers that arrive together make
-    /// one call. A query with a wanted title searches each of the title's queries at
-    /// every source, and a source is pending until all have answered.
-    pub async fn search_with_progress(
-        &self,
-        query: &SearchQuery,
-        rank_for: impl Fn() -> Profile + Send + Sync + 'static,
-        progress: impl FnMut(Progress) + Send + 'static,
-    ) -> Result<SearchResult, Error> {
-        self.search_with_checks(query, rank_for, progress).await.map(|snapshot| snapshot.result)
-    }
-
-    /// Like [`Search::search_with_progress`], also answering each shown release's check
-    /// state.
+    /// Searches the sources, also answering each shown release's check state. Checks start at
+    /// `priority`, ranked for what `rank_for` returns each time results change, so a profile that
+    /// becomes known during the search applies. Calls `progress` each time sources answer while
+    /// others are still pending, when every source has answered, and when live checks land.
+    /// Answers that arrive together make one call. A query with a wanted title searches each of
+    /// the title's queries at every source, and a source is pending until all have answered.
     pub async fn search_with_checks(
-        &self,
-        query: &SearchQuery,
-        rank_for: impl Fn() -> Profile + Send + Sync + 'static,
-        progress: impl FnMut(Progress) + Send + 'static,
-    ) -> Result<Snapshot, Error> {
-        self.search_with_checks_for(query, rank_for, progress, CheckPriority::Background).await
-    }
-
-    /// Like [`Search::search_with_checks`], with the priority of the checks it starts.
-    pub async fn search_with_checks_for(
         &self,
         query: &SearchQuery,
         rank_for: impl Fn() -> Profile + Send + Sync + 'static,
@@ -379,11 +361,14 @@ impl Search {
                 text: terms.text().to_string(),
                 adult: query.adult,
                 title: query.wanted.is_some(),
+                timeout_ms: query.timeout_ms,
             };
             let fresh = query.fresh;
-            let fetch = {
-                let http = self.inner.http.detached();
-                let stores = self.inner.stores.clone();
+            let meta = source.meta.clone();
+            let inner = &self.inner;
+            let fetch = move || {
+                let http = inner.http.detached();
+                let stores = inner.stores.clone();
                 let source = Arc::clone(source);
                 let terms = (*terms).clone();
                 let query = (*query).clone();
@@ -419,7 +404,7 @@ impl Search {
             async move {
                 let (answer, cached) = cache.lookup(key, fresh, fetch).await;
                 let elapsed = if cached { 0 } else { millis(started.elapsed()) };
-                (index, Run { source: source.meta.clone(), answer, elapsed_ms: elapsed })
+                (index, Run { source: meta, answer, elapsed_ms: elapsed })
             }
         });
         // By source, then by text, so runs merge in the same order however they finish.
@@ -449,8 +434,9 @@ impl Search {
                 }
                 let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
                 let elapsed = millis(started.elapsed());
-                let (result, linked, states, _) =
-                    merged(query, rank_for(), terms, &answered_runs, elapsed, checks, locators, archive_org, priority);
+                let Merged { result, linked, states, .. } =
+                    MergeContext { query, terms, runs: &answered_runs, checks, locators, archive_org, priority }
+                        .merge(rank_for(), elapsed);
                 if locator_landing || last_states.as_ref() != Some(&states) {
                     cache.remember(self.inner.saved_links(linked));
                     let pending: Vec<String> = selected
@@ -475,8 +461,9 @@ impl Search {
             if !lookups.is_empty() {
                 let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
                 let elapsed = millis(started.elapsed());
-                let (result, linked, states, _) =
-                    merged(query, rank_for(), terms, &answered_runs, elapsed, checks, locators, archive_org, priority);
+                let Merged { result, linked, states, .. } =
+                    MergeContext { query, terms, runs: &answered_runs, checks, locators, archive_org, priority }
+                        .merge(rank_for(), elapsed);
                 cache.remember(self.inner.saved_links(linked));
                 let pending: Vec<String> = selected
                     .iter()
@@ -492,8 +479,10 @@ impl Search {
         if query.wanted.is_some() {
             let elapsed = millis(started.elapsed());
             let before_locator = locators.version();
-            let (result, linked, states, covered) =
-                assemble_report(query, rank_for(), terms, &runs, elapsed, checks, locators, archive_org, priority)?;
+            let Merged { result, linked, states, covered } =
+                MergeContext { query, terms, runs: &runs, checks, locators, archive_org, priority }
+                    .merge(rank_for(), elapsed)
+                    .checked()?;
             cache.remember(self.inner.saved_links(linked));
             let snapshot = Snapshot { result, checks: states };
             let locator_changed = locators.version() != before_locator;
@@ -522,11 +511,12 @@ impl Search {
             }
             return Ok(snapshot);
         }
-        let background_end = started + BACKGROUND_CHECKS_FOR;
+        let background_end = deadline + live::WITHIN;
         loop {
             let elapsed = millis(started.elapsed());
-            let (result, linked, states, covered) =
-                merged(query, rank_for(), terms, &runs, elapsed, checks, locators, archive_org, priority);
+            let Merged { result, linked, states, covered } =
+                MergeContext { query, terms, runs: &runs, checks, locators, archive_org, priority }
+                    .merge(rank_for(), elapsed);
             let changed = last_states.as_ref() != Some(&states);
             let checking =
                 !covered || last_states.as_ref().is_some_and(|last| last.values().any(|info| info.in_flight()));
@@ -547,8 +537,10 @@ impl Search {
             }
         }
         let elapsed = millis(started.elapsed());
-        let (result, linked, states) =
-            assemble_for(query, rank_for(), terms, &runs, elapsed, checks, locators, archive_org, priority)?;
+        let Merged { result, linked, states, .. } =
+            MergeContext { query, terms, runs: &runs, checks, locators, archive_org, priority }
+                .merge(rank_for(), elapsed)
+                .checked()?;
         cache.remember(self.inner.saved_links(linked));
         Ok(Snapshot { result, checks: states })
     }
@@ -853,8 +845,16 @@ async fn background(
     loop {
         let Some(inner) = inner.upgrade() else { break };
         let elapsed = millis(started.elapsed());
-        let (result, linked, states, covered) =
-            merged(&query, rank_for(), &terms, &runs, elapsed, &inner.checks, &inner.locators, archive_org, priority);
+        let Merged { result, linked, states, covered } = MergeContext {
+            query: &query,
+            terms: &terms,
+            runs: &runs,
+            checks: &inner.checks,
+            locators: &inner.locators,
+            archive_org,
+            priority,
+        }
+        .merge(rank_for(), elapsed);
         let locator_now = inner.locators.version();
         if last != states || locator_now != last_locator {
             inner.cache.remember(inner.saved_links(linked));
@@ -946,6 +946,7 @@ mod tests {
             text: "ubuntu".into(),
             adult: false,
             title: false,
+            timeout_ms: 6000,
         };
         cache.store(key, Arc::new(vec![row]), tokio::time::Instant::now());
 
@@ -979,6 +980,7 @@ mod tests {
                         move |update| {
                             let _ = tx.send(update);
                         },
+                        CheckPriority::Background,
                     )
                     .await
             })
