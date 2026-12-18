@@ -475,7 +475,7 @@ impl Search {
             }
             return Ok(snapshot);
         }
-        let background_end = deadline + live::WITHIN;
+        let background_end = started + Duration::from_millis(query.timeout_ms.into()) + live::WITHIN;
         loop {
             let elapsed = millis(started.elapsed());
             let Merged { result, linked, states, covered } =
