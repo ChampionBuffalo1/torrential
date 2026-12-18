@@ -10,8 +10,9 @@ use super::super::http::Request;
 use super::super::titles::catalog_port::CatalogPort;
 use super::html;
 
-/// Torrential's accent, which Discord draws the card's stripe in.
-const STRIPE: &str = "#d582ce";
+/// Torrential's paper color, the warm brown of its pages, which Discord draws the card's stripe
+/// in.
+const STRIPE: &str = "#14120f";
 /// The site name when config.yaml names none.
 const SITE: &str = "torrential";
 /// The most characters of a description a card carries.
