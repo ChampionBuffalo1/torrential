@@ -374,7 +374,7 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn concurrent_lookups_share_one_fetch_and_failures_are_remembered_briefly() {
+    async fn concurrent_lookups_share_one_fetch_and_a_failure_holds_back_only_speculative_fetches() {
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();
         let cache = LocatorCache::new(move |url: String| {
@@ -402,11 +402,11 @@ mod tests {
         assert_eq!(first.unwrap().hash, second.unwrap().hash);
         let bad = LocatorKey::canonical("knaben", "https://example.org/bad");
         assert!(cache.resolve(bad.clone(), "https://example.org/bad".into()).await.is_err());
-        assert!(cache.resolve(bad.clone(), "https://example.org/bad".into()).await.is_err());
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "a failed fetch is remembered briefly");
-        tokio::time::advance(FAILED_FOR).await;
+        cache.want(bad.clone(), "https://example.org/bad".into());
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "a search does not fetch a failure again soon");
         assert!(cache.resolve(bad, "https://example.org/bad".into()).await.is_err());
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "a fetch asked for on demand tries again");
     }
 
     #[test]
