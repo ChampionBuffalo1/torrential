@@ -35,7 +35,7 @@ const MOST_KEPT: usize = 4096;
 pub(crate) const MOST_TRACKERS: usize = 8;
 /// Reliable public trackers, asked first.
 const GOOD_TRACKERS: [&str; 3] = ["tracker.opentrackr.org", "tracker.torrent.eu.org", "tracker.dler.org"];
-/// Hosts that no longer answer, left out.
+/// Hosts that no longer answer. Indexers still list them in their own answers (knaben, nyaa).
 const DEAD_TRACKERS: [&str; 7] = [
     "exodus.desync",
     "glotorrents",
@@ -176,7 +176,6 @@ fn kept_for(live: Live) -> Duration {
 /// The most seeders any of `trackers` reports for `id`, else what the DHT knows, by [`WITHIN`].
 async fn count(http: Http, dht: Option<Dht>, id: TorrentId, trackers: Vec<String>) -> Live {
     let deadline = tokio::time::Instant::now() + WITHIN;
-    let trackers = order_trackers(trackers.iter());
     let scrapes = trackers.iter().take(MOST_TRACKERS).map(|tracker| scrape(&http, tracker, id, deadline)).collect();
     let peers = async {
         match dht {
