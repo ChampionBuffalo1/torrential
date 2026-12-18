@@ -1811,6 +1811,14 @@ async fn where_a_person_stopped_shows_on_every_connection_and_decides_what_comes
     );
 
     assert_eq!(post(&h, "/api/watched/forget", json!({ "video": "tt0063350" })).await, (200, json!({})));
+    post(&h, "/api/watched", watch("tt9999901:1:2", 600.0, 2640.0)).await;
+    assert_eq!(
+        post(&h, "/api/watched/forget", json!({ "video": "tt9999901:1:2", "season": true })).await,
+        (200, json!({}))
+    );
+    let (_, page) = get(&h, "/api/title?id=tt9999901").await;
+    assert_eq!(page["watched"], json!([]), "forgetting an episode with its season forgets the episodes before it");
+    post(&h, "/api/watched", watch("tt9999901:1:1", 2630.0, 2640.0)).await;
     let (status, saved) = post(&h, "/api/watched", watch("tt0063350", 4.0, 5760.0)).await;
     assert_eq!((status, &saved["kept"]), (200, &json!(true)));
     let (_, page) = get(&h, "/api/title?id=tt0063350").await;

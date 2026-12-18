@@ -339,10 +339,11 @@ function Shelf({ linkMode }: { linkMode: boolean }) {
     lastShelf = found;
     setState({ kind: "ready", home: found });
   };
+  // Asks again, so another season of the show takes the forgotten one's place.
   const remove = (item: Continue) => {
-    forgetWatched(item.video).then(() =>
-      show({ ...shelf, continue: shelf.continue.filter((other) => other !== item) }),
-    );
+    forgetWatched(item.video, true)
+      .then(() => home())
+      .then(show);
   };
   // Saved as stopped at its end, so a show's next episode takes its place. One not started has no length yet, so it
   // goes on record as one second long.

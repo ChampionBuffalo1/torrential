@@ -73,8 +73,8 @@ impl Watching {
     }
 
     /// Forgets where the person stopped `video`, so it plays from the beginning.
-    pub fn forget(&self, user: &UserId, video: &VideoRef) -> Result<(), Error> {
-        self.shelf.forget(user, video)
+    pub fn forget(&self, user: &UserId, video: &VideoRef, season: bool) -> Result<(), Error> {
+        self.shelf.forget(user, video, season)
     }
 }
 
@@ -127,7 +127,7 @@ mod tests {
         assert!(watching.save(&ada, &tv, &at(WORTH_SAVING, 80)).unwrap());
         assert_eq!(place(), Some(700.0), "a place at the start is not saved");
 
-        watching.forget(&ada, &video).unwrap();
+        watching.forget(&ada, &video, false).unwrap();
         assert_eq!(place(), None);
     }
 

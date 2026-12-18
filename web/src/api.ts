@@ -565,7 +565,6 @@ export function saveWatched(entry: Position): Promise<Saved> {
   return request<Saved>("/api/watched", init);
 }
 
-/** Forgets where a film or an episode stopped, so it plays from the beginning. */
 /** A beat of a link play, or of any play in incognito, which counts watch time. */
 export function played(beat: Omit<Beat, "incognito">): Promise<void> {
   const init = {
@@ -594,8 +593,9 @@ export function reportPlayer(play: string, message: string): void {
   }
 }
 
-export function forgetWatched(video: string): Promise<void> {
-  const forget: Forget = { video };
+/** Forgets where a film or an episode stopped, so it plays from the beginning. With `season`, its whole season. */
+export function forgetWatched(video: string, season = false): Promise<void> {
+  const forget: Forget = season ? { video, season } : { video };
   return post<object>("/api/watched/forget", forget).then(() => {});
 }
 
