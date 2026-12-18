@@ -599,13 +599,12 @@ fn fitted_swarm(
 
 /// Applies the evidence change after checks start or land to an already fitted candidate.
 fn refresh_swarm(c: &mut Candidate, counted: bool) {
+    let Some(title) = &mut c.title else { return };
     let uncountable = counted && c.hash.is_none() && !c.lawful;
     let trusted = c.verified || c.network_down;
     if let Some(swarm) = fitted_swarm(c.release.live, c.release.seeders, c.lawful, uncountable, trusted) {
         c.release.swarm = Some(swarm);
-        if let Some(title) = &mut c.title {
-            title.swarm = swarm;
-        }
+        title.swarm = swarm;
     }
 }
 
