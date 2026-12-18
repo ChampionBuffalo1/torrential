@@ -140,6 +140,7 @@ impl From<FetchError> for Failure {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Stores {
     lists: archive_org::Lists,
 }

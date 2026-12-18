@@ -132,14 +132,15 @@ type Listing = Shared<BoxFuture<'static, Option<Vec<VideoFile>>>>;
 /// Items' lists of their files, each read once by this engine and shared by the searches that ask
 /// while it comes, such as a title's two queries. Under the cache folder each is kept for a day, as
 /// `files/<identifier>.json`, so a later engine has it at once.
+#[derive(Clone)]
 pub(crate) struct Lists {
-    reading: Mutex<HashMap<String, Listing>>,
+    reading: Arc<Mutex<HashMap<String, Listing>>>,
     store: Option<Arc<Store>>,
 }
 
 impl Lists {
     pub fn new(store: Option<Arc<Store>>) -> Lists {
-        Lists { reading: Mutex::default(), store }
+        Lists { reading: Arc::default(), store }
     }
 
     fn of(&self, http: &Http, url: Url, id: &str) -> Listing {
