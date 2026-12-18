@@ -6,8 +6,8 @@
 
 mod routes;
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -141,11 +141,18 @@ pub struct Prowlarr {
     key: Option<[u8; 32]>,
     /// Wakes the lookup of unresolved trackers' privacy.
     notify: tokio::sync::Notify,
+    /// Failed privacy lookups per Prowlarr indexer, to stop trying one that never answers.
+    failures: Mutex<HashMap<i64, u32>>,
 }
 
 impl Prowlarr {
     pub fn new(db: Db, key: Option<&ApiKey>) -> Self {
-        Self { db, key: key.map(|key| Sha256::digest(key.expose().as_bytes()).into()), notify: Default::default() }
+        Self {
+            db,
+            key: key.map(|key| Sha256::digest(key.expose().as_bytes()).into()),
+            notify: Default::default(),
+            failures: Default::default(),
+        }
     }
 
     /// Whether config.yaml turns the sync on.
@@ -271,6 +278,7 @@ impl Prowlarr {
             }
         };
         tx.commit().map_err(fail)?;
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&entry.prowlarr_id);
         Ok(Some((id, source)))
     }
 
@@ -357,20 +365,37 @@ impl Prowlarr {
                 pending.push(row);
             }
         }
+        let ids: BTreeSet<i64> = pending.iter().map(|(id, ..)| *id).collect();
+        let tired: BTreeSet<i64> = {
+            let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+            failures.retain(|id, _| ids.contains(id));
+            failures.iter().filter(|(_, count)| **count >= MAX_LOOKUP_FAILURES).map(|(id, _)| *id).collect()
+        };
         let mut changed = false;
         for (id, base_url, api_key) in pending {
+            if tired.contains(&id) {
+                continue;
+            }
             match lookup_privacy(http, &base_url, api_key.as_deref(), id).await {
                 Some(privacy) => {
                     let conn = self.db.open()?;
                     let changed_rows = conn
                         .execute(
                             "UPDATE prowlarr_indexers SET privacy = ?1 WHERE prowlarr_id = ?2",
-                            params![privacy_text(privacy), id],
+                            params![privacy.as_str(), id],
                         )
                         .map_err(|e| self.db.fail(e))?;
                     changed |= changed_rows > 0;
+                    self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
                 }
-                None => log(&format!("cannot read the privacy of Prowlarr indexer {id}, will retry")),
+                None => {
+                    let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+                    let count = failures.entry(id).or_default();
+                    *count += 1;
+                    if *count == 1 {
+                        log(&format!("cannot read the privacy of Prowlarr indexer {id}, will retry"));
+                    }
+                }
             }
         }
         Ok(changed)
@@ -383,14 +408,6 @@ fn privacy_of(raw: &str) -> Option<Privacy> {
         "public" => Some(Privacy::Public),
         "private" | "semiprivate" => Some(Privacy::Private),
         _ => None,
-    }
-}
-
-fn privacy_text(privacy: Privacy) -> &'static str {
-    match privacy {
-        Privacy::Public => "public",
-        Privacy::Private => "private",
-        Privacy::Unknown => "unknown",
     }
 }
 
@@ -423,8 +440,9 @@ async fn lookup_privacy(http: &reqwest::Client, base_url: &str, api_key: Option<
 
 const LOOKUP_WITHIN: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(60);
+const MAX_LOOKUP_FAILURES: u32 = 5;
 
-/// Resolves Prowlarr trackers' privacy outside the resync lock, retrying until it answers.
+/// Resolves Prowlarr trackers' privacy outside the resync lock, retrying each indexer a few times.
 pub(super) async fn resolve_privacy(ctx: Arc<Ctx>) {
     let Ok(http) = reqwest::Client::builder().build() else {
         log("cannot build the HTTP client for Prowlarr's indexer privacy");
