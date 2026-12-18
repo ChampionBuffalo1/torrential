@@ -310,7 +310,7 @@ impl Catalog {
         if !self.online {
             return Err(turned_off(&format!("the picture for {id} is not kept on this machine")));
         }
-        let lack = match self.address(id, kind).await? {
+        let lack = match self.picture_address(id, kind).await? {
             None => Lack::Unnamed,
             Some(url) if !self.picture_from.allows(&url) => Lack::Elsewhere,
             Some(url) => match self.pictures.get(&url, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await {
@@ -420,7 +420,7 @@ impl Catalog {
 
     /// Where Cinemeta says a picture is: a poster a search named, or else what the title's details
     /// name. A stale copy of the details names pictures well enough.
-    async fn address(&self, id: &TitleId, kind: ArtKind) -> Result<Option<Url>, Error> {
+    pub async fn picture_address(&self, id: &TitleId, kind: ArtKind) -> Result<Option<Url>, Error> {
         if kind == ArtKind::Poster
             && let Some((_, Some(poster))) = self.listed(id)
         {
