@@ -24,8 +24,8 @@ async fn get(port: u16, path: &str) -> (u16, Vec<u8>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_main_web_router_does_not_serve_metrics() {
     let h = Harness::new();
-    let (status, body) = get(h.running.ctx.http_port, "/metrics").await;
-    assert_eq!(status, 404);
+    // The web app answers unknown paths with its own page, so only the body tells.
+    let (_, body) = get(h.running.ctx.http_port, "/metrics").await;
     assert!(!String::from_utf8_lossy(&body).contains("# TYPE "));
 }
 
