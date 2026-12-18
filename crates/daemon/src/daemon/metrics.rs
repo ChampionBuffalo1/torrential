@@ -52,37 +52,41 @@ fn builder() -> Result<PrometheusBuilder, BuildError> {
     Ok(builder)
 }
 
-/// Starts the metrics listener at `address`, or answers `None` when it is off, the recorder cannot
-/// be installed, or the address cannot be bound. A bind failure is logged once and does not stop
-/// the engine.
-pub(crate) fn spawn(
-    runtime: &tokio::runtime::Handle,
-    address: Option<SocketAddr>,
-) -> Option<tokio::task::JoinHandle<()>> {
+/// The metrics tasks that run until the engine stops.
+pub(crate) struct Tasks {
+    listener: Option<tokio::task::JoinHandle<()>>,
+    sampler: tokio::task::JoinHandle<()>,
+    upkeep: tokio::task::JoinHandle<()>,
+}
+
+impl Tasks {
+    pub(crate) fn abort(&self) {
+        if let Some(listener) = &self.listener {
+            listener.abort();
+        }
+        self.sampler.abort();
+        self.upkeep.abort();
+    }
+}
+
+/// Starts the metrics listener at `address`, or answers `None` when it is off or the recorder cannot
+/// be installed. A bind failure is logged once and does not stop the engine.
+pub(crate) fn spawn(runtime: &tokio::runtime::Handle, address: Option<SocketAddr>) -> Option<Tasks> {
     let address = address?;
     let handle = (*handle()?).clone();
-    runtime.spawn(upkeep(handle.clone()));
-    let listener = match bind(address) {
-        Ok(listener) => listener,
+    let sampler = runtime.spawn(super::resources::run());
+    let upkeep = runtime.spawn(upkeep(handle.clone()));
+    let listener = match bind(address).and_then(|listener| {
+        let _entered = runtime.enter();
+        TcpListener::from_std(listener)
+    }) {
+        Ok(listener) => Some(runtime.spawn(serve(listener, handle))),
         Err(error) => {
             log(&format!("cannot listen for metrics on {address}: {error}"));
-            return None;
+            None
         }
     };
-    let _entered = runtime.enter();
-    let listener = match TcpListener::from_std(listener) {
-        Ok(listener) => listener,
-        Err(error) => {
-            log(&format!("cannot listen for metrics on {address}: {error}"));
-            return None;
-        }
-    };
-    Some(runtime.spawn(async move {
-        tokio::select! {
-            () = serve(listener, handle) => {}
-            () = super::resources::run() => {}
-        }
-    }))
+    Some(Tasks { listener, sampler, upkeep })
 }
 
 /// Drains recorded histogram samples between scrapes, so they don't pile up when nothing scrapes.
@@ -108,8 +112,8 @@ pub(crate) async fn serve(listener: TcpListener, handle: PrometheusHandle) {
                 tokio::spawn(answer(stream, handle.clone()));
             }
             Err(error) => {
-                log(&format!("the metrics listener stopped: {error}"));
-                return;
+                log(&format!("cannot accept a metrics connection: {error}"));
+                continue;
             }
         }
     }
@@ -126,10 +130,10 @@ async fn answer(mut stream: TcpStream, handle: PrometheusHandle) -> io::Result<(
                 let method = request.method.unwrap_or("");
                 let path = request.path.unwrap_or("");
                 if method != "GET" && method != "HEAD" {
-                    return respond(&mut stream, "405 Method Not Allowed", b"", false).await;
+                    return respond(&mut stream, "405 Method Not Allowed").await;
                 }
                 if path != "/metrics" {
-                    return respond(&mut stream, "404 Not Found", b"", false).await;
+                    return respond(&mut stream, "404 Not Found").await;
                 }
                 let body = handle.render();
                 let head = format!(
@@ -143,7 +147,7 @@ async fn answer(mut stream: TcpStream, handle: PrometheusHandle) -> io::Result<(
                 return stream.shutdown().await;
             }
             Ok(httparse::Status::Partial) if pending.len() < MAX_HEAD => {}
-            _ => return respond(&mut stream, "400 Bad Request", b"", false).await,
+            _ => return respond(&mut stream, "400 Bad Request").await,
         }
         let read = tokio::time::timeout_at(by, stream.read_buf(&mut pending)).await;
         match read {
@@ -155,15 +159,11 @@ async fn answer(mut stream: TcpStream, handle: PrometheusHandle) -> io::Result<(
     }
 }
 
-async fn respond(stream: &mut TcpStream, status: &str, body: &[u8], head_only: bool) -> io::Result<()> {
+async fn respond(stream: &mut TcpStream, status: &str) -> io::Result<()> {
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(head.as_bytes()).await?;
-    if !head_only {
-        stream.write_all(body).await?;
-    }
     stream.shutdown().await
 }
 

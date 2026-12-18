@@ -426,24 +426,23 @@ impl Libtorrent {
     }
 
     fn stats(&mut self) {
-        let (mut down_rate, mut up_rate, mut peers, mut seeds, mut active_downloads, mut verified_bytes) =
-            (0u64, 0u64, 0u32, 0u32, 0u64, 0u64);
+        let mut totals = metrics::EngineStats::default();
         for (&id, t) in &self.torrents {
             let Ok(status) = self.session.status(id) else { continue };
             let sampled = sample(&status, t);
-            verified_bytes = verified_bytes.saturating_add(sampled.verified);
+            totals.verified_bytes = totals.verified_bytes.saturating_add(sampled.verified);
             if !status.paused {
                 let (piece_map, missing) = (piece_map(&self.session, id, t), missing(&self.session, id, t));
                 let stats = Stats { piece_map, missing, ..sampled };
-                down_rate = down_rate.saturating_add(stats.down_rate);
-                up_rate = up_rate.saturating_add(stats.up_rate);
-                peers = peers.saturating_add(stats.peers);
-                seeds = seeds.saturating_add(stats.seeds);
-                active_downloads = active_downloads.saturating_add(1);
+                totals.down_rate = totals.down_rate.saturating_add(stats.down_rate);
+                totals.up_rate = totals.up_rate.saturating_add(stats.up_rate);
+                totals.peers = totals.peers.saturating_add(stats.peers);
+                totals.seeds = totals.seeds.saturating_add(stats.seeds);
+                totals.active_downloads = totals.active_downloads.saturating_add(1);
                 self.events.push(EngineEvent::Stats { id, stats });
             }
         }
-        metrics::engine_stats(down_rate, up_rate, peers, seeds, active_downloads, verified_bytes);
+        metrics::engine_stats(totals);
     }
 
     fn report_paused(&mut self, id: TorrentId) {
