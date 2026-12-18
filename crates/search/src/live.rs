@@ -14,6 +14,7 @@ use futures_util::future::{BoxFuture, Shared};
 use futures_util::stream::FuturesUnordered;
 use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
 use tokio::net::UdpSocket;
+use tokio::sync::watch;
 use torrential_core::metrics::{self, LiveKind, LiveOutcome, TrackerOutcome, TrackerProtocol};
 use torrential_core::{Live, TorrentId};
 use url::Url;
@@ -91,6 +92,37 @@ fn tracker_key(tracker: &str) -> String {
     key
 }
 
+/// What is known of one shown release's live check.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CheckState {
+    /// Checks are on, but this release has not been chosen for one.
+    Unchecked,
+    /// Chosen for a check, waiting for a slot.
+    Queued,
+    /// A check is running.
+    Counting,
+    /// A check answered with trackers or DHT peers.
+    Positive,
+    /// A check answered and neither trackers nor the DHT answered.
+    Unreachable,
+    /// A cached check is older than its lifetime.
+    Expired,
+    /// Not checked by design: lawful, private, a locator without a hash, or checks off.
+    Uncheckable,
+}
+
+impl CheckState {
+    /// A check that has finished or is not needed.
+    pub fn settled(self) -> bool {
+        matches!(self, Self::Positive | Self::Unreachable | Self::Uncheckable)
+    }
+
+    /// A check that is queued or running.
+    pub fn in_flight(self) -> bool {
+        matches!(self, Self::Queued | Self::Counting)
+    }
+}
+
 type Check = Shared<BoxFuture<'static, Live>>;
 
 pub(crate) struct Checks {
@@ -99,6 +131,8 @@ pub(crate) struct Checks {
     http: Option<Http>,
     dht: RwLock<Option<Dht>>,
     kept: Mutex<HashMap<TorrentId, (Instant, Check)>>,
+    /// Bumped each time a check lands.
+    landed: watch::Sender<u64>,
     #[cfg(test)]
     started: Mutex<Vec<(TorrentId, Vec<String>)>>,
 }
@@ -114,9 +148,34 @@ impl Checks {
             http: None,
             dht: RwLock::default(),
             kept: Mutex::default(),
+            landed: watch::channel(0u64).0,
             #[cfg(test)]
             started: Mutex::default(),
         }
+    }
+
+    /// A receiver whose value changes each time a check lands.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.landed.subscribe()
+    }
+
+    /// What is known of a check of `id` now.
+    pub(crate) fn state(&self, id: TorrentId) -> CheckState {
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, check)) = kept.get(&id) {
+            return match check.peek() {
+                None => CheckState::Counting,
+                Some(live) if at.elapsed() < kept_for(*live) => {
+                    if *live == Live::Unreachable {
+                        CheckState::Unreachable
+                    } else {
+                        CheckState::Positive
+                    }
+                }
+                Some(_) => CheckState::Expired,
+            };
+        }
+        if self.top == 0 || self.http.is_none() { CheckState::Uncheckable } else { CheckState::Unchecked }
     }
 
     pub fn set_dht(&self, dht: Dht) {
@@ -154,7 +213,12 @@ impl Checks {
         self.started.lock().unwrap_or_else(|e| e.into_inner()).push((id, trackers.clone()));
         let task = tokio::spawn(count(http.detached(), dht, id, trackers));
         let check = task.map(|joined| joined.unwrap_or(Live::Unreachable)).boxed().shared();
-        kept.insert(id, (Instant::now(), check));
+        kept.insert(id, (Instant::now(), check.clone()));
+        let landed = self.landed.clone();
+        tokio::spawn(async move {
+            let _ = check.await;
+            landed.send_modify(|seen| *seen = seen.wrapping_add(1));
+        });
     }
 
     #[cfg(test)]
@@ -167,6 +231,7 @@ impl Checks {
         let check = futures_util::future::ready(live).boxed().shared();
         let _ = check.clone().now_or_never();
         self.kept.lock().unwrap().insert(id, (Instant::now(), check));
+        self.landed.send_modify(|seen| *seen = seen.wrapping_add(1));
     }
 }
 

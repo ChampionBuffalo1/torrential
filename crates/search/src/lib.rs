@@ -25,7 +25,7 @@ pub mod subtitles;
 mod terms;
 mod web_seeds;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -48,7 +48,7 @@ pub use crate::cache::ResultCache;
 pub use crate::http::Fetched;
 use crate::http::{FetchError, Http};
 use crate::live::Checks;
-pub use crate::live::Dht;
+pub use crate::live::{CheckState, Dht};
 use crate::sources::{Ctx, Failure, Source, Stores, archive_org};
 pub use crate::sources::{SavedLink, builtin, lawful};
 use crate::terms::Terms;
@@ -149,6 +149,9 @@ pub struct SourceInfo {
     pub lawful: bool,
 }
 
+/// What is known of each shown release's live check, by release ID.
+pub type CheckStates = HashMap<ReleaseId, CheckState>;
+
 /// A search under way, with answers merged and ranked like the final result.
 /// Pending sources follow the query's source order, or authority order when it
 /// names none.
@@ -156,6 +159,17 @@ pub struct SourceInfo {
 pub struct Progress {
     pub result: SearchResult,
     pub pending: Vec<String>,
+    /// The check state of each release in `result`.
+    pub checks: CheckStates,
+    /// True when only live checks changed since the last update.
+    pub check_only: bool,
+}
+
+/// A finished search's results and check states.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Snapshot {
+    pub result: SearchResult,
+    pub checks: CheckStates,
 }
 
 #[derive(Clone)]
@@ -254,15 +268,27 @@ impl Search {
 
     /// Like [`Search::search`], ranked for what `rank_for` returns each time results
     /// change, so a profile that becomes known during the search applies. Calls
-    /// `progress` each time sources answer while others are still pending. Answers that
-    /// arrive together make one call. A query with a wanted title searches each of the
-    /// title's queries at every source, and a source is pending until all have answered.
+    /// `progress` each time sources answer while others are still pending, when every
+    /// source has answered, and when live checks land. Answers that arrive together make
+    /// one call. A query with a wanted title searches each of the title's queries at
+    /// every source, and a source is pending until all have answered.
     pub async fn search_with_progress(
         &self,
         query: &SearchQuery,
         rank_for: impl Fn() -> Profile + Send,
-        mut progress: impl FnMut(Progress) + Send,
+        progress: impl FnMut(Progress) + Send,
     ) -> Result<SearchResult, Error> {
+        self.search_with_checks(query, rank_for, progress).await.map(|snapshot| snapshot.result)
+    }
+
+    /// Like [`Search::search_with_progress`], also answering each shown release's check
+    /// state.
+    pub async fn search_with_checks(
+        &self,
+        query: &SearchQuery,
+        rank_for: impl Fn() -> Profile + Send,
+        mut progress: impl FnMut(Progress) + Send,
+    ) -> Result<Snapshot, Error> {
         let started = Instant::now();
         let texts: Vec<Terms> = match &query.wanted {
             Some(wanted) => wanted.queries().iter().map(|text| Terms::parse(text)).collect(),
@@ -330,7 +356,8 @@ impl Search {
                 let checks = &self.inner.checks;
                 let elapsed = millis(started.elapsed());
                 let archive_org = self.inner.archive_org;
-                let (result, linked) = merged(query, rank_for(), terms, &answered, elapsed, checks, archive_org);
+                let (result, linked, states) =
+                    merged(query, rank_for(), terms, &answered, elapsed, checks, archive_org);
                 cache.remember(self.inner.saved_links(linked));
                 let pending = selected
                     .iter()
@@ -338,14 +365,17 @@ impl Search {
                     .filter(|(_, runs)| runs.iter().any(Option::is_none))
                     .map(|(s, _)| s.meta.name.clone())
                     .collect();
-                progress(Progress { result, pending });
+                progress(Progress { result, pending, checks: states, check_only: false });
             }
         }
         let runs: Vec<Run> = runs.into_iter().flatten().collect();
         let checks = &self.inner.checks;
+        let archive_org = self.inner.archive_org;
+        let mut landed = checks.subscribe();
+        let mut last_states: Option<CheckStates> = None;
         // Counts move releases into the top, so it is counted again until each there is.
-        for _ in 0..LIVE_ROUNDS {
-            let (_, linked) = merged(query, rank_for(), terms, &runs, 0, checks, self.inner.archive_org);
+        for round in 0..LIVE_ROUNDS {
+            let (result, linked, states) = merged(query, rank_for(), terms, &runs, 0, checks, archive_org);
             let counting: Vec<_> = linked
                 .iter()
                 .filter_map(|(release, _)| match release.id {
@@ -356,12 +386,31 @@ impl Search {
             if counting.is_empty() {
                 break;
             }
-            futures_util::future::join_all(counting).await;
+            if round == 0 {
+                cache.remember(self.inner.saved_links(linked));
+                progress(Progress { result, pending: Vec::new(), checks: states.clone(), check_only: false });
+                last_states = Some(states);
+            } else if last_states.as_ref() != Some(&states) {
+                cache.remember(self.inner.saved_links(linked));
+                progress(Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });
+                last_states = Some(states);
+            }
+            while counting.iter().any(|check| check.peek().is_none()) {
+                if landed.changed().await.is_err() {
+                    break;
+                }
+                let (result, linked, states) = merged(query, rank_for(), terms, &runs, 0, checks, archive_org);
+                if last_states.as_ref() != Some(&states) {
+                    cache.remember(self.inner.saved_links(linked));
+                    progress(Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });
+                    last_states = Some(states);
+                }
+            }
         }
         let elapsed = millis(started.elapsed());
-        let (result, linked) = assemble(query, rank_for(), terms, &runs, elapsed, checks, self.inner.archive_org)?;
+        let (result, linked, states) = assemble(query, rank_for(), terms, &runs, elapsed, checks, archive_org)?;
         cache.remember(self.inner.saved_links(linked));
-        Ok(result)
+        Ok(Snapshot { result, checks: states })
     }
 
     /// The `.torrent` link to download `release` from: its own, or the one an earlier engine
@@ -576,4 +625,86 @@ pub async fn record(config: &SearchConfig, source: &str, query: &str) -> Result<
         Err(failure) => format!("{failure:?}"),
     };
     Ok((outcome, inner.http.take_recorded()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::AnswerKey;
+    use crate::observation::{Identity, Observation, Peers, infohash};
+    use torrential_core::{Live, TorrentId};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_landing_wakes_a_search_after_its_sources_answered() {
+        let cache = ResultCache::new();
+        let config = SearchConfig { live_checks: 1, ..SearchConfig::default() };
+        let search = Search::new(&config, cache.clone()).unwrap();
+        let registry = search.inner.registry();
+        let source = registry.enabled.iter().find(|s| s.meta.name == "apibay").unwrap();
+        let hash = infohash(&"ab".repeat(20)).unwrap();
+        let id = hash.id();
+        let mut row = Observation::new(Identity::Hash { hash, torrent_url: None }, "Ubuntu 24.04 Desktop").unwrap();
+        row.peers = Some(Peers { seeders: 20, leechers: None });
+        let key = AnswerKey {
+            source: "apibay".into(),
+            scope: source.scope(),
+            text: "ubuntu".into(),
+            adult: false,
+            title: false,
+        };
+        cache.store(key, Arc::new(vec![row]), std::time::Instant::now());
+
+        let called = Arc::new(tokio::sync::Notify::new());
+        let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
+        let dht: Dht = {
+            let called = called.clone();
+            let ready = ready_rx.clone();
+            Arc::new(move |_: TorrentId| -> BoxFuture<'static, Option<u32>> {
+                called.notify_one();
+                let mut ready = ready.clone();
+                Box::pin(async move {
+                    let _ = ready.wait_for(|ready| *ready).await;
+                    Some(7)
+                })
+            })
+        };
+        search.set_dht(dht);
+
+        let query = SearchQuery { sources: vec!["apibay".into()], ..SearchQuery::new("ubuntu") };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let running = {
+            let search = search.clone();
+            let query = query.clone();
+            tokio::spawn(async move {
+                let profile = query.profile.clone();
+                search
+                    .search_with_checks(
+                        &query,
+                        move || profile.clone(),
+                        move |update| {
+                            let _ = tx.send(update);
+                        },
+                    )
+                    .await
+            })
+        };
+
+        let answered = rx.recv().await.unwrap();
+        assert!(answered.pending.is_empty());
+        assert!(!answered.check_only);
+        assert_eq!(answered.checks.get(&ReleaseId::Torrent(id)), Some(&CheckState::Counting));
+        assert_eq!(answered.result.releases[0].live, None);
+
+        called.notified().await;
+        ready_tx.send(true).unwrap();
+        let landed = rx.recv().await.unwrap();
+        assert!(landed.check_only);
+        assert_eq!(landed.checks.get(&ReleaseId::Torrent(id)), Some(&CheckState::Positive));
+        assert_eq!(landed.result.releases[0].live, Some(Live::Dht { peers: 7 }));
+        assert_eq!((landed.result.releases[0].seeders, landed.result.releases[0].leechers), (Some(7), None));
+
+        let snapshot = running.await.unwrap().unwrap();
+        assert_eq!(snapshot.checks.get(&ReleaseId::Torrent(id)), Some(&CheckState::Positive));
+        assert_eq!(snapshot.result.releases[0].live, Some(Live::Dht { peers: 7 }));
+    }
 }

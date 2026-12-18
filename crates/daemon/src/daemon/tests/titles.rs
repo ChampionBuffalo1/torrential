@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 #[cfg(unix)]
@@ -13,14 +14,18 @@ use torrential_core::error::Details;
 use torrential_core::protocol::{Request, Response, TitleRequest};
 use torrential_core::title::Span;
 use torrential_core::{
-    AttemptEvent, Category, Check, Error, ErrorCode, Job, LocatorId, Player, Release, ReleaseId, TitleLink, TorrentId,
+    AttemptEvent, Category, Check, Error, ErrorCode, Job, Live, LocatorId, Player, Release, ReleaseId, SearchQuery,
+    TitleLink, TorrentId,
 };
+use torrential_search::CheckState;
 
 use super::super::admission::GIB;
+use super::super::downloads::{self, Answer};
 use super::super::engine_port::EngineEvent;
 use super::super::fake::{self, Swarm};
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Finish, Hold, Origin, PlayCommand, Source, TitlePlay};
+use super::super::search_port::Progress;
 use super::super::titles::attempt::{self, PlayTitle};
 use super::super::titles::{Timing, catalog_port};
 use super::web::post;
@@ -1538,4 +1543,66 @@ async fn with_prefetch_next_set_a_search_still_runs_when_no_held_pack_covers_the
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(h.search.searches(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_walk_wakes_when_a_live_check_completes() {
+    let film = torrent(0xb1, "Night.of.the.Living.Dead.1968.720p.BluRay.x264", &[("Night.1968.720p.mp4", 2 * GIB)]);
+    let fair = listed(&film, "knaben", Some(9));
+    let mut checked = fair.clone();
+    checked.seeders = Some(40);
+    checked.live = Some(Live::Dht { peers: 40 });
+    checked.swarm = Some(torrential_core::Swarm::Strong);
+    checked.span = Some(Span::Film);
+    let search = fake::Search::scripted(vec![fair], vec![fake::Source::answers("knaben", 0)], BTreeMap::new());
+    search.script_check(Duration::from_millis(10), checked, CheckState::Positive);
+    search.set_finish_delay(Duration::from_secs(30));
+    let h = Harness::with_outside(search, Outside { timing: PATIENT, ..Outside::default() });
+    h.swarm.publish(film.clone());
+    h.swarm.set_rate(GIB);
+    let steps = tokio::time::timeout(Duration::from_secs(10), h.play_title("tt0063350", None, None))
+        .await
+        .expect("the check update woke the walk before its final result");
+    assert_eq!(
+        steps.last().unwrap(),
+        &format!("playing tt0063350 {} file 0 at null", &film.info_hash.id().to_hex()[..6])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_only_updates_are_not_recorded() {
+    let final_torrent = torrent(0xb2, "night final", &[("night final.mp4", GIB)]);
+    let checked_torrent = torrent(0xb3, "night checked", &[("night checked.mp4", GIB)]);
+    let final_release = listed(&final_torrent, "fake", Some(10));
+    let checked_release = listed(&checked_torrent, "fake", Some(10));
+    let search =
+        fake::Search::scripted(vec![final_release.clone()], vec![fake::Source::answers("fake", 0)], BTreeMap::new());
+    search.script_check(Duration::ZERO, checked_release.clone(), CheckState::Positive);
+    let h = Harness::with_search(search);
+    let query = SearchQuery { sources: vec!["fake".into()], ..SearchQuery::new("night") };
+    let mut searching = downloads::Searching::start(&h.running.ctx, query);
+    let mut saw_check = false;
+    loop {
+        match searching.next().await {
+            Answer::SoFar(Progress { result, checks, check_only, .. }) => {
+                if check_only {
+                    saw_check = true;
+                    assert!(result.releases.iter().any(|release| release.id == checked_release.id));
+                    assert_eq!(checks.get(&checked_release.id), Some(&CheckState::Positive));
+                }
+            }
+            Answer::Done(Ok(snapshot)) => {
+                assert_eq!(snapshot.result.releases[0].id, final_release.id);
+                break;
+            }
+            Answer::Done(Err(error)) => panic!("the search failed: {error:?}"),
+        }
+    }
+    assert!(saw_check, "the check update was delivered");
+    let _ = h.status().await;
+    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
+    let mut stmt = conn.prepare("SELECT id FROM results").unwrap();
+    let ids: Vec<String> = stmt.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+    assert!(ids.contains(&final_release.id.to_ref()));
+    assert!(!ids.contains(&checked_release.id.to_ref()), "a check-only update writes no result");
 }

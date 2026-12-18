@@ -10,12 +10,12 @@ use torrential_core::{
 };
 
 use crate::classify;
-use crate::live::{Checks, order_trackers};
+use crate::live::{CheckState, Checks, order_trackers};
 use crate::observation::{Identity, Item, Observation, VideoFile, build_magnet};
 use crate::rank::{self, FAKE_MBPS};
 use crate::sources::{Failure, SourceMeta};
 use crate::terms::{Relevance, Terms};
-use crate::{ArchiveOrg, Privacy};
+use crate::{ArchiveOrg, CheckStates, Privacy};
 
 const MAX_TRACKERS: usize = 32;
 
@@ -49,12 +49,12 @@ pub(crate) fn assemble(
     elapsed_ms: u32,
     checks: &Checks,
     archive_org: ArchiveOrg,
-) -> Result<(SearchResult, Vec<Linked>), Error> {
-    let (result, linked) = merged(query, profile, terms, runs, elapsed_ms, checks, archive_org);
+) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
+    let (result, linked, states) = merged(query, profile, terms, runs, elapsed_ms, checks, archive_org);
     if !result.sources.iter().any(|r| r.outcome.is_ok()) {
         return Err(all_failed(result.sources));
     }
-    Ok((result, linked))
+    Ok((result, linked, states))
 }
 
 pub(crate) fn merged(
@@ -65,7 +65,7 @@ pub(crate) fn merged(
     elapsed_ms: u32,
     checks: &Checks,
     archive_org: ArchiveOrg,
-) -> (SearchResult, Vec<Linked>) {
+) -> (SearchResult, Vec<Linked>, CheckStates) {
     let mut runs: Vec<&Run> = runs.iter().collect();
     runs.sort_by(|a, b| (a.source.authority, &a.source.name).cmp(&(b.source.authority, &b.source.name)));
     let sources: Vec<SourceReport> = runs.chunk_by(|a, b| a.source.name == b.source.name).map(report).collect();
@@ -86,12 +86,28 @@ pub(crate) fn merged(
             checks.start(id, trackers);
         }
     }
+    for c in &mut kept {
+        c.check = check_state(c, checks);
+    }
     let total = u32::try_from(kept.len()).unwrap_or(u32::MAX);
     kept.truncate(query.limit.into());
+    let states: CheckStates = kept.iter().map(|c| (c.release.id, c.check)).collect();
     let releases = kept.iter().map(Candidate::shown).collect();
     let query = SearchQuery { profile, ..query.clone() };
     let result = SearchResult { query, releases, total, hidden_adult, sources, elapsed_ms };
-    (result, kept.into_iter().map(|c| (c.release, c.private_url)).collect())
+    (result, kept.into_iter().map(|c| (c.release, c.private_url)).collect(), states)
+}
+
+/// What is known of a candidate's check: lawful, private-tracker, and locator rows are not
+/// checked by design; the rest follow the shared checks.
+fn check_state(c: &Candidate, checks: &Checks) -> CheckState {
+    if c.lawful || c.privacy == Privacy::Private {
+        return CheckState::Uncheckable;
+    }
+    match c.release.id {
+        ReleaseId::Torrent(id) => checks.state(id),
+        ReleaseId::Locator(_) => CheckState::Uncheckable,
+    }
 }
 
 /// One source's report over its runs, one for each of a title's queries.
@@ -148,6 +164,8 @@ pub(crate) struct Candidate {
     extra: bool,
     pub(crate) downloads: Option<u64>,
     pub(crate) lawful: bool,
+    /// What is known of its live check.
+    check: CheckState,
     pub(crate) quality: Quality,
     pub(crate) resolution: Option<Resolution>,
     pub(crate) arches: Vec<Arch>,
@@ -346,6 +364,7 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms) -> Candidate {
         extra,
         downloads: group.iter().filter_map(|(_, o)| o.downloads).max(),
         lawful: group.iter().any(|(s, _)| s.lawful),
+        check: CheckState::Unchecked,
         quality,
         resolution,
         arches,

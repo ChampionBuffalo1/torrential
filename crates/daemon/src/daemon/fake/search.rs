@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use torrential_core::{
     Error, ErrorCode, HexPrefix, Profile, Release, ReleaseId, SearchQuery, SearchResult, SourceOutcome, SourceReport,
 };
-use torrential_search::{SearchConfig, rank};
+use torrential_search::{CheckState, CheckStates, SearchConfig, Snapshot, rank};
 
 use crate::daemon::BoxFuture;
 use crate::daemon::search_port::{Fetched, Progress, RankFor, SavedLink, SearchPort};
@@ -29,6 +29,18 @@ struct State {
     /// The profile the last answer was ranked for.
     ranked_for: Option<Profile>,
     reconfigured: Option<SearchConfig>,
+    /// Check updates sent after the sources answer, before the final result.
+    check_updates: Vec<(Duration, Release, CheckState)>,
+    /// How long the search waits after its check updates before answering.
+    finish_delay: Duration,
+}
+
+struct Parts {
+    catalog: Vec<Release>,
+    script: Vec<Source>,
+    delay: Duration,
+    check_updates: Vec<(Duration, Release, CheckState)>,
+    finish_delay: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +79,8 @@ impl Search {
             fetched: Vec::new(),
             ranked_for: None,
             reconfigured: None,
+            check_updates: Vec::new(),
+            finish_delay: Duration::ZERO,
         })))
     }
 
@@ -106,10 +120,26 @@ impl Search {
         self.0.lock().unwrap().delay = delay;
     }
 
-    fn parts(&self) -> (Vec<Release>, Vec<Source>, Duration) {
+    #[cfg(test)]
+    pub fn script_check(&self, after: Duration, release: Release, state: CheckState) {
+        self.0.lock().unwrap().check_updates.push((after, release, state));
+    }
+
+    #[cfg(test)]
+    pub fn set_finish_delay(&self, delay: Duration) {
+        self.0.lock().unwrap().finish_delay = delay;
+    }
+
+    fn parts(&self) -> Parts {
         let mut state = self.0.lock().unwrap();
         state.searches += 1;
-        (state.catalog.clone(), state.script.clone(), state.delay)
+        Parts {
+            catalog: state.catalog.clone(),
+            script: state.script.clone(),
+            delay: state.delay,
+            check_updates: state.check_updates.clone(),
+            finish_delay: state.finish_delay,
+        }
     }
 
     fn remember(&self, result: SearchResult) -> SearchResult {
@@ -161,15 +191,19 @@ fn compose(
     SearchResult { query, releases, total, hidden_adult: 0, sources, elapsed_ms: elapsed.as_millis() as u32 }
 }
 
+fn uncheckable(result: &SearchResult) -> CheckStates {
+    result.releases.iter().map(|r| (r.id, CheckState::Uncheckable)).collect()
+}
+
 impl SearchPort for Search {
     fn search_stream<'a>(
         &'a self,
         query: SearchQuery,
         rank_for: RankFor<'a>,
         progress: mpsc::UnboundedSender<Progress>,
-    ) -> BoxFuture<'a, Result<SearchResult, Error>> {
+    ) -> BoxFuture<'a, Result<Snapshot, Error>> {
         Box::pin(async move {
-            let (catalog, script, delay) = self.parts();
+            let Parts { catalog, script, delay, check_updates, finish_delay } = self.parts();
             tokio::time::sleep(delay).await;
             let started = tokio::time::Instant::now();
             for answered in 1..script.len() {
@@ -178,12 +212,37 @@ impl SearchPort for Search {
                     compose(&catalog, &script[..answered], query.clone(), rank_for(), delay + started.elapsed());
                 let result = self.remember(partial);
                 let pending = script[answered..].iter().map(|s| s.name.clone()).collect();
-                let _ = progress.send(Progress { result, pending });
+                let checks = uncheckable(&result);
+                let _ = progress.send(Progress { result, pending, checks, check_only: false });
             }
             if let Some(last) = script.last() {
                 tokio::time::sleep_until(started + last.after).await;
             }
-            Ok(self.remember(compose(&catalog, &script, query, rank_for(), delay + started.elapsed())))
+            let mut live = compose(&catalog, &script, query.clone(), rank_for(), delay + started.elapsed());
+            let mut states = CheckStates::new();
+            for (after, release, state) in check_updates {
+                tokio::time::sleep(after).await;
+                let id = release.id;
+                if let Some(slot) = live.releases.iter_mut().find(|r| r.id == id) {
+                    *slot = release;
+                } else {
+                    live.releases.push(release);
+                }
+                states.insert(id, state);
+                let checks = live
+                    .releases
+                    .iter()
+                    .map(|r| (r.id, states.get(&r.id).copied().unwrap_or(CheckState::Uncheckable)))
+                    .collect();
+                let result = self.remember(live.clone());
+                let _ = progress.send(Progress { result, pending: Vec::new(), checks, check_only: true });
+            }
+            if !finish_delay.is_zero() {
+                tokio::time::sleep(finish_delay).await;
+            }
+            let result = self.remember(compose(&catalog, &script, query, rank_for(), delay + started.elapsed()));
+            let checks = uncheckable(&result);
+            Ok(Snapshot { result, checks })
         })
     }
 
