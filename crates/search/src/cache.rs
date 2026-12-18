@@ -245,7 +245,7 @@ impl ResultCache {
                         if !state.flights.contains_key(&key) {
                             let fetch = fetch.take().expect("a fetch for a background refresh");
                             metrics::title_cache_event(CacheEvent::RefreshStart);
-                            self.start_flight(&mut state, &key, fetch, true);
+                            let _ = self.start_flight(&mut state, &key, fetch, true);
                         }
                         record_search_finished(&key.source, &Answer::Cached(rows.clone()), true, Duration::ZERO);
                         return (Answer::Cached(rows), true);
