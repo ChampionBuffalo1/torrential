@@ -15,6 +15,7 @@ use torrential_search::catalog::CatalogConfig;
 use torrential_search::subtitles::SubtitleConfig;
 use torrential_search::{ArchiveOrg, Privacy, SearchConfig, TorznabConfig};
 
+use crate::daemon::names::{local_address, tailnet_range};
 use crate::env::{Env, hooks};
 use crate::fsutil::{Writes, write_atomic, write_private};
 use crate::paths::Paths;
@@ -693,9 +694,7 @@ fn torznab_item(entry: &IndexerEntry, indent: usize) -> String {
         Key::Env(var) => format!("{inner}api_key_env: {}\n", scalar(var)),
     };
     let privacy = match entry.privacy {
-        Some(Privacy::Public) => format!("{inner}privacy: public\n"),
-        Some(Privacy::Private) => format!("{inner}privacy: private\n"),
-        Some(Privacy::Unknown) => format!("{inner}privacy: unknown\n"),
+        Some(privacy) => format!("{inner}privacy: {}\n", privacy.as_str()),
         None => String::new(),
     };
     format!("{dash}- name: {}\n{inner}url: {}\n{key}{privacy}", scalar(&entry.name), scalar(&entry.url))
@@ -1205,22 +1204,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
 }
 
 fn metrics_bind_allowed(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => {
-            let [a, b, ..] = v.octets();
-            v.is_loopback()
-                || v.is_link_local()
-                || v.is_unspecified()
-                || a == 10
-                || (a == 172 && (16..=31).contains(&b))
-                || (a == 192 && b == 168)
-                || (a == 100 && (64..=127).contains(&b))
-        }
-        IpAddr::V6(v) => {
-            let first = v.segments()[0];
-            v.is_loopback() || v.is_unspecified() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-        }
-    }
+    local_address(ip) || matches!(ip, IpAddr::V4(ip) if tailnet_range(ip))
 }
 
 /// A whole percent from 1% to 99%.

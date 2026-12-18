@@ -46,7 +46,7 @@ const MOST_KEPT: usize = 4096;
 pub(crate) const MOST_TRACKERS: usize = 8;
 /// Reliable public trackers, asked first.
 const GOOD_TRACKERS: [&str; 3] = ["tracker.opentrackr.org", "tracker.torrent.eu.org", "tracker.dler.org"];
-/// Hosts that no longer answer, left out.
+/// Hosts that no longer answer. Indexers still list them in their own answers (knaben, nyaa).
 const DEAD_TRACKERS: [&str; 7] = [
     "exodus.desync",
     "glotorrents",
@@ -443,7 +443,6 @@ fn kept_for(live: Live) -> Duration {
 async fn count(http: Http, dht: Option<Dht>, id: TorrentId, trackers: Vec<String>) -> Live {
     let started = tokio::time::Instant::now();
     let deadline = started + WITHIN;
-    let trackers = order_trackers(trackers.iter());
     let scrapes = trackers.iter().take(MOST_TRACKERS).map(|tracker| scrape(&http, tracker, id, deadline)).collect();
     let peers = async {
         match dht {
@@ -495,16 +494,6 @@ fn live_outcome(live: Live, timed_out: bool) -> LiveOutcome {
     }
 }
 
-fn tracker_live_outcome(answer: Option<(u32, u32)>, timed_out: bool) -> LiveOutcome {
-    match answer {
-        Some((seeders, _)) if seeders > 0 => LiveOutcome::PositiveTrackers,
-        Some((_, leechers)) if leechers > 0 => LiveOutcome::ZeroWithLeechers,
-        Some(_) => LiveOutcome::Unreachable,
-        None if timed_out => LiveOutcome::Timeout,
-        None => LiveOutcome::Unreachable,
-    }
-}
-
 /// The trackers' best answer, taken [`MORE_TRACKERS`] after the last strong positive one, or the
 /// DHT's peers when no tracker does. A weak or zero answer does not stop the wait for a better
 /// tracker; only a strong positive answer starts the quiet window. A `(0, 0)` answer means the
@@ -549,7 +538,6 @@ async fn settled(
 }
 
 async fn scrape(http: &Http, tracker: &str, id: TorrentId, deadline: tokio::time::Instant) -> Option<(u32, u32)> {
-    let started = tokio::time::Instant::now();
     let Ok(url) = Url::parse(tracker) else { return None };
     let protocol = match url.scheme() {
         "udp" => TrackerProtocol::Udp,
@@ -566,7 +554,6 @@ async fn scrape(http: &Http, tracker: &str, id: TorrentId, deadline: tokio::time
             None => None,
         },
     };
-    let elapsed = started.elapsed();
     let timed_out = tokio::time::Instant::now() >= deadline;
     let outcome = match answer {
         Some((seeders, _)) if seeders > 0 => TrackerOutcome::Positive,
@@ -576,7 +563,6 @@ async fn scrape(http: &Http, tracker: &str, id: TorrentId, deadline: tokio::time
         None => TrackerOutcome::Unreachable,
     };
     metrics::tracker_scrape(protocol, outcome);
-    metrics::live_check(LiveKind::Tracker, tracker_live_outcome(answer, timed_out), elapsed.as_secs_f64());
     answer
 }
 

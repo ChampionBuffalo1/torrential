@@ -7,6 +7,7 @@ pub const TITLE_PLAY_DURATION_SECONDS: &str = "torrential_title_play_duration_se
 pub const TITLE_PLAY_TIME_TO_PLAYING_SECONDS: &str = "torrential_title_play_time_to_playing_seconds";
 pub const TITLE_PLAY_TIME_TO_FIRST_TRIAL_SECONDS: &str = "torrential_title_play_time_to_first_trial_seconds";
 pub const TORRENT_FETCH_DURATION_SECONDS: &str = "torrential_torrent_fetch_duration_seconds";
+pub const FFMPEG_FETCH_DURATION_SECONDS: &str = "torrential_ffmpeg_fetch_duration_seconds";
 pub const TITLE_PLAY_ATTEMPTS_TOTAL: &str = "torrential_title_play_attempts_total";
 pub const TITLE_PLAY_CHOSEN_SEEDERS: &str = "torrential_title_play_chosen_seeders";
 pub const FIRST_LISTED_DELAY_SECONDS: &str = "torrential_first_listed_delay_seconds";
@@ -39,7 +40,6 @@ pub const HTTP_REQUEST_DURATION_SECONDS: &str = "torrential_http_request_duratio
 pub const HTTP_REQUESTS_TOTAL: &str = "torrential_http_requests_total";
 pub const HTTP_RESPONSE_BYTES_TOTAL: &str = "torrential_http_response_bytes_total";
 pub const PLAYER_REPORTS_TOTAL: &str = "torrential_player_reports_total";
-pub const PLAYER_REPORTS_DROPPED_TOTAL: &str = "torrential_player_reports_dropped_total";
 pub const PROCESS_CPU_SECONDS_TOTAL: &str = "process_cpu_seconds_total";
 pub const PROCESS_RESIDENT_MEMORY_BYTES: &str = "process_resident_memory_bytes";
 pub const PROCESS_VIRTUAL_MEMORY_BYTES: &str = "process_virtual_memory_bytes";
@@ -115,6 +115,13 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Histogram,
         help: "Time fetching a release's source details, in seconds.",
         labels: &["kind", "outcome"],
+        buckets: FETCH_BUCKETS,
+    },
+    Metric {
+        name: FFMPEG_FETCH_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time fetching the ffmpeg build, in seconds.",
+        labels: &["outcome"],
         buckets: FETCH_BUCKETS,
     },
     Metric {
@@ -342,15 +349,8 @@ pub const METRICS: &[Metric] = &[
         buckets: &[],
     },
     Metric {
-        name: PLAYER_REPORTS_DROPPED_TOTAL,
-        kind: MetricKind::Counter,
-        help: "Player reports dropped by throttling.",
-        labels: &[],
-        buckets: &[],
-    },
-    Metric {
         name: PROCESS_CPU_SECONDS_TOTAL,
-        kind: MetricKind::Counter,
+        kind: MetricKind::Gauge,
         help: "Total user and system CPU time spent in seconds.",
         labels: &[],
         buckets: &[],
@@ -378,7 +378,7 @@ pub const METRICS: &[Metric] = &[
     },
     Metric {
         name: FFMPEG_CPU_SECONDS_TOTAL,
-        kind: MetricKind::Counter,
+        kind: MetricKind::Gauge,
         help: "Total CPU time of ffmpeg and ffprobe children, in seconds.",
         labels: &[],
         buckets: &[],
@@ -392,7 +392,7 @@ pub const METRICS: &[Metric] = &[
     },
     Metric {
         name: HOST_CPU_SECONDS_TOTAL,
-        kind: MetricKind::Counter,
+        kind: MetricKind::Gauge,
         help: "Host CPU time not idle, in seconds.",
         labels: &[],
         buckets: &[],
@@ -428,7 +428,7 @@ pub const METRICS: &[Metric] = &[
     },
     Metric {
         name: CGROUP_CPU_SECONDS_TOTAL,
-        kind: MetricKind::Counter,
+        kind: MetricKind::Gauge,
         help: "Cgroup CPU time in seconds.",
         labels: &[],
         buckets: &[],
@@ -465,21 +465,38 @@ pub fn histogram_buckets() -> impl Iterator<Item = (&'static str, &'static [f64]
     METRICS.iter().filter(|metric| metric.kind == MetricKind::Histogram).map(|metric| (metric.name, metric.buckets))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metric_names_are_unique_and_their_labels_are_named() {
+        let mut names = std::collections::HashSet::new();
+        for metric in METRICS {
+            assert!(names.insert(metric.name), "duplicate metric {}", metric.name);
+            let mut labels = std::collections::HashSet::new();
+            for label in metric.labels {
+                assert!(labels.insert(*label), "{} repeats label {label}", metric.name);
+                assert!(
+                    label.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
+                    "{} has an invalid label {label}",
+                    metric.name
+                );
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     Total,
     Catalog,
     SearchWait,
-    ChooseWait,
     LocatorFetch,
-    FileList,
     Metadata,
     FirstTrial,
     FirstPiece,
     Start,
-    FirstBytes,
-    PrefetchHead,
-    CacheRefresh,
 }
 
 impl Phase {
@@ -488,16 +505,11 @@ impl Phase {
             Self::Total => "total",
             Self::Catalog => "catalog",
             Self::SearchWait => "search_wait",
-            Self::ChooseWait => "choose_wait",
             Self::LocatorFetch => "locator_fetch",
-            Self::FileList => "file_list",
             Self::Metadata => "metadata",
             Self::FirstTrial => "first_trial",
             Self::FirstPiece => "first_piece",
             Self::Start => "start",
-            Self::FirstBytes => "first_bytes",
-            Self::PrefetchHead => "prefetch_head",
-            Self::CacheRefresh => "cache_refresh",
         }
     }
 }
@@ -730,7 +742,6 @@ impl SearchCached {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LiveKind {
-    Tracker,
     Dht,
     Combined,
 }
@@ -738,7 +749,6 @@ pub enum LiveKind {
 impl LiveKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Tracker => "tracker",
             Self::Dht => "dht",
             Self::Combined => "combined",
         }
@@ -1116,6 +1126,10 @@ pub fn torrent_fetch(kind: FetchKind, outcome: FetchOutcome, secs: f64) {
     .record(secs);
 }
 
+pub fn ffmpeg_fetch(outcome: FetchOutcome, secs: f64) {
+    metrics::histogram!(FFMPEG_FETCH_DURATION_SECONDS, "outcome" => outcome.as_str()).record(secs);
+}
+
 pub fn title_play_attempt(result: AttemptResult, reason: AttemptReason) {
     metrics::counter!(
         TITLE_PLAY_ATTEMPTS_TOTAL,
@@ -1192,13 +1206,23 @@ pub fn title_cache_refresh_duration(secs: f64) {
     metrics::histogram!(TITLE_CACHE_REFRESH_DURATION_SECONDS).record(secs);
 }
 
-pub fn engine_stats(down_rate: u64, up_rate: u64, peers: u32, seeds: u32, active_downloads: u64, verified_bytes: u64) {
-    metrics::gauge!(DOWNLOAD_RATE_BYTES_PER_SECOND).set(down_rate as f64);
-    metrics::gauge!(UPLOAD_RATE_BYTES_PER_SECOND).set(up_rate as f64);
-    metrics::gauge!(PEERS).set(f64::from(peers));
-    metrics::gauge!(SEEDS).set(f64::from(seeds));
-    metrics::gauge!(ACTIVE_DOWNLOADS).set(active_downloads as f64);
-    metrics::gauge!(VERIFIED_BYTES).set(verified_bytes as f64);
+#[derive(Clone, Copy, Default, Debug)]
+pub struct EngineStats {
+    pub down_rate: u64,
+    pub up_rate: u64,
+    pub peers: u32,
+    pub seeds: u32,
+    pub active_downloads: u64,
+    pub verified_bytes: u64,
+}
+
+pub fn engine_stats(stats: EngineStats) {
+    metrics::gauge!(DOWNLOAD_RATE_BYTES_PER_SECOND).set(stats.down_rate as f64);
+    metrics::gauge!(UPLOAD_RATE_BYTES_PER_SECOND).set(stats.up_rate as f64);
+    metrics::gauge!(PEERS).set(f64::from(stats.peers));
+    metrics::gauge!(SEEDS).set(f64::from(stats.seeds));
+    metrics::gauge!(ACTIVE_DOWNLOADS).set(stats.active_downloads as f64);
+    metrics::gauge!(VERIFIED_BYTES).set(stats.verified_bytes as f64);
 }
 
 pub fn stream_lead(secs: f64) {
@@ -1268,17 +1292,10 @@ pub fn http_request(method: HttpMethod, route: HttpRouteClass, status: HttpStatu
 
 pub fn player_report(result: PlayerReportResult) {
     metrics::counter!(PLAYER_REPORTS_TOTAL, "result" => result.as_str()).increment(1);
-    if result == PlayerReportResult::Dropped {
-        metrics::counter!(PLAYER_REPORTS_DROPPED_TOTAL).increment(1);
-    }
-}
-
-fn whole_seconds(secs: f64) -> u64 {
-    if secs.is_finite() && secs > 0.0 { secs.floor() as u64 } else { 0 }
 }
 
 pub fn process_cpu_seconds(secs: f64) {
-    metrics::counter!(PROCESS_CPU_SECONDS_TOTAL).absolute(whole_seconds(secs));
+    metrics::gauge!(PROCESS_CPU_SECONDS_TOTAL).set(secs);
 }
 
 pub fn process_resident_memory(bytes: u64) {
@@ -1294,7 +1311,7 @@ pub fn process_threads(threads: u64) {
 }
 
 pub fn ffmpeg_cpu_seconds(secs: f64) {
-    metrics::counter!(FFMPEG_CPU_SECONDS_TOTAL).absolute(whole_seconds(secs));
+    metrics::gauge!(FFMPEG_CPU_SECONDS_TOTAL).set(secs);
 }
 
 pub fn ffmpeg_resident_memory(bytes: u64) {
@@ -1302,7 +1319,7 @@ pub fn ffmpeg_resident_memory(bytes: u64) {
 }
 
 pub fn host_cpu_seconds(secs: f64) {
-    metrics::counter!(HOST_CPU_SECONDS_TOTAL).absolute(whole_seconds(secs));
+    metrics::gauge!(HOST_CPU_SECONDS_TOTAL).set(secs);
 }
 
 pub fn host_memory(total_bytes: u64, available_bytes: u64) {
@@ -1323,7 +1340,7 @@ pub fn cgroup_memory_limit(bytes: u64) {
 }
 
 pub fn cgroup_cpu_seconds(secs: f64) {
-    metrics::counter!(CGROUP_CPU_SECONDS_TOTAL).absolute(whole_seconds(secs));
+    metrics::gauge!(CGROUP_CPU_SECONDS_TOTAL).set(secs);
 }
 
 pub fn cgroup_cpu_cores(cores: f64) {

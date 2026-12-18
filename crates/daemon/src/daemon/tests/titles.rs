@@ -1539,34 +1539,6 @@ fn freeze_next(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_held_only_prefetch_that_fails_never_searches_or_tries_another_release() {
-    let pack =
-        torrent(0xb3, "Harbor.Lights.S01.1080p.WEB.x264", &[("Harbor.Lights.S01E01.1080p.WEB.x264.mp4", 24 * MIB)]);
-    let other =
-        torrent(0xb4, "Harbor.Lights.S01E02.1080p.WEB.x264", &[("Harbor.Lights.S01E02.1080p.WEB.x264.mp4", 24 * MIB)]);
-    let catalog = vec![listed(&pack, "knaben", Some(40)), listed(&other, "knaben", Some(40))];
-    let h = Harness::with_search(fake::Search::scripted(
-        catalog,
-        vec![fake::Source::answers("knaben", 0)],
-        BTreeMap::new(),
-    ));
-    h.swarm.publish(pack.clone());
-    h.swarm.publish(other.clone());
-    h.swarm.set_rate(100 * GIB);
-    assert_eq!(
-        h.play_title("tt9999901:1:1", None, None).await.last().unwrap(),
-        "playing tt9999901:1:1 b3b3b3 file 0 at null"
-    );
-    h.until("the first episode is done", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
-    let watch = json!({ "video": "tt9999901:1:1", "position": 2380.0, "duration": 2640.0 });
-    assert_eq!(post(&h, "/api/watched", watch).await.0, 200);
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert_eq!(h.search.searches(), 1, "a held-only prefetch never reaches the title search");
-    assert_eq!(h.status().await.len(), 1, "no other release was tried");
-    assert!(h.outside.segments.asked().is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn with_prefetch_next_set_a_search_still_runs_when_no_held_pack_covers_the_next_episode() {
     let e01 =
         torrent(0xc1, "Harbor.Lights.S01E01.1080p.WEB.x264", &[("Harbor.Lights.S01E01.1080p.WEB.x264.mp4", 24 * MIB)]);

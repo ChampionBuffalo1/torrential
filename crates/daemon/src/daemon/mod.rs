@@ -222,7 +222,7 @@ pub struct Running {
     pub owner: tokio::task::JoinHandle<Ended>,
     pub engine: std::thread::JoinHandle<()>,
     pub http: tokio::task::JoinHandle<()>,
-    pub metrics: Option<tokio::task::JoinHandle<()>>,
+    pub(crate) metrics: Option<metrics::Tasks>,
 }
 
 /// Where the engine listens: the first of `ports` that is free, else any. It writes the port it
