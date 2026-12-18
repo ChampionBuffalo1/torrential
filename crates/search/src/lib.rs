@@ -248,8 +248,8 @@ impl Search {
         match release.id {
             ReleaseId::Torrent(id) => return Ok(self.inner.locators.cached_by_torrent(&id)),
             ReleaseId::Locator(id) => {
-                if let Some(cached) = self.inner.locators.peek_by_locator(&id) {
-                    return cached.map(Some);
+                if let Some(found) = self.inner.locators.cached_by_locator(&id) {
+                    return Ok(Some(found));
                 }
             }
         }
@@ -676,18 +676,11 @@ impl Inner {
                 continue;
             };
             let saved_here = saved.as_ref().filter(|saved| saved.source == name);
-            let raw_url = match saved_here {
-                Some(saved) => match source.link(saved) {
-                    Some(url) => url,
-                    None => match &release.torrent_url {
-                        Some(raw) => raw.clone(),
-                        None => continue,
-                    },
-                },
-                None => match &release.torrent_url {
-                    Some(raw) => raw.clone(),
-                    None => continue,
-                },
+            // The link as the source gave it comes first, as `torrent_url` fetches it.
+            let raw_url = match (&release.torrent_url, saved_here.and_then(|saved| source.link(saved))) {
+                (Some(raw), _) => raw.clone(),
+                (None, Some(url)) => url,
+                (None, None) => continue,
             };
             let mut candidates = Vec::new();
             if let Some(page) = release.info_url.as_deref() {
