@@ -44,152 +44,112 @@ pub(crate) fn vet(terms: &Terms, rows: Vec<Observation>) -> Result<Vec<Observati
 
 pub(crate) type Linked = (Release, Option<String>);
 
-#[cfg(test)]
-pub(crate) fn assemble(
-    query: &SearchQuery,
-    profile: Profile,
-    terms: &Terms,
-    runs: &[Run],
-    elapsed_ms: u32,
-    checks: &Checks,
-    archive_org: ArchiveOrg,
-) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    assemble_using(query, profile, terms, runs, elapsed_ms, checks, &LocatorCache::default(), archive_org)
+/// Everything one merge needs besides the profile and how long the search has run.
+pub(crate) struct MergeContext<'a> {
+    pub query: &'a SearchQuery,
+    pub terms: &'a Terms,
+    pub runs: &'a [Run],
+    pub checks: &'a Checks,
+    pub locators: &'a LocatorCache,
+    pub archive_org: ArchiveOrg,
+    pub priority: CheckPriority,
 }
 
-#[cfg(test)]
-#[expect(clippy::too_many_arguments, reason = "mirrors assemble_for with a locator cache")]
-pub(crate) fn assemble_using(
-    query: &SearchQuery,
-    profile: Profile,
-    terms: &Terms,
-    runs: &[Run],
-    elapsed_ms: u32,
-    checks: &Checks,
-    locators: &LocatorCache,
-    archive_org: ArchiveOrg,
-) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    assemble_for(query, profile, terms, runs, elapsed_ms, checks, locators, archive_org, CheckPriority::Background)
+/// A merged search with what its results link to and what is known of their checks.
+pub(crate) struct Merged {
+    pub result: SearchResult,
+    pub linked: Vec<Linked>,
+    pub states: CheckStates,
+    pub covered: bool,
 }
 
-pub(crate) fn assemble_for(
-    query: &SearchQuery,
-    profile: Profile,
-    terms: &Terms,
-    runs: &[Run],
-    elapsed_ms: u32,
-    checks: &Checks,
-    locators: &LocatorCache,
-    archive_org: ArchiveOrg,
-    priority: CheckPriority,
-) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    assemble_report(query, profile, terms, runs, elapsed_ms, checks, locators, archive_org, priority)
-        .map(|(result, linked, states, _)| (result, linked, states))
-}
-
-pub(crate) fn assemble_report(
-    query: &SearchQuery,
-    profile: Profile,
-    terms: &Terms,
-    runs: &[Run],
-    elapsed_ms: u32,
-    checks: &Checks,
-    locators: &LocatorCache,
-    archive_org: ArchiveOrg,
-    priority: CheckPriority,
-) -> Result<(SearchResult, Vec<Linked>, CheckStates, bool), Error> {
-    let (result, linked, states, covered) =
-        merged(query, profile, terms, runs, elapsed_ms, checks, locators, archive_org, priority);
-    if !result.sources.iter().any(|r| r.outcome.is_ok()) {
-        return Err(all_failed(result.sources));
+impl Merged {
+    /// The merged result, failing with `providers_unavailable` when no source answered.
+    pub(crate) fn checked(self) -> Result<Self, Error> {
+        if !self.result.sources.iter().any(|r| r.outcome.is_ok()) {
+            return Err(all_failed(self.result.sources));
+        }
+        Ok(self)
     }
-    Ok((result, linked, states, covered))
 }
 
-pub(crate) fn merged(
-    query: &SearchQuery,
-    profile: Profile,
-    terms: &Terms,
-    runs: &[Run],
-    elapsed_ms: u32,
-    checks: &Checks,
-    locators: &LocatorCache,
-    archive_org: ArchiveOrg,
-    priority: CheckPriority,
-) -> (SearchResult, Vec<Linked>, CheckStates, bool) {
-    let mut runs: Vec<&Run> = runs.iter().collect();
-    runs.sort_by(|a, b| (a.source.authority, &a.source.name).cmp(&(b.source.authority, &b.source.name)));
-    let sources: Vec<SourceReport> = runs.chunk_by(|a, b| a.source.name == b.source.name).map(report).collect();
-    let sightings = runs.iter().flat_map(|run| {
-        let rows: &[Observation] = match &run.answer {
-            Answer::Fresh(rows) | Answer::Cached(rows) => rows,
-            Answer::Failed(_) => &[],
-        };
-        rows.iter().map(|row| (&*run.source, row))
-    });
-    let mut candidates = merge(sightings, terms, locators);
-    let counted = live(&mut candidates, checks);
-    for c in &mut candidates {
-        c.check = check_state(c, checks);
-        c.network_down = false;
-        c.verified = verified(c, checks);
-    }
-    let (mut kept, hidden_adult) = filter(candidates, query, archive_org, counted);
-    for c in &mut kept {
-        let Some(title) = &mut c.title else { continue };
-        let unverified = !(c.verified || c.network_down);
-        let previous = checks.bucket(c.release.id);
-        title.saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
-    }
-    rank::rank(&mut kept, query.sort, &profile);
-    let selected = select_checks(&kept, query, checks, &profile);
-    if query.wanted.is_some() {
-        let burst = usize::from(query.limit).min(TITLE_CHECKS);
-        let mut wanted = selected.clone();
-        for c in kept.iter().take(burst) {
-            if !wanted.contains(&c.release.id) {
-                wanted.push(c.release.id);
+impl MergeContext<'_> {
+    pub(crate) fn merge(&self, profile: Profile, elapsed_ms: u32) -> Merged {
+        let (query, terms, runs, checks, locators) = (self.query, self.terms, self.runs, self.checks, self.locators);
+        let (archive_org, priority) = (self.archive_org, self.priority);
+        let mut runs: Vec<&Run> = runs.iter().collect();
+        runs.sort_by(|a, b| (a.source.authority, &a.source.name).cmp(&(b.source.authority, &b.source.name)));
+        let sources: Vec<SourceReport> = runs.chunk_by(|a, b| a.source.name == b.source.name).map(report).collect();
+        let sightings = runs.iter().flat_map(|run| {
+            let rows: &[Observation] = match &run.answer {
+                Answer::Fresh(rows) | Answer::Cached(rows) => rows,
+                Answer::Failed(_) => &[],
+            };
+            rows.iter().map(|row| (&*run.source, row))
+        });
+        let mut candidates = merge(sightings, terms, locators);
+        let counted = live(&mut candidates, checks);
+        for c in &mut candidates {
+            c.check = check_state(c, checks);
+            c.verified = verified(c, checks);
+        }
+        let (mut kept, hidden_adult) = filter(candidates, query, archive_org, counted);
+        for c in &mut kept {
+            let Some(title) = &mut c.title else { continue };
+            let unverified = !(c.verified || c.network_down);
+            let previous = checks.bucket(c.release.id);
+            title.saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
+        }
+        rank::rank(&mut kept, query.sort, &profile);
+        let selected = select_checks(&kept, query, checks, &profile);
+        if query.wanted.is_some() {
+            let burst = usize::from(query.limit).min(TITLE_CHECKS);
+            let mut wanted = selected.clone();
+            for c in kept.iter().take(burst) {
+                if !wanted.contains(&c.release.id) {
+                    wanted.push(c.release.id);
+                }
+            }
+            for id in wanted {
+                let Some(c) = kept.iter().find(|c| c.release.id == id) else { continue };
+                if !matches!(c.release.id, ReleaseId::Locator(_)) {
+                    continue;
+                }
+                if let Some((key, url)) = &c.locator_target {
+                    locators.want(key.clone(), url.clone());
+                }
             }
         }
-        for id in wanted {
-            let Some(c) = kept.iter().find(|c| c.release.id == id) else { continue };
-            if !matches!(c.release.id, ReleaseId::Locator(_)) {
-                continue;
-            }
-            if let Some((key, url)) = &c.locator_target {
-                locators.want(key.clone(), url.clone());
-            }
+        for (rank, id) in selected.iter().enumerate() {
+            let Some(c) = kept.iter().find(|c| c.release.id == *id) else { continue };
+            let Some((torrent, trackers)) = check_target(c) else { continue };
+            let rank = u16::try_from(rank).unwrap_or(u16::MAX);
+            checks.start(torrent, trackers, priority, rank);
         }
-    }
-    for (rank, id) in selected.iter().enumerate() {
-        let Some(c) = kept.iter().find(|c| c.release.id == *id) else { continue };
-        let Some((torrent, trackers)) = check_target(c) else { continue };
-        let rank = u16::try_from(rank).unwrap_or(u16::MAX);
-        checks.start(torrent, trackers, priority, rank);
-    }
-    let down = network_down(&kept, counted, checks);
-    for c in &mut kept {
-        c.check = check_state(c, checks);
-        c.network_down = down;
-        c.verified = verified(c, checks);
-        refresh_swarm(c, counted);
-        remember_saturation(c, checks);
-    }
-    rank::rank(&mut kept, query.sort, &profile);
-    let covered = !checks.enabled()
-        || selected
+        let down = network_down(&kept, counted, checks);
+        for c in &mut kept {
+            c.check = check_state(c, checks);
+            c.network_down = down;
+            c.verified = verified(c, checks);
+            refresh_swarm(c, counted);
+            remember_saturation(c, checks);
+        }
+        rank::rank(&mut kept, query.sort, &profile);
+        let covered = !checks.enabled()
+            || selected
+                .iter()
+                .all(|id| kept.iter().find(|c| c.release.id == *id).is_none_or(|c| check_state(c, checks).settled()));
+        let total = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+        kept.truncate(query.limit.into());
+        let states: CheckStates = kept
             .iter()
-            .all(|id| kept.iter().find(|c| c.release.id == *id).is_none_or(|c| check_state(c, checks).settled()));
-    let total = u32::try_from(kept.len()).unwrap_or(u32::MAX);
-    kept.truncate(query.limit.into());
-    let states: CheckStates = kept
-        .iter()
-        .map(|c| (c.release.id, CheckInfo { state: c.check, verified: c.verified, network_down: c.network_down }))
-        .collect();
-    let releases = kept.iter().map(Candidate::shown).collect();
-    let query = SearchQuery { profile, ..query.clone() };
-    let result = SearchResult { query, releases, total, hidden_adult, sources, elapsed_ms };
-    (result, kept.into_iter().map(|c| (c.release, c.private_url)).collect(), states, covered)
+            .map(|c| (c.release.id, CheckInfo { state: c.check, verified: c.verified, network_down: c.network_down }))
+            .collect();
+        let releases = kept.iter().map(Candidate::shown).collect();
+        let query = SearchQuery { profile, ..query.clone() };
+        let result = SearchResult { query, releases, total, hidden_adult, sources, elapsed_ms };
+        Merged { result, linked: kept.into_iter().map(|c| (c.release, c.private_url)).collect(), states, covered }
+    }
 }
 
 /// What is known of a candidate's check: lawful, private-tracker, and unresolved locator rows are
@@ -204,23 +164,11 @@ fn check_state(c: &Candidate, checks: &Checks) -> CheckState {
     }
 }
 
-/// Whether a live answer is real evidence: a tracker that knows the hash, or DHT peers. A tracker
-/// `(0, 0)` and an empty DHT are no evidence.
-fn live_evidence(live: Live) -> bool {
-    match live {
-        Live::Trackers { seeders, leechers } => seeders > 0 || leechers > 0,
-        Live::Dht { peers } => peers > 0,
-        Live::Unreachable => false,
-    }
-}
-
 /// Whether the candidate's evidence is trusted for the early-start gate.
 fn verified(c: &Candidate, checks: &Checks) -> bool {
-    c.lawful
-        || c.release.flags.contains(&Flag::PublicDomain)
-        || c.privacy == Privacy::Private
-        || !checks.enabled()
-        || c.release.live.is_some_and(live_evidence)
+    let trusted =
+        c.lawful || c.release.flags.contains(&Flag::PublicDomain) || c.privacy == Privacy::Private || !checks.enabled();
+    CheckInfo::from_live(c.check, c.release.live, trusted, c.network_down).verified
 }
 
 /// Whether no swarm answered at all while a check was attempted, so the network is likely down.
@@ -262,10 +210,9 @@ fn select_checks(kept: &[Candidate], query: &SearchQuery, checks: &Checks, profi
     }
     if query.wanted.is_some() {
         let limit = usize::from(query.limit).min(TITLE_CHECKS);
-        let mut neutral = kept.to_vec();
-        rank::rank_neutral(&mut neutral, query.sort, profile);
+        let neutral = rank::rank_neutral(kept, query.sort, profile);
         let mut ids = Vec::new();
-        for c in kept.iter().take(limit).chain(neutral.iter().take(limit)) {
+        for c in kept.iter().take(limit).chain(neutral.iter().take(limit).map(|&index| &kept[index])) {
             if !ids.contains(&c.release.id) {
                 ids.push(c.release.id);
             }

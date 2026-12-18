@@ -32,7 +32,7 @@ use crate::metainfo::scraped;
 pub type Dht = Arc<dyn Fn(TorrentId) -> BoxFuture<'static, Option<u32>> + Send + Sync>;
 
 /// How long a check waits for trackers and the DHT.
-const WITHIN: Duration = Duration::from_secs(4);
+pub(crate) const WITHIN: Duration = Duration::from_secs(4);
 /// How long a check waits for better answers once a strong tracker answer is in.
 const MORE_TRACKERS: Duration = Duration::from_millis(500);
 /// Tracker seeders that let a check stop early after a quiet window instead of waiting for every
@@ -142,7 +142,24 @@ pub struct CheckInfo {
     pub network_down: bool,
 }
 
+/// Whether a live answer is real evidence: a tracker that knows the hash, or DHT peers. A tracker
+/// `(0, 0)` and an empty DHT are no evidence.
+fn live_evidence(live: Live) -> bool {
+    match live {
+        Live::Trackers { seeders, leechers } => seeders > 0 || leechers > 0,
+        Live::Dht { peers } => peers > 0,
+        Live::Unreachable => false,
+    }
+}
+
 impl CheckInfo {
+    /// What is known of a release whose live answer is `live`. `trusted` is whether its source
+    /// already makes the evidence trusted without a check, such as lawful, private, public
+    /// domain, or checks off; `network_down` is whether every checkable release was unreachable.
+    pub fn from_live(state: CheckState, live: Option<Live>, trusted: bool, network_down: bool) -> Self {
+        Self { state, verified: trusted || live.is_some_and(live_evidence), network_down }
+    }
+
     pub fn settled(self) -> bool {
         self.state.settled()
     }

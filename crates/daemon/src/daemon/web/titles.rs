@@ -2,11 +2,11 @@
 //! it, where the person stopped, and what they saved.
 
 use std::io;
-use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use torrential_core::catalog::Episode;
 use torrential_core::time::now;
 use torrential_core::{
