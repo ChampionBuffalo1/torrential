@@ -519,11 +519,19 @@ impl Inner {
     }
 }
 
+/// How [`fetch_reason`] begins a timeout, so [`timed_out`] can tell one apart.
+const NO_RESPONSE: &str = "no response in";
+
+/// Whether `error` is a fetch that gave up waiting for an answer.
+pub fn timed_out(error: &Error) -> bool {
+    error.code == ErrorCode::FetchFailed && error.message.contains(NO_RESPONSE)
+}
+
 fn fetch_reason(e: FetchError) -> String {
     match e {
         FetchError::Timeout(waited) => match waited.as_secs_f64().round() as u64 {
-            1 => "no response in 1 second".to_string(),
-            seconds => format!("no response in {seconds} seconds"),
+            1 => format!("{NO_RESPONSE} 1 second"),
+            seconds => format!("{NO_RESPONSE} {seconds} seconds"),
         },
         FetchError::Status(status) => format!("HTTP {status}"),
         FetchError::Connect(reason) | FetchError::Decode(reason) => text::truncate(&text::sanitize(&reason), 160),

@@ -81,6 +81,15 @@ pub(crate) fn tailnet_range(ip: Ipv4Addr) -> bool {
     a == 100 && (64..128).contains(&b)
 }
 
+/// Loopback, private, link-local, unique-local, or unspecified: an address only this machine or
+/// its home network uses.
+pub(crate) fn local_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_unspecified(),
+    }
+}
+
 /// The name Bonjour answers for: the Local Hostname in System Settings, Sharing.
 #[cfg(target_os = "macos")]
 fn local_name() -> Option<String> {

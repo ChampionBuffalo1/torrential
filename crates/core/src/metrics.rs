@@ -177,21 +177,38 @@ pub fn histogram_buckets() -> impl Iterator<Item = (&'static str, &'static [f64]
     METRICS.iter().filter(|metric| metric.kind == MetricKind::Histogram).map(|metric| (metric.name, metric.buckets))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metric_names_are_unique_and_their_labels_are_named() {
+        let mut names = std::collections::HashSet::new();
+        for metric in METRICS {
+            assert!(names.insert(metric.name), "duplicate metric {}", metric.name);
+            let mut labels = std::collections::HashSet::new();
+            for label in metric.labels {
+                assert!(labels.insert(*label), "{} repeats label {label}", metric.name);
+                assert!(
+                    label.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
+                    "{} has an invalid label {label}",
+                    metric.name
+                );
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     Total,
     Catalog,
     SearchWait,
-    ChooseWait,
     LocatorFetch,
-    FileList,
     Metadata,
     FirstTrial,
     FirstPiece,
     Start,
-    FirstBytes,
-    PrefetchHead,
-    CacheRefresh,
 }
 
 impl Phase {
@@ -200,16 +217,11 @@ impl Phase {
             Self::Total => "total",
             Self::Catalog => "catalog",
             Self::SearchWait => "search_wait",
-            Self::ChooseWait => "choose_wait",
             Self::LocatorFetch => "locator_fetch",
-            Self::FileList => "file_list",
             Self::Metadata => "metadata",
             Self::FirstTrial => "first_trial",
             Self::FirstPiece => "first_piece",
             Self::Start => "start",
-            Self::FirstBytes => "first_bytes",
-            Self::PrefetchHead => "prefetch_head",
-            Self::CacheRefresh => "cache_refresh",
         }
     }
 }
@@ -442,7 +454,6 @@ impl SearchCached {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LiveKind {
-    Tracker,
     Dht,
     Combined,
 }
@@ -450,7 +461,6 @@ pub enum LiveKind {
 impl LiveKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Tracker => "tracker",
             Self::Dht => "dht",
             Self::Combined => "combined",
         }
