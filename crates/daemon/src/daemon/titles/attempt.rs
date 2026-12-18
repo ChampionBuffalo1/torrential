@@ -161,14 +161,6 @@ impl PlayMetrics {
         }
     }
 
-    fn set_cached(&mut self, cached: Cached) {
-        self.cached = cached;
-    }
-
-    fn set_path(&mut self, path: PlayPath) {
-        self.path = path;
-    }
-
     fn record_phase(&mut self, phase: Phase, elapsed: Duration) {
         self.phases.push((phase, elapsed));
     }
@@ -366,7 +358,7 @@ async fn walk_started(
         }
     };
     walk.searched = true;
-    walk.metrics.set_cached(Cached::None);
+    walk.metrics.cached = Cached::None;
     let mut search = Searching {
         search: downloads::Searching::start(ctx, query),
         started: Instant::now(),
@@ -401,7 +393,7 @@ async fn walk_started(
     report(AttemptEvent::Searched { found: search.releases.len() as u32, sources: search.sources.clone() });
     while Instant::now() < end {
         let cached = cached_from_sources(&search.sources);
-        walk.metrics.set_cached(cached);
+        walk.metrics.cached = cached;
         let candidates = line_up(&search, &walk.tried);
         let Some(release) = candidates.first().cloned() else {
             if search.over() {
@@ -596,9 +588,9 @@ impl Walk<'_, '_> {
             ReleaseId::Locator(_) => PlayPath::Locator,
             _ => PlayPath::Search,
         };
-        self.metrics.set_path(path);
+        self.metrics.path = path;
         if path == PlayPath::Held && !self.searched {
-            self.metrics.set_cached(Cached::Local);
+            self.metrics.cached = Cached::Local;
         }
         self.metrics.first_trial();
         report(AttemptEvent::Trying { rank: self.tried.len() as u32 + 1, of, release: release.clone() });
@@ -722,9 +714,7 @@ impl Trial<'_> {
         let timing = ctx.titles.timing;
         report(AttemptEvent::Check { check: Check::FileList });
         let deadline = end.min(asked + timing.file_list).max(Instant::now() + ANSWER_WITHIN);
-        let files_started = Instant::now();
         let files_result = files(ctx, release, deadline).await;
-        walk.metrics.record_phase(Phase::FileList, files_started.elapsed());
         let (source, metainfo) = match files_result {
             Ok(found) => found,
             Err(error) if error.code != ErrorCode::MetadataTimeout => return Err(Skip::Failed { error }.into()),
@@ -851,7 +841,7 @@ async fn files(ctx: &Ctx, release: &Release, deadline: Instant) -> Result<(Sourc
     let result = files_inner(ctx, release, deadline).await;
     let outcome = match &result {
         Ok(_) => FetchOutcome::Ok,
-        Err(error) if error.code == ErrorCode::MetadataTimeout || error.message.contains("no response in") => {
+        Err(error) if error.code == ErrorCode::MetadataTimeout || torrential_search::timed_out(error) => {
             FetchOutcome::Timeout
         }
         Err(_) => FetchOutcome::Failed,

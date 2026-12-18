@@ -151,8 +151,6 @@ pub(crate) struct Candidate {
     pub release: Release,
     hash: Option<InfoHash>,
     private_url: Option<String>,
-    /// Some trackers came from a non-public source and stay hidden.
-    private_trackers: bool,
     trackers: Vec<String>,
     /// The page link came from a secret source, which may put a passkey or key in it.
     private_info: bool,
@@ -195,7 +193,7 @@ impl Candidate {
         if self.private_url.is_some() {
             release.torrent_url = None;
         }
-        if self.private_trackers {
+        if self.privacy != Privacy::Public && !self.trackers.is_empty() {
             release.magnet = self.hash.map(|h| build_magnet(&h, &release.name, &[]));
         }
         if self.private_info {
@@ -334,7 +332,6 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms) -> Candidate {
     Candidate {
         hash,
         private_url: link.filter(|(_, secret, ..)| *secret).map(|(.., source)| source.clone()),
-        private_trackers: !any_public && !trackers.is_empty(),
         trackers: trackers.clone(),
         private_info: info.is_some_and(|(_, secret, _)| secret),
         privacy,
