@@ -148,6 +148,11 @@ impl Prowlarr {
         Self { db, key: key.map(|key| Sha256::digest(key.expose().as_bytes()).into()), notify: Default::default() }
     }
 
+    /// Whether config.yaml turns the sync on.
+    pub fn on(&self) -> bool {
+        self.key.is_some()
+    }
+
     /// Wakes the lookup of unresolved trackers' privacy.
     pub(super) fn wake(&self) {
         self.notify.notify_one();
