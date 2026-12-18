@@ -1759,6 +1759,7 @@ async fn a_title_play_whose_download_goes_before_its_video_is_served_fails_with_
         to: Destination::Plays,
         hidden: Default::default(),
         user: Some("ada".into()),
+        held_only: false,
     };
     let outcome = attempt::run(&h.running.ctx, ask, |_| {}).await;
     h.changes(Request::Remove { refs: vec![prefix(&night[3])], delete: false }).await.unwrap();

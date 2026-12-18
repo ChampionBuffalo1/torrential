@@ -238,7 +238,7 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
         let player = player(viewer.map(Measured::viewer).transpose()?, playback, asker, conn.peer);
         let (hidden, user) = (Hidden::new(false, incognito), Some(super::person(ctx, asker)?));
         let (plays, to) = (Plays::BROWSER, Destination::Plays);
-        Ok(PlayTitle { video, pin: source, replace, player, plays, to, hidden, user })
+        Ok(PlayTitle { video, pin: source, replace, player, plays, to, hidden, user, held_only: false })
     });
     let ask = match ask {
         Ok(ask) => ask,

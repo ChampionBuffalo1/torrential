@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 #[cfg(unix)]
 use torrential_core::error::Details;
 use torrential_core::protocol::{Request, Response, TitleRequest};
@@ -23,6 +23,7 @@ use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Finish, Hold, Origin, PlayCommand, Source, TitlePlay};
 use super::super::titles::attempt::{self, PlayTitle};
 use super::super::titles::{Timing, catalog_port};
+use super::web::post;
 use super::{Gate, Gated, Harness, MIB, Outside, TIMING, prefix, torrent};
 
 /// A search result for a test torrent, listed by `source`.
@@ -197,6 +198,7 @@ impl Harness {
             to: Destination::Plays,
             hidden: Default::default(),
             user: Some("ada".into()),
+            held_only: false,
         };
         let mut steps = Vec::new();
         attempt::run(&self.running.ctx, ask, |event| steps.push(step(&serde_json::to_value(event).unwrap()))).await;
@@ -215,6 +217,7 @@ impl Harness {
             to: Destination::Folder(None),
             hidden: Default::default(),
             user: Some("ada".into()),
+            held_only: false,
         };
         let mut steps = Vec::new();
         attempt::run(&self.running.ctx, ask, |event| steps.push(serde_json::to_value(event).unwrap())).await;
@@ -750,6 +753,7 @@ async fn testing(h: &Harness, source: &fake::TorrentFile) -> tokio::task::JoinHa
         to: Destination::Plays,
         hidden: Default::default(),
         user: Some("ada".into()),
+        held_only: false,
     };
     let (told, mut steps) = tokio::sync::mpsc::unbounded_channel();
     let play = tokio::spawn(async move {
@@ -1319,4 +1323,219 @@ async fn a_title_play_reads_the_torrent_file_the_engine_kept_from_an_earlier_fet
     h.until("the download leaves the list", |jobs| jobs.is_empty()).await;
     assert_eq!(h.play_title("tt0063350", None, None).await.last(), Some(&played));
     assert_eq!(h.search.fetched(), [url], "the second play reads the .torrent file the first one fetched");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_pack_warms_the_next_episode_with_prefetch_off_and_plays_it_without_searching() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const E01_SIZE: u64 = 128 * MIB;
+    const E02_SIZE: u64 = 24 * MIB;
+    let pack = torrent(
+        0xb1,
+        "Harbor.Lights.S01.1080p.WEB.x264",
+        &[("Harbor.Lights.S01E01.1080p.WEB.x264.mp4", E01_SIZE), ("Harbor.Lights.S01E02.1080p.WEB.x264.mp4", E02_SIZE)],
+    );
+    let catalog = vec![listed(&pack, "knaben", Some(40))];
+    let h = Harness::with_search(fake::Search::scripted(
+        catalog,
+        vec![fake::Source::answers("knaben", 0)],
+        BTreeMap::new(),
+    ));
+    h.swarm.publish(pack.clone());
+    h.swarm.set_rate(100 * GIB);
+    assert_eq!(
+        h.play_title("tt9999901:1:1", None, None).await,
+        [
+            "resolved tt9999901:1:1 Harbor Lights",
+            "searched 1",
+            "trying 1 of 1 Harbor.Lights.S01.1080p.WEB.x264",
+            "check file_list",
+            "check start",
+            "check first_bytes",
+            "playing tt9999901:1:1 b1b1b1 file 0 at null",
+        ]
+    );
+    h.until("the first episode is done", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
+
+    // Keep the first episode streaming while the pack warms the next file.
+    let folder = h.play_folder(&pack);
+    let e01 = folder.join("Harbor.Lights.S01.1080p.WEB.x264/Harbor.Lights.S01E01.1080p.WEB.x264.mp4");
+    std::fs::create_dir_all(e01.parent().unwrap()).unwrap();
+    std::fs::File::create(&e01).unwrap().set_len(E01_SIZE).unwrap();
+    let id = pack.info_hash.id();
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", h.running.ctx.http_port)).await.unwrap();
+    let request = format!(
+        "GET /{}/0/e01.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\n{}\r\nRange: bytes=0-\r\n\r\n",
+        id.to_hex(),
+        super::cookie()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).await.unwrap();
+        head.push(byte[0]);
+    }
+    assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 206"), "{}", String::from_utf8_lossy(&head));
+
+    // Below 90% the held pack warms nothing.
+    let watch = |position: f64| json!({ "video": "tt9999901:1:1", "position": position, "duration": 2640.0 });
+    assert_eq!(post(&h, "/api/watched", watch(2370.0)).await.0, 200);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(h.swarm.wanted(id).iter().all(|(file, ..)| *file == 0), "nothing of the next episode came early");
+    assert_eq!(h.search.searches(), 1);
+
+    let freeze = freeze_next(h.swarm.clone(), h.running.ctx.clone(), id, E01_SIZE + E02_SIZE);
+    assert_eq!(post(&h, "/api/watched", watch(2380.0)).await.0, 200);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let next = loop {
+        let (_, saved) = post(&h, "/api/watched", watch(2600.0)).await;
+        let next = saved["next"].clone();
+        if next["state"] == json!("ready") {
+            break next;
+        }
+        assert!(std::time::Instant::now() < deadline, "the next episode never got ready: {next}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert_eq!(json!([next["video"], next["state"]]), json!(["tt9999901:1:2", "ready"]));
+    freeze.await.unwrap();
+
+    let wanted = h.swarm.wanted(id);
+    let tail = crate::playback::media::RUNTIME_BYTES.min(E02_SIZE);
+    let head_n = super::super::titles::prefetch::head_bytes(E02_SIZE, Some(44));
+    assert!(wanted.contains(&(1, 0, head_n)), "the next file's start was not requested: {wanted:?}");
+    assert!(wanted.contains(&(1, E02_SIZE - tail, tail)), "the next file's end was not requested: {wanted:?}");
+    assert_eq!(h.search.searches(), 1, "warming a held pack never searches");
+    assert!(h.outside.segments.asked().is_empty(), "warming a held pack asks for no segments");
+    assert_eq!(h.states().await, ["downloading"], "the next file keeps fetching while the first is streamed");
+
+    drop(stream);
+    h.until("the warmed pack pauses once the first episode's stream closes", |jobs| {
+        jobs.len() == 1 && jobs[0].status.name() == "paused"
+    })
+    .await;
+    let (_, saved) = post(&h, "/api/watched", watch(2600.0)).await;
+    assert_eq!(saved["next"]["state"], json!("ready"), "Up next still shows the warmed episode");
+    assert_eq!(
+        h.play_title("tt9999901:1:2", None, None).await,
+        [
+            "resolved tt9999901:1:2 Harbor Lights",
+            "trying 1 of 1 Harbor.Lights.S01.1080p.WEB.x264",
+            "check file_list",
+            "check start",
+            "check first_bytes",
+            "playing tt9999901:1:2 b1b1b1 file 1 at null",
+        ]
+    );
+    assert_eq!(h.search.searches(), 1, "the next episode played from the pack without a search");
+}
+
+/// Slows the fake swarm to a stop just after the next file's head and tail are here, so it does
+/// not finish and leave the engine before the prefetch looks.
+fn freeze_next(
+    swarm: Swarm,
+    ctx: Arc<super::super::ctx::Ctx>,
+    id: TorrentId,
+    total: u64,
+) -> tokio::task::JoinHandle<()> {
+    let e02 = 24 * MIB;
+    let head = super::super::titles::prefetch::head_bytes(e02, Some(44));
+    let tail = crate::playback::media::RUNTIME_BYTES.min(e02);
+    tokio::spawn(async move {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let both = ctx
+                .engine
+                .ask(move |engine| {
+                    let first = engine.written(id, 1, 0, head, 1)?;
+                    let last = engine.written(id, 1, e02 - tail, tail, 1)?;
+                    Ok(first.iter().all(|slice| slice.is_complete()) && last.iter().all(|slice| slice.is_complete()))
+                })
+                .await
+                .unwrap_or(false);
+            if both {
+                swarm.set_rate(0);
+                return;
+            }
+            let verified = ctx
+                .owner
+                .ask(|reply| Command::Status { refs: vec![id.to_hex()], reply })
+                .await
+                .ok()
+                .and_then(|jobs| jobs.first().map(|job| job.progress.verified))
+                .unwrap_or(0);
+            let rate = if verified + 4 * MIB >= total { 2 * MIB } else { 30 * MIB };
+            swarm.set_rate(rate);
+            assert!(std::time::Instant::now() < deadline, "the next episode never got its start and end");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_only_prefetch_that_fails_never_searches_or_tries_another_release() {
+    let pack =
+        torrent(0xb3, "Harbor.Lights.S01.1080p.WEB.x264", &[("Harbor.Lights.S01E01.1080p.WEB.x264.mp4", 24 * MIB)]);
+    let other =
+        torrent(0xb4, "Harbor.Lights.S01E02.1080p.WEB.x264", &[("Harbor.Lights.S01E02.1080p.WEB.x264.mp4", 24 * MIB)]);
+    let catalog = vec![listed(&pack, "knaben", Some(40)), listed(&other, "knaben", Some(40))];
+    let h = Harness::with_search(fake::Search::scripted(
+        catalog,
+        vec![fake::Source::answers("knaben", 0)],
+        BTreeMap::new(),
+    ));
+    h.swarm.publish(pack.clone());
+    h.swarm.publish(other.clone());
+    h.swarm.set_rate(100 * GIB);
+    assert_eq!(
+        h.play_title("tt9999901:1:1", None, None).await.last().unwrap(),
+        "playing tt9999901:1:1 b3b3b3 file 0 at null"
+    );
+    h.until("the first episode is done", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
+    let watch = json!({ "video": "tt9999901:1:1", "position": 2380.0, "duration": 2640.0 });
+    assert_eq!(post(&h, "/api/watched", watch).await.0, 200);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(h.search.searches(), 1, "a held-only prefetch never reaches the title search");
+    assert_eq!(h.status().await.len(), 1, "no other release was tried");
+    assert!(h.outside.segments.asked().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_prefetch_next_set_a_search_still_runs_when_no_held_pack_covers_the_next_episode() {
+    let e01 =
+        torrent(0xc1, "Harbor.Lights.S01E01.1080p.WEB.x264", &[("Harbor.Lights.S01E01.1080p.WEB.x264.mp4", 24 * MIB)]);
+    let e02 =
+        torrent(0xc2, "Harbor.Lights.S01E02.1080p.WEB.x264", &[("Harbor.Lights.S01E02.1080p.WEB.x264.mp4", 24 * MIB)]);
+    let catalog = vec![listed(&e01, "knaben", Some(40)), listed(&e02, "knaben", Some(40))];
+    let outside = Outside { timing: Timing { prefetch_at: Some(85), ..TIMING }, ..Outside::default() };
+    let h = Harness::with_outside(
+        fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
+        outside,
+    );
+    h.swarm.publish(e01.clone());
+    h.swarm.publish(e02.clone());
+    h.swarm.set_rate(100 * GIB);
+    assert_eq!(
+        h.play_title("tt9999901:1:1", None, None).await.last().unwrap(),
+        "playing tt9999901:1:1 c1c1c1 file 0 at null"
+    );
+    h.swarm.set_rate(0);
+    let watch = json!({ "video": "tt9999901:1:1", "position": 2280.0, "duration": 2640.0 });
+    assert_eq!(post(&h, "/api/watched", watch).await.0, 200);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let warmed = h.outside.segments.asked().iter().any(|video| video.to_string() == "tt9999901:1:2");
+        if h.search.searches() >= 2 && warmed {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the configured search prefetch did not start: searches {}, segments {:?}",
+            h.search.searches(),
+            h.outside.segments.asked()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(h.search.searches(), 2);
 }
