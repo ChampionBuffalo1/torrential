@@ -301,6 +301,7 @@ async fn walk_started(
     let end = Instant::now() + budget;
     if let Some(id) = ask.replace {
         ctx.titles.failed(ReleaseId::Torrent(id), Skip::Stalled);
+        ctx.search.forget_live(ReleaseId::Torrent(id));
     }
     let resolve_started = Instant::now();
     let title = match ctx.titles.resolve(&ask.video, torrential_core::time::now(), ask.user.as_ref()).await {
@@ -827,6 +828,7 @@ impl Walk<'_, '_> {
                 metrics::title_play_attempt(AttemptResult::Skipped, skip_reason(&reason));
                 trial.give_up().await;
                 ctx.titles.failed(release.id, reason.clone());
+                ctx.search.forget_live(release.id);
                 report(AttemptEvent::Skipped { release: release.id, reason: reason.clone() });
                 self.tried.push(Tried { release: release.id, reason });
                 None

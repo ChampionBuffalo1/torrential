@@ -1309,15 +1309,15 @@ fn a_phone_plays_720p_first_a_4k_tv_2160p_and_this_mac_its_1080p() {
 }
 
 #[test]
-fn a_phone_plays_a_copy_its_screen_shows_before_a_remux_with_more_seeders() {
+fn an_in_band_copy_plays_before_an_off_band_remux_with_more_seeders() {
     let remux = "Night.of.the.Living.Dead.1968.1080p.BluRay.REMUX.AVC.DTS-HD.MA-FGT";
     let small = "Night Of The Living Dead 1968 720p BRRip x264-x0r";
     let runs =
         [fresh(&knaben(), vec![video(0x97, remux, Some(150), 20 * GB), video(0x98, small, Some(3), 1_700_000_000)])];
     let wanted = night(Namesakes::Leading, 1968);
     assert_eq!(played(&wanted, watching_on(1170, 2532, 3.0), &runs), [small, remux]);
-    assert_eq!(played(&wanted, watching_on(3840, 2160, 1.0), &runs), [remux, small], "28 Mbit/s streams to a 4K TV");
-    assert_eq!(played(&wanted, mac(), &runs), [remux, small], "this Mac reads the file from disk");
+    assert_eq!(played(&wanted, watching_on(3840, 2160, 1.0), &runs), [small, remux]);
+    assert_eq!(played(&wanted, mac(), &runs), [small, remux]);
 }
 
 fn friday() -> Wanted {
@@ -1613,8 +1613,8 @@ fn each_source_reports_once_over_a_titles_queries() {
         listed,
         [
             ("Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP", &knaben[..]),
-            ("Night.of.the.Living.Dead.1080p.WEB-DL", &knaben[..]),
             ("Night Of The Living Dead 1968 720p BRRip x264", &apibay[..]),
+            ("Night.of.the.Living.Dead.1080p.WEB-DL", &knaben[..]),
         ]
     );
 }
@@ -1874,6 +1874,113 @@ async fn unverified_counts_are_capped_and_rank_just_below_verified_ones() {
     assert!(info(0x83).verified, "zero-with-leechers is a fresh checked dead observation");
     let swarm = |hash: u8| result.releases.iter().find(|r| r.id == ReleaseId::Torrent(id(hash))).unwrap().swarm;
     assert_eq!((swarm(0x82), swarm(0x81), swarm(0x83)), (Some(Swarm::Fair), Some(Swarm::Fair), Some(Swarm::Unknown)));
+}
+
+#[tokio::test]
+async fn live_evidence_outranks_indexer_counts_in_order() {
+    let checks = Checks::new(5, crate::http::Http::new().unwrap());
+    let id = |hash: u8| TorrentId::from_bytes([hash; 20]);
+    let row = |hash: u8| video(hash, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(1), 3 * GB);
+    let tracker = row(0x91);
+    let dht = row(0x92);
+    let mut indexer = row(0x93);
+    indexer.peers = Some(Peers { seeders: 5000, leechers: None });
+    let mut no_evidence = row(0x94);
+    no_evidence.peers = Some(Peers { seeders: 5000, leechers: None });
+    checks.taken(id(0x91), Live::Trackers { seeders: 12, leechers: 3 });
+    checks.taken(id(0x92), Live::Dht { peers: 12 });
+    checks.taken(id(0x94), Live::Trackers { seeders: 0, leechers: 0 });
+    let q = for_title(&night(Namesakes::Leading, 1968), Profile::default());
+    let (result, _, states) = assemble(
+        &q,
+        Profile::default(),
+        &Terms::parse(&q.text),
+        &[fresh(&knaben(), vec![tracker, dht, indexer, no_evidence])],
+        0,
+        &checks,
+        ArchiveOrg::On,
+    )
+    .unwrap();
+    let order: Vec<u8> = result
+        .releases
+        .iter()
+        .map(|r| match r.id {
+            ReleaseId::Torrent(id) => *id.as_bytes().first().unwrap(),
+            ReleaseId::Locator(_) => 0,
+        })
+        .collect();
+    assert_eq!(order, [0x91, 0x92, 0x93, 0x94], "tracker, DHT, indexer, then no evidence");
+    let by_hash = |hash: u8| result.releases.iter().find(|r| r.id == ReleaseId::Torrent(id(hash))).unwrap();
+    assert_eq!(
+        (by_hash(0x91).seeders, by_hash(0x92).seeders, by_hash(0x93).seeders, by_hash(0x94).seeders),
+        (Some(12), Some(12), Some(5000), Some(0))
+    );
+    assert!(states[&ReleaseId::Torrent(id(0x91))].verified);
+    assert!(states[&ReleaseId::Torrent(id(0x92))].verified);
+    assert!(!states[&ReleaseId::Torrent(id(0x93))].verified);
+    assert!(!states[&ReleaseId::Torrent(id(0x94))].verified, "(0, 0) is no evidence");
+}
+
+#[tokio::test]
+async fn a_stale_live_count_is_not_trusted_and_is_rechecked() {
+    let checks = Checks::new(5, crate::http::Http::new().unwrap());
+    let id = TorrentId::from_bytes([0x95; 20]);
+    let row = video(0x95, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(300), 3 * GB);
+    checks.taken(id, Live::Trackers { seeders: 300, leechers: 0 });
+    checks.age(id, std::time::Duration::from_secs(61 * 60));
+    let q = for_title(&night(Namesakes::Leading, 1968), Profile::default());
+    let (result, _, states) = assemble(
+        &q,
+        Profile::default(),
+        &Terms::parse(&q.text),
+        &[fresh(&knaben(), vec![row])],
+        0,
+        &checks,
+        ArchiveOrg::On,
+    )
+    .unwrap();
+    assert_eq!(result.releases[0].live, None);
+    let info = states[&ReleaseId::Torrent(id)];
+    assert!(!info.verified);
+    assert_eq!(info.state, CheckState::Counting);
+    assert!(checks.started().iter().any(|(seen, _)| *seen == id), "the scheduler checks a stale count again");
+}
+
+#[test]
+fn a_swarm_bucket_holds_its_edge_between_refreshes() {
+    let id = |hash: u8| TorrentId::from_bytes([hash; 20]);
+    let checks = Checks::off();
+    let better = video(0x91, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(1), 3 * GB);
+    let worse = video(0x90, "Night.of.the.Living.Dead.1080p.BluRay.x264", Some(1), 3 * GB);
+    let wanted = night(Namesakes::Leading, 1968);
+    let q = for_title(&wanted, Profile::default());
+    let order = || -> Vec<u8> {
+        let (result, _, _) = assemble(
+            &q,
+            Profile::default(),
+            &Terms::parse(&q.text),
+            &[fresh(&knaben(), vec![better.clone(), worse.clone()])],
+            0,
+            &checks,
+            ArchiveOrg::On,
+        )
+        .unwrap();
+        result
+            .releases
+            .iter()
+            .map(|r| match r.id {
+                ReleaseId::Torrent(id) => *id.as_bytes().first().unwrap(),
+                ReleaseId::Locator(_) => 0,
+            })
+            .collect()
+    };
+    checks.taken(id(0x91), Live::Trackers { seeders: 10, leechers: 0 });
+    checks.taken(id(0x90), Live::Trackers { seeders: 20, leechers: 0 });
+    assert_eq!(order(), [0x90, 0x91]);
+    checks.taken(id(0x91), Live::Trackers { seeders: 11, leechers: 0 });
+    assert_eq!(order(), [0x90, 0x91], "crossing the edge does not flip the order yet");
+    checks.taken(id(0x91), Live::Trackers { seeders: 14, leechers: 0 });
+    assert_eq!(order(), [0x91, 0x90], "a clear margin past the edge moves the bucket");
 }
 
 #[tokio::test]

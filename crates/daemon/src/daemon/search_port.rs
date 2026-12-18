@@ -40,6 +40,9 @@ pub trait SearchPort: Send + Sync {
     }
     /// Counts swarms on the DHT through `dht`. A made-up search counts none.
     fn set_dht(&self, _dht: torrential_search::Dht) {}
+    /// Drops a release's cached live count after it stalled or failed, so the next search checks
+    /// it again.
+    fn forget_live(&self, _id: ReleaseId) {}
     /// Searches the indexers `config` names from now on. A made-up search has none to change.
     fn reconfigure(&self, _config: &SearchConfig) -> Result<(), Error> {
         Ok(())
@@ -105,5 +108,9 @@ impl SearchPort for Search {
 
     fn set_dht(&self, dht: torrential_search::Dht) {
         Search::set_dht(self, dht);
+    }
+
+    fn forget_live(&self, id: ReleaseId) {
+        Search::forget_live(self, id);
     }
 }

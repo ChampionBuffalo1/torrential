@@ -31,6 +31,76 @@ pub fn swarm(seeders: Option<u32>, lawful: bool) -> Option<Swarm> {
     }
 }
 
+/// The share of an edge a count must pass to move after a release's bucket was set, so noisy
+/// tracker counts near an edge do not swap releases between refreshes.
+const SWARM_HYSTERESIS: f64 = 0.2;
+
+/// Peers needed for a comfortable stream: about twenty at 8 Mbit/s, scaled by the film or
+/// episode's bitrate and with a floor for small encodes.
+fn comfortable(mbps: Option<f64>) -> f64 {
+    (mbps.unwrap_or(8.0) * 2.5).ceil().max(6.0)
+}
+
+fn fair(comfortable: f64) -> f64 {
+    (comfortable / 4.0).ceil().max(1.0)
+}
+
+fn hysteresis(raw: u8, seeders: Option<u32>, mbps: Option<f64>, previous: Option<u8>) -> u8 {
+    let (Some(previous), Some(seeders)) = (previous, seeders) else { return raw };
+    if previous > 2 || raw > 2 || previous == raw {
+        return raw;
+    }
+    let count = f64::from(seeders);
+    let comfortable = comfortable(mbps);
+    let fair = fair(comfortable);
+    if raw < previous {
+        let edge = if previous == 2 { fair } else { comfortable };
+        if count >= edge * (1.0 + SWARM_HYSTERESIS) { raw } else { previous }
+    } else {
+        let edge = if previous == 0 { comfortable } else { fair };
+        if count < edge * (1.0 - SWARM_HYSTERESIS) { raw } else { previous }
+    }
+}
+
+/// How comfortably `seeders` saturate a stream of `mbps`: 0 comfortable, 1 fair, 2 weak, 3
+/// unknown. The thresholds scale with the bitrate, an unverified count stays at most fair, and
+/// `previous` is the bucket the release last ranked in for hysteresis at an edge.
+pub(crate) fn saturation(
+    seeders: Option<u32>,
+    mbps: Option<f64>,
+    tier: Swarm,
+    unverified: bool,
+    previous: Option<u8>,
+) -> u8 {
+    let raw = match seeders {
+        None => {
+            if tier == Swarm::Strong {
+                0
+            } else {
+                3
+            }
+        }
+        Some(0) => 3,
+        Some(seeders) => {
+            let count = f64::from(seeders);
+            let comfortable = comfortable(mbps);
+            if count >= comfortable {
+                0
+            } else if count >= fair(comfortable) {
+                1
+            } else {
+                2
+            }
+        }
+    };
+    let bucket = match tier {
+        Swarm::Strong | Swarm::Fair => hysteresis(raw, seeders, mbps, previous),
+        Swarm::Weak => hysteresis(raw, seeders, mbps, previous).max(2),
+        Swarm::Unknown => 3,
+    };
+    if unverified { bucket.max(1) } else { bucket }
+}
+
 /// The Mbit/s at each resolution that looks right and streams comfortably. A small encode of a
 /// popular release sits low in it, and a remux runs above it.
 fn band(resolution: Option<Resolution>) -> RangeInclusive<f64> {
@@ -215,20 +285,23 @@ struct PlayRank {
     foreign: bool,
     /// Neither its seeders nor its resolution is known, and it is not in the public domain.
     unproven: bool,
-    swarm: Swarm,
+    /// The player cannot decode its codec at all.
+    undecodable: bool,
+    /// Ahead of the screen's resolution: a remux that fits the screen still does not stream.
+    off_band: bool,
+    /// Bitrate-scaled swarm bucket: 0 comfortable, 1 fair, 2 weak, 3 unknown.
+    saturation: u8,
     /// An unverified release ranks just below verified ones of the same swarm tier.
     unverified: bool,
     undated: bool,
     standing: Reverse<u8>,
-    /// Ahead of the screen's resolution: a remux that fits the screen still does not stream.
-    off_band: bool,
     other_words: usize,
     span: u8,
     decoding: u8,
     old_container: bool,
     closeness: u8,
     picture: (bool, u32, Reverse<u32>),
-    /// Most first. `Reverse` puts unknown after every count.
+    /// Most first inside a bucket. `Reverse` puts unknown after every count.
     seeders: Reverse<Option<u32>>,
 }
 
@@ -242,9 +315,11 @@ fn breadth(span: Option<Span>) -> u8 {
     }
 }
 
-/// In a title's search the play order leads: not moved last, not a cam, fits, not in another language, seeders or resolution known, swarm,
-/// names the year, standing, bitrate, a plain name, span, how the player decodes it, its
-/// container, screen, picture, and seeders. The chain after it orders every search.
+/// In a title's search the play order leads: not moved last, not a cam, fits, not in another
+/// language, seeders or resolution known, playable codec and bitrate, comfortably saturating
+/// swarm bucket, verified, names the year, standing, a plain name, span, how the player decodes
+/// it, its container, screen, picture, and seeders inside a bucket. The chain after it orders
+/// every search.
 pub(crate) fn rank(candidates: &mut [Candidate], sort: Sort, profile: &Profile) {
     rank_with(candidates, sort, profile, false);
 }
@@ -263,6 +338,7 @@ fn rank_with(candidates: &mut [Candidate], sort: Sort, profile: &Profile, neutra
     let play = |c: &Candidate| {
         let opened = opened(profile.player, &c.videos);
         let resolution = opened.map(|video| Resolution::of_width(video.width)).or(c.resolution);
+        let decoding = decoding(profile.player, codec(c, opened));
         c.title.as_ref().map(|t| PlayRank {
             demoted: c.release.demoted.as_ref().map_or(0, |d| 1 + u8::from(d.rejected)),
             cam: c.release.flags.contains(&Flag::Cam),
@@ -271,14 +347,15 @@ fn rank_with(candidates: &mut [Candidate], sort: Sort, profile: &Profile, neutra
             unproven: c.release.seeders.is_none()
                 && resolution.is_none()
                 && !c.release.flags.contains(&Flag::PublicDomain),
-            swarm: if neutral { Swarm::Fair } else { t.swarm },
+            undecodable: decoding == 2,
+            off_band: t.mbps.is_some_and(|mbps| !band(c.quality.resolution).contains(&mbps)),
+            saturation: if neutral { 1 } else { t.saturation },
             unverified: !neutral && !(c.verified || c.network_down),
             undated: t.undated,
             standing: Reverse(standing(c)),
-            off_band: t.mbps.is_some_and(|mbps| !band(c.quality.resolution).contains(&mbps)),
             other_words: t.other_words,
             span: breadth(c.release.span),
-            decoding: decoding(profile.player, codec(c, opened)),
+            decoding,
             old_container: old_container(opened),
             closeness: closeness(profile, resolution),
             picture: picture_fit(profile, opened),
@@ -445,6 +522,20 @@ mod tests {
         };
         assert_eq!(ranks(&arm), [0, 1, 1, 0]);
         assert_eq!(ranks(&profile(None, Preferences::default())), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn comfortable_swarm_buckets_scale_with_bitrate_and_hold_their_edge() {
+        assert_eq!(saturation(Some(20), Some(8.0), Swarm::Strong, false, None), 0);
+        assert_eq!(saturation(Some(19), Some(8.0), Swarm::Strong, false, None), 1);
+        assert_eq!(saturation(Some(25), Some(40.0), Swarm::Strong, false, None), 1);
+        assert_eq!(saturation(Some(100), Some(40.0), Swarm::Strong, false, None), 0);
+
+        assert_eq!(saturation(Some(21), Some(8.0), Swarm::Strong, false, Some(1)), 1);
+        assert_eq!(saturation(Some(24), Some(8.0), Swarm::Strong, false, Some(1)), 0);
+        assert_eq!(saturation(Some(18), Some(8.0), Swarm::Strong, false, Some(0)), 0);
+        assert_eq!(saturation(Some(15), Some(8.0), Swarm::Strong, false, Some(0)), 1);
+        assert_eq!(saturation(Some(5000), Some(8.0), Swarm::Fair, true, None), 1);
     }
 
     #[test]

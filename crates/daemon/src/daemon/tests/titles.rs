@@ -1181,6 +1181,7 @@ async fn replace_plays_another_source_and_then_pauses_the_one_that_stalled() {
     let states: Vec<(String, &str)> =
         h.status().await.iter().map(|j| (j.id.to_hex()[..6].to_string(), j.status.name())).collect();
     assert_eq!(states, [("a3a3a3".to_string(), "paused"), ("a4a4a4".to_string(), "downloading")]);
+    assert!(h.search.forgotten().contains(&ReleaseId::Torrent(stalled)), "the stalled source's live count is dropped");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1310,6 +1311,10 @@ async fn a_pinned_source_that_fails_is_the_only_one_tried() {
         ]
     );
     h.until("the download the trial made leaves the list", |jobs| jobs.is_empty()).await;
+    assert!(
+        h.search.forgotten().contains(&ReleaseId::Torrent(night[2].info_hash.id())),
+        "the failed source's live count is dropped"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

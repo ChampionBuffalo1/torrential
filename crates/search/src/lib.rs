@@ -268,6 +268,12 @@ impl Search {
         self.inner.checks.set_dht(dht);
     }
 
+    /// Drops a release's cached live count after its torrent stalled or failed, so the next
+    /// search checks it again.
+    pub fn forget_live(&self, id: ReleaseId) {
+        self.inner.checks.forget(id);
+    }
+
     /// Whether every source that listed a release is a known private tracker.
     pub fn known_private(&self, sources: &[String]) -> bool {
         if sources.is_empty() {

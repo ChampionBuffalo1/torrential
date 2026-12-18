@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,10 @@ const CHECK_DHT_EVERY: Duration = Duration::from_secs(60);
 const DHT_EMPTY_FOR: Duration = Duration::from_secs(2 * 60);
 /// The longest wait between restarts while the table stays empty, as it does offline.
 const DHT_EMPTY_MOST: Duration = Duration::from_secs(30 * 60);
+/// How long a DHT lookup waits for more node replies after one arrives before answering.
+const DHT_QUIET: Duration = Duration::from_millis(250);
+/// How long a DHT lookup waits for any reply before resolving empty.
+const DHT_WITHIN: Duration = Duration::from_secs(3);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Network {
@@ -57,8 +61,69 @@ pub struct Libtorrent {
     dht_saved_at: Instant,
     dht_checked_at: Instant,
     dht_watch: DhtWatch,
-    /// Who waits for the DHT's answer about each torrent.
-    dht_lookups: BTreeMap<TorrentId, Vec<oneshot::Sender<u32>>>,
+    /// Who waits for the DHT's answer about each torrent, aggregated over several replies.
+    dht_lookups: DhtLookups,
+}
+
+#[derive(Default)]
+struct DhtLookups {
+    lookups: BTreeMap<TorrentId, DhtLookup>,
+}
+
+impl DhtLookups {
+    /// Adds a waiter for `id`, answering whether this started a new lookup.
+    fn ask(&mut self, id: TorrentId, reply: oneshot::Sender<u32>, now: Instant) -> bool {
+        if let Some(lookup) = self.lookups.get_mut(&id) {
+            lookup.waiters.retain(|waiting| !waiting.is_closed());
+            lookup.waiters.push(reply);
+            return false;
+        }
+        self.lookups
+            .insert(id, DhtLookup { waiters: vec![reply], peers: BTreeSet::new(), started: now, last_reply: None });
+        true
+    }
+
+    fn cancel(&mut self, id: TorrentId) {
+        self.lookups.remove(&id);
+    }
+
+    fn reply(&mut self, id: TorrentId, peers: impl IntoIterator<Item = SocketAddr>, now: Instant) {
+        if let Some(lookup) = self.lookups.get_mut(&id) {
+            lookup.peers.extend(peers);
+            lookup.last_reply = Some(now);
+        }
+    }
+
+    /// Answers every lookup that has been quiet for [`DHT_QUIET`] after a reply, or has waited
+    /// [`DHT_WITHIN`] with none. Distinct peers are counted once across every reply.
+    fn resolve(&mut self, now: Instant) {
+        let ready: Vec<TorrentId> = self
+            .lookups
+            .iter()
+            .filter(|(_, lookup)| {
+                let quiet = lookup.last_reply.is_some_and(|at| now.saturating_duration_since(at) >= DHT_QUIET);
+                quiet || now.saturating_duration_since(lookup.started) >= DHT_WITHIN
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ready {
+            let Some(lookup) = self.lookups.remove(&id) else { continue };
+            if lookup.peers.is_empty() {
+                continue;
+            }
+            let count = u32::try_from(lookup.peers.len()).unwrap_or(u32::MAX);
+            for waiting in lookup.waiters {
+                let _ = waiting.send(count);
+            }
+        }
+    }
+}
+
+struct DhtLookup {
+    waiters: Vec<oneshot::Sender<u32>>,
+    peers: BTreeSet<SocketAddr>,
+    started: Instant,
+    last_reply: Option<Instant>,
 }
 
 /// When an empty DHT routing table starts over, waiting twice as long after each restart that
@@ -175,7 +240,7 @@ impl Libtorrent {
             dht_saved_at: now,
             dht_checked_at: now,
             dht_watch: DhtWatch::new(),
-            dht_lookups: BTreeMap::new(),
+            dht_lookups: DhtLookups::default(),
         };
         // Said on the first poll, so a play asked for at once already knows the interface is down.
         engine.watch_interface();
@@ -315,9 +380,7 @@ impl Libtorrent {
                 }
             }
             (A::DhtPeers { torrent, peers }, _) => {
-                for reply in self.dht_lookups.remove(&torrent).unwrap_or_default() {
-                    let _ = reply.send(peers);
-                }
+                self.dht_lookups.reply(torrent, peers, Instant::now());
             }
             (
                 A::TorrentResumed { .. }
@@ -648,13 +711,10 @@ impl EnginePort for Libtorrent {
     }
 
     fn dht_peers(&mut self, id: TorrentId, reply: oneshot::Sender<u32>) {
-        let asked = self.dht_lookups.entry(id).or_default();
-        asked.retain(|waiting| !waiting.is_closed());
-        let first = asked.is_empty();
-        asked.push(reply);
-        if first && let Err(e) = self.session.dht_get_peers(id) {
+        let fresh = self.dht_lookups.ask(id, reply, Instant::now());
+        if fresh && let Err(e) = self.session.dht_get_peers(id) {
             log(&format!("{} cannot be looked up on the DHT: {e}", short(id)));
-            self.dht_lookups.remove(&id);
+            self.dht_lookups.cancel(id);
         }
     }
 }
@@ -675,6 +735,7 @@ impl Engine for Libtorrent {
             Ok(alerts) => alerts.into_iter().for_each(|alert| self.alert(alert)),
             Err(e) => log(&format!("cannot read libtorrent alerts: {e}")),
         }
+        self.dht_lookups.resolve(Instant::now());
         if self.stats_at.elapsed() >= STATS_EVERY {
             self.stats_at = Instant::now();
             self.watch_interface();
@@ -938,6 +999,33 @@ mod tests {
 
         assert_eq!(engine.session.listen_port().unwrap(), Some(port));
         assert_eq!(std::fs::read_to_string(state.path().join(LISTEN_PORT_FILE)).unwrap(), "6881\n");
+    }
+
+    #[test]
+    fn dht_lookups_aggregate_distinct_peers_over_a_quiet_window() {
+        let start = Instant::now();
+        let id = TorrentId::from_bytes([0x11; 20]);
+        let mut lookups = DhtLookups::default();
+        let (reply1, mut answer1) = oneshot::channel();
+        let (reply2, mut answer2) = oneshot::channel();
+        assert!(lookups.ask(id, reply1, start));
+        assert!(!lookups.ask(id, reply2, start + Duration::from_millis(10)), "one lookup serves every waiter");
+        let peer = |n: u8| SocketAddr::from(([10, 0, 0, n], 6881));
+        lookups.reply(id, [peer(1), peer(2), peer(3)], start + Duration::from_millis(100));
+        lookups.resolve(start + Duration::from_millis(100) + DHT_QUIET - Duration::from_millis(1));
+        assert!(matches!(answer1.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+        lookups.reply(id, [peer(3), peer(4)], start + Duration::from_millis(300));
+        lookups.resolve(start + Duration::from_millis(300) + DHT_QUIET - Duration::from_millis(1));
+        assert!(matches!(answer1.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+        lookups.resolve(start + Duration::from_millis(300) + DHT_QUIET);
+        assert_eq!(answer1.try_recv().unwrap(), 4, "replies count distinct peers once");
+        assert_eq!(answer2.try_recv().unwrap(), 4, "every waiter gets the aggregated count");
+
+        let unanswered = TorrentId::from_bytes([0x22; 20]);
+        let (reply, mut answer) = oneshot::channel();
+        assert!(lookups.ask(unanswered, reply, start));
+        lookups.resolve(start + DHT_WITHIN);
+        assert!(matches!(answer.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)));
     }
 
     #[test]

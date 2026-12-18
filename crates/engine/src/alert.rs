@@ -89,10 +89,10 @@ pub enum Alert {
         error: NativeError,
     },
     DhtBootstrapped,
-    /// The DHT's answer to `Session::dht_get_peers`: the peers it found for `torrent`.
+    /// One DHT answer to `Session::dht_get_peers`: the peers a node returned for `torrent`.
     DhtPeers {
         torrent: TorrentId,
-        peers: u32,
+        peers: Vec<SocketAddr>,
     },
 }
 

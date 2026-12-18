@@ -859,6 +859,14 @@ rust::Vec<AlertRecord> Session::wait_alerts(std::uint32_t timeout_ms) {
         r.kind = AlertKind::DhtPeers;
         r.hashes = to_hashes(lt::info_hash_t(p->info_hash));
         r.piece = p->num_peers();
+        auto const peers = p->peers();
+        r.peers.reserve(peers.size());
+        for (auto const& peer : peers) {
+          Endpoint e{};
+          e.address = str(peer.address().to_string());
+          e.port = static_cast<std::uint16_t>(peer.port());
+          r.peers.push_back(std::move(e));
+        }
         keep = true;
         break;
       }

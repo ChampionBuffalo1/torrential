@@ -135,6 +135,12 @@ pub(crate) fn merged(
         c.verified = verified(c, checks);
     }
     let (mut kept, hidden_adult) = filter(candidates, query, archive_org, counted);
+    for c in &mut kept {
+        let Some(title) = &mut c.title else { continue };
+        let unverified = !(c.verified || c.network_down);
+        let previous = checks.bucket(c.release.id);
+        title.saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
+    }
     rank::rank(&mut kept, query.sort, &profile);
     let selected = select_checks(&kept, query, checks, &profile);
     if query.wanted.is_some() {
@@ -167,6 +173,7 @@ pub(crate) fn merged(
         c.network_down = down;
         c.verified = verified(c, checks);
         refresh_swarm(c, counted);
+        remember_saturation(c, checks);
     }
     rank::rank(&mut kept, query.sort, &profile);
     let covered = !checks.enabled()
@@ -197,13 +204,23 @@ fn check_state(c: &Candidate, checks: &Checks) -> CheckState {
     }
 }
 
+/// Whether a live answer is real evidence: a tracker that knows the hash, or DHT peers. A tracker
+/// `(0, 0)` and an empty DHT are no evidence.
+fn live_evidence(live: Live) -> bool {
+    match live {
+        Live::Trackers { seeders, leechers } => seeders > 0 || leechers > 0,
+        Live::Dht { peers } => peers > 0,
+        Live::Unreachable => false,
+    }
+}
+
 /// Whether the candidate's evidence is trusted for the early-start gate.
 fn verified(c: &Candidate, checks: &Checks) -> bool {
     c.lawful
         || c.release.flags.contains(&Flag::PublicDomain)
         || c.privacy == Privacy::Private
         || !checks.enabled()
-        || c.release.live.is_some_and(|live| live != Live::Unreachable)
+        || c.release.live.is_some_and(live_evidence)
 }
 
 /// Whether no swarm answered at all while a check was attempted, so the network is likely down.
@@ -338,6 +355,8 @@ pub(crate) struct Candidate {
 #[derive(Clone)]
 pub(crate) struct TitleFit {
     pub(crate) swarm: Swarm,
+    /// Bitrate-scaled swarm bucket: 0 comfortable, 1 fair, 2 weak, 3 unknown.
+    pub(crate) saturation: u8,
     /// Other titles share the name and this release names no year.
     pub(crate) undated: bool,
     /// Mbit/s per film or episode. `None` when the size or the runtime is unknown.
@@ -441,9 +460,13 @@ fn seed_counts(group: &[Sighting<'_>]) -> Vec<SeedCount> {
     counts.into_iter().map(|(_, c)| c).collect()
 }
 
-/// Puts each candidate's live count in place of the indexers', once taken. When no swarm in the
-/// search answered, the network is likely down, so the indexers' counts stand. A lawful catalog
-/// serves its files over HTTP, so its swarm is not counted. Returns whether some swarm answered.
+/// Puts each candidate's live count in place of the indexers', once taken. Evidence is trusted in
+/// one order: a tracker scrape that knows the hash (positive, or zero seeders with leechers) beats
+/// DHT peers (libtorrent's session API has no BEP 33 scrape, so DHT counts peers, not seeders);
+/// an empty DHT or a tracker `(0, 0)` is no evidence, leaving the swarm unknown; indexer counts
+/// are the last fallback and stay unverified for the gate. When no swarm in the search answered,
+/// the network is likely down, so the indexers' counts stand. A lawful catalog serves its files
+/// over HTTP, so its swarm is not counted. Returns whether some swarm answered.
 fn live(candidates: &mut [Candidate], checks: &Checks) -> bool {
     for c in candidates.iter_mut().filter(|c| !c.lawful) {
         if let Some(id) = c.check_id() {
@@ -665,6 +688,7 @@ fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg, counted: b
     c.release.swarm = Some(swarm);
     c.title = Some(TitleFit {
         swarm,
+        saturation: 1,
         undated: wanted.namesakes == Namesakes::Leading && reading.year.is_none(),
         mbps: bitrate,
         other_words: wanted.other_words(&c.release.name),
@@ -682,8 +706,12 @@ fn fitted_swarm(
     trusted: bool,
 ) -> Option<Swarm> {
     let swarm = match live {
-        Some(Live::Unreachable) => rank::swarm(seeders, lawful)?.max(Swarm::Weak),
-        Some(_) => rank::swarm(seeders, lawful).unwrap_or(Swarm::Unknown),
+        // A tracker that does not know the hash, or an empty DHT, is no evidence. It ranks
+        // unknown, never dead, and is not filtered out as zero seeded.
+        Some(Live::Trackers { seeders: 0, leechers: 0 }) | Some(Live::Dht { peers: 0 }) => Swarm::Unknown,
+        Some(Live::Trackers { seeders, .. }) => rank::swarm(Some(seeders), lawful).unwrap_or(Swarm::Unknown),
+        Some(Live::Dht { peers }) => rank::swarm(Some(peers), lawful).unwrap_or(Swarm::Unknown),
+        Some(Live::Unreachable) => rank::swarm(seeders, lawful).unwrap_or(Swarm::Unknown).max(Swarm::Weak),
         None if uncountable => rank::swarm(seeders, lawful)?.max(Swarm::Unknown),
         None => rank::swarm(seeders, lawful)?,
     };
@@ -699,6 +727,17 @@ fn refresh_swarm(c: &mut Candidate, counted: bool) {
         c.release.swarm = Some(swarm);
         title.swarm = swarm;
     }
+}
+
+/// Sets the candidate's bitrate-scaled swarm bucket, remembering it for hysteresis on later
+/// checks so a count near an edge does not swap releases between refreshes.
+fn remember_saturation(c: &mut Candidate, checks: &Checks) {
+    let Some(title) = &mut c.title else { return };
+    let unverified = !(c.verified || c.network_down);
+    let previous = checks.bucket(c.release.id);
+    let saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
+    checks.remember_bucket(c.release.id, saturation);
+    title.saturation = saturation;
 }
 
 /// Words in an archive.org item's name that say it is about the title, not the title.
