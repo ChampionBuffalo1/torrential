@@ -122,6 +122,58 @@ fn merges_one_torrent_listed_by_two_sources() {
 }
 
 #[test]
+fn trackers_are_ordered_and_deduped_the_same_way_every_time() {
+    let list: Vec<String> = [
+        "https://tracker.example/announce?passkey=Secret",
+        "http://z.example:6969/announce",
+        "udp://tracker.dler.org:6969/announce",
+        "http://z.example:6969/announce/",
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://exodus.desync.com:6969/announce",
+        "udp://b.example:1337/announce",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let ordered = crate::live::order_trackers(&list);
+    assert_eq!(
+        ordered,
+        [
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://tracker.torrent.eu.org:451/announce",
+            "udp://tracker.dler.org:6969/announce",
+            "udp://b.example:1337/announce",
+            "https://tracker.example/announce?passkey=Secret",
+            "http://z.example:6969/announce",
+        ]
+    );
+    assert_eq!(crate::live::order_trackers(&list), ordered);
+}
+
+#[test]
+fn merged_trackers_keep_udp_before_http_and_follow_source_order() {
+    let mut from_knaben = row(&h(0x5a), "Ubuntu 24.04 Desktop");
+    from_knaben.peers = Some(Peers { seeders: 20, leechers: None });
+    from_knaben.trackers = (0..9).map(|i| format!("http://h{i}.example:6969/announce")).collect();
+    let mut from_apibay = row(&h(0x5a), "Ubuntu 24.04 Desktop amd64 ISO");
+    from_apibay.peers = Some(Peers { seeders: 20, leechers: None });
+    from_apibay.trackers = vec!["http://z.example:6969/announce".into(), "udp://u.example:6969/announce".into()];
+
+    let result = search(
+        &SearchQuery::new("ubuntu 24.04"),
+        &[fresh(&apibay(), vec![from_apibay]), fresh(&knaben(), vec![from_knaben])],
+    );
+    let magnet = result.releases[0].magnet.as_deref().unwrap();
+    let trackers: Vec<&str> = magnet.split("&tr=").skip(1).collect();
+    assert_eq!(trackers.len(), 11);
+    assert!(trackers[0].starts_with("udp%3A%2F%2Fu.example%3A6969%2Fannounce"));
+    assert!(trackers[1].starts_with("http%3A%2F%2Fh0.example%3A6969%2Fannounce"));
+    assert!(trackers[9].starts_with("http%3A%2F%2Fh8.example%3A6969%2Fannounce"));
+    assert!(trackers[10].starts_with("http%3A%2F%2Fz.example%3A6969%2Fannounce"));
+}
+
+#[test]
 fn a_count_far_above_another_indexers_still_stands() {
     let endgame = |hash: u8, seeders: u32, origin: Option<&str>| {
         let mut o = row(&h(hash), "Avengers Endgame.2019.1080p.HDRip.X264.AC3-EVO");

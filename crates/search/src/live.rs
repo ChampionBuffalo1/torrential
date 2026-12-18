@@ -1,8 +1,8 @@
 //! Counts a swarm as it is now: its trackers' scrape (BEP 15 over UDP, BEP 48 over HTTP), else the
 //! peers the DHT knows.
 
-use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, Hasher};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, RwLock};
@@ -32,7 +32,63 @@ const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
 const UNREACHABLE_FOR: Duration = Duration::from_secs(5 * 60);
 const MOST_KEPT: usize = 4096;
 /// Trackers asked per torrent.
-const MOST_TRACKERS: usize = 8;
+pub(crate) const MOST_TRACKERS: usize = 8;
+/// Reliable public trackers, asked first.
+const GOOD_TRACKERS: [&str; 3] = ["tracker.opentrackr.org", "tracker.torrent.eu.org", "tracker.dler.org"];
+/// Hosts that no longer answer, left out.
+const DEAD_TRACKERS: [&str; 7] = [
+    "exodus.desync",
+    "glotorrents",
+    "p4p.arenabg",
+    "popcorn-tracker",
+    "torrent.gresille",
+    "tracker.coppersurfer",
+    "tracker.internetwarriors",
+];
+
+/// Trackers in scrape and magnet order: good public hosts, then UDP before HTTP(S), each in the
+/// order their sources listed them. Dead hosts are dropped and repeats removed.
+pub(crate) fn order_trackers<'a>(trackers: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut ordered = Vec::new();
+    for tracker in trackers {
+        let host = tracker_host(tracker);
+        if DEAD_TRACKERS.iter().any(|dead| host.contains(*dead)) || !seen.insert(tracker_key(tracker)) {
+            continue;
+        }
+        ordered.push(tracker.clone());
+    }
+    ordered.sort_by_key(|tracker| {
+        let host = tracker_host(tracker);
+        let good = GOOD_TRACKERS.iter().position(|good| host.as_str() == *good).unwrap_or(GOOD_TRACKERS.len());
+        let udp = if tracker.trim().to_ascii_lowercase().starts_with("udp://") { 0 } else { 1 };
+        (good, udp)
+    });
+    ordered
+}
+
+fn tracker_host(tracker: &str) -> String {
+    let raw = tracker.trim();
+    url::Url::parse(raw)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_else(|| raw.to_ascii_lowercase())
+}
+
+fn tracker_key(tracker: &str) -> String {
+    let raw = tracker.trim();
+    let Ok(mut url) = url::Url::parse(raw) else { return raw.to_ascii_lowercase() };
+    if let Some(host) = url.host_str().map(str::to_ascii_lowercase) {
+        let _ = url.set_host(Some(&host));
+    }
+    let mut key = url.to_string();
+    if url.query().is_none() && url.fragment().is_none() {
+        while key.ends_with('/') {
+            key.pop();
+        }
+    }
+    key
+}
 
 type Check = Shared<BoxFuture<'static, Live>>;
 
@@ -120,6 +176,7 @@ fn kept_for(live: Live) -> Duration {
 /// The most seeders any of `trackers` reports for `id`, else what the DHT knows, by [`WITHIN`].
 async fn count(http: Http, dht: Option<Dht>, id: TorrentId, trackers: Vec<String>) -> Live {
     let deadline = tokio::time::Instant::now() + WITHIN;
+    let trackers = order_trackers(trackers.iter());
     let scrapes = trackers.iter().take(MOST_TRACKERS).map(|tracker| scrape(&http, tracker, id, deadline)).collect();
     let peers = async {
         match dht {
@@ -130,8 +187,11 @@ async fn count(http: Http, dht: Option<Dht>, id: TorrentId, trackers: Vec<String
     settled(scrapes, peers, deadline).await
 }
 
-/// The trackers' count, taken [`MORE_TRACKERS`] after the first answers, so the DHT is waited
-/// for only when no tracker answers.
+/// The trackers' best answer, taken [`MORE_TRACKERS`] after one shows the swarm, or the DHT's
+/// peers when no tracker does. A `(0, 0)` answer means the tracker does not know the hash, so it
+/// is no evidence: it neither starts the window nor beats the DHT. If every tracker answers
+/// `(0, 0)` and the DHT has no peers, the answer stays `Trackers { 0, 0 }`, which is unknown
+/// rather than a dead swarm.
 async fn settled(
     mut scrapes: FuturesUnordered<impl Future<Output = Option<(u32, u32)>>>,
     peers: impl Future<Output = Option<u32>>,
@@ -139,14 +199,20 @@ async fn settled(
 ) -> Live {
     let mut peers = std::pin::pin!(peers);
     let (mut scraped, mut looked_up) = (None, None);
+    let mut answered = false;
     let mut until = deadline;
     while !(scrapes.is_empty() && (scraped.is_some() || looked_up.is_some())) {
         tokio::select! {
             Some(answer) = scrapes.next(), if !scrapes.is_empty() => {
-                if answer.is_some() && scraped.is_none() {
-                    until = until.min(tokio::time::Instant::now() + MORE_TRACKERS);
+                if let Some((seeders, leechers)) = answer {
+                    answered = true;
+                    if seeders > 0 || leechers > 0 {
+                        if scraped.is_none() {
+                            until = until.min(tokio::time::Instant::now() + MORE_TRACKERS);
+                        }
+                        scraped = scraped.max(Some((seeders, leechers)));
+                    }
                 }
-                scraped = scraped.max(answer);
             }
             found = &mut peers, if looked_up.is_none() => looked_up = Some(found),
             () = tokio::time::sleep_until(until) => break,
@@ -155,6 +221,7 @@ async fn settled(
     match (scraped, looked_up.flatten()) {
         (Some((seeders, leechers)), _) => Live::Trackers { seeders, leechers },
         (None, Some(peers)) => Live::Dht { peers },
+        (None, None) if answered => Live::Trackers { seeders: 0, leechers: 0 },
         (None, None) => Live::Unreachable,
     }
 }
@@ -280,5 +347,41 @@ mod tests {
         let (live, took) = timed(vec![(300, None)], std::future::pending()).await;
         assert_eq!(live, Live::Unreachable);
         assert_eq!(took, WITHIN);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_zero_answer_does_not_stop_a_later_positive_one() {
+        let (live, took) = timed(vec![(100, Some((0, 0))), (700, Some((9, 4)))], std::future::pending()).await;
+        assert_eq!(live, Live::Trackers { seeders: 9, leechers: 4 });
+        assert_eq!(took, Duration::from_millis(700));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zeros_everywhere_leave_the_dht_to_answer() {
+        let (live, took) = timed(vec![(100, Some((0, 0))), (200, Some((0, 0)))], after(700, Some(6))).await;
+        assert_eq!(live, Live::Dht { peers: 6 });
+        assert_eq!(took, Duration::from_millis(700));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zeros_everywhere_without_the_dht_stay_unknown() {
+        let (live, took) = timed(vec![(100, Some((0, 0)))], std::future::ready(None)).await;
+        assert_eq!(live, Live::Trackers { seeders: 0, leechers: 0 });
+        assert_eq!(took, Duration::from_millis(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leechers_without_seeders_are_real_evidence() {
+        let (live, took) = timed(vec![(100, Some((0, 5)))], after(700, Some(6))).await;
+        assert_eq!(live, Live::Trackers { seeders: 0, leechers: 5 });
+        assert_eq!(took, Duration::from_millis(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_positive_answer_beats_leechers_without_seeders() {
+        let never = std::future::pending();
+        let (live, took) = timed(vec![(100, Some((0, 5))), (400, Some((8, 2))), (3000, None)], never).await;
+        assert_eq!(live, Live::Trackers { seeders: 8, leechers: 2 });
+        assert_eq!(took, Duration::from_millis(600));
     }
 }

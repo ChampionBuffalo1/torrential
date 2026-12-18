@@ -123,4 +123,17 @@ mod tests {
         let none = parse(&fixture::read("apibay/q.php-zzqqxxnotarealthing987.json")).unwrap();
         assert_eq!(none, Vec::new());
     }
+
+    #[test]
+    fn its_trackers_are_scraped_in_a_useful_order() {
+        let listed: Vec<String> = TRACKERS.iter().filter_map(|t| tracker(t)).collect();
+        let ordered = crate::live::order_trackers(&listed);
+        let scraped: Vec<&str> = ordered.iter().take(crate::live::MOST_TRACKERS).map(String::as_str).collect();
+        for good in ["tracker.opentrackr.org", "tracker.torrent.eu.org", "tracker.dler.org"] {
+            assert!(scraped.iter().any(|tracker| tracker.contains(good)), "{good} not in {scraped:?}");
+        }
+        for dead in ["exodus.desync", "glotorrents", "p4p.arenabg", "popcorn-tracker", "torrent.gresille"] {
+            assert!(!ordered.iter().any(|tracker| tracker.contains(dead)), "{dead} in {ordered:?}");
+        }
+    }
 }
