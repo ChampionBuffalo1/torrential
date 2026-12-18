@@ -213,7 +213,7 @@ mod tests {
         bytes.push_str(&text("announce"));
         bytes.push_str(&text(announce));
         bytes.push_str(&text("announce-list"));
-        bytes.push_str(&format!("l{}e{}ee", format!("l{}e", text(announce)), format!("l{}e", text(udp))));
+        bytes.push_str(&format!("l{}{}e", format!("l{}e", text(announce)), format!("l{}e", text(udp))));
         bytes.push_str(&text("info"));
         bytes.push_str(info);
         bytes.push('e');
