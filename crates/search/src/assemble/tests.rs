@@ -51,6 +51,21 @@ fn failed(source: &Arc<SourceMeta>, failure: Failure) -> Run {
     Run { source: source.clone(), answer: Answer::Failed(failure), elapsed_ms: 6000 }
 }
 
+fn assemble(
+    query: &SearchQuery,
+    profile: Profile,
+    terms: &Terms,
+    runs: &[Run],
+    elapsed_ms: u32,
+    checks: &Checks,
+    archive_org: ArchiveOrg,
+) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
+    let merged = MergeContext { query, terms, runs, checks, archive_org, priority: CheckPriority::Background }
+        .merge(profile, elapsed_ms)
+        .checked()?;
+    Ok((merged.result, merged.linked, merged.states))
+}
+
 fn search(query: &SearchQuery, runs: &[Run]) -> SearchResult {
     assemble(query, query.profile.clone(), &Terms::parse(&query.text), runs, 1200, &Checks::off(), ArchiveOrg::On)
         .unwrap()

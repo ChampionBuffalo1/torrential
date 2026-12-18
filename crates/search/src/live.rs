@@ -29,7 +29,7 @@ use crate::metainfo::scraped;
 pub type Dht = Arc<dyn Fn(TorrentId) -> BoxFuture<'static, Option<u32>> + Send + Sync>;
 
 /// How long a check waits for trackers and the DHT.
-const WITHIN: Duration = Duration::from_secs(4);
+pub(crate) const WITHIN: Duration = Duration::from_secs(4);
 /// How long a check waits for the other trackers once one has answered.
 const MORE_TRACKERS: Duration = Duration::from_millis(500);
 const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
@@ -137,6 +137,13 @@ pub struct CheckInfo {
 }
 
 impl CheckInfo {
+    /// What is known of a release whose live answer is `live`. `trusted` is whether its source
+    /// already makes the evidence trusted without a check, such as lawful, private, public
+    /// domain, or checks off; `network_down` is whether every checkable release was unreachable.
+    pub fn from_live(state: CheckState, live: Option<Live>, trusted: bool, network_down: bool) -> Self {
+        Self { state, verified: trusted || live.is_some_and(|live| live != Live::Unreachable), network_down }
+    }
+
     pub fn settled(self) -> bool {
         self.state.settled()
     }
