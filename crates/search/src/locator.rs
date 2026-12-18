@@ -244,7 +244,7 @@ impl LocatorCache {
     }
 
     pub(crate) fn want(&self, key: LocatorKey, url: String) {
-        let _ = self.start(key, url);
+        let _ = self.start(key, url, false);
     }
 
     #[cfg(test)]
@@ -256,15 +256,15 @@ impl LocatorCache {
         let now = Instant::now();
         let joined = {
             let state = self.lock();
-            if let Some(entry) = state.entries.get(&key).filter(|entry| fresh(entry, now)) {
-                return entry.result.clone();
+            if let Some(Ok(found)) = state.peek(&key, now) {
+                return Ok(found);
             }
             state.flights.get(&key).map(|flight| flight.shared.clone())
         };
         if let Some(shared) = joined {
             return shared.await;
         }
-        match self.start(key.clone(), url) {
+        match self.start(key.clone(), url, true) {
             Some(shared) => shared.await,
             None => {
                 let state = self.lock();
@@ -277,12 +277,14 @@ impl LocatorCache {
         }
     }
 
-    fn start(&self, key: LocatorKey, url: String) -> Option<FlightFuture> {
+    /// Starts fetching `key` unless an answer is kept. A kept failure holds back only a speculative
+    /// fetch: one asked for by a person or a trial (`retry_failed`) tries again.
+    fn start(&self, key: LocatorKey, url: String, retry_failed: bool) -> Option<FlightFuture> {
         let host = Url::parse(&url).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
         let gate = host.map(|host| self.host_gate(&host));
         let now = Instant::now();
         let mut state = self.lock();
-        if state.peek(&key, now).is_some() {
+        if state.peek(&key, now).is_some_and(|kept| kept.is_ok() || !retry_failed) {
             return None;
         }
         if let Some(flight) = state.flights.get(&key) {
