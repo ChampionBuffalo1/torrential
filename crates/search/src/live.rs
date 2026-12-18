@@ -42,6 +42,8 @@ pub(crate) struct Checks {
     http: Option<Http>,
     dht: RwLock<Option<Dht>>,
     kept: Mutex<HashMap<TorrentId, (Instant, Check)>>,
+    #[cfg(test)]
+    started: Mutex<Vec<(TorrentId, Vec<String>)>>,
 }
 
 impl Checks {
@@ -50,7 +52,14 @@ impl Checks {
     }
 
     pub fn off() -> Checks {
-        Checks { top: 0, http: None, dht: RwLock::default(), kept: Mutex::default() }
+        Checks {
+            top: 0,
+            http: None,
+            dht: RwLock::default(),
+            kept: Mutex::default(),
+            #[cfg(test)]
+            started: Mutex::default(),
+        }
     }
 
     pub fn set_dht(&self, dht: Dht) {
@@ -83,9 +92,17 @@ impl Checks {
             kept.retain(|_, (at, check)| check.peek().is_some_and(|live| at.elapsed() < kept_for(*live)));
         }
         let dht = self.dht.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let task = tokio::spawn(count(http.detached(), dht, id, trackers.to_vec()));
+        let trackers = trackers.to_vec();
+        #[cfg(test)]
+        self.started.lock().unwrap_or_else(|e| e.into_inner()).push((id, trackers.clone()));
+        let task = tokio::spawn(count(http.detached(), dht, id, trackers));
         let check = task.map(|joined| joined.unwrap_or(Live::Unreachable)).boxed().shared();
         kept.insert(id, (Instant::now(), check));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn started(&self) -> Vec<(TorrentId, Vec<String>)> {
+        self.started.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     #[cfg(test)]

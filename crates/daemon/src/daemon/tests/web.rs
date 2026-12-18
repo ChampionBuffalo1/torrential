@@ -2609,7 +2609,12 @@ async fn a_phone_and_a_tv_on_the_home_network_each_get_the_copy_for_their_screen
     let builtin = ["archive.org", "knaben", "apibay", "nyaa"];
     let config = torrential_search::SearchConfig {
         cache_dir: None,
-        torznab: vec![torrential_search::TorznabConfig { name: "home".into(), url, api_key: None }],
+        torznab: vec![torrential_search::TorznabConfig {
+            name: "home".into(),
+            url,
+            api_key: None,
+            privacy: torrential_search::Privacy::Unknown,
+        }],
         endpoints: std::collections::BTreeMap::new(),
         disabled: builtin.map(String::from).to_vec(),
         live_checks: 0,

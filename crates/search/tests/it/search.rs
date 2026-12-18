@@ -8,7 +8,7 @@ use tokio::net::TcpListener;
 use torrential_core::error::Details;
 use torrential_core::title::{Namesakes, Wanted};
 use torrential_core::{Category, ErrorCode, Flag, HexPrefix, SearchQuery, SourceOutcome};
-use torrential_search::{Fetched, Progress, ResultCache, SavedLink, Search, SearchConfig, TorznabConfig};
+use torrential_search::{Fetched, Privacy, Progress, ResultCache, SavedLink, Search, SearchConfig, TorznabConfig};
 
 #[derive(Clone)]
 struct Reply {
@@ -244,6 +244,7 @@ async fn torznab_is_asked_only_once() {
             name: "jackett".into(),
             url: format!("{}/torznab/api", server.base),
             api_key: None,
+            privacy: Privacy::Unknown,
         }],
         ..SearchConfig::default()
     };
@@ -263,20 +264,35 @@ async fn a_reconfigured_search_asks_the_new_indexers_and_drops_the_old() {
     let unknown = search.search(&query("ubuntu", &["romania"])).await.unwrap_err();
     assert_eq!(unknown.message, "unknown source \"romania\"");
 
-    let indexer = TorznabConfig { name: "romania".into(), url: format!("{}/torznab/api", server.base), api_key: None };
+    let indexer = TorznabConfig {
+        name: "romania".into(),
+        url: format!("{}/torznab/api", server.base),
+        api_key: None,
+        privacy: Privacy::Unknown,
+    };
     let config = SearchConfig { torznab: vec![indexer], ..SearchConfig::default() };
     search.reconfigure(&config).unwrap();
     let found = search.search(&query("ubuntu", &["romania"])).await.unwrap();
     assert_eq!(outcomes(&found), [("romania".into(), SourceOutcome::Ok { results: 3 })]);
 
-    let twice = TorznabConfig { name: "romania".into(), url: format!("{}/torznab/api", server.base), api_key: None };
+    let twice = TorznabConfig {
+        name: "romania".into(),
+        url: format!("{}/torznab/api", server.base),
+        api_key: None,
+        privacy: Privacy::Unknown,
+    };
     let refused = search
         .reconfigure(&SearchConfig { torznab: vec![twice.clone(), twice], ..SearchConfig::default() })
         .unwrap_err();
     assert_eq!(refused.message, "source name \"romania\" is used twice");
     assert!(search.sources().iter().any(|s| s.name == "romania"), "a refused change keeps the sources it had");
 
-    let nyaa = TorznabConfig { name: "nyaa".into(), url: format!("{}/torznab/api", server.base), api_key: None };
+    let nyaa = TorznabConfig {
+        name: "nyaa".into(),
+        url: format!("{}/torznab/api", server.base),
+        api_key: None,
+        privacy: Privacy::Unknown,
+    };
     search.reconfigure(&SearchConfig { torznab: vec![nyaa], ..SearchConfig::default() }).unwrap();
     let replaced = search.search(&query("ubuntu", &["nyaa"])).await.unwrap();
     assert_eq!(outcomes(&replaced), [("nyaa".into(), SourceOutcome::Ok { results: 3 })], "the feed takes nyaa's place");
@@ -351,6 +367,7 @@ async fn torznab_keys_stay_out_of_results_but_resolve_for_the_engine() {
             name: "jackett".into(),
             url: format!("{}/torznab/api", server.base),
             api_key: Some("k3y".into()),
+            privacy: Privacy::Unknown,
         }],
         ..SearchConfig::default()
     };
@@ -371,6 +388,32 @@ async fn torznab_keys_stay_out_of_results_but_resolve_for_the_engine() {
 }
 
 #[tokio::test]
+async fn a_public_torznab_source_shows_its_public_trackers_but_hides_its_keyed_link() {
+    let server = Server::start(vec![("/torznab/api", vec![ok(fixture("torznab/jackett-ubuntu.xml"))])]).await;
+    let config = SearchConfig {
+        torznab: vec![TorznabConfig {
+            name: "jackett".into(),
+            url: format!("{}/torznab/api", server.base),
+            api_key: Some("k3y".into()),
+            privacy: Privacy::Public,
+        }],
+        live_checks: 0,
+        ..SearchConfig::default()
+    };
+    let cache = ResultCache::new();
+    let search = Search::new(&config, cache.clone()).unwrap();
+
+    let result = search.search(&query("ubuntu", &["jackett"])).await.unwrap();
+
+    let hashed = result.releases.iter().find(|r| r.name == "ubuntu-26.04-desktop-amd64.iso").unwrap();
+    assert!(hashed.magnet.as_deref().unwrap().contains("tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"));
+    assert_eq!((hashed.torrent_url.as_deref(), hashed.info_url.as_deref()), (None, None));
+    let saved = cache.saved_link(&hashed.id).unwrap();
+    assert_eq!(saved.url, "http://127.0.0.1:9117/dl/thepiratebay/?path=abc&file=ubuntu");
+    assert_eq!(saved.key_params, vec!["jackett_apikey".to_string()]);
+}
+
+#[tokio::test]
 async fn a_new_torznab_key_is_not_answered_from_the_old_one() {
     let server = Server::start(vec![("/torznab/api", vec![ok(fixture("torznab/jackett-ubuntu.xml"))])]).await;
     let config = |key: &str| SearchConfig {
@@ -378,6 +421,7 @@ async fn a_new_torznab_key_is_not_answered_from_the_old_one() {
             name: "jackett".into(),
             url: format!("{}/torznab/api", server.base),
             api_key: Some(key.into()),
+            privacy: Privacy::Unknown,
         }],
         ..SearchConfig::default()
     };
@@ -604,6 +648,7 @@ async fn restored_results_resolve_without_replacing_fresh_links() {
             name: "jackett".into(),
             url: format!("{}/torznab/api", server.base),
             api_key: Some("k3y".into()),
+            privacy: Privacy::Unknown,
         }],
         ..SearchConfig::default()
     };
@@ -636,6 +681,7 @@ async fn a_private_link_is_saved_without_its_key_and_takes_the_current_one_back(
             name: "jackett".into(),
             url: format!("{}/torznab/api", server.base),
             api_key: key.map(String::from),
+            privacy: Privacy::Unknown,
         }],
         ..SearchConfig::default()
     };

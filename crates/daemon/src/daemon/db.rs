@@ -203,6 +203,7 @@ CREATE TABLE prowlarr_indexers (
     UNIQUE (app, prowlarr_id)
 ) STRICT;
 "#,
+    "ALTER TABLE prowlarr_indexers ADD COLUMN privacy TEXT;",
 ];
 
 /// How long a statement waits for another connection's lock before it fails.

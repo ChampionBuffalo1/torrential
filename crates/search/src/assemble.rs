@@ -9,13 +9,13 @@ use torrential_core::{
     Resolution, SearchQuery, SearchResult, SeedCount, SourceOutcome, SourceReport, Swarm, TorrentId,
 };
 
-use crate::ArchiveOrg;
 use crate::classify;
 use crate::live::Checks;
 use crate::observation::{Identity, Item, Observation, VideoFile, build_magnet};
 use crate::rank::{self, FAKE_MBPS};
 use crate::sources::{Failure, SourceMeta};
 use crate::terms::{Relevance, Terms};
+use crate::{ArchiveOrg, Privacy};
 
 const MAX_TRACKERS: usize = 32;
 
@@ -80,9 +80,10 @@ pub(crate) fn merged(
     let counted = live(&mut candidates, checks);
     let (mut kept, hidden_adult) = filter(candidates, query, archive_org, counted);
     rank::rank(&mut kept, query.sort, &profile);
-    for c in kept.iter().filter(|c| !c.lawful && !c.private_trackers).take(checks.top) {
+    for c in kept.iter().filter(|c| !c.lawful && c.privacy != Privacy::Private).take(checks.top) {
         if let ReleaseId::Torrent(id) = c.release.id {
-            checks.start(id, &c.trackers);
+            let trackers: &[String] = if c.privacy == Privacy::Public { &c.trackers } else { &[] };
+            checks.start(id, trackers);
         }
     }
     let total = u32::try_from(kept.len()).unwrap_or(u32::MAX);
@@ -134,11 +135,13 @@ pub(crate) struct Candidate {
     pub release: Release,
     hash: Option<InfoHash>,
     private_url: Option<String>,
-    /// The trackers came from a private source and carry the user's passkey.
+    /// Some trackers came from a non-public source and stay hidden.
     private_trackers: bool,
     trackers: Vec<String>,
-    /// The page link came from a private source, which may put a passkey in it.
+    /// The page link came from a secret source, which may put a passkey or key in it.
     private_info: bool,
+    /// How far its trackers and indexer counts can be trusted, from its sources.
+    pub(crate) privacy: Privacy,
     pub(crate) relevance: Relevance,
     pub(crate) extra_words: u16,
     /// A trailer, a clip, or another extra, by a word the query does not hold.
@@ -282,14 +285,25 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms) -> Candidate {
     let mut authorities: Vec<(u16, &str)> = group.iter().map(|(s, _)| (s.authority, s.name.as_str())).collect();
     authorities.sort();
     authorities.dedup();
-    let any_public = group.iter().any(|(s, _)| s.public);
-    let trackers: BTreeSet<&String> =
-        group.iter().filter(|(s, _)| s.public || !any_public).flat_map(|(_, o)| &o.trackers).collect();
+    let privacy = if group.iter().any(|(s, _)| s.tracker_privacy == Privacy::Public) {
+        Privacy::Public
+    } else if group.iter().all(|(s, _)| s.tracker_privacy == Privacy::Private) {
+        Privacy::Private
+    } else {
+        Privacy::Unknown
+    };
+    let any_public = privacy == Privacy::Public;
+    let trackers: BTreeSet<&String> = group
+        .iter()
+        .filter(|(s, _)| s.tracker_privacy == Privacy::Public || !any_public)
+        .flat_map(|(_, o)| &o.trackers)
+        .collect();
     let trackers: Vec<String> = trackers.into_iter().take(MAX_TRACKERS).cloned().collect();
     let hash = combined_hash(group);
     let link =
-        group.iter().filter_map(|(s, o)| o.torrent_url().map(|url| (s.authority, !s.public, url, &s.name))).min();
-    let info = group.iter().filter_map(|(s, o)| o.info_url.as_deref().map(|url| (s.authority, !s.public, url))).min();
+        group.iter().filter_map(|(s, o)| o.torrent_url().map(|url| (s.authority, s.links_secret, url, &s.name))).min();
+    let info =
+        group.iter().filter_map(|(s, o)| o.info_url.as_deref().map(|url| (s.authority, s.links_secret, url))).min();
     let relevance = group.iter().map(|(_, o)| terms.relevance(o.name())).max().unwrap_or(terms.relevance(""));
     let extra_words = terms.extra_words(&name);
     let quality = Quality::parse(&name);
@@ -300,10 +314,11 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms) -> Candidate {
     let languages = Language::named_in(&name, terms.words());
     Candidate {
         hash,
-        private_url: link.filter(|(_, private, ..)| *private).map(|(.., source)| source.clone()),
+        private_url: link.filter(|(_, secret, ..)| *secret).map(|(.., source)| source.clone()),
         private_trackers: !any_public && !trackers.is_empty(),
         trackers: trackers.clone(),
-        private_info: info.is_some_and(|(_, private, _)| private),
+        private_info: info.is_some_and(|(_, secret, _)| secret),
+        privacy,
         release: Release {
             id,
             magnet: hash.map(|h| build_magnet(&h, &name, &trackers)),

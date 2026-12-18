@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use torrential_search::{SearchConfig, TorznabConfig};
+use torrential_search::{Privacy, SearchConfig, TorznabConfig};
 
 use super::super::fake;
 use super::{Harness, Outside};
@@ -142,6 +142,7 @@ fn with_tracker(name: &str, feeds: Vec<TorznabConfig>, disabled: &[&str]) -> Sea
         name: name.into(),
         url: "http://prowlarr:9696/1/api".into(),
         api_key: Some("PROWLARR_KEY".into()),
+        privacy: Privacy::Unknown,
     };
     SearchConfig {
         torznab: feeds.into_iter().chain([tracker]).collect(),
@@ -209,8 +210,62 @@ async fn a_tracker_takes_a_free_name_beside_a_feed_and_config_yaml_turns_it_off_
 
     assert_eq!(call(&h, &key, "", "POST", "/prowlarr/radarr/api/v3/indexer", &added("radarr")).await.status, 201);
 
-    let feed = TorznabConfig { name: "fake-tracker".into(), url: "http://jackett/api".into(), api_key: None };
+    let feed = TorznabConfig {
+        name: "fake-tracker".into(),
+        url: "http://jackett/api".into(),
+        api_key: None,
+        privacy: Privacy::Unknown,
+    };
     assert_eq!(h.search.reconfigured(), Some(with_tracker("fake-tracker-2", vec![feed], &["fake-tracker-2"])));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn synced_tracker_privacy_resolves_and_refreshes_search() {
+    let (h, key) = keyed();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            head.extend_from_slice(&buf[..n]);
+        }
+        let body = r#"{"privacy":"public"}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+    let mut entry = added("radarr");
+    entry["fields"][0]["value"] = format!("http://{addr}/1/").into();
+
+    assert_eq!(call(&h, &key, "", "POST", "/prowlarr/radarr/api/v3/indexer", &entry).await.status, 201);
+
+    let expected = SearchConfig {
+        torznab: vec![TorznabConfig {
+            name: "fake-tracker".into(),
+            url: format!("http://{addr}/1/api"),
+            api_key: Some("PROWLARR_KEY".into()),
+            privacy: Privacy::Public,
+        }],
+        ..SearchConfig::default()
+    };
+    let mut resolved = false;
+    for _ in 0..100 {
+        if h.search.reconfigured() == Some(expected.clone()) {
+            resolved = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(resolved, "{:?}", h.search.reconfigured());
+    server.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

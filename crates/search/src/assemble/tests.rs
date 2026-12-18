@@ -12,18 +12,19 @@ use torrential_core::{Live, TorrentId};
 use super::*;
 use crate::observation::{Identity, Observation, Peers, VideoCodec, VideoFile, infohash};
 
-fn source(name: &str, authority: u16, lawful: bool, public: bool) -> Arc<SourceMeta> {
-    Arc::new(SourceMeta { name: name.into(), authority, lawful, public })
+fn source(name: &str, authority: u16, lawful: bool, tracker_privacy: Privacy) -> Arc<SourceMeta> {
+    let links_secret = tracker_privacy != Privacy::Public;
+    Arc::new(SourceMeta { name: name.into(), authority, lawful, tracker_privacy, links_secret })
 }
 
 fn archive() -> Arc<SourceMeta> {
-    source("archive.org", 3, true, true)
+    source("archive.org", 3, true, Privacy::Public)
 }
 fn knaben() -> Arc<SourceMeta> {
-    source("knaben", 5, false, true)
+    source("knaben", 5, false, Privacy::Public)
 }
 fn apibay() -> Arc<SourceMeta> {
-    source("apibay", 6, false, true)
+    source("apibay", 6, false, Privacy::Public)
 }
 
 fn row(hash: &str, name: &str) -> Observation {
@@ -198,7 +199,7 @@ fn conflicting_hybrids_resolve_the_same_way_in_any_order() {
 
 #[test]
 fn private_links_stay_out_of_results_and_with_their_own_listing() {
-    let torznab = source("tracker", 8, false, false);
+    let torznab = source("tracker", 8, false, Privacy::Private);
     let mut public = row(&h(0x33), "Debian 13 netinst");
     public.trackers = vec!["udp://public.example:6969/announce".into()];
     public.info_url = Some("https://knaben.org/t/33".into());
@@ -260,11 +261,112 @@ fn private_links_stay_out_of_results_and_with_their_own_listing() {
     );
 }
 
+#[tokio::test]
+async fn a_public_source_is_live_checked_with_its_trackers_and_keeps_them_shown() {
+    let torznab = Arc::new(SourceMeta {
+        name: "prowlarr".into(),
+        authority: 8,
+        lawful: false,
+        tracker_privacy: Privacy::Public,
+        links_secret: true,
+    });
+    let mut row = Observation::new(
+        Identity::Hash {
+            hash: infohash(&h(0x55)).unwrap(),
+            torrent_url: Some("http://127.0.0.1:9696/1/api?apikey=k3y".into()),
+        },
+        "Debian 13 netinst",
+    )
+    .unwrap();
+    row.trackers = vec!["http://127.0.0.1:9/announce".into()];
+    let checks = Checks::new(1, crate::http::Http::new().unwrap());
+    let q = SearchQuery::new("debian 13");
+
+    let (shown, linked) = assemble(
+        &q,
+        Profile::default(),
+        &Terms::parse(&q.text),
+        &[fresh(&torznab, vec![row])],
+        0,
+        &checks,
+        ArchiveOrg::On,
+    )
+    .unwrap();
+
+    let release = &shown.releases[0];
+    assert_eq!(release.torrent_url, None);
+    assert!(release.magnet.as_deref().unwrap().contains("tr=http%3A%2F%2F127.0.0.1%3A9%2Fannounce"));
+    let expected = vec!["http://127.0.0.1:9/announce".to_string()];
+    assert_eq!(checks.started(), [(TorrentId::from_bytes([0x55; 20]), expected)]);
+    assert!(linked[0].0.torrent_url.as_deref().unwrap().contains("apikey=k3y"));
+    assert_eq!(linked[0].1.as_deref(), Some("prowlarr"));
+}
+
+#[test]
+fn private_and_unknown_keyless_sources_hide_their_links() {
+    for privacy in [Privacy::Private, Privacy::Unknown] {
+        let torznab = source("tracker", 8, false, privacy);
+        let mut row = Observation::new(
+            Identity::Hash {
+                hash: infohash(&h(0x44)).unwrap(),
+                torrent_url: Some("http://127.0.0.1:9696/dl?id=7".into()),
+            },
+            "Debian 13 DVD",
+        )
+        .unwrap();
+        row.info_url = Some("https://tracker.example/details.php?id=44".into());
+        row.trackers = vec!["udp://private.example:6969/announce".into()];
+        let q = SearchQuery::new("debian 13");
+
+        let (shown, linked) = assemble(
+            &q,
+            Profile::default(),
+            &Terms::parse(&q.text),
+            &[fresh(&torznab, vec![row])],
+            0,
+            &Checks::off(),
+            ArchiveOrg::On,
+        )
+        .unwrap();
+
+        let release = &shown.releases[0];
+        assert_eq!(release.torrent_url, None);
+        assert_eq!(release.info_url, None);
+        assert_eq!(release.magnet, Some(format!("magnet:?xt=urn:btih:{}&dn=Debian%2013%20DVD", h(0x44))));
+        assert_eq!(linked[0].0.torrent_url.as_deref(), Some("http://127.0.0.1:9696/dl?id=7"));
+        assert_eq!(linked[0].1.as_deref(), Some("tracker"));
+    }
+}
+
+#[tokio::test]
+async fn a_private_source_is_not_checked_and_an_unknown_one_gets_a_dht_only_check() {
+    let private = source("private", 8, false, Privacy::Private);
+    let unknown = source("unknown", 9, false, Privacy::Unknown);
+    let mut unknown_row = row(&h(0x66), "Debian 13 netinst");
+    unknown_row.trackers = vec!["http://127.0.0.1:9/announce".into()];
+    let checks = Checks::new(5, crate::http::Http::new().unwrap());
+    let q = SearchQuery::new("debian 13");
+
+    assemble(
+        &q,
+        Profile::default(),
+        &Terms::parse(&q.text),
+        &[fresh(&private, vec![row(&h(0x65), "Debian 13 DVD")]), fresh(&unknown, vec![unknown_row])],
+        0,
+        &checks,
+        ArchiveOrg::On,
+    )
+    .unwrap();
+
+    let expected: Vec<(TorrentId, Vec<String>)> = vec![(TorrentId::from_bytes([0x66; 20]), Vec::new())];
+    assert_eq!(checks.started(), expected);
+}
+
 #[test]
 fn locator_rows_get_a_stable_u_ref() {
     let url = "http://127.0.0.1:9117/dl/privatehd/?path=def";
     let locator = || Observation::new(Identity::Locator { torrent_url: url.into() }, "Ubuntu 26.04 LTS").unwrap();
-    let torznab = source("tracker", 8, false, false);
+    let torznab = source("tracker", 8, false, Privacy::Private);
     let q = SearchQuery::new("ubuntu");
     let (first, linked) = assemble(
         &q,
@@ -688,7 +790,7 @@ fn filters_exclude_unknown_values_and_count_before_the_limit() {
     let mut q = SearchQuery::new("night of the living dead 1968");
     let mut runs = films();
     runs.push(fresh(
-        &source("nyaa", 7, false, true),
+        &source("nyaa", 7, false, Privacy::Public),
         vec![with(row(&h(0xf6), "Night of the Living Dead 1968 REMUX"), Some(40), None, None)],
     ));
 
@@ -803,7 +905,7 @@ fn crowded() -> Vec<(Arc<SourceMeta>, Vec<Observation>)> {
         "Living Dead",
         "Night of the Living Dead",
     ];
-    let sources = [archive(), knaben(), apibay(), source("tracker", 8, false, false)];
+    let sources = [archive(), knaben(), apibay(), source("tracker", 8, false, Privacy::Private)];
     let mut by_source: Vec<(Arc<SourceMeta>, Vec<Observation>)> =
         sources.iter().map(|s| (s.clone(), Vec::new())).collect();
     for i in 0..60u32 {
@@ -1428,7 +1530,7 @@ fn live_counts_rank_in_place_of_the_indexers_unless_no_swarm_answered() {
 }
 
 fn limetorrents() -> Arc<SourceMeta> {
-    source("limetorrents", 100, false, false)
+    source("limetorrents", 100, false, Privacy::Private)
 }
 
 fn lime(page: u8, token: &str, seeders: u32) -> Observation {
@@ -1503,7 +1605,7 @@ fn rows_without_a_hash_on_one_page_are_one_release_whatever_lists_them() {
         crate::observation::own_pages(&mut rows);
         rows
     };
-    let indexer = source("some-indexer", 101, false, false);
+    let indexer = source("some-indexer", 101, false, Privacy::Private);
     let result = search(
         &SearchQuery::new("avengers"),
         &[

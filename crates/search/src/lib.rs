@@ -87,6 +87,17 @@ pub enum ArchiveOrg {
     Off,
 }
 
+/// What a source's trackers and indexer counts are worth. Only a public source's trackers may be
+/// shown or scraped; a private source's counts can be trusted; an unknown source gets neither.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Privacy {
+    Public,
+    Private,
+    #[default]
+    Unknown,
+}
+
 impl Default for SearchConfig {
     fn default() -> Self {
         SearchConfig {
@@ -114,6 +125,9 @@ pub struct TorznabConfig {
     pub url: String,
     #[serde(default)]
     pub api_key: Option<String>,
+    /// An explicit override; unresolved Prowlarr syncs stay unknown until their lookup succeeds.
+    #[serde(default)]
+    pub privacy: Privacy,
 }
 
 impl fmt::Debug for TorznabConfig {
@@ -122,6 +136,7 @@ impl fmt::Debug for TorznabConfig {
             .field("name", &self.name)
             .field("url", &self.url)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("privacy", &self.privacy)
             .finish()
     }
 }
