@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -58,8 +58,24 @@ pub struct Config {
     pub branding: Branding,
     pub telemetry: Telemetry,
     pub turnstile: TurnstileConfig,
+    /// The internal-only Prometheus metrics listener.
+    pub metrics: MetricsConfig,
     /// The key Prowlarr's sync sends torrential. `None` keeps the sync off.
     pub prowlarr: Option<ApiKey>,
+}
+
+/// `metrics`: where the internal Prometheus endpoint listens, or `None` when off.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MetricsConfig {
+    pub listen: Option<SocketAddr>,
+}
+
+pub const METRICS_PORT: u16 = 47920;
+
+impl Default for MetricsConfig {
+    fn default() -> Self {
+        Self { listen: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), METRICS_PORT)) }
+    }
 }
 
 /// `turnstile`: how the sign-in page shows the Cloudflare Turnstile widget.
@@ -256,7 +272,15 @@ struct File {
     branding: BrandingFile,
     telemetry: TelemetryFile,
     turnstile: TurnstileFile,
+    metrics: MetricsFile,
     prowlarr: ProwlarrFile,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct MetricsFile {
+    /// An address such as 127.0.0.1:47920, or off.
+    listen: Option<Spanned<String>>,
 }
 
 /// `prowlarr`: the environment variable holding the key Prowlarr's Radarr and Sonarr apps for
@@ -1130,6 +1154,26 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         keep,
         incognito: file.telemetry.incognito.unwrap_or_default(),
     };
+    let metrics = MetricsConfig {
+        listen: match file.metrics.listen {
+            None => MetricsConfig::default().listen,
+            Some(Spanned { value, .. }) if value.trim() == "off" => None,
+            Some(Spanned { value, referenced, .. }) => {
+                let text = value.trim();
+                let address = text.parse::<SocketAddr>().map_err(|_| {
+                    let message = format!("metrics.listen {value:?} is not an address such as 127.0.0.1:47920, or off");
+                    (Some(referenced.line()), message)
+                })?;
+                if !metrics_bind_allowed(address.ip().to_canonical()) {
+                    let message = format!(
+                        "metrics.listen {value:?} is a public address; use a loopback, private, link-local, or CGNAT address, 0.0.0.0, ::, or off"
+                    );
+                    return Err((Some(referenced.line()), message));
+                }
+                Some(address)
+            }
+        },
+    };
     Ok(Config {
         downloads,
         search,
@@ -1155,8 +1199,28 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         branding,
         telemetry,
         turnstile: TurnstileConfig { appearance: file.turnstile.appearance.unwrap_or_default() },
+        metrics,
         prowlarr,
     })
+}
+
+fn metrics_bind_allowed(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let [a, b, ..] = v.octets();
+            v.is_loopback()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || a == 10
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 100 && (64..=127).contains(&b))
+        }
+        IpAddr::V6(v) => {
+            let first = v.segments()[0];
+            v.is_loopback() || v.is_unspecified() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
 }
 
 /// A whole percent from 1% to 99%.
@@ -1718,6 +1782,34 @@ sources:
         let error = load("turnstile:\n  appearance: never\n").unwrap_err();
         assert!(error.message.starts_with("$TORRENTIAL_HOME/config/config.yaml line 2: "), "{}", error.message);
         assert!(load("turnstile:\n  site_key: x\n").is_err());
+    }
+
+    #[test]
+    fn metrics_listen_defaults_to_loopback_and_allows_only_internal_addresses() {
+        let listen = |text: &str| parse(&format!("metrics:\n  listen: '{text}'\n"), &env()).map(|c| c.metrics.listen);
+        assert_eq!(parse("", &env()).unwrap().metrics.listen, Some("127.0.0.1:47920".parse::<SocketAddr>().unwrap()));
+        for good in [
+            "127.0.0.1:47920",
+            "10.0.0.5:47920",
+            "172.16.0.1:47920",
+            "192.168.1.2:47920",
+            "169.254.1.2:47920",
+            "100.64.0.1:47920",
+            "[::1]:47920",
+            "[fd00::1]:47920",
+            "[fe80::1]:47920",
+            "0.0.0.0:47920",
+            "[::]:47920",
+        ] {
+            assert!(listen(good).unwrap().is_some(), "{good}");
+        }
+        assert_eq!(listen("off").unwrap(), None);
+        for bad in ["8.8.8.8:47920", "[2001:4860:4860::8888]:47920"] {
+            let Err((Some(2), message)) = listen(bad) else { panic!("{bad} was allowed") };
+            assert!(message.contains("public address"), "{message}");
+        }
+        let Err((Some(2), message)) = listen("no") else { panic!("an address that is not an address was allowed") };
+        assert!(message.contains("is not an address"), "{message}");
     }
 
     #[test]

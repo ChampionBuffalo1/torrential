@@ -17,6 +17,7 @@ pub(crate) mod libtorrent;
 pub(crate) mod magnet;
 pub(crate) mod media;
 pub(crate) mod metainfo;
+pub(crate) mod metrics;
 pub(crate) mod names;
 pub(crate) mod owner;
 pub(crate) mod playing;
@@ -220,6 +221,7 @@ pub struct Running {
     pub owner: tokio::task::JoinHandle<Ended>,
     pub engine: std::thread::JoinHandle<()>,
     pub http: tokio::task::JoinHandle<()>,
+    pub metrics: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Where the engine listens: the first of `ports` that is free, else any. It writes the port it
@@ -235,6 +237,8 @@ pub struct Listen<'a> {
     pub telemetry: crate::config::Telemetry,
     pub turnstile: Option<crate::env::Turnstile>,
     pub turnstile_appearance: crate::config::Appearance,
+    /// Where the internal Prometheus endpoint listens, or `None` when it is off.
+    pub metrics: Option<std::net::SocketAddr>,
 }
 
 pub fn start(
@@ -315,7 +319,8 @@ pub fn start(
     });
     runtime.spawn(prowlarr::resolve_privacy(ctx.clone()));
     let http = runtime.spawn(http::accept(ctx.clone(), players, reach));
-    Ok(Running { ctx, owner: task, engine: thread, http })
+    let metrics = metrics::spawn(runtime, listen.metrics);
+    Ok(Running { ctx, owner: task, engine: thread, http, metrics })
 }
 
 /// Runs the engine until `torrential engine stop`, a signal, or, when `service` says launchd,
@@ -451,6 +456,7 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             telemetry: settings.telemetry,
             turnstile,
             turnstile_appearance: settings.turnstile.appearance,
+            metrics: settings.metrics.listen,
         };
         let running = start(&tokio::runtime::Handle::current(), &db, ports, config, timing, version.clone(), listen)?;
         let (pid, players) = (std::process::id(), running.ctx.http_port);
@@ -474,6 +480,9 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             service::leave_switching(paths, torrential_core::time::now());
         }
         running.http.abort();
+        if let Some(metrics) = &running.metrics {
+            metrics.abort();
+        }
         signals.abort();
         updates.abort();
         // An engine that stops for a newer version leaves its token file, so a client following it

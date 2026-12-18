@@ -9,6 +9,7 @@ use serde::Serialize;
 use tokio::sync::{broadcast, mpsc};
 use torrential_core::Plays;
 use torrential_core::filetype::FileType;
+use torrential_core::metrics::{self, FetchKind, FetchOutcome};
 use torrential_core::protocol::{Change, Event, FilesReply, GetRequest, METADATA_WAIT, PlayReply, PlayRequest, Stream};
 use torrential_core::text::sanitize;
 use torrential_core::{
@@ -192,14 +193,31 @@ async fn read_torrent(ctx: &Ctx, path: &std::path::Path) -> Result<Metainfo, Err
 }
 
 async fn fetch(ctx: &Ctx, url: String) -> Result<Source, Error> {
-    match ctx.search.fetch_torrent(url).await? {
-        Fetched::Torrent(bytes) => {
-            let metainfo = parse(ctx, &bytes)?;
-            ctx.owner.tell(Command::Cache { metainfo: metainfo.clone() });
-            Ok(Source::Torrent { metainfo, origin: Origin::Url })
+    let started = Instant::now();
+    let result = async {
+        match ctx.search.fetch_torrent(url).await? {
+            Fetched::Torrent(bytes) => {
+                let metainfo = parse(ctx, &bytes)?;
+                ctx.owner.tell(Command::Cache { metainfo: metainfo.clone() });
+                Ok::<_, Error>((Source::Torrent { metainfo, origin: Origin::Url }, FetchOutcome::Ok))
+            }
+            Fetched::Magnet(uri) => Ok((Source::Magnet(magnet::parse(&uri)?), FetchOutcome::MagnetRedirect)),
         }
-        Fetched::Magnet(uri) => Ok(Source::Magnet(magnet::parse(&uri)?)),
     }
+    .await;
+    let (source, outcome) = match result {
+        Ok((source, outcome)) => (Ok(source), outcome),
+        Err(error) => {
+            let outcome = if error.code == ErrorCode::FetchFailed && error.message.contains("no response in") {
+                FetchOutcome::Timeout
+            } else {
+                FetchOutcome::Failed
+            };
+            (Err(error), outcome)
+        }
+    };
+    metrics::torrent_fetch(FetchKind::LocatorTorrent, outcome, started.elapsed().as_secs_f64());
+    source
 }
 
 pub(super) async fn resolve(ctx: &Ctx, target: Target, command: &'static str) -> Result<Source, Error> {
@@ -266,7 +284,15 @@ pub(super) async fn release_source(
 }
 
 pub(super) async fn metadata(ctx: &Ctx, target: MetaTarget, deadline: Instant) -> Result<FilesInfo, Error> {
-    ctx.owner.ask(|reply| Command::Metadata { target, deadline, reply }).await
+    let started = Instant::now();
+    let result = ctx.owner.ask(|reply| Command::Metadata { target, deadline, reply }).await;
+    let outcome = match &result {
+        Ok(_) => FetchOutcome::Ok,
+        Err(error) if error.code == ErrorCode::MetadataTimeout => FetchOutcome::Timeout,
+        Err(_) => FetchOutcome::Failed,
+    };
+    metrics::torrent_fetch(FetchKind::Metadata, outcome, started.elapsed().as_secs_f64());
+    result
 }
 
 pub(super) async fn get(ctx: &Ctx, request: GetRequest) -> Result<torrential_core::protocol::GetReply, Error> {

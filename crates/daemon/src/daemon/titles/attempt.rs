@@ -10,11 +10,15 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use torrential_core::catalog::Episode;
 use torrential_core::filetype;
+use torrential_core::metrics::{
+    self, AttemptReason, AttemptResult, Cached, Confidence, FetchKind, FetchOutcome, Phase, PlayPath, PlayResult,
+    Trigger,
+};
 use torrential_core::text::sanitize;
 use torrential_core::title::Span;
 use torrential_core::{
-    AttemptEvent, Check, Error, ErrorCode, InfoHash, Job, JobStatus, Opens, Player, Plays, Quality, Release, ReleaseId,
-    Skip, SourceReport, Swarm, TitleLink, TorrentId, Tried, VideoRef,
+    AttemptEvent, Check, Error, ErrorCode, InfoHash, Job, JobStatus, Live, Opens, Player, Plays, Quality, Release,
+    ReleaseId, Skip, SourceOutcome, SourceReport, Swarm, TitleLink, TorrentId, Tried, VideoRef,
 };
 
 use super::super::accounts::UserId;
@@ -114,31 +118,188 @@ fn ended(report: &mut impl FnMut(AttemptEvent), outcome: Outcome) -> Outcome {
 /// and each next source is the best of what has been found by then. Dropping the future stops the
 /// play and gives up the source under test.
 pub async fn run(ctx: &Ctx, ask: PlayTitle, report: impl FnMut(AttemptEvent) + Send) -> Outcome {
-    walk(ctx, ask, None, report).await
+    run_since(ctx, ask, Instant::now(), report).await
+}
+
+/// Like [`run`], with the clock starting when the request that asked for the play arrived.
+pub async fn run_since(
+    ctx: &Ctx,
+    ask: PlayTitle,
+    started: Instant,
+    report: impl FnMut(AttemptEvent) + Send,
+) -> Outcome {
+    walk(ctx, ask, None, started, report).await
 }
 
 /// Plays `ask` as a prefetch of the episode after the one `beside` plays: its first bytes and its
 /// end come, and nothing more of its file. A source held back for the play on screen is not
 /// judged by the time that takes, and a pack's next file waits until the file on screen is here.
 pub async fn prefetch(ctx: &Ctx, ask: PlayTitle, beside: (TorrentId, u32)) -> Outcome {
-    walk(ctx, ask, Some(beside), |_| {}).await
+    walk(ctx, ask, Some(beside), Instant::now(), |_| {}).await
+}
+
+struct PlayMetrics {
+    started: Instant,
+    trigger: Trigger,
+    cached: Cached,
+    path: PlayPath,
+    first_trial: bool,
+    done: bool,
+    phases: Vec<(Phase, Duration)>,
+}
+
+impl PlayMetrics {
+    fn new(started: Instant, trigger: Trigger) -> Self {
+        Self {
+            started,
+            trigger,
+            cached: Cached::None,
+            path: PlayPath::Search,
+            first_trial: false,
+            done: false,
+            phases: Vec::new(),
+        }
+    }
+
+    fn set_cached(&mut self, cached: Cached) {
+        self.cached = cached;
+    }
+
+    fn set_path(&mut self, path: PlayPath) {
+        self.path = path;
+    }
+
+    fn record_phase(&mut self, phase: Phase, elapsed: Duration) {
+        self.phases.push((phase, elapsed));
+    }
+
+    fn first_trial(&mut self) {
+        if self.first_trial {
+            return;
+        }
+        self.first_trial = true;
+        let elapsed = self.started.elapsed();
+        metrics::title_play_time_to_first_trial(self.trigger, self.cached, self.path, elapsed.as_secs_f64());
+        self.phases.push((Phase::FirstTrial, elapsed));
+    }
+
+    fn finish(&mut self, result: PlayResult) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        let total = self.started.elapsed().as_secs_f64();
+        metrics::title_play_duration(Phase::Total, result, self.cached, self.trigger, total);
+        for (phase, elapsed) in &self.phases {
+            metrics::title_play_duration(*phase, result, self.cached, self.trigger, elapsed.as_secs_f64());
+        }
+        metrics::title_play_time_to_playing(self.trigger, self.cached, result, self.path, total);
+    }
+}
+
+impl Drop for PlayMetrics {
+    fn drop(&mut self) {
+        if !self.done {
+            self.finish(PlayResult::Cancelled);
+        }
+    }
 }
 
 async fn walk(
     ctx: &Ctx,
     ask: PlayTitle,
     beside: Option<(TorrentId, u32)>,
+    started: Instant,
+    report: impl FnMut(AttemptEvent) + Send,
+) -> Outcome {
+    let trigger = if beside.is_some() {
+        Trigger::Prefetch
+    } else if ask.replace.is_some() {
+        Trigger::Replace
+    } else if ask.pin.is_some() {
+        Trigger::Pin
+    } else {
+        Trigger::Click
+    };
+    let mut play = PlayMetrics::new(started, trigger);
+    let outcome = walk_started(ctx, &ask, beside, report, &mut play).await;
+    if let Outcome::Played(played) = &outcome
+        && let Some(seeders) = played.release.seeders
+    {
+        metrics::title_play_chosen_seeders(confidence(&played.release), seeders);
+    }
+    let result = match &outcome {
+        Outcome::Played(_) => PlayResult::Playing,
+        Outcome::Failed { .. } => PlayResult::Failed,
+    };
+    play.finish(result);
+    outcome
+}
+
+fn confidence(release: &Release) -> Confidence {
+    match release.live {
+        Some(Live::Trackers { seeders, .. }) if seeders > 0 => Confidence::Tracker,
+        Some(Live::Trackers { leechers, .. }) if leechers > 0 => Confidence::TrackerZero,
+        Some(Live::Dht { .. }) => Confidence::Dht,
+        Some(_) => Confidence::Unknown,
+        None if release.seeders.is_some() => {
+            if release.sources.iter().any(|source| torrential_search::lawful(source)) {
+                Confidence::Lawful
+            } else {
+                Confidence::Indexer
+            }
+        }
+        None => Confidence::Unknown,
+    }
+}
+
+fn cached_from_sources(sources: &[SourceReport]) -> Cached {
+    let cached = |report: &SourceReport| matches!(report.outcome, SourceOutcome::Cached { .. });
+    if sources.is_empty() {
+        Cached::None
+    } else if sources.iter().all(cached) {
+        Cached::All
+    } else if sources.iter().any(cached) {
+        Cached::Some
+    } else {
+        Cached::None
+    }
+}
+
+fn skip_reason(reason: &Skip) -> AttemptReason {
+    match reason {
+        Skip::NoFileList { .. } => AttemptReason::NoFileList,
+        Skip::NoVideo => AttemptReason::NoVideo,
+        Skip::Unplayable { .. } => AttemptReason::Unplayable,
+        Skip::NotOnTv { .. } => AttemptReason::NotOnTv,
+        Skip::TooLarge { .. } => AttemptReason::TooLarge,
+        Skip::NoData { .. } => AttemptReason::NoData,
+        Skip::Stalled => AttemptReason::Stalled,
+        Skip::Failed { .. } => AttemptReason::Failed,
+    }
+}
+
+async fn walk_started(
+    ctx: &Ctx,
+    ask: &PlayTitle,
+    beside: Option<(TorrentId, u32)>,
     mut report: impl FnMut(AttemptEvent) + Send,
+    play: &mut PlayMetrics,
 ) -> Outcome {
     let budget = if beside.is_some() { prefetch::BUDGET } else { ctx.titles.timing.budget };
     let end = Instant::now() + budget;
     if let Some(id) = ask.replace {
         ctx.titles.failed(ReleaseId::Torrent(id), Skip::Stalled);
     }
+    let resolve_started = Instant::now();
     let title = match ctx.titles.resolve(&ask.video, torrential_core::time::now(), ask.user.as_ref()).await {
         Ok(title) => title,
-        Err(error) => return ended(&mut report, Outcome::Failed { error, tried: Vec::new() }),
+        Err(error) => {
+            play.record_phase(Phase::Catalog, resolve_started.elapsed());
+            return ended(&mut report, Outcome::Failed { error, tried: Vec::new() });
+        }
     };
+    play.record_phase(Phase::Catalog, resolve_started.elapsed());
     if beside.is_none()
         && let Some(user) = &ask.user
     {
@@ -158,8 +319,18 @@ async fn walk(
         Err(error) => return ended(&mut report, Outcome::Failed { error, tried: Vec::new() }),
     };
     let here: BTreeSet<TorrentId> = jobs.iter().map(|j| j.id).collect();
-    let mut walk =
-        Walk { ctx, ask: &ask, title: &title, here: &here, end, beside, tried: Vec::new(), asked: HashMap::new() };
+    let mut walk = Walk {
+        ctx,
+        ask,
+        title: &title,
+        here: &here,
+        end,
+        beside,
+        tried: Vec::new(),
+        asked: HashMap::new(),
+        metrics: play,
+        searched: false,
+    };
     // While no peer can be reached, only a finished download plays.
     let healthy: Vec<Job> = jobs
         .iter()
@@ -186,10 +357,16 @@ async fn walk(
         return ended(&mut report, Outcome::Failed { error: unreachable(&interface), tried: walk.tried });
     }
 
+    let search_started = Instant::now();
     let query = match ctx.titles.query(&title, (ctx.preferences)(), ask.player).await {
         Ok(query) => query,
-        Err(error) => return ended(&mut report, Outcome::Failed { error, tried: walk.tried }),
+        Err(error) => {
+            walk.metrics.record_phase(Phase::SearchWait, search_started.elapsed());
+            return ended(&mut report, Outcome::Failed { error, tried: walk.tried });
+        }
     };
+    walk.searched = true;
+    walk.metrics.set_cached(Cached::None);
     let mut search = Searching {
         search: downloads::Searching::start(ctx, query),
         started: Instant::now(),
@@ -199,7 +376,7 @@ async fn walk(
     };
     let line_up = |search: &Searching, tried: &[Tried]| {
         let line = ctx.titles.line(&jobs, &title.video, search.releases.clone(), ask.player, ffmpeg);
-        next_up(&ask, line, tried, ctx.titles.timing.tries)
+        next_up(ask, line, tried, ctx.titles.timing.tries)
     };
     loop {
         let ran = search.started.elapsed();
@@ -213,6 +390,7 @@ async fn walk(
             () = tokio::time::sleep_until(strong_after), if ran < STRONG_AFTER => {}
         }
     }
+    walk.metrics.record_phase(Phase::SearchWait, search_started.elapsed());
     if search.releases.is_empty()
         && let Some(error) = search.error.take()
     {
@@ -220,6 +398,8 @@ async fn walk(
     }
     report(AttemptEvent::Searched { found: search.releases.len() as u32, sources: search.sources.clone() });
     while Instant::now() < end {
+        let cached = cached_from_sources(&search.sources);
+        walk.metrics.set_cached(cached);
         let candidates = line_up(&search, &walk.tried);
         let Some(release) = candidates.first().cloned() else {
             if search.over() {
@@ -316,7 +496,7 @@ fn resume_at(ctx: &Ctx, user: Option<&UserId>, video: &VideoRef) -> Option<f64> 
 }
 
 /// A title play's way through its sources.
-struct Walk<'a> {
+struct Walk<'a, 'm> {
     ctx: &'a Ctx,
     ask: &'a PlayTitle,
     title: &'a Resolved,
@@ -329,19 +509,25 @@ struct Walk<'a> {
     tried: Vec<Tried>,
     /// When the play first asked for each source's file list.
     asked: HashMap<ReleaseId, Instant>,
+    metrics: &'m mut PlayMetrics,
+    searched: bool,
 }
 
-impl Walk<'_> {
+impl Walk<'_, '_> {
     /// Asks for the file lists of the first [`RACED`] of `candidates` at once, and answers which
     /// to try first: the first whose list arrives and matches its listing, else the first whose
     /// list arrives with a video, else the first. A download here, or a release with a .torrent file, needs no
     /// peers, so it answers at once.
     async fn first_listed(&mut self, candidates: &[Release]) -> usize {
+        let started = Instant::now();
         let raced = &candidates[..candidates.len().min(RACED)];
         let episode = self.title.video.episode;
         let mut asking = JoinSet::new();
         for (index, release) in raced.iter().enumerate() {
-            let Some(magnet) = magnet_for(self.ctx, self.here, release) else { return index };
+            let Some(magnet) = magnet_for(self.ctx, self.here, release) else {
+                metrics::first_listed_delay(started.elapsed().as_secs_f64());
+                return index;
+            };
             let asked = *self.asked.entry(release.id).or_insert_with(Instant::now);
             let deadline = self.end.min(asked + self.ctx.titles.timing.file_list);
             let (reply, answer) = oneshot::channel();
@@ -354,12 +540,17 @@ impl Walk<'_> {
             let release = &raced[index];
             self.ctx.titles.listed(release, &info.metainfo, episode);
             match contents::mismatch(&release.name, release.size, &info.metainfo, episode) {
-                None => return index,
+                None => {
+                    metrics::first_listed_delay(started.elapsed().as_secs_f64());
+                    return index;
+                }
                 Some(why) if why != contents::NO_VIDEO => _ = listed.get_or_insert(index),
                 Some(_) => {}
             }
         }
-        listed.unwrap_or(0)
+        let index = listed.unwrap_or(0);
+        metrics::first_listed_delay(started.elapsed().as_secs_f64());
+        index
     }
 
     /// Tries `release` as the next of `of` sources, and answers how the play ended once it is over:
@@ -371,6 +562,16 @@ impl Walk<'_> {
         report: &mut (impl FnMut(AttemptEvent) + Send),
     ) -> Option<Outcome> {
         let ctx = self.ctx;
+        let path = match release.id {
+            ReleaseId::Torrent(id) if self.here.contains(&id) => PlayPath::Held,
+            ReleaseId::Locator(_) => PlayPath::Locator,
+            _ => PlayPath::Search,
+        };
+        self.metrics.set_path(path);
+        if path == PlayPath::Held && !self.searched {
+            self.metrics.set_cached(Cached::Local);
+        }
+        self.metrics.first_trial();
         report(AttemptEvent::Trying { rank: self.tried.len() as u32 + 1, of, release: release.clone() });
         let asked = *self.asked.entry(release.id).or_insert_with(Instant::now);
         let mut trial = Trial { owner: &ctx.owner, hold: None };
@@ -389,6 +590,7 @@ impl Walk<'_> {
                 if let Err(error) = played.await {
                     return Some(ended(report, Outcome::Failed { error, tried: std::mem::take(&mut self.tried) }));
                 }
+                metrics::title_play_attempt(AttemptResult::Played, AttemptReason::None);
                 trial.hold = None;
                 let video = self.title.video.clone();
                 if let Some(user) = user.filter(|_| !prefetch)
@@ -413,6 +615,7 @@ impl Walk<'_> {
             }
             Err(reason) => {
                 let reason = *reason;
+                metrics::title_play_attempt(AttemptResult::Skipped, skip_reason(&reason));
                 trial.give_up().await;
                 ctx.titles.failed(release.id, reason.clone());
                 report(AttemptEvent::Skipped { release: release.id, reason: reason.clone() });
@@ -481,16 +684,19 @@ impl Trial<'_> {
     /// Its file list has been on its way since `asked`.
     async fn run(
         &mut self,
-        walk: &Walk<'_>,
+        walk: &mut Walk<'_, '_>,
         release: &Release,
         asked: Instant,
         report: &mut (impl FnMut(AttemptEvent) + Send),
     ) -> Result<(Job, u32), Box<Skip>> {
-        let Walk { ctx, ask, title, end, .. } = *walk;
+        let (ctx, ask, title, end) = (walk.ctx, walk.ask, walk.title, walk.end);
         let timing = ctx.titles.timing;
         report(AttemptEvent::Check { check: Check::FileList });
         let deadline = end.min(asked + timing.file_list).max(Instant::now() + ANSWER_WITHIN);
-        let (source, metainfo) = match files(ctx, release, deadline).await {
+        let files_started = Instant::now();
+        let files_result = files(ctx, release, deadline).await;
+        walk.metrics.record_phase(Phase::FileList, files_started.elapsed());
+        let (source, metainfo) = match files_result {
             Ok(found) => found,
             Err(error) if error.code != ErrorCode::MetadataTimeout => return Err(Skip::Failed { error }.into()),
             Err(_) => return Err(Skip::NoFileList { waited_s: seconds(asked.elapsed()) }.into()),
@@ -542,13 +748,13 @@ impl Trial<'_> {
             finish,
             hidden: ask.hidden.clone(),
         };
-        let (job, _) =
-            ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await.map_err(
-                |error| match error.code {
-                    ErrorCode::TooLarge | ErrorCode::DiskFull => Skip::TooLarge { error },
-                    _ => Skip::Failed { error },
-                },
-            )?;
+        let start_started = Instant::now();
+        let start_result = ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await;
+        walk.metrics.record_phase(Phase::Start, start_started.elapsed());
+        let (job, _) = start_result.map_err(|error| match error.code {
+            ErrorCode::TooLarge | ErrorCode::DiskFull => Skip::TooLarge { error },
+            _ => Skip::Failed { error },
+        })?;
         match head {
             Some(head) => prefetch::fetch_head(ctx, job.id, playable.video, head, size),
             None => downloads::fetch_end(ctx, job.id, playable.video, size),
@@ -585,6 +791,7 @@ impl Trial<'_> {
                 .ok()
                 .and_then(|f| f.get(playable.video as usize).copied());
             if let Some(outcome) = first_bytes(&now.status, bytes.unwrap_or(0), unheld, within) {
+                walk.metrics.record_phase(Phase::FirstPiece, begun.elapsed());
                 return outcome.map(|()| (now, playable.video)).map_err(Box::new);
             }
         }
@@ -611,6 +818,20 @@ impl Drop for Trial<'_> {
 /// list from peers, so one that arrived in time counts however long a slow disk keeps the owner
 /// from answering.
 async fn files(ctx: &Ctx, release: &Release, deadline: Instant) -> Result<(Source, Arc<Metainfo>), Error> {
+    let started = Instant::now();
+    let result = files_inner(ctx, release, deadline).await;
+    let outcome = match &result {
+        Ok(_) => FetchOutcome::Ok,
+        Err(error) if error.code == ErrorCode::MetadataTimeout || error.message.contains("no response in") => {
+            FetchOutcome::Timeout
+        }
+        Err(_) => FetchOutcome::Failed,
+    };
+    metrics::torrent_fetch(FetchKind::FileList, outcome, started.elapsed().as_secs_f64());
+    result
+}
+
+async fn files_inner(ctx: &Ctx, release: &Release, deadline: Instant) -> Result<(Source, Arc<Metainfo>), Error> {
     if let ReleaseId::Torrent(id) = release.id
         && ctx.owner.ask(|reply| Command::Status { refs: vec![id.to_hex()], reply }).await.is_ok()
     {

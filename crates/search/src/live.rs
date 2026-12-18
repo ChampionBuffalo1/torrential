@@ -14,6 +14,7 @@ use futures_util::future::{BoxFuture, Shared};
 use futures_util::stream::FuturesUnordered;
 use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
 use tokio::net::UdpSocket;
+use torrential_core::metrics::{self, LiveKind, LiveOutcome, TrackerOutcome, TrackerProtocol};
 use torrential_core::{Live, TorrentId};
 use url::Url;
 
@@ -175,16 +176,68 @@ fn kept_for(live: Live) -> Duration {
 
 /// The most seeders any of `trackers` reports for `id`, else what the DHT knows, by [`WITHIN`].
 async fn count(http: Http, dht: Option<Dht>, id: TorrentId, trackers: Vec<String>) -> Live {
-    let deadline = tokio::time::Instant::now() + WITHIN;
+    let started = tokio::time::Instant::now();
+    let deadline = started + WITHIN;
     let trackers = order_trackers(trackers.iter());
     let scrapes = trackers.iter().take(MOST_TRACKERS).map(|tracker| scrape(&http, tracker, id, deadline)).collect();
     let peers = async {
         match dht {
-            Some(dht) => dht(id).await,
+            Some(dht) => {
+                let began = tokio::time::Instant::now();
+                let found = dht(id).await;
+                let elapsed = began.elapsed();
+                let timed_out = tokio::time::Instant::now() >= deadline;
+                let outcome = match found {
+                    Some(_) => LiveOutcome::Dht,
+                    None if timed_out => LiveOutcome::Timeout,
+                    None => LiveOutcome::Unreachable,
+                };
+                metrics::live_check(LiveKind::Dht, outcome, elapsed.as_secs_f64());
+                if let Some(peers) = found {
+                    metrics::dht_peers(peers);
+                }
+                found
+            }
             None => None,
         }
     };
-    settled(scrapes, peers, deadline).await
+    let live = settled(scrapes, peers, deadline).await;
+    let elapsed = started.elapsed();
+    let timed_out = tokio::time::Instant::now() >= deadline;
+    metrics::live_check(LiveKind::Combined, live_outcome(live, timed_out), elapsed.as_secs_f64());
+    live
+}
+
+fn live_outcome(live: Live, timed_out: bool) -> LiveOutcome {
+    match live {
+        Live::Trackers { seeders, .. } if seeders > 0 => LiveOutcome::PositiveTrackers,
+        Live::Trackers { leechers, .. } if leechers > 0 => LiveOutcome::ZeroWithLeechers,
+        Live::Trackers { .. } => {
+            if timed_out {
+                LiveOutcome::Timeout
+            } else {
+                LiveOutcome::Unreachable
+            }
+        }
+        Live::Dht { .. } => LiveOutcome::Dht,
+        Live::Unreachable => {
+            if timed_out {
+                LiveOutcome::Timeout
+            } else {
+                LiveOutcome::Unreachable
+            }
+        }
+    }
+}
+
+fn tracker_live_outcome(answer: Option<(u32, u32)>, timed_out: bool) -> LiveOutcome {
+    match answer {
+        Some((seeders, _)) if seeders > 0 => LiveOutcome::PositiveTrackers,
+        Some((_, leechers)) if leechers > 0 => LiveOutcome::ZeroWithLeechers,
+        Some(_) => LiveOutcome::Unreachable,
+        None if timed_out => LiveOutcome::Timeout,
+        None => LiveOutcome::Unreachable,
+    }
 }
 
 /// The trackers' best answer, taken [`MORE_TRACKERS`] after one shows the swarm, or the DHT's
@@ -206,6 +259,9 @@ async fn settled(
             Some(answer) = scrapes.next(), if !scrapes.is_empty() => {
                 if let Some((seeders, leechers)) = answer {
                     answered = true;
+                    if seeders == 0 && leechers == 0 {
+                        metrics::tracker_zero_suppressed();
+                    }
                     if seeders > 0 || leechers > 0 {
                         if scraped.is_none() {
                             until = until.min(tokio::time::Instant::now() + MORE_TRACKERS);
@@ -227,16 +283,35 @@ async fn settled(
 }
 
 async fn scrape(http: &Http, tracker: &str, id: TorrentId, deadline: tokio::time::Instant) -> Option<(u32, u32)> {
-    let url = Url::parse(tracker).ok()?;
-    match url.scheme() {
-        "udp" => tokio::time::timeout_at(deadline, udp(&url, id.as_bytes())).await.ok().flatten(),
-        "http" | "https" => {
-            let url = scrape_url(&url, id.as_bytes())?;
-            let body = http.get(&url, 64 << 10, deadline).await.ok()?;
-            scraped(&body, id.as_bytes())
-        }
-        _ => None,
-    }
+    let started = tokio::time::Instant::now();
+    let Ok(url) = Url::parse(tracker) else { return None };
+    let protocol = match url.scheme() {
+        "udp" => TrackerProtocol::Udp,
+        "http" | "https" => TrackerProtocol::Http,
+        _ => return None,
+    };
+    let answer = match protocol {
+        TrackerProtocol::Udp => tokio::time::timeout_at(deadline, udp(&url, id.as_bytes())).await.ok().flatten(),
+        TrackerProtocol::Http => match scrape_url(&url, id.as_bytes()) {
+            Some(url) => match http.get(&url, 64 << 10, deadline).await {
+                Ok(body) => scraped(&body, id.as_bytes()),
+                Err(_) => None,
+            },
+            None => None,
+        },
+    };
+    let elapsed = started.elapsed();
+    let timed_out = tokio::time::Instant::now() >= deadline;
+    let outcome = match answer {
+        Some((seeders, _)) if seeders > 0 => TrackerOutcome::Positive,
+        Some((_, leechers)) if leechers > 0 => TrackerOutcome::ZeroWithLeechers,
+        Some(_) => TrackerOutcome::Zero,
+        None if timed_out => TrackerOutcome::Timeout,
+        None => TrackerOutcome::Unreachable,
+    };
+    metrics::tracker_scrape(protocol, outcome);
+    metrics::live_check(LiveKind::Tracker, tracker_live_outcome(answer, timed_out), elapsed.as_secs_f64());
+    answer
 }
 
 /// The scrape URL of an HTTP tracker, which BEP 48 gives only to an announce URL whose last

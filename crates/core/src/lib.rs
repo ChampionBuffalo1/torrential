@@ -6,6 +6,7 @@ pub mod filetype;
 pub mod id;
 pub mod indexer;
 pub mod job;
+pub mod metrics;
 pub mod name;
 pub mod preferences;
 pub mod profile;

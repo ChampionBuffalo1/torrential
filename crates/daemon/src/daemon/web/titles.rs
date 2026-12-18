@@ -2,6 +2,7 @@
 //! it, where the person stopped, and what they saved.
 
 use std::io;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -229,6 +230,7 @@ pub(super) struct Play {
 /// `POST /api/title/play`: a line of JSON for each step of the play, the last being `playing` or
 /// `failed`. Closing the connection stops the play and gives up the source under test.
 pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -> io::Result<bool> {
+    let received = Instant::now();
     let ctx = conn.ctx;
     let _playing = match ctx.playing.open() {
         Ok(open) => open,
@@ -249,7 +251,7 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
     conn.begin(NDJSON, request).await?;
     let (events_tx, mut events) = mpsc::unbounded_channel();
     // The last line comes from how the play ended.
-    let attempt = attempt::run(ctx, ask, move |event| {
+    let attempt = attempt::run_since(ctx, ask, received, move |event| {
         if !matches!(event, AttemptEvent::Playing { .. } | AttemptEvent::Failed { .. }) {
             let _ = events_tx.send(event);
         }

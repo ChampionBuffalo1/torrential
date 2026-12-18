@@ -38,6 +38,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
+use torrential_core::metrics::{self, SearchCached, SearchOutcome};
 use torrential_core::{Error, ErrorCode, Profile, Release, ReleaseId, SearchQuery, SearchResult, text};
 use url::Url;
 
@@ -290,8 +291,10 @@ impl Search {
                 title: query.wanted.is_some(),
             };
             let cached = if query.fresh { None } else { cache.answer(&key, std::time::Instant::now()) };
+            let name = source.meta.name.clone();
             async move {
                 if let Some(rows) = cached {
+                    metrics::search_finished(&name, SearchOutcome::Ok, SearchCached::Cached, 0.0);
                     return (index, Run { source: source.meta.clone(), answer: Answer::Cached(rows), elapsed_ms: 0 });
                 }
                 let (answer, complete) = AssertUnwindSafe(self.inner.run(source, terms, query, started, deadline))
@@ -300,12 +303,18 @@ impl Search {
                     .unwrap_or_else(|_| {
                         (Answer::Failed(Failure::BadResponse("the source adapter crashed".into())), false)
                     });
+                let elapsed = millis(started.elapsed());
+                let outcome = match &answer {
+                    Answer::Fresh(_) | Answer::Cached(_) => SearchOutcome::Ok,
+                    Answer::Failed(failure) => SearchOutcome::of(&failure.outcome()),
+                };
+                metrics::search_finished(&name, outcome, SearchCached::Fresh, f64::from(elapsed) / 1000.0);
                 if let Answer::Fresh(rows) = &answer
                     && complete
                 {
                     cache.store(key, rows.clone(), std::time::Instant::now());
                 }
-                (index, Run { source: source.meta.clone(), answer, elapsed_ms: millis(started.elapsed()) })
+                (index, Run { source: source.meta.clone(), answer, elapsed_ms: elapsed })
             }
         });
         let mut lookups: FuturesUnordered<_> = lookups.collect();
