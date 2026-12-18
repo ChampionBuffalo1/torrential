@@ -382,7 +382,7 @@ async fn fake_locator_fetch(state: Weak<Mutex<State>>, url: String) -> Result<Re
     let outcome = match &result {
         Ok(found) if found.magnet.is_some() => FetchOutcome::MagnetRedirect,
         Ok(_) => FetchOutcome::Ok,
-        Err(error) if error.message.contains("no response in") => FetchOutcome::Timeout,
+        Err(error) if torrential_search::timed_out(error) => FetchOutcome::Timeout,
         Err(_) => FetchOutcome::Failed,
     };
     metrics::torrent_fetch(FetchKind::LocatorTorrent, outcome, started.elapsed().as_secs_f64());
