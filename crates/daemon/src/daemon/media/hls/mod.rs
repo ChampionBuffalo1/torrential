@@ -782,7 +782,7 @@ impl Rendering {
         let prefix = self.prefix(source);
         let Some(run) = &mut self.run else { return };
         run.ended = true;
-        let (elapsed, next) = (run.started.elapsed().as_secs_f64(), run.next);
+        let (elapsed, first, next, made) = (run.started.elapsed().as_secs_f64(), run.first, run.next, run.made);
         let kind = match &outcome {
             Outcome::Clean => HlsRunOutcome::Clean,
             Outcome::Failed { .. } => HlsRunOutcome::Failed,
@@ -790,13 +790,14 @@ impl Rendering {
         };
         metrics::hls_ffmpeg_run_duration(kind, elapsed);
         let count = source.segments.count();
+        let ran = format!("segments {first} to {next}, {made} served");
         let why = match outcome {
             Outcome::Clean if next >= count => {
-                log(&format!("{prefix}: ffmpeg finished the file"));
+                log(&format!("{prefix}: ffmpeg finished the file: {ran}"));
                 return;
             }
             Outcome::Clean => {
-                format!("ffmpeg ended at segment {next} ({:.3} s) of {count}", source.segments.start(next))
+                format!("ffmpeg ended at segment {next} ({:.3} s) of {count}")
             }
             Outcome::Failed { why, printed } if printed.is_empty() => why,
             Outcome::Failed { why, printed } => {
@@ -805,7 +806,7 @@ impl Rendering {
             }
             Outcome::Broken(why) => format!("ffmpeg's output can't be cut: {why}"),
         };
-        log(&format!("{prefix}: {why}"));
+        log(&format!("{prefix}: {why}; {ran}"));
         if self.init.is_none() {
             self.init_failures += 1;
         }

@@ -122,7 +122,8 @@ impl Prefetch {
         }
         let key = (user.clone(), video.clone());
         let mut state = self.state();
-        state.fired.remove(&key);
+        state.seeds.retain(|(owner, _), _| owner != user);
+        state.fired.retain(|(owner, _)| owner != user);
         state.seeds.insert(key, seed);
     }
 

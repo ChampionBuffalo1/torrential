@@ -11,7 +11,7 @@ use super::super::accounts::{LiveSession, screen};
 use super::super::ctx::Ctx;
 use super::super::gate::Asker;
 use super::super::http::Request;
-use super::super::names::tailnet_range;
+use super::super::names::{local_address, tailnet_range};
 use super::{users, value};
 use crate::log::log;
 
@@ -103,10 +103,9 @@ fn asks_from(asker: &Asker, session: &str) -> bool {
 
 fn network(ip: IpAddr) -> Network {
     match ip.to_canonical() {
-        IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() || ip.is_loopback() => Network::Home,
         IpAddr::V4(ip) if tailnet_range(ip) => Network::Tailscale,
         IpAddr::V6(ip) if ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0] => Network::Tailscale,
-        IpAddr::V6(ip) if ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_loopback() => Network::Home,
+        ip if local_address(ip) => Network::Home,
         _ => Network::Outside,
     }
 }

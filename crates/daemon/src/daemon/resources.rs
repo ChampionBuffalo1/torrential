@@ -89,16 +89,15 @@ struct ChildCpu {
 
 #[cfg(any(target_os = "linux", test))]
 impl ChildCpu {
-    /// Sums only positive CPU deltas of PIDs present in both samples, keeping the total when a
+    /// Counts a new PID from zero and sums only positive CPU deltas, keeping the total when a
     /// child exits.
     fn sample(&mut self, current: impl IntoIterator<Item = (u32, f64)>) -> f64 {
         let current: HashMap<u32, f64> = current.into_iter().collect();
         for (&pid, &cpu) in &current {
-            if let Some(&previous) = self.seen.get(&pid) {
-                let delta = cpu - previous;
-                if delta > 0.0 {
-                    self.total += delta;
-                }
+            let previous = self.seen.get(&pid).copied().unwrap_or(0.0);
+            let delta = cpu - previous;
+            if delta > 0.0 {
+                self.total += delta;
             }
         }
         self.seen = current;
@@ -379,10 +378,10 @@ mod tests {
     #[test]
     fn child_cpu_deltas_stay_monotonic_after_a_child_exits() {
         let mut cpu = ChildCpu::default();
-        assert_eq!(cpu.sample([(10, 5.0)]), 0.0);
-        assert_eq!(cpu.sample([(10, 8.0)]), 3.0);
-        assert_eq!(cpu.sample([(10, 9.0), (20, 100.0)]), 4.0);
-        assert_eq!(cpu.sample([(20, 101.0)]), 5.0);
-        assert_eq!(cpu.sample([(20, 100.5)]), 5.0);
+        assert_eq!(cpu.sample([(10, 5.0)]), 5.0);
+        assert_eq!(cpu.sample([(10, 8.0)]), 8.0);
+        assert_eq!(cpu.sample([(10, 9.0), (20, 100.0)]), 109.0);
+        assert_eq!(cpu.sample([(20, 101.0)]), 110.0);
+        assert_eq!(cpu.sample([(20, 100.5)]), 110.0);
     }
 }
