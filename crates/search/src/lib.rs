@@ -383,7 +383,7 @@ impl Search {
         let archive_org = self.inner.archive_org;
         let mut landed = checks.subscribe();
         let mut last_states: Option<CheckStates> = None;
-        let mut emit_if_changed = |result: SearchResult, linked: Linked, states: CheckStates, check_only: bool| {
+        let mut emit_if_changed = |result: SearchResult, linked: Vec<Linked>, states: CheckStates, check_only: bool| {
             if check_only && last_states.as_ref() == Some(&states) {
                 return;
             }
