@@ -527,7 +527,7 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &Loca
     };
     let any_public = privacy == Privacy::Public;
     let mut all_trackers: Vec<String> = Vec::new();
-    for (s, o) in group.iter().filter(|(s, _)| s.tracker_privacy == Privacy::Public || !any_public) {
+    for (_, o) in group.iter().filter(|(s, _)| s.tracker_privacy == Privacy::Public || !any_public) {
         all_trackers.extend(o.trackers.iter().cloned());
         if let Some(found) = resolved_of(locators, *o) {
             all_trackers.extend(found.trackers.iter().cloned());
