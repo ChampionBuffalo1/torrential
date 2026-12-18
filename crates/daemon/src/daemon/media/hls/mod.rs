@@ -797,7 +797,7 @@ impl Rendering {
                 return;
             }
             Outcome::Clean => {
-                format!("ffmpeg ended at segment {next} ({:.3} s) of {count}")
+                format!("ffmpeg ended at segment {next} ({:.3} s) of {count}", source.segments.start(next))
             }
             Outcome::Failed { why, printed } if printed.is_empty() => why,
             Outcome::Failed { why, printed } => {
