@@ -694,9 +694,7 @@ fn torznab_item(entry: &IndexerEntry, indent: usize) -> String {
         Key::Env(var) => format!("{inner}api_key_env: {}\n", scalar(var)),
     };
     let privacy = match entry.privacy {
-        Some(Privacy::Public) => format!("{inner}privacy: public\n"),
-        Some(Privacy::Private) => format!("{inner}privacy: private\n"),
-        Some(Privacy::Unknown) => format!("{inner}privacy: unknown\n"),
+        Some(privacy) => format!("{inner}privacy: {}\n", privacy.as_str()),
         None => String::new(),
     };
     format!("{dash}- name: {}\n{inner}url: {}\n{key}{privacy}", scalar(&entry.name), scalar(&entry.url))
