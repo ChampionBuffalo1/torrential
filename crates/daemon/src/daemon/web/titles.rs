@@ -409,15 +409,15 @@ pub fn played(ctx: &Ctx, request: Beat, user: &UserId) -> Result<Value, Error> {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Forget {
     video: VideoRef,
-    /// Forget every episode of the video's season.
+    /// Forget every episode of the video's series.
     #[cfg_attr(test, ts(optional))]
-    season: Option<bool>,
+    series: Option<bool>,
 }
 
-/// `POST /api/watched/forget`: forgets where a film or episode stopped, or with `season` its
-/// whole season, so it plays from the beginning and leaves Continue.
+/// `POST /api/watched/forget`: forgets where a film or episode stopped, or with `series` every
+/// episode of its series, so it plays from the beginning and leaves Continue.
 pub async fn forget(ctx: &Ctx, request: Forget, user: &UserId) -> Result<Value, Error> {
-    ctx.titles.watching.forget(user, &request.video, request.season.unwrap_or(false))?;
+    ctx.titles.watching.forget(user, &request.video, request.series.unwrap_or(false))?;
     Ok(serde_json::json!({}))
 }
 

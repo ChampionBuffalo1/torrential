@@ -73,8 +73,8 @@ impl Watching {
     }
 
     /// Forgets where the person stopped `video`, so it plays from the beginning.
-    pub fn forget(&self, user: &UserId, video: &VideoRef, season: bool) -> Result<(), Error> {
-        self.shelf.forget(user, video, season)
+    pub fn forget(&self, user: &UserId, video: &VideoRef, series: bool) -> Result<(), Error> {
+        self.shelf.forget(user, video, series)
     }
 }
 

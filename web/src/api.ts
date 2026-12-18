@@ -593,9 +593,9 @@ export function reportPlayer(play: string, message: string): void {
   }
 }
 
-/** Forgets where a film or an episode stopped, so it plays from the beginning. With `season`, its whole season. */
-export function forgetWatched(video: string, season = false): Promise<void> {
-  const forget: Forget = season ? { video, season } : { video };
+/** Forgets where a film or an episode stopped, so it plays from the beginning. With `series`, every episode of it. */
+export function forgetWatched(video: string, series = false): Promise<void> {
+  const forget: Forget = series ? { video, series } : { video };
   return post<object>("/api/watched/forget", forget).then(() => {});
 }
 

@@ -339,7 +339,6 @@ function Shelf({ linkMode }: { linkMode: boolean }) {
     lastShelf = found;
     setState({ kind: "ready", home: found });
   };
-  // Asks again, so another season of the show takes the forgotten one's place.
   const remove = (item: Continue) => {
     forgetWatched(item.video, true)
       .then(() => home())
