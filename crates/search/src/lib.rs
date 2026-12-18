@@ -631,7 +631,7 @@ impl Inner {
         let locators = cache.locators();
         let locator_http = links.detached();
         locators.set_fetch(move |url: String| -> BoxFuture<'static, Result<ResolvedLocator, Error>> {
-            let http = locator_http.clone();
+            let http = locator_http.detached();
             async move { fetch_locator(http, url).await }.boxed()
         });
         let archive_org = config.archive_org;

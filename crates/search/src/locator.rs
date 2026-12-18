@@ -264,7 +264,7 @@ impl LocatorCache {
         if let Some(shared) = joined {
             return shared.await;
         }
-        match self.start(key, url) {
+        match self.start(key.clone(), url) {
             Some(shared) => shared.await,
             None => {
                 let state = self.lock();
