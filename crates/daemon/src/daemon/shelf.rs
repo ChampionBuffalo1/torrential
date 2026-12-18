@@ -58,12 +58,15 @@ impl Shelf {
     }
 
     /// Forgets where `video` stopped, so it plays from the beginning and leaves the lists of
-    /// what was watched.
-    pub fn forget(&self, user: &UserId, video: &VideoRef) -> Result<(), Error> {
-        self.conn()
-            .execute("DELETE FROM watched WHERE user = ?1 AND video = ?2", params![user, video.to_string()])
-            .map(drop)
-            .map_err(|e| self.fail(e))
+    /// what was watched. With `series`, every episode of its series goes with it.
+    pub fn forget(&self, user: &UserId, video: &VideoRef, series: bool) -> Result<(), Error> {
+        let conn = self.conn();
+        let done = if series {
+            conn.execute("DELETE FROM watched WHERE user = ?1 AND title = ?2", params![user, video.title.as_str()])
+        } else {
+            conn.execute("DELETE FROM watched WHERE user = ?1 AND video = ?2", params![user, video.to_string()])
+        };
+        done.map(drop).map_err(|e| self.fail(e))
     }
 
     /// Every film or episode of `title` with a position, the most recently watched last. Of two
@@ -339,13 +342,30 @@ mod tests {
         let shelf = shelf(&dir);
         shelf.watch(&ada(), &at("tt9999901:1:1", 60.0, None, 10)).unwrap();
         shelf.watch(&ada(), &at("tt9999901:1:2", 30.0, None, 20)).unwrap();
-        shelf.forget(&ada(), &"tt9999901:1:2".parse().unwrap()).unwrap();
-        shelf.forget(&ada(), &"tt0063350".parse().unwrap()).unwrap();
+        shelf.forget(&ada(), &"tt9999901:1:2".parse().unwrap(), false).unwrap();
+        shelf.forget(&ada(), &"tt0063350".parse().unwrap(), false).unwrap();
         assert_eq!(
             rows(shelf.watched(&ada(), &"tt9999901".parse().unwrap()).unwrap()),
             [("tt9999901:1:1".into(), 60.0, 10)]
         );
         assert_eq!(rows(shelf.recent(&ada(), 10).unwrap()), [("tt9999901:1:1".into(), 60.0, 10)]);
+    }
+
+    #[test]
+    fn forgetting_a_series_leaves_other_titles_and_people() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf(&dir);
+        for (video, when) in [("tt9999901:1:1", 10), ("tt9999901:1:3", 20), ("tt9999901:2:1", 30), ("tt0063350", 40)] {
+            shelf.watch(&ada(), &at(video, 30.0, None, when)).unwrap();
+        }
+        shelf.watch(&bo(), &at("tt9999901:2:1", 30.0, None, 50)).unwrap();
+        shelf.forget(&ada(), &"tt9999901:1:3".parse().unwrap(), true).unwrap();
+        assert_eq!(rows(shelf.watched(&ada(), &"tt9999901".parse().unwrap()).unwrap()), []);
+        assert_eq!(rows(shelf.recent(&ada(), 10).unwrap()), [("tt0063350".into(), 30.0, 40)]);
+        assert_eq!(
+            rows(shelf.watched(&bo(), &"tt9999901".parse().unwrap()).unwrap()),
+            [("tt9999901:2:1".into(), 30.0, 50)]
+        );
     }
 
     #[test]
@@ -366,7 +386,7 @@ mod tests {
         assert_eq!(rows(shelf.recent(&bo(), 10).unwrap()), [("tt0063350".into(), 30.0, 20)]);
         assert_eq!((shelf.is_saved(&ada(), &night), shelf.is_saved(&bo(), &night)), (Ok(false), Ok(true)));
         assert_eq!(shelf.titles_saved().unwrap(), BTreeSet::from([night.clone()]));
-        shelf.forget(&ada(), &"tt0063350".parse().unwrap()).unwrap();
+        shelf.forget(&ada(), &"tt0063350".parse().unwrap(), false).unwrap();
         assert_eq!(rows(shelf.watched(&bo(), &night).unwrap()), [("tt0063350".into(), 30.0, 20)]);
     }
 

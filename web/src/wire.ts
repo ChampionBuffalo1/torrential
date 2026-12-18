@@ -531,7 +531,11 @@ tab: string,
  */
 incognito?: string, };
 
-export type Forget = { video: string, };
+export type Forget = { video: string,
+/**
+ * Forget every episode of the video's series.
+ */
+series?: boolean, };
 
 export type Role = "admin" | "viewer";
 

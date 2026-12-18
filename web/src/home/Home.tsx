@@ -340,9 +340,9 @@ function Shelf({ linkMode }: { linkMode: boolean }) {
     setState({ kind: "ready", home: found });
   };
   const remove = (item: Continue) => {
-    forgetWatched(item.video).then(() =>
-      show({ ...shelf, continue: shelf.continue.filter((other) => other !== item) }),
-    );
+    forgetWatched(item.video, true)
+      .then(() => home())
+      .then(show);
   };
   // Saved as stopped at its end, so a show's next episode takes its place. One not started has no length yet, so it
   // goes on record as one second long.
