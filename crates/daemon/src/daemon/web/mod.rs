@@ -11,6 +11,7 @@ pub mod assets;
 mod cast;
 mod online;
 pub mod play;
+mod preview;
 pub mod report;
 mod segments;
 mod sessions;

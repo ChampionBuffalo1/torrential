@@ -7,6 +7,7 @@ use torrential_core::catalog::Episode;
 use torrential_core::title::normalized;
 use torrential_core::{Art, ArtKind, EpisodeInfo, Error, ErrorCode, Kind, Season, TitleCard, TitleDetails, TitleId};
 use torrential_search::catalog::{Catalog, CatalogConfig, ImageFormat, Picture};
+use url::Url;
 
 use super::super::BoxFuture;
 
@@ -23,6 +24,7 @@ pub trait CatalogPort: Send + Sync {
     /// catalog lists them.
     fn namesakes<'a>(&'a self, card: &'a TitleCard) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>>;
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>>;
+    fn picture_address<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Option<Url>, Error>>;
 }
 
 pub struct Live(Catalog);
@@ -56,6 +58,10 @@ impl CatalogPort for Live {
 
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {
         Box::pin(self.0.art(id, kind))
+    }
+
+    fn picture_address<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Option<Url>, Error>> {
+        Box::pin(self.0.picture_address(id, kind))
     }
 }
 
@@ -161,6 +167,17 @@ fn harbor_lights() -> TitleDetails {
     }
 }
 
+fn has_picture(details: &TitleDetails, kind: ArtKind) -> bool {
+    match kind {
+        ArtKind::Poster => details.art.poster,
+        ArtKind::Background => details.art.background,
+        ArtKind::Logo => details.art.logo,
+        ArtKind::Thumbnail(e) => {
+            details.seasons.iter().flat_map(|s| &s.episodes).any(|info| info.episode == e && info.thumbnail)
+        }
+    }
+}
+
 impl Fake {
     /// A catalog whose search is unreachable, so it finds no title by name and no namesakes.
     #[cfg(test)]
@@ -216,16 +233,24 @@ impl CatalogPort for Fake {
 
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {
         let found = self.find(id).and_then(|t| {
-            let has = match kind {
-                ArtKind::Poster => t.art.poster,
-                ArtKind::Background => t.art.background,
-                ArtKind::Logo => t.art.logo,
-                ArtKind::Thumbnail(e) => {
-                    t.seasons.iter().flat_map(|s| &s.episodes).any(|info| info.episode == e && info.thumbnail)
-                }
-            };
-            has.then(|| Picture { bytes: Arc::new(PIXEL.to_vec()), format: ImageFormat::Png })
+            has_picture(t, kind)
+                .then(|| Picture { bytes: Arc::new(PIXEL.to_vec()), format: ImageFormat::Png })
                 .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("Cinemeta names no such picture for {id}")))
+        });
+        Box::pin(async move { found })
+    }
+
+    fn picture_address<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Option<Url>, Error>> {
+        let found = self.find(id).map(|t| {
+            has_picture(t, kind).then(|| {
+                let kind = match kind {
+                    ArtKind::Poster => "poster".to_string(),
+                    ArtKind::Background => "background".to_string(),
+                    ArtKind::Logo => "logo".to_string(),
+                    ArtKind::Thumbnail(e) => format!("s{}e{}", e.season, e.episode),
+                };
+                Url::parse(&format!("https://pictures.test/{id}/{kind}.jpg")).expect("fake picture URLs are valid")
+            })
         });
         Box::pin(async move { found })
     }

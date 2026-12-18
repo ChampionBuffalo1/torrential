@@ -21,6 +21,7 @@ use torrential_core::{
     ArtKind, Display, Error, Playback, Preferences, Screen, Target, TitleCard, TitleDetails, TitleId, VideoRef,
 };
 use torrential_search::catalog::Picture;
+use url::Url;
 
 use super::super::BoxFuture;
 use super::super::admission::GIB;
@@ -209,6 +210,28 @@ async fn the_app_answers_for_its_pages_and_not_for_missing_scripts() {
     assert_eq!(fetch(&h, "GET", "/assets/index-gone.js", &[], "").await.0, 404);
     assert_eq!(fetch(&h, "GET", "/assets/x.js", &[], "").await.0, 404);
     assert_eq!(fetch(&h, "POST", "/", &["Content-Type: application/json"], "{}").await.0, 405);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_agents_get_link_previews_and_other_strangers_still_sign_in() {
+    let h = Harness::new();
+    let bot = "User-Agent: Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)";
+    let browser =
+        "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+    let (status, headers, body) =
+        exchange(Page::stranger(&h, Ipv4Addr::LOCALHOST).await, "GET", "/play/tt9999901:1:6", &[bot], "").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    assert!(headers.contains("content-type: text/html; charset=utf-8\n"), "{headers}");
+    let page = String::from_utf8(body).unwrap();
+    assert!(page.contains(r#"<meta property="og:title" content="Harbor Lights · S1E6">"#), "{page}");
+
+    let (status, headers, _) =
+        exchange(Page::stranger(&h, Ipv4Addr::LOCALHOST).await, "GET", "/play/tt9999901:1:6", &[browser], "").await;
+    assert_eq!(status, 303);
+    assert!(headers.contains("location: /login?next=%2Fplay%2Ftt9999901%3A1%3A6\n"), "{headers}");
+
+    let (status, _, _) = exchange(Page::stranger(&h, Ipv4Addr::LOCALHOST).await, "GET", "/?q=dune", &[bot], "").await;
+    assert_eq!(status, 303);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2004,6 +2027,10 @@ impl CatalogPort for Unanswered {
 
     fn art<'a>(&'a self, _: &'a TitleId, _: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {
         Box::pin(std::future::pending())
+    }
+
+    fn picture_address<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Option<Url>, Error>> {
+        self.0.picture_address(id, kind)
     }
 }
 

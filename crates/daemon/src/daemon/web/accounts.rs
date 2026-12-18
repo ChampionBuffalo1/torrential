@@ -13,6 +13,7 @@ use super::super::accounts::{Refused, Role, Session, UserId};
 use super::super::ctx::Ctx;
 use super::super::gate::{Asker, Token};
 use super::super::http::{Connection, Method, Peer, Request, split_host};
+use super::preview::{self, PREVIEW_HEADERS, unfurler};
 use super::{ErrorBody, allow_image, branded, branding_image, html, image_source, status, value};
 use crate::config::{Appearance, Image};
 use crate::log::log;
@@ -134,6 +135,13 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
             conn.send("200 OK", "text/html; charset=utf-8", &headers, page.as_bytes(), request).await
         }
         (Method::Get | Method::Head, path) => {
+            if unfurler(request.agent.as_deref())
+                && let Some(page) = preview::page(conn.ctx, request).await
+            {
+                return conn
+                    .send("200 OK", "text/html; charset=utf-8", PREVIEW_HEADERS, page.as_bytes(), request)
+                    .await;
+            }
             let asked = if request.query.is_empty() { path.to_string() } else { format!("{path}?{}", request.query) };
             let location = if asked == "/" || path == PAIR {
                 LOGIN.to_string()
