@@ -27,6 +27,8 @@ pub(crate) struct Observation {
     pub videos: Vec<VideoFile>,
     /// What archive.org says of the item beyond its name. `None` from every other source.
     pub item: Option<Item>,
+    /// The stable key of a locator row, set by its source.
+    pub locator: Option<crate::locator::LocatorKey>,
 }
 
 /// An archive.org item's collections and year, and whether the list of its files came.
@@ -91,6 +93,7 @@ impl Observation {
             origin: None,
             videos: Vec::new(),
             item: None,
+            locator: None,
         })
     }
 

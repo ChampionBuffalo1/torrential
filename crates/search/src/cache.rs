@@ -37,6 +37,7 @@ const MAX_RECENT: usize = 2048;
 #[derive(Clone, Default)]
 pub struct ResultCache {
     state: Arc<Mutex<State>>,
+    locators: crate::locator::LocatorCache,
 }
 
 type FlightFuture = Shared<BoxFuture<'static, FetchedAnswer>>;
@@ -186,6 +187,11 @@ fn record_search_finished(source: &str, answer: &Answer, cached: bool, elapsed: 
 impl ResultCache {
     pub fn new() -> ResultCache {
         ResultCache::default()
+    }
+
+    /// The locator resolution cache sharing this cache's lifetime.
+    pub fn locators(&self) -> crate::locator::LocatorCache {
+        self.locators.clone()
     }
 
     /// Releases from recent searches whose ID starts with `prefix`, newest first.

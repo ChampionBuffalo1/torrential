@@ -303,6 +303,35 @@ pub(super) async fn release_source(
         return Ok(Source::Torrent { metainfo: (*metainfo).clone(), origin: Origin::Cache });
     }
     let magnet = release.magnet.as_deref().map(magnet::parse).transpose()?;
+    let resolved = match release.id {
+        ReleaseId::Locator(_) => match ctx.search.resolve_locator(release.clone()).await {
+            Ok(Some(found)) => Some(Ok(found)),
+            Ok(None) => None,
+            Err(error) => Some(Err(error)),
+        },
+        ReleaseId::Torrent(id) => ctx.search.locators().cached_by_torrent(&id).map(Ok),
+    };
+    if let Some(resolved) = resolved {
+        match resolved {
+            Ok(found) => {
+                if let Some(bytes) = &found.bytes {
+                    let metainfo = parse(ctx, bytes.as_slice())?;
+                    ctx.owner.tell(Command::Cache { metainfo: metainfo.clone() });
+                    return Ok(Source::Torrent { metainfo, origin: Origin::Url });
+                }
+                if let Some(uri) = &found.magnet {
+                    return Ok(Source::Magnet(magnet::parse(uri)?));
+                }
+            }
+            Err(error) => {
+                if let Some(magnet) = magnet.as_ref().filter(|magnet| magnet.has_trackers()) {
+                    log(&format!("{} falls back to its magnet: {}", release.id.to_ref(), error.message));
+                    return Ok(Source::Magnet(magnet.clone()));
+                }
+                return Err(error);
+            }
+        }
+    }
     if let Some(url) = ctx.search.torrent_url(&release)? {
         match fetch(ctx, url).await {
             Ok(source) => return Ok(source),

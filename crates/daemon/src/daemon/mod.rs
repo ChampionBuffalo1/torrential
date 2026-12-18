@@ -283,11 +283,13 @@ pub fn start(
     let (engine, thread) = engine_port::spawn(ports.engine, events_tx);
     ports.search.set_dht(engine.dht());
     let playing = playing::Playing::new();
+    let locators = ports.search.locators();
     let owner = Owner::new(
         store,
         shelf.clone(),
         engine.clone(),
         ports.web_seeds,
+        locators,
         ports.parse,
         Arc::from(ports.disk),
         playing.clone(),

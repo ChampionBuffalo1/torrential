@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use sha1::{Digest, Sha1};
@@ -11,6 +11,7 @@ use torrential_core::{
 
 use crate::classify;
 use crate::live::{CheckInfo, CheckPriority, CheckState, Checks, order_trackers};
+use crate::locator::{LocatorCache, LocatorKey, ResolvedLocator};
 use crate::observation::{Identity, Item, Observation, VideoFile, build_magnet};
 use crate::rank::{self, FAKE_MBPS};
 use crate::sources::{Failure, SourceMeta};
@@ -53,7 +54,22 @@ pub(crate) fn assemble(
     checks: &Checks,
     archive_org: ArchiveOrg,
 ) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    assemble_for(query, profile, terms, runs, elapsed_ms, checks, archive_org, CheckPriority::Background)
+    assemble_using(query, profile, terms, runs, elapsed_ms, checks, &LocatorCache::default(), archive_org)
+}
+
+#[cfg(test)]
+#[expect(clippy::too_many_arguments, reason = "mirrors assemble_for with a locator cache")]
+pub(crate) fn assemble_using(
+    query: &SearchQuery,
+    profile: Profile,
+    terms: &Terms,
+    runs: &[Run],
+    elapsed_ms: u32,
+    checks: &Checks,
+    locators: &LocatorCache,
+    archive_org: ArchiveOrg,
+) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
+    assemble_for(query, profile, terms, runs, elapsed_ms, checks, locators, archive_org, CheckPriority::Background)
 }
 
 pub(crate) fn assemble_for(
@@ -63,10 +79,11 @@ pub(crate) fn assemble_for(
     runs: &[Run],
     elapsed_ms: u32,
     checks: &Checks,
+    locators: &LocatorCache,
     archive_org: ArchiveOrg,
     priority: CheckPriority,
 ) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    assemble_report(query, profile, terms, runs, elapsed_ms, checks, archive_org, priority)
+    assemble_report(query, profile, terms, runs, elapsed_ms, checks, locators, archive_org, priority)
         .map(|(result, linked, states, _)| (result, linked, states))
 }
 
@@ -77,11 +94,12 @@ pub(crate) fn assemble_report(
     runs: &[Run],
     elapsed_ms: u32,
     checks: &Checks,
+    locators: &LocatorCache,
     archive_org: ArchiveOrg,
     priority: CheckPriority,
 ) -> Result<(SearchResult, Vec<Linked>, CheckStates, bool), Error> {
     let (result, linked, states, covered) =
-        merged(query, profile, terms, runs, elapsed_ms, checks, archive_org, priority);
+        merged(query, profile, terms, runs, elapsed_ms, checks, locators, archive_org, priority);
     if !result.sources.iter().any(|r| r.outcome.is_ok()) {
         return Err(all_failed(result.sources));
     }
@@ -95,6 +113,7 @@ pub(crate) fn merged(
     runs: &[Run],
     elapsed_ms: u32,
     checks: &Checks,
+    locators: &LocatorCache,
     archive_org: ArchiveOrg,
     priority: CheckPriority,
 ) -> (SearchResult, Vec<Linked>, CheckStates, bool) {
@@ -108,7 +127,7 @@ pub(crate) fn merged(
         };
         rows.iter().map(|row| (&*run.source, row))
     });
-    let mut candidates = merge(sightings, terms);
+    let mut candidates = merge(sightings, terms, locators);
     let counted = live(&mut candidates, checks);
     for c in &mut candidates {
         c.check = check_state(c, checks);
@@ -118,6 +137,24 @@ pub(crate) fn merged(
     let (mut kept, hidden_adult) = filter(candidates, query, archive_org, counted);
     rank::rank(&mut kept, query.sort, &profile);
     let selected = select_checks(&kept, query, checks, &profile);
+    if query.wanted.is_some() {
+        let burst = usize::from(query.limit).min(TITLE_CHECKS);
+        let mut wanted = selected.clone();
+        for c in kept.iter().take(burst) {
+            if !wanted.contains(&c.release.id) {
+                wanted.push(c.release.id);
+            }
+        }
+        for id in wanted {
+            let Some(c) = kept.iter().find(|c| c.release.id == id) else { continue };
+            if !matches!(c.release.id, ReleaseId::Locator(_)) {
+                continue;
+            }
+            if let Some((key, url)) = &c.locator_target {
+                locators.want(key.clone(), url.clone());
+            }
+        }
+    }
     for (rank, id) in selected.iter().enumerate() {
         let Some(c) = kept.iter().find(|c| c.release.id == *id) else { continue };
         let Some((torrent, trackers)) = check_target(c) else { continue };
@@ -148,15 +185,15 @@ pub(crate) fn merged(
     (result, kept.into_iter().map(|c| (c.release, c.private_url)).collect(), states, covered)
 }
 
-/// What is known of a candidate's check: lawful, private-tracker, and locator rows are not
-/// checked by design; the rest follow the shared checks.
+/// What is known of a candidate's check: lawful, private-tracker, and unresolved locator rows are
+/// not checked by design; the rest follow the shared checks.
 fn check_state(c: &Candidate, checks: &Checks) -> CheckState {
     if c.lawful || c.privacy == Privacy::Private {
         return CheckState::Uncheckable;
     }
-    match c.release.id {
-        ReleaseId::Torrent(id) => checks.state(id),
-        ReleaseId::Locator(_) => CheckState::Uncheckable,
+    match c.check_id() {
+        Some(id) => checks.state(id),
+        None => CheckState::Uncheckable,
     }
 }
 
@@ -187,14 +224,14 @@ fn network_down(kept: &[Candidate], counted: bool, checks: &Checks) -> bool {
 }
 
 fn checkable(c: &Candidate) -> bool {
-    !c.lawful && c.privacy != Privacy::Private && matches!(c.release.id, ReleaseId::Torrent(_))
+    !c.lawful && c.privacy != Privacy::Private && c.check_id().is_some()
 }
 
 fn check_target(c: &Candidate) -> Option<(TorrentId, &[String])> {
     if !checkable(c) {
         return None;
     }
-    let ReleaseId::Torrent(id) = c.release.id else { return None };
+    let id = c.check_id()?;
     let trackers: &[String] = if c.privacy == Privacy::Public { &c.trackers } else { &[] };
     Some((id, trackers))
 }
@@ -293,6 +330,8 @@ pub(crate) struct Candidate {
     pub(crate) videos: Vec<VideoFile>,
     /// What archive.org says of it, when only archive.org lists it.
     item: Option<Item>,
+    /// An unresolved locator's stable key and link to fetch.
+    locator_target: Option<(LocatorKey, String)>,
 }
 
 /// How a release of the wanted title plays here. Its span is in `release.span`.
@@ -308,6 +347,14 @@ pub(crate) struct TitleFit {
 }
 
 impl Candidate {
+    /// The torrent identity of its swarm, including a locator resolved to a hash.
+    fn check_id(&self) -> Option<TorrentId> {
+        match self.release.id {
+            ReleaseId::Torrent(id) => Some(id),
+            ReleaseId::Locator(_) => self.hash.map(|hash| hash.id()),
+        }
+    }
+
     fn shown(&self) -> Release {
         let mut release = self.release.clone();
         if self.private_url.is_some() {
@@ -325,7 +372,10 @@ impl Candidate {
 
 type Sighting<'a> = (&'a SourceMeta, &'a Observation);
 
-fn merge<'a>(sightings: impl Iterator<Item = Sighting<'a>>, terms: &Terms) -> Vec<Candidate> {
+/// A resolved locator merges into an existing torrent candidate with the same hash, sharing its
+/// live check and failed/replace/pinned handling. A locator with no torrent row of its own keeps
+/// its canonical [`LocatorId`], so its shown and pinned IDs stay stable across resolution.
+fn merge<'a>(sightings: impl Iterator<Item = Sighting<'a>>, terms: &Terms, locators: &LocatorCache) -> Vec<Candidate> {
     let sightings: Vec<Sighting<'a>> = sightings.collect();
     let mut aliases: HashMap<TorrentId, TorrentId> = HashMap::new();
     for (_, o) in &sightings {
@@ -334,6 +384,19 @@ fn merge<'a>(sightings: impl Iterator<Item = Sighting<'a>>, terms: &Terms) -> Ve
             aliases.entry(InfoHash::V2(v2).id()).and_modify(|known| *known = (*known).min(v1)).or_insert(v1);
         }
     }
+    let mut present: HashSet<TorrentId> = HashSet::new();
+    for (_, o) in &sightings {
+        if let Identity::Hash { hash, .. } = &o.identity {
+            let id = hash.id();
+            present.insert(aliases.get(&id).copied().unwrap_or(id));
+        }
+    }
+    let resolved_id = |o: &Observation| {
+        let key = o.locator.as_ref()?;
+        let found: Arc<ResolvedLocator> = locators.resolved(key)?;
+        let id = found.hash.id();
+        Some(aliases.get(&id).copied().unwrap_or(id))
+    };
     let mut groups: HashMap<ReleaseId, Vec<Sighting<'a>>> = HashMap::new();
     for sighting in sightings {
         let o = sighting.1;
@@ -342,14 +405,25 @@ fn merge<'a>(sightings: impl Iterator<Item = Sighting<'a>>, terms: &Terms) -> Ve
                 let id = hash.id();
                 ReleaseId::Torrent(aliases.get(&id).copied().unwrap_or(id))
             }
-            Identity::Locator { torrent_url } => {
-                let name = o.info_url.as_deref().filter(|_| o.own_page).unwrap_or(torrent_url);
-                ReleaseId::Locator(LocatorId::from_bytes(Sha1::digest(name.as_bytes()).into()))
-            }
+            Identity::Locator { torrent_url } => match resolved_id(o).filter(|id| present.contains(id)) {
+                Some(id) => ReleaseId::Torrent(id),
+                None => match &o.locator {
+                    Some(key) => ReleaseId::Locator(key.id),
+                    None => {
+                        let name = o.info_url.as_deref().filter(|_| o.own_page).unwrap_or(torrent_url);
+                        ReleaseId::Locator(LocatorId::from_bytes(Sha1::digest(name.as_bytes()).into()))
+                    }
+                },
+            },
         };
         groups.entry(id).or_default().push(sighting);
     }
-    groups.into_iter().map(|(id, group)| combine(id, &group, terms)).collect()
+    groups.into_iter().map(|(id, group)| combine(id, &group, terms, locators)).collect()
+}
+
+fn resolved_of(locators: &LocatorCache, o: &Observation) -> Option<Arc<ResolvedLocator>> {
+    let key = o.locator.as_ref()?;
+    locators.resolved(key)
 }
 
 /// Each indexer's count, the highest it gave, most authoritative first.
@@ -372,7 +446,7 @@ fn seed_counts(group: &[Sighting<'_>]) -> Vec<SeedCount> {
 /// serves its files over HTTP, so its swarm is not counted. Returns whether some swarm answered.
 fn live(candidates: &mut [Candidate], checks: &Checks) -> bool {
     for c in candidates.iter_mut().filter(|c| !c.lawful) {
-        if let ReleaseId::Torrent(id) = c.release.id {
+        if let Some(id) = c.check_id() {
             c.release.live = checks.known(id);
         }
     }
@@ -392,7 +466,7 @@ fn live(candidates: &mut [Candidate], checks: &Checks) -> bool {
     true
 }
 
-fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms) -> Candidate {
+fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &LocatorCache) -> Candidate {
     fn first<T: Ord + Clone>(group: &[Sighting<'_>], field: impl Fn(&Observation) -> Option<T>) -> Option<T> {
         group.iter().filter_map(|(s, o)| field(o).map(|v| (s.authority, v))).min().map(|(_, v)| v)
     }
@@ -429,14 +503,32 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms) -> Candidate {
         Privacy::Unknown
     };
     let any_public = privacy == Privacy::Public;
-    let trackers = order_trackers(
+    let mut all_trackers: Vec<String> = Vec::new();
+    for (s, o) in group.iter().filter(|(s, _)| s.tracker_privacy == Privacy::Public || !any_public) {
+        all_trackers.extend(o.trackers.iter().cloned());
+        if let Some(found) = resolved_of(locators, *o) {
+            all_trackers.extend(found.trackers.iter().cloned());
+        }
+    }
+    let trackers = order_trackers(all_trackers.iter());
+    let trackers: Vec<String> = trackers.into_iter().take(MAX_TRACKERS).collect();
+    let hash = combined_hash(group, locators);
+    let locator_target = if matches!(id, ReleaseId::Locator(_)) && hash.is_none() {
         group
             .iter()
-            .filter(|(s, _)| s.tracker_privacy == Privacy::Public || !any_public)
-            .flat_map(|(_, o)| &o.trackers),
-    );
-    let trackers: Vec<String> = trackers.into_iter().take(MAX_TRACKERS).collect();
-    let hash = combined_hash(group);
+            .filter_map(|(s, o)| {
+                if s.tracker_privacy == Privacy::Private {
+                    return None;
+                }
+                let key = o.locator.as_ref()?;
+                let url = o.torrent_url()?.to_string();
+                Some((s.authority, key.clone(), url))
+            })
+            .min_by_key(|(authority, ..)| *authority)
+            .map(|(_, key, url)| (key, url))
+    } else {
+        None
+    };
     let link =
         group.iter().filter_map(|(s, o)| o.torrent_url().map(|url| (s.authority, s.links_secret, url, &s.name))).min();
     let info =
@@ -495,13 +587,14 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms) -> Candidate {
             [(_, only)] => only.item.clone(),
             _ => None,
         },
+        locator_target,
     }
 }
 
-fn combined_hash(group: &[Sighting<'_>]) -> Option<InfoHash> {
+fn combined_hash(group: &[Sighting<'_>], locators: &LocatorCache) -> Option<InfoHash> {
     let hashes = group.iter().filter_map(|(_, o)| match &o.identity {
         Identity::Hash { hash, .. } => Some(*hash),
-        Identity::Locator { .. } => None,
+        Identity::Locator { .. } => resolved_of(locators, *o).map(|found| found.hash),
     });
     let (v1, v2) = hashes.fold((None, None), |(v1, v2), h| (v1.max(h.v1()), v2.max(h.v2())));
     match (v1, v2) {
