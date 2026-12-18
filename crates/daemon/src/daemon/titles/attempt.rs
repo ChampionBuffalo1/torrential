@@ -663,6 +663,7 @@ impl Walk<'_, '_> {
         let choose_by = self.choose_deadline();
         let mut state: Vec<Listed> = vec![Listed::Pending; raced.len()];
         let mut grace: Vec<TokioInstant> = vec![started_at; raced.len()];
+        let mut latest = started_at;
         let mut asking = JoinSet::new();
         for (index, release) in raced.iter().enumerate() {
             let Some(magnet) = magnet_for(self.ctx, self.here, release) else {
@@ -672,10 +673,14 @@ impl Walk<'_, '_> {
             let asked = *self.asked.entry(release.id).or_insert_with(Instant::now);
             let remaining = wait_cap.saturating_sub(asked.elapsed());
             grace[index] = within(started_at, remaining, choose_by);
+            let own = deadline.min(asked + self.ctx.titles.timing.file_list);
+            latest = latest.max(TokioInstant::from_std(own));
             let (reply, answer) = oneshot::channel();
-            self.ctx.owner.tell(Command::Metadata { target: MetaTarget::Magnet(magnet), deadline, reply });
+            self.ctx.owner.tell(Command::Metadata { target: MetaTarget::Magnet(magnet), deadline: own, reply });
             asking.spawn(async move { (index, answer.await.ok().and_then(Result::ok)) });
         }
+        // A list asked for by an earlier race has had part of its wait already.
+        let hard_until = hard_until.min(latest);
         let chosen = 'chosen: {
             for index in 0..raced.len() {
                 loop {
@@ -693,7 +698,7 @@ impl Walk<'_, '_> {
                             }
                             match tokio::time::timeout_at(until, asking.join_next()).await {
                                 Ok(Some(joined)) => {
-                                    record_listed(&mut state, joined, self.ctx, self.title, raced, episode);
+                                    record_listed(&mut state, joined, self.ctx, raced, episode);
                                 }
                                 Ok(None) => {
                                     state[index] = Listed::Failed;
@@ -729,7 +734,7 @@ impl Walk<'_, '_> {
             match tokio::time::timeout_at(hard_until, asking.join_next()).await {
                 Ok(Some(joined)) => {
                     let index = joined.as_ref().ok().map(|(index, _)| *index);
-                    record_listed(state, joined, self.ctx, self.title, raced, episode);
+                    record_listed(state, joined, self.ctx, raced, episode);
                     if index.is_some_and(|index| state.get(index) == Some(&Listed::Matched)) {
                         return index.unwrap_or(0);
                     }
@@ -846,7 +851,6 @@ fn record_listed(
     state: &mut [Listed],
     joined: Result<(usize, Option<FilesInfo>), tokio::task::JoinError>,
     ctx: &Ctx,
-    title: &Resolved,
     raced: &[Release],
     episode: Option<Episode>,
 ) {
