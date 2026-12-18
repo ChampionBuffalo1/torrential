@@ -8,7 +8,9 @@ use tokio::net::TcpListener;
 use torrential_core::error::Details;
 use torrential_core::title::{Namesakes, Wanted};
 use torrential_core::{Category, ErrorCode, Flag, HexPrefix, SearchQuery, SourceOutcome};
-use torrential_search::{Fetched, Privacy, Progress, ResultCache, SavedLink, Search, SearchConfig, TorznabConfig};
+use torrential_search::{
+    CheckPriority, Fetched, Privacy, Progress, ResultCache, SavedLink, Search, SearchConfig, TorznabConfig,
+};
 
 #[derive(Clone)]
 struct Reply {
@@ -487,9 +489,15 @@ async fn progress_shows_each_answer_and_the_final_ranking_is_unchanged() {
     let sink = updates.clone();
     let profile = q.profile.clone();
     let last = streamed
-        .search_with_progress(&q, move || profile.clone(), move |p| sink.lock().unwrap().push(p))
+        .search_with_checks(
+            &q,
+            move || profile.clone(),
+            move |p| sink.lock().unwrap().push(p),
+            CheckPriority::Background,
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .result;
     let updates = updates.lock().unwrap().clone();
     let whole = Search::new(&server.config(&sources), ResultCache::new()).unwrap().search(&q).await.unwrap();
 
@@ -542,8 +550,16 @@ async fn a_title_searches_each_of_its_queries_and_reports_each_source_that_lists
     let updates = Arc::new(Mutex::new(Vec::<Progress>::new()));
     let sink = updates.clone();
     let profile = q.profile.clone();
-    let result =
-        search.search_with_progress(&q, move || profile.clone(), move |p| sink.lock().unwrap().push(p)).await.unwrap();
+    let result = search
+        .search_with_checks(
+            &q,
+            move || profile.clone(),
+            move |p| sink.lock().unwrap().push(p),
+            CheckPriority::Background,
+        )
+        .await
+        .unwrap()
+        .result;
     let updates = updates.lock().unwrap().clone();
 
     let spans: Vec<(&str, String)> =
