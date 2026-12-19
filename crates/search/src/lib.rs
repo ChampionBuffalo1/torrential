@@ -54,6 +54,7 @@ use crate::live::Checks;
 pub use crate::live::{CheckInfo, CheckPriority, CheckState, Dht};
 use crate::locator::LocatorKey;
 pub use crate::locator::{LocatorCache, ResolvedLocator};
+use crate::rank::SaturationBuckets;
 use crate::sources::{Ctx, Failure, Source, Stores, archive_org};
 pub use crate::sources::{SavedLink, builtin, lawful};
 use crate::terms::Terms;
@@ -206,6 +207,7 @@ struct Inner {
     servers: Mutex<VecDeque<Servers>>,
     checks: Checks,
     locators: LocatorCache,
+    buckets: SaturationBuckets,
     archive_org: ArchiveOrg,
 }
 
@@ -296,6 +298,13 @@ impl Search {
     /// Counts swarms on the DHT through `dht`, where their trackers do not answer.
     pub fn set_dht(&self, dht: Dht) {
         self.inner.checks.set_dht(dht);
+    }
+
+    /// Drops a release's cached live count and remembered swarm bucket after its torrent stalled
+    /// or failed, so the next search checks it again.
+    pub fn forget_live(&self, id: ReleaseId) {
+        self.inner.checks.forget(id);
+        self.inner.buckets.forget(id);
     }
 
     /// Whether every source that listed a release is a known private tracker.
@@ -615,6 +624,7 @@ impl Inner {
             servers: Mutex::default(),
             checks,
             locators,
+            buckets: SaturationBuckets::default(),
             archive_org,
         })
     }
@@ -696,6 +706,7 @@ impl Inner {
             terms,
             checks: &self.checks,
             locators: &self.locators,
+            buckets: &self.buckets,
             archive_org: self.archive_org,
             priority,
         }

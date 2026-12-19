@@ -41,6 +41,8 @@ struct State {
     pending: Vec<ReleaseId>,
     /// Resolve locator catalog rows during a title search, as the real search does.
     resolve_locators: bool,
+    /// Releases whose cached live count was dropped after a stall or failure.
+    forgot: Vec<ReleaseId>,
 }
 
 struct Parts {
@@ -91,6 +93,7 @@ impl Search {
             check_updates: Vec::new(),
             pending: Vec::new(),
             resolve_locators: false,
+            forgot: Vec::new(),
         }));
         let weak = Arc::downgrade(&state);
         let fetch = move |url: String| -> BoxFuture<'static, Result<ResolvedLocator, Error>> {
@@ -151,6 +154,11 @@ impl Search {
     #[cfg(test)]
     pub fn hold_check(&self, release: &Release) {
         self.state.lock().unwrap().pending.push(release.id);
+    }
+
+    #[cfg(test)]
+    pub fn forgotten(&self) -> Vec<ReleaseId> {
+        self.state.lock().unwrap().forgot.clone()
     }
 
     fn parts(&self) -> Parts {
@@ -361,6 +369,10 @@ impl SearchPort for Search {
     fn reconfigure(&self, config: &SearchConfig) -> Result<(), Error> {
         self.state.lock().unwrap().reconfigured = Some(config.clone());
         Ok(())
+    }
+
+    fn forget_live(&self, id: ReleaseId) {
+        self.state.lock().unwrap().forgot.push(id);
     }
 }
 

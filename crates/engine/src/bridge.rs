@@ -186,6 +186,7 @@ pub(crate) mod ffi {
         transport: String,
         interface_name: String,
         bytes: Vec<u8>,
+        peers: Vec<Endpoint>,
     }
 
     extern "Rust" {
@@ -494,10 +495,14 @@ pub(crate) fn alert(r: ffi::AlertRecord) -> Result<Alert, EngineError> {
             error: required_error(r.error),
         },
         K::DhtBootstrapped => Alert::DhtBootstrapped,
-        K::DhtPeers => Alert::DhtPeers {
-            torrent: torrent()?.id(),
-            peers: u32::try_from(r.piece).map_err(|_| EngineError::new(ErrorKind::Native, "negative peer count"))?,
-        },
+        K::DhtPeers => {
+            let torrent = torrent()?.id();
+            let mut peers = Vec::with_capacity(r.peers.len());
+            for peer in r.peers {
+                peers.push(SocketAddr::new(ip(&peer.address)?, peer.port));
+            }
+            Alert::DhtPeers { torrent, peers }
+        }
         _ => return Err(EngineError::new(ErrorKind::Native, "unknown alert kind")),
     })
 }

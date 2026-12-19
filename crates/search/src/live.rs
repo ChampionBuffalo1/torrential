@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::StreamExt;
@@ -16,22 +16,26 @@ use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 use torrential_core::metrics::{
     self, LiveKind, LiveOutcome, LivePriority, LiveQueueEvent, TrackerOutcome, TrackerProtocol,
 };
-use torrential_core::{Live, TorrentId};
+use torrential_core::{Live, ReleaseId, TorrentId};
 use url::Url;
 
 use crate::http::{Http, public};
 use crate::metainfo::scraped;
 
 /// Looks up the peers of a torrent on the DHT. `None` when the DHT is not running.
+///
+/// libtorrent's session API has no BEP 33 scrape lookup, so the count is distinct peers, not
+/// seeders.
 pub type Dht = Arc<dyn Fn(TorrentId) -> BoxFuture<'static, Option<u32>> + Send + Sync>;
 
 /// How long a check waits for trackers and the DHT.
 pub(crate) const WITHIN: Duration = Duration::from_secs(4);
-/// How long a check waits for the other trackers once one has answered.
-const MORE_TRACKERS: Duration = Duration::from_millis(500);
+/// How long a check waits for better answers once any positive tracker or DHT answer is in.
+const QUIET_FOR: Duration = Duration::from_millis(1500);
 const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
 /// A check nothing answered is tried again sooner, since the network may be back.
 const UNREACHABLE_FOR: Duration = Duration::from_secs(5 * 60);
@@ -104,9 +108,9 @@ pub enum CheckState {
     Queued,
     /// A check is running.
     Counting,
-    /// A check answered with trackers or DHT peers.
+    /// A check answered with evidence: a tracker that knows the hash, or DHT peers.
     Positive,
-    /// A check answered and neither trackers nor the DHT answered.
+    /// A check gave no evidence: nothing answered, a tracker answered `(0, 0)`, or the DHT was empty.
     Unreachable,
     /// A cached check is older than its lifetime.
     Expired,
@@ -130,10 +134,20 @@ impl CheckState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CheckInfo {
     pub state: CheckState,
-    /// Lawful, known-private, checks off, or a fresh non-unreachable live result.
+    /// Lawful, known-private, checks off, or fresh live evidence.
     pub verified: bool,
     /// Every checkable release was unreachable, so the indexer counts stand as a fallback.
     pub network_down: bool,
+}
+
+/// Whether a live answer is real evidence: a tracker that knows the hash, or DHT peers. A tracker
+/// `(0, 0)` and an empty DHT are no evidence.
+pub(crate) fn live_evidence(live: Live) -> bool {
+    match live {
+        Live::Trackers { seeders, leechers } => seeders > 0 || leechers > 0,
+        Live::Dht { peers } => peers > 0,
+        Live::Unreachable => false,
+    }
 }
 
 impl CheckInfo {
@@ -141,7 +155,7 @@ impl CheckInfo {
     /// already makes the evidence trusted without a check, such as lawful, private, public
     /// domain, or checks off; `network_down` is whether every checkable release was unreachable.
     pub fn from_live(state: CheckState, live: Option<Live>, trusted: bool, network_down: bool) -> Self {
-        Self { state, verified: trusted || live.is_some_and(|live| live != Live::Unreachable), network_down }
+        Self { state, verified: trusted || live.is_some_and(live_evidence), network_down }
     }
 
     pub fn settled(self) -> bool {
@@ -180,6 +194,7 @@ const QUEUED_FOR: Duration = Duration::from_secs(60);
 
 type Check = Shared<BoxFuture<'static, Live>>;
 
+/// Counts live checks keep in memory only, so every engine restart starts without them.
 pub(crate) struct Checks {
     /// How many of the top candidates a generic search checks. 0 checks none.
     pub top: usize,
@@ -200,9 +215,8 @@ struct Pool {
 struct Schedule {
     kept: HashMap<TorrentId, (Instant, Check)>,
     queued: VecDeque<Waiting>,
-    /// Running checks, by token, so shutdown stops them.
-    active: HashMap<u64, AbortHandle>,
-    next_token: u64,
+    /// Running checks, so shutdown stops them.
+    active: HashMap<TorrentId, AbortHandle>,
     next_seq: u64,
     stopped: bool,
 }
@@ -259,10 +273,10 @@ impl Checks {
             return match check.peek() {
                 None => CheckState::Counting,
                 Some(live) if at.elapsed() < kept_for(*live) => {
-                    if *live == Live::Unreachable {
-                        CheckState::Unreachable
-                    } else {
+                    if live_evidence(*live) {
                         CheckState::Positive
+                    } else {
+                        CheckState::Unreachable
                     }
                 }
                 Some(_) => CheckState::Expired,
@@ -280,6 +294,22 @@ impl Checks {
         let state = self.shared.lock();
         let (at, check) = state.kept.get(&id)?;
         check.peek().copied().filter(|live| at.elapsed() < kept_for(*live))
+    }
+
+    /// Forgets a release's cached live count after it stalled or failed, so the next search checks
+    /// it again instead of trusting a stale positive count.
+    pub(crate) fn forget(&self, id: ReleaseId) {
+        let mut state = self.shared.lock();
+        let ReleaseId::Torrent(torrent) = id else { return };
+        state.kept.remove(&torrent);
+        if let Some(position) = state.queued.iter().position(|waiting| waiting.id == torrent)
+            && let Some(dropped) = state.queued.remove(position)
+        {
+            metrics::live_check_queue(LiveQueueEvent::Dropped, dropped.priority.metric());
+        }
+        if let Some(abort) = state.active.remove(&torrent) {
+            abort.abort();
+        }
     }
 
     /// Queues counting `id`'s swarm through `trackers` unless a count is in or on its way. A
@@ -374,26 +404,28 @@ fn pump(shared: &Arc<Pool>, state: &mut Schedule) {
         let Some(waiting) = state.queued.remove(position) else { break };
         let Some(http) = shared.http.as_ref() else { break };
         let dht = shared.dht.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let task = tokio::spawn(count(http.detached(), dht, waiting.id, waiting.trackers));
+        let id = waiting.id;
+        let task = tokio::spawn(count(http.detached(), dht, id, waiting.trackers));
         let abort = task.abort_handle();
+        let task_id = abort.id();
         let check = task.map(|joined| joined.unwrap_or(Live::Unreachable)).boxed().shared();
-        let token = state.next_token;
-        state.next_token = state.next_token.wrapping_add(1);
-        state.active.insert(token, abort);
-        state.kept.insert(waiting.id, (Instant::now(), check.clone()));
+        state.active.insert(id, abort);
+        state.kept.insert(id, (Instant::now(), check.clone()));
         let shared = shared.clone();
         tokio::spawn(async move {
             let _ = check.await;
             shared.landed.send_modify(|seen| *seen = seen.wrapping_add(1));
             let mut state = shared.lock();
-            state.active.remove(&token);
+            if state.active.get(&id).is_some_and(|active| active.id() == task_id) {
+                state.active.remove(&id);
+            }
             pump(&shared, &mut *state);
         });
     }
 }
 
 fn kept_for(live: Live) -> Duration {
-    if live == Live::Unreachable { UNREACHABLE_FOR } else { KEPT_FOR }
+    if live_evidence(live) { KEPT_FOR } else { UNREACHABLE_FOR }
 }
 
 /// The most seeders any of `trackers` reports for `id`, else what the DHT knows, by [`WITHIN`].
@@ -451,15 +483,15 @@ fn live_outcome(live: Live, timed_out: bool) -> LiveOutcome {
     }
 }
 
-/// The trackers' best answer, taken [`MORE_TRACKERS`] after one shows the swarm, or the DHT's
-/// peers when no tracker does. A `(0, 0)` answer means the tracker does not know the hash, so it
-/// is no evidence: it neither starts the window nor beats the DHT. If every tracker answers
-/// `(0, 0)` and the DHT has no peers, the answer stays `Trackers { 0, 0 }`, which is unknown
-/// rather than a dead swarm.
+/// The trackers' best answer, taken [`QUIET_FOR`] after the last positive tracker or DHT answer,
+/// or the DHT's peers when no tracker does. A `(0, 0)` answer means the tracker does not know
+/// the hash, so it is no evidence: it does not start the window or beat the DHT. If every tracker
+/// answers `(0, 0)` and the DHT has no peers, the answer stays `Trackers { 0, 0 }`, which is
+/// unknown rather than a dead swarm.
 async fn settled(
     mut scrapes: FuturesUnordered<impl Future<Output = Option<(u32, u32)>>>,
     peers: impl Future<Output = Option<u32>>,
-    deadline: tokio::time::Instant,
+    deadline: Instant,
 ) -> Live {
     let mut peers = std::pin::pin!(peers);
     let (mut scraped, mut looked_up) = (None, None);
@@ -474,14 +506,17 @@ async fn settled(
                         metrics::tracker_zero_suppressed();
                     }
                     if seeders > 0 || leechers > 0 {
-                        if scraped.is_none() {
-                            until = until.min(tokio::time::Instant::now() + MORE_TRACKERS);
-                        }
                         scraped = scraped.max(Some((seeders, leechers)));
+                        until = (Instant::now() + QUIET_FOR).min(deadline);
                     }
                 }
             }
-            found = &mut peers, if looked_up.is_none() => looked_up = Some(found),
+            found = &mut peers, if looked_up.is_none() => {
+                if found.is_some_and(|peers| peers > 0) {
+                    until = (Instant::now() + QUIET_FOR).min(deadline);
+                }
+                looked_up = Some(found);
+            }
             () = tokio::time::sleep_until(until) => break,
         }
     }
@@ -615,7 +650,14 @@ mod tests {
         let never = std::future::pending();
         let (live, took) = timed(vec![(200, Some((12, 3))), (400, Some((30, 1))), (3000, None)], never).await;
         assert_eq!(live, Live::Trackers { seeders: 30, leechers: 1 });
-        assert_eq!(took, Duration::from_millis(700));
+        assert_eq!(took, Duration::from_millis(1900), "the quiet window runs from the last answer");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tracker_evidence_beats_the_dht() {
+        let (live, took) = timed(vec![(100, Some((30, 2))), (3000, None)], after(50, Some(500))).await;
+        assert_eq!(live, Live::Trackers { seeders: 30, leechers: 2 });
+        assert_eq!(took, Duration::from_millis(1600), "a tracker answer stops early after the quiet window");
     }
 
     #[tokio::test(start_paused = true)]
@@ -655,7 +697,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn leechers_without_seeders_are_real_evidence() {
-        let (live, took) = timed(vec![(100, Some((0, 5)))], after(700, Some(6))).await;
+        let (live, took) = timed(vec![(100, Some((0, 5)))], after(50, Some(6))).await;
         assert_eq!(live, Live::Trackers { seeders: 0, leechers: 5 });
         assert_eq!(took, Duration::from_millis(100));
     }
@@ -665,7 +707,25 @@ mod tests {
         let never = std::future::pending();
         let (live, took) = timed(vec![(100, Some((0, 5))), (400, Some((8, 2))), (3000, None)], never).await;
         assert_eq!(live, Live::Trackers { seeders: 8, leechers: 2 });
-        assert_eq!(took, Duration::from_millis(600));
+        assert_eq!(took, Duration::from_millis(1900), "positive answers stop early after the quiet window");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_or_failed_positive_count_is_dropped_and_rechecked() {
+        let checks = Checks::new(5, Http::new().unwrap());
+        let id = TorrentId::from_bytes([0x5a; 20]);
+        let live = Live::Trackers { seeders: 12, leechers: 3 };
+        checks.taken(id, live);
+        tokio::time::advance(KEPT_FOR + Duration::from_secs(1)).await;
+        assert_eq!(checks.known(id), None);
+        assert_eq!(checks.state(id), CheckState::Expired);
+        checks.start(id, &[], CheckPriority::Background, 0);
+        assert!(checks.started().iter().any(|(seen, _)| *seen == id), "an expired count is checked again");
+
+        checks.taken(id, live);
+        checks.forget(ReleaseId::Torrent(id));
+        assert_eq!(checks.known(id), None, "a failed torrent drops its positive count");
+        assert_eq!(checks.state(id), CheckState::Unchecked);
     }
 
     #[tokio::test]
