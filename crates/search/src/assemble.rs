@@ -673,8 +673,8 @@ fn refresh_swarm(c: &mut Candidate, counted: bool) {
     }
 }
 
-/// Sets the candidate's bitrate-scaled swarm bucket, remembering verified evidence for hysteresis
-/// on later checks so a count near an edge does not swap releases between refreshes.
+/// Sets the candidate's bitrate-scaled swarm bucket. When `remember`, verified evidence is kept
+/// for hysteresis on later checks so a count near an edge does not swap releases between refreshes.
 fn set_saturation(c: &mut Candidate, buckets: &SaturationBuckets, remember: bool) {
     let Some(title) = &mut c.title else { return };
     let unverified = !(c.verified || c.network_down);
