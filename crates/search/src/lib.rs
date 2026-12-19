@@ -500,16 +500,17 @@ impl Search {
             return Ok(snapshot);
         }
         let background_end = started + Duration::from_millis(query.timeout_ms.into()) + live::WITHIN;
+        let mut last_checks: Option<CheckStates> = last.map(|last| last.checks);
         loop {
             let elapsed = millis(started.elapsed());
             let Merged { result, linked, states, covered } = merge.merge(&runs, rank_for(), elapsed);
-            let changed = last.as_ref().is_none_or(|last| last.checks != states);
+            let changed = last_checks.as_ref() != Some(&states);
             let checking =
-                !covered || last.as_ref().is_some_and(|last| last.checks.values().any(|info| info.in_flight()));
+                !covered || last_checks.as_ref().is_some_and(|last| last.values().any(|info| info.in_flight()));
             if changed && checking {
                 cache.remember(self.inner.saved_links(linked));
-                let check_only = last.is_some();
-                last = Some(Snapshot { result: result.clone(), checks: states.clone() });
+                let check_only = last_checks.is_some();
+                last_checks = Some(states.clone());
                 emit(&progress, Progress { result, pending: Vec::new(), checks: states, check_only });
             }
             if covered || Instant::now() >= background_end {
