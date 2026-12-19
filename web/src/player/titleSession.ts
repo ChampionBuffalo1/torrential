@@ -63,7 +63,8 @@ export function heard(attempt: Attempt, message: PlayMessage): Attempt {
     case "resolved":
       return { ...attempt, video: message.video, title: message.title, episode: message.episode };
     case "searched":
-      return { ...attempt, found: message.found };
+      // A held source is tried before any search, so search start ends a stale try.
+      return { ...attempt, found: message.found, trying: null };
     case "trying":
       return {
         ...attempt,

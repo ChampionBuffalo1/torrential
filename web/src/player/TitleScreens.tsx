@@ -93,10 +93,19 @@ function PassedList({ title, passed }: { title: string; passed: Passed[] }) {
 
 function steps(attempt: Attempt): Step[] {
   const { found, trying } = attempt;
+  const held = found === null && trying !== null;
   return [
     {
-      title: found === null ? "Finding sources" : found === 1 ? "Found 1 source" : `Found ${found} sources`,
-      detail: "Searching the indexes for this title's torrents.",
+      title: held
+        ? "Already here"
+        : found === null
+          ? "Finding sources"
+          : found === 1
+            ? "Found 1 source"
+            : `Found ${found} sources`,
+      detail: held
+        ? "This episode is in a download on this machine."
+        : "Searching the indexes for this title's torrents.",
     },
     {
       title: trying ? `Trying source ${trying.rank} of ${trying.of}` : "Trying sources",
