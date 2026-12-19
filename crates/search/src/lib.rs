@@ -10,6 +10,7 @@ mod cache;
 pub mod catalog;
 mod classify;
 mod dates;
+mod flight;
 mod http;
 mod imdb;
 pub mod indexers;
@@ -39,13 +40,12 @@ use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
-use torrential_core::metrics::{self, SearchCached, SearchOutcome};
 use torrential_core::{Error, ErrorCode, Profile, Release, ReleaseId, SearchQuery, SearchResult, text};
 use url::Url;
 
 use crate::assemble::{Answer, Linked, MergeContext, Merged, Run, vet};
-use crate::cache::AnswerKey;
 pub use crate::cache::ResultCache;
+use crate::cache::{AnswerKey, FetchedAnswer};
 pub use crate::http::Fetched;
 use crate::http::{FetchError, Http};
 use crate::live::Checks;
@@ -337,7 +337,6 @@ impl Search {
         }
         // The first query's words weigh relevance, since it names the title most fully.
         let terms = &texts[0];
-        let deadline = started + Duration::from_millis(query.timeout_ms.into());
         let cache = &self.inner.cache;
         let rank_for: Arc<dyn Fn() -> Profile + Send + Sync> = Arc::new(rank_for);
         let progress: Box<dyn FnMut(Progress) + Send> = Box::new(progress);
@@ -354,32 +353,50 @@ impl Search {
                 text: terms.text().to_string(),
                 adult: query.adult,
                 title: query.wanted.is_some(),
+                timeout_ms: query.timeout_ms,
             };
-            let cached = if query.fresh { None } else { cache.answer(&key, std::time::Instant::now()) };
-            let name = source.meta.name.clone();
+            let fresh = query.fresh;
+            let meta = source.meta.clone();
+            let inner = &self.inner;
+            let fetch = move || {
+                let http = inner.http.detached();
+                let stores = inner.stores.clone();
+                let source = Arc::clone(source);
+                let terms = (*terms).clone();
+                let query = (*query).clone();
+                let timeout = Duration::from_millis(query.timeout_ms.into());
+                async move {
+                    let run = async move {
+                        let started = Instant::now();
+                        let deadline = started + timeout;
+                        let ctx = Ctx {
+                            http: &http,
+                            stores: &stores,
+                            terms: &terms,
+                            adult: query.adult,
+                            wanted: query.wanted.as_ref(),
+                            started,
+                            deadline,
+                            partial: AtomicBool::new(false),
+                        };
+                        let rows = timeout_at(deadline, source.search(&ctx)).await.unwrap_or(Err(Failure::Timeout));
+                        let answer = match rows.and_then(|rows| vet(&terms, rows)) {
+                            Ok(rows) => Answer::Fresh(Arc::new(rows)),
+                            Err(failure) => Answer::Failed(failure),
+                        };
+                        FetchedAnswer { answer, complete: !ctx.partial.load(Ordering::Relaxed) }
+                    };
+                    AssertUnwindSafe(run).catch_unwind().await.unwrap_or_else(|_| FetchedAnswer {
+                        answer: Answer::Failed(Failure::BadResponse("the source adapter crashed".into())),
+                        complete: false,
+                    })
+                }
+                .boxed()
+            };
             async move {
-                if let Some(rows) = cached {
-                    metrics::search_finished(&name, SearchOutcome::Ok, SearchCached::Cached, 0.0);
-                    return (index, Run { source: source.meta.clone(), answer: Answer::Cached(rows), elapsed_ms: 0 });
-                }
-                let (answer, complete) = AssertUnwindSafe(self.inner.run(source, terms, query, started, deadline))
-                    .catch_unwind()
-                    .await
-                    .unwrap_or_else(|_| {
-                        (Answer::Failed(Failure::BadResponse("the source adapter crashed".into())), false)
-                    });
-                let elapsed = millis(started.elapsed());
-                let outcome = match &answer {
-                    Answer::Fresh(_) | Answer::Cached(_) => SearchOutcome::Ok,
-                    Answer::Failed(failure) => SearchOutcome::of(&failure.outcome()),
-                };
-                metrics::search_finished(&name, outcome, SearchCached::Fresh, f64::from(elapsed) / 1000.0);
-                if let Answer::Fresh(rows) = &answer
-                    && complete
-                {
-                    cache.store(key, rows.clone(), std::time::Instant::now());
-                }
-                (index, Run { source: source.meta.clone(), answer, elapsed_ms: elapsed })
+                let (answer, cached) = cache.lookup(key, fresh, fetch).await;
+                let elapsed = if cached { 0 } else { millis(started.elapsed()) };
+                (index, Run { source: meta, answer, elapsed_ms: elapsed })
             }
         });
         // By source, then by text, so runs merge in the same order however they finish.
@@ -446,7 +463,7 @@ impl Search {
             }
             return Ok(snapshot);
         }
-        let background_end = deadline + live::WITHIN;
+        let background_end = started + Duration::from_millis(query.timeout_ms.into()) + live::WITHIN;
         loop {
             let elapsed = millis(started.elapsed());
             let Merged { result, linked, states, covered } = merge.merge(&runs, rank_for(), elapsed);
@@ -611,32 +628,6 @@ impl Inner {
             })
             .collect()
     }
-
-    async fn run(
-        &self,
-        source: &Source,
-        terms: &Terms,
-        query: &SearchQuery,
-        started: Instant,
-        deadline: Instant,
-    ) -> (Answer, bool) {
-        let ctx = Ctx {
-            http: &self.http,
-            stores: &self.stores,
-            terms,
-            adult: query.adult,
-            wanted: query.wanted.as_ref(),
-            started,
-            deadline,
-            partial: AtomicBool::new(false),
-        };
-        let rows = timeout_at(deadline, source.search(&ctx)).await.unwrap_or(Err(Failure::Timeout));
-        let answer = match rows.and_then(|rows| vet(terms, rows)) {
-            Ok(rows) => Answer::Fresh(Arc::new(rows)),
-            Err(failure) => Answer::Failed(failure),
-        };
-        (answer, !ctx.partial.load(Ordering::Relaxed))
-    }
 }
 
 /// How [`fetch_reason`] begins a timeout, so [`timed_out`] can tell one apart.
@@ -764,8 +755,9 @@ mod tests {
             text: "ubuntu".into(),
             adult: false,
             title: false,
+            timeout_ms: 6000,
         };
-        cache.store(key, Arc::new(vec![row]), std::time::Instant::now());
+        cache.store(key, Arc::new(vec![row]), tokio::time::Instant::now());
 
         let called = Arc::new(tokio::sync::Notify::new());
         let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);

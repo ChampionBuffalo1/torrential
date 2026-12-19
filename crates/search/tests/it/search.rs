@@ -344,7 +344,38 @@ async fn a_repeat_search_is_served_from_the_cache_unless_fresh() {
     let seeded: Vec<(&str, Option<u32>)> = second.releases.iter().map(|r| (r.name.as_str(), r.seeders)).collect();
     assert_eq!(seeded, [("ubuntu-24.04.1-desktop-amd64.iso", Some(51)), ("Ubuntu 22.04 LTS", Some(37))]);
     assert_eq!(outcomes(&fresh)[1], ("apibay".into(), SourceOutcome::Ok { results: 100 }));
-    assert_eq!((server.hits("/apibay/"), server.hits("/knaben/")), (2, 6));
+    assert_eq!((server.hits("/apibay/"), server.hits("/knaben/")), (2, 4));
+}
+
+#[tokio::test]
+async fn a_failing_source_is_remembered_until_fresh() {
+    let server = Server::start(vec![("/apibay/", vec![status(404), ok(fixture("apibay/q.php-ubuntu.json"))])]).await;
+    let search = Search::new(&server.config(&["apibay"]), ResultCache::new()).unwrap();
+    let q = query("ubuntu", &["apibay"]);
+
+    assert_eq!(search.search(&q).await.unwrap_err().code, ErrorCode::ProvidersUnavailable);
+    assert_eq!(search.search(&q).await.unwrap_err().code, ErrorCode::ProvidersUnavailable);
+    assert_eq!(server.hits("/apibay/"), 1, "a remembered failure does not wait on the source");
+    let fresh = search.search(&SearchQuery { fresh: true, ..q }).await.unwrap();
+    assert_eq!(outcomes(&fresh), [("apibay".into(), SourceOutcome::Ok { results: 100 })]);
+    assert_eq!(server.hits("/apibay/"), 2);
+}
+
+#[tokio::test]
+async fn two_concurrent_identical_searches_ask_the_source_once() {
+    let slow = Reply { delay: Duration::from_millis(100), ..ok(fixture("apibay/q.php-ubuntu.json")) };
+    let server = Server::start(vec![("/apibay/", vec![slow])]).await;
+    let search = Search::new(&server.config(&["apibay"]), ResultCache::new()).unwrap();
+    let q = query("ubuntu", &["apibay"]);
+
+    let (first, second) = tokio::join!(search.search(&q), search.search(&q));
+    let first = first.unwrap();
+    let second = second.unwrap();
+
+    assert!(!first.releases.is_empty());
+    assert_eq!(outcomes(&first), [("apibay".into(), SourceOutcome::Ok { results: 100 })]);
+    assert_eq!(outcomes(&second), [("apibay".into(), SourceOutcome::Cached { results: 100 })]);
+    assert_eq!(server.hits("/apibay/"), 1, "one source query for both searches");
 }
 
 #[tokio::test]
@@ -579,6 +610,18 @@ async fn a_title_searches_each_of_its_queries_and_reports_each_source_that_lists
     assert_eq!(server.hits("/apibay/q.php?q=night%20of%20the%20living%20dead%201968&"), 1);
     assert_eq!(server.hits("/apibay/q.php?q=night%20of%20the%20living%20dead&"), 1);
     assert_eq!(server.hits("/knaben/"), 2);
+
+    let repeated = search.search(&q).await.unwrap();
+    assert_eq!(server.hits("/apibay/q.php?q=night%20of%20the%20living%20dead%201968&"), 1);
+    assert_eq!(server.hits("/apibay/q.php?q=night%20of%20the%20living%20dead&"), 1);
+    assert_eq!(server.hits("/knaben/"), 2);
+    assert_eq!(
+        outcomes(&repeated),
+        [
+            ("knaben".into(), SourceOutcome::Http { status: 404 }),
+            ("apibay".into(), SourceOutcome::Cached { results: 4 })
+        ]
+    );
 }
 
 fn named_torrent(name: &str) -> Vec<u8> {
