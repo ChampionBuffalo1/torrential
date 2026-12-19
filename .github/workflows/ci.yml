@@ -43,15 +43,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
       - uses: ./.github/actions/toolchain
         with:
           target: x86_64-unknown-linux-musl
           kind: test
       - run: scripts/release.sh test
-      # The toolchain's cache saves only after a job that passes, so a failing run keeps its compiles too.
-      - if: failure()
+      - if: failure() && github.event_name != 'pull_request'
         uses: actions/cache/save@v6
         with:
           path: |
