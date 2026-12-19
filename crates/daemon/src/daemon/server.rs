@@ -167,10 +167,10 @@ async fn stream_search(conn: &mut Connection<'_>, query: SearchQuery) -> io::Res
     let mut search = Searching::start(conn.ctx, query);
     loop {
         match search.next().await {
-            Answer::SoFar(Progress { result, pending }) => {
+            Answer::SoFar(Progress { result, pending, .. }) => {
                 send(conn, &Event::SearchUpdate { result: Box::new(result), pending }).await?;
             }
-            Answer::Done(Ok(result)) => return Ok(Response::Search { result }),
+            Answer::Done(Ok(snapshot)) => return Ok(Response::Search { result: snapshot.result }),
             Answer::Done(Err(error)) => return Ok(Response::Error { error }),
         }
     }

@@ -189,7 +189,8 @@ fn a_count_far_above_another_indexers_still_stands() {
     };
     let q = SearchQuery::new("avengers endgame");
     let terms = Terms::parse(&q.text);
-    let (result, _) = assemble(&q, Profile::default(), &terms, &runs(0x37), 0, &Checks::off(), ArchiveOrg::On).unwrap();
+    let (result, _, _) =
+        assemble(&q, Profile::default(), &terms, &runs(0x37), 0, &Checks::off(), ArchiveOrg::On).unwrap();
     let release = &result.releases[0];
     assert_eq!(release.seeders, Some(1105), "the highest count ranks");
     assert_eq!(
@@ -270,7 +271,7 @@ fn private_links_stay_out_of_results_and_with_their_own_listing() {
     private_only.info_url = Some("https://private.example/details.php?id=44&passkey=secret".into());
     let q = SearchQuery::new("debian 13");
 
-    let (shown, linked) = assemble(
+    let (shown, linked, _) = assemble(
         &q,
         Profile::default(),
         &Terms::parse(&q.text),
@@ -334,7 +335,7 @@ async fn a_public_source_is_live_checked_with_its_trackers_and_keeps_them_shown(
     let checks = Checks::new(1, crate::http::Http::new().unwrap());
     let q = SearchQuery::new("debian 13");
 
-    let (shown, linked) = assemble(
+    let (shown, linked, _) = assemble(
         &q,
         Profile::default(),
         &Terms::parse(&q.text),
@@ -370,7 +371,7 @@ fn private_and_unknown_keyless_sources_hide_their_links() {
         row.trackers = vec!["udp://private.example:6969/announce".into()];
         let q = SearchQuery::new("debian 13");
 
-        let (shown, linked) = assemble(
+        let (shown, linked, _) = assemble(
             &q,
             Profile::default(),
             &Terms::parse(&q.text),
@@ -414,13 +415,45 @@ async fn a_private_source_is_not_checked_and_an_unknown_one_gets_a_dht_only_chec
     assert_eq!(checks.started(), expected);
 }
 
+#[tokio::test]
+async fn lawful_private_and_locator_rows_are_uncheckable() {
+    let mut lawful_row = row(&h(0x71), "Debian 13 netinst ISO");
+    lawful_row.peers = Some(Peers { seeders: 20, leechers: None });
+    let private = source("tracker", 8, false, Privacy::Private);
+    let locator = Observation::new(
+        Identity::Locator { torrent_url: "http://127.0.0.1:9117/dl/?path=x".into() },
+        "Debian 13 netinst",
+    )
+    .unwrap();
+    let checks = Checks::new(5, crate::http::Http::new().unwrap());
+    let q = SearchQuery::new("debian 13");
+    let (result, _, states) = assemble(
+        &q,
+        Profile::default(),
+        &Terms::parse(&q.text),
+        &[
+            fresh(&archive(), vec![lawful_row]),
+            fresh(&private, vec![row(&h(0x72), "Debian 13 DVD")]),
+            fresh(&private, vec![locator]),
+        ],
+        0,
+        &checks,
+        ArchiveOrg::On,
+    )
+    .unwrap();
+    assert_eq!(result.releases.len(), 3);
+    for release in &result.releases {
+        assert_eq!(states.get(&release.id), Some(&CheckState::Uncheckable), "{}", release.name);
+    }
+}
+
 #[test]
 fn locator_rows_get_a_stable_u_ref() {
     let url = "http://127.0.0.1:9117/dl/privatehd/?path=def";
     let locator = || Observation::new(Identity::Locator { torrent_url: url.into() }, "Ubuntu 26.04 LTS").unwrap();
     let torznab = source("tracker", 8, false, Privacy::Private);
     let q = SearchQuery::new("ubuntu");
-    let (first, linked) = assemble(
+    let (first, linked, _) = assemble(
         &q,
         Profile::default(),
         &Terms::parse(&q.text),
@@ -991,7 +1024,7 @@ fn a_thousand_shuffles_give_one_order() {
     let runs_from = |groups: &[(Arc<SourceMeta>, Vec<Observation>)]| -> Vec<Run> {
         groups.iter().map(|(s, rows)| fresh(s, rows.clone())).collect()
     };
-    let (expected, expected_linked) =
+    let (expected, expected_linked, _) =
         assemble(&query, Profile::default(), &terms, &runs_from(&base), 0, &Checks::off(), ArchiveOrg::On).unwrap();
     assert_eq!(expected.releases.len(), 25);
     let hybrid = expected.releases.iter().find(|r| r.id.to_ref() == h(0x01)).unwrap();
@@ -1006,7 +1039,7 @@ fn a_thousand_shuffles_give_one_order() {
         for (_, rows) in &mut groups {
             rng.shuffle(rows);
         }
-        let (shuffled, linked) =
+        let (shuffled, linked, _) =
             assemble(&query, Profile::default(), &terms, &runs_from(&groups), 0, &Checks::off(), ArchiveOrg::On)
                 .unwrap();
         assert_eq!(shuffled.releases, expected.releases);
@@ -1556,9 +1589,11 @@ fn live_counts_rank_in_place_of_the_indexers_unless_no_swarm_answered() {
     let q = SearchQuery { sort: Sort::Seeds, ..SearchQuery::new("avengers endgame") };
     let id = |hash: u8| TorrentId::from_bytes([hash; 20]);
     let ranked = |checks: &Checks| {
-        let (result, _) =
+        let (result, _, states) =
             assemble(&q, Profile::default(), &Terms::parse(&q.text), &runs, 0, checks, ArchiveOrg::On).unwrap();
-        result.releases.iter().map(|r| (r.seeders, r.live)).collect::<Vec<_>>()
+        let rows = result.releases.iter().map(|r| (r.seeders, r.live)).collect::<Vec<_>>();
+        let states = result.releases.iter().map(|r| states[&r.id]).collect::<Vec<_>>();
+        (rows, states)
     };
 
     let checks = Checks::off();
@@ -1567,18 +1602,26 @@ fn live_counts_rank_in_place_of_the_indexers_unless_no_swarm_answered() {
     checks.taken(id(0x01), Live::Unreachable);
     assert_eq!(
         ranked(&checks),
-        [
-            (Some(40), Some(Live::Unreachable)),
-            (Some(12), Some(Live::Trackers { seeders: 12, leechers: 3 })),
-            (Some(1), Some(Live::Trackers { seeders: 1, leechers: 0 })),
-        ]
+        (
+            [
+                (Some(40), Some(Live::Unreachable)),
+                (Some(12), Some(Live::Trackers { seeders: 12, leechers: 3 })),
+                (Some(1), Some(Live::Trackers { seeders: 1, leechers: 0 })),
+            ]
+            .to_vec(),
+            vec![CheckState::Unreachable, CheckState::Positive, CheckState::Positive],
+        )
     );
 
     let offline = Checks::off();
     for hash in [0x37, 0xeb, 0x01] {
         offline.taken(id(hash), Live::Unreachable);
     }
-    assert_eq!(ranked(&offline), [(Some(1105), None), (Some(40), None), (Some(15), None)]);
+    assert_eq!(
+        ranked(&offline),
+        ([(Some(1105), None), (Some(40), None), (Some(15), None)].to_vec(), vec![CheckState::Unreachable; 3],),
+        "with no swarm answered, indexer counts rank as before and unreachable stays checked"
+    );
 }
 
 fn limetorrents() -> Arc<SourceMeta> {
@@ -1611,7 +1654,7 @@ fn a_listing_without_a_hash_ranks_as_unknown_once_swarms_are_counted() {
     let runs = [fresh(&limetorrents(), vec![lime(1, "CfDJ8a", 448)]), fresh(&knaben(), vec![verified])];
     let query = for_title(&endgame(), Profile::default());
     let ranked = |checks: &Checks| {
-        let (result, _) =
+        let (result, _, _) =
             assemble(&query, Profile::default(), &Terms::parse(&query.text), &runs, 0, checks, ArchiveOrg::On).unwrap();
         result.releases.iter().map(|r| (r.seeders, r.swarm)).collect::<Vec<_>>()
     };
@@ -1721,7 +1764,7 @@ fn archive_runs() -> [Run; 2] {
 #[test]
 fn archive_org_items_that_are_not_the_film_rank_last_and_say_why() {
     let query = for_title(&endgame(), Profile::default());
-    let (result, _) = assemble(
+    let (result, _, _) = assemble(
         &query,
         Profile::default(),
         &Terms::parse(&query.text),
@@ -1763,7 +1806,8 @@ fn archive_org_items_of_a_film_not_in_the_public_domain_can_rank_with_the_rest_o
     runs[0] = fresh(&archive(), vec![item(0xa5, "Avengers Endgame 2019", &["opensource_movies"], Some(181)), unlisted]);
     let ranked = |archive_org| {
         let terms = Terms::parse(&query.text);
-        let (result, _) = assemble(&query, Profile::default(), &terms, &runs, 0, &Checks::off(), archive_org).unwrap();
+        let (result, _, _) =
+            assemble(&query, Profile::default(), &terms, &runs, 0, &Checks::off(), archive_org).unwrap();
         result.releases.into_iter().filter(|r| r.demoted.is_none()).map(|r| r.name).collect::<Vec<_>>()
     };
     assert_eq!(

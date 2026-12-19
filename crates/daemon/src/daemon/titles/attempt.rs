@@ -464,13 +464,17 @@ impl Searching<'_> {
         self.search.over()
     }
 
-    /// Waits for the next source to answer, and keeps what the search has found by then. Once
-    /// the search is over it never returns.
+    /// Waits for the next source answer or check update, and keeps what the search has found by
+    /// then. Once the search is over it never returns.
     async fn next(&mut self) {
         match self.search.next().await {
-            Answer::SoFar(Progress { result, .. }) | Answer::Done(Ok(result)) => {
+            Answer::SoFar(Progress { result, .. }) => {
                 self.releases = result.releases;
                 self.sources = result.sources;
+            }
+            Answer::Done(Ok(snapshot)) => {
+                self.releases = snapshot.result.releases;
+                self.sources = snapshot.result.sources;
             }
             Answer::Done(Err(error)) => self.error = Some(error),
         }

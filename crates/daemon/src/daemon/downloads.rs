@@ -29,7 +29,7 @@ use super::owner::plays::Destination;
 use super::owner::{
     Command, FileBytes, FilesInfo, Finish, GetCommand, MetaTarget, Origin, PlayCommand, Resolved, Source, Update,
 };
-use super::search_port::{Fetched, Progress};
+use super::search_port::{Fetched, Progress, Snapshot};
 use crate::log::log;
 
 const MAX_TORRENT_BYTES: u64 = 16 * 1024 * 1024;
@@ -39,25 +39,29 @@ const HEARTBEAT: Duration = Duration::from_secs(15);
 pub(super) async fn search(ctx: &Ctx, query: SearchQuery) -> Result<SearchResult, Error> {
     let (preferences, player) = ((ctx.preferences)(), query.profile.player);
     let rank_for = || ctx.machine.profile(preferences, player);
-    let mut result = ctx.search.search_stream(query, &rank_for, tokio::sync::mpsc::unbounded_channel().0).await?;
-    record(ctx, &mut result);
-    Ok(result)
+    let mut snapshot = ctx.search.search_stream(query, &rank_for, tokio::sync::mpsc::unbounded_channel().0).await?;
+    record(ctx, &mut snapshot.result);
+    Ok(snapshot.result)
 }
 
-/// A search as it runs. Each answer is recorded, as `search` records its results.
+/// A search as it runs. Source answers and the final result are recorded, as `search` records
+/// its results; check-only updates are not.
 pub(super) struct Searching<'a> {
     ctx: &'a Ctx,
     /// `None` once every source has answered or the deadline has passed.
-    running: Option<BoxFuture<'a, Result<SearchResult, Error>>>,
+    running: Option<BoxFuture<'a, Result<Snapshot, Error>>>,
     answers: mpsc::UnboundedReceiver<Progress>,
+    /// The final result, held while updates it sent before finishing are delivered.
+    done: Option<Result<Snapshot, Error>>,
 }
 
 /// What a running search has to say.
 pub(super) enum Answer {
-    /// What the sources that have answered found, and the sources still searching.
+    /// What the sources that have answered found, and the sources still searching, or a live
+    /// check update once the sources have answered.
     SoFar(Progress),
     /// The final results, once every source has answered or the deadline has passed.
-    Done(Result<SearchResult, Error>),
+    Done(Result<Snapshot, Error>),
 }
 
 impl<'a> Searching<'a> {
@@ -68,15 +72,22 @@ impl<'a> Searching<'a> {
             let rank_for = || ctx.machine.profile(preferences, player);
             ctx.search.search_stream(query, &rank_for, progress).await
         });
-        Self { ctx, running: Some(running), answers }
+        Self { ctx, running: Some(running), answers, done: None }
     }
 
     pub(super) fn over(&self) -> bool {
-        self.running.is_none()
+        self.running.is_none() && self.done.is_none()
     }
 
-    /// Waits for the next source to answer. Once the search is over it never returns.
+    /// Waits for the next source answer or check update. Once the search is over it never returns.
     pub(super) async fn next(&mut self) -> Answer {
+        if let Some(done) = self.done.take() {
+            if let Ok(progress) = self.answers.try_recv() {
+                self.done = Some(done);
+                return self.answer(Answer::SoFar(progress));
+            }
+            return self.answer(Answer::Done(done));
+        }
         let Some(running) = &mut self.running else { return std::future::pending().await };
         let mut answer = tokio::select! {
             biased;
@@ -86,8 +97,24 @@ impl<'a> Searching<'a> {
                 Answer::Done(result)
             }
         };
-        if let Answer::SoFar(Progress { result, .. }) | Answer::Done(Ok(result)) = &mut answer {
-            record(self.ctx, result);
+        answer = match answer {
+            Answer::Done(result) => match self.answers.try_recv() {
+                Ok(progress) => {
+                    self.done = Some(result);
+                    Answer::SoFar(progress)
+                }
+                Err(_) => Answer::Done(result),
+            },
+            other => other,
+        };
+        self.answer(answer)
+    }
+
+    fn answer(&self, mut answer: Answer) -> Answer {
+        match &mut answer {
+            Answer::SoFar(Progress { result, check_only, .. }) if !*check_only => record(self.ctx, result),
+            Answer::Done(Ok(snapshot)) => record(self.ctx, &mut snapshot.result),
+            _ => {}
         }
         answer
     }

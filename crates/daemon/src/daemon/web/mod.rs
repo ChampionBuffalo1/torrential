@@ -414,7 +414,8 @@ pub struct ErrorBody<'a> {
     pub error: &'a Error,
 }
 
-/// A line of `POST /api/search`: the results so far as each source answers, then the last.
+/// A line of `POST /api/search`: the results so far as each source answers or a check lands, then
+/// the last.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SearchMessage"))]
@@ -577,11 +578,12 @@ async fn results(
             gone = conn.gone() => return Err(gone),
         };
         match answer {
-            Answer::SoFar(Progress { mut result, pending }) => {
+            Answer::SoFar(Progress { mut result, pending, .. }) => {
                 result.releases = order(result.releases);
                 line(conn, &SearchLine::Update { result, pending }).await?;
             }
-            Answer::Done(Ok(mut result)) => {
+            Answer::Done(Ok(snapshot)) => {
+                let mut result = snapshot.result;
                 result.releases = order(result.releases);
                 break SearchLine::Done { result };
             }

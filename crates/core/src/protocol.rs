@@ -42,8 +42,8 @@ pub enum Request {
     /// The engine's version, protocol, and process ID. Every engine answers it, whatever protocol the
     /// client speaks.
     Hello,
-    /// With `stream`, the engine sends an `Event::SearchUpdate` frame each time a source answers,
-    /// then the final `Response::Search`.
+    /// With `stream`, the engine sends an `Event::SearchUpdate` frame each time a source answers or
+    /// a live check updates the results, then the final `Response::Search`.
     Search {
         query: SearchQuery,
         #[serde(default)]
