@@ -44,11 +44,10 @@ pub(crate) fn vet(terms: &Terms, rows: Vec<Observation>) -> Result<Vec<Observati
 
 pub(crate) type Linked = (Release, Option<String>);
 
-/// Everything one merge needs besides the profile and how long the search has run.
+/// The parts of a merge fixed for the whole search.
 pub(crate) struct MergeContext<'a> {
     pub query: &'a SearchQuery,
     pub terms: &'a Terms,
-    pub runs: &'a [Run],
     pub checks: &'a Checks,
     pub locators: &'a LocatorCache,
     pub archive_org: ArchiveOrg,
@@ -74,9 +73,8 @@ impl Merged {
 }
 
 impl MergeContext<'_> {
-    pub(crate) fn merge(&self, profile: Profile, elapsed_ms: u32) -> Merged {
-        let (query, terms, runs, checks, locators) = (self.query, self.terms, self.runs, self.checks, self.locators);
-        let (archive_org, priority) = (self.archive_org, self.priority);
+    pub(crate) fn merge(&self, runs: &[Run], profile: Profile, elapsed_ms: u32) -> Merged {
+        let &MergeContext { query, terms, checks, locators, archive_org, priority } = self;
         let mut runs: Vec<&Run> = runs.iter().collect();
         runs.sort_by(|a, b| (a.source.authority, &a.source.name).cmp(&(b.source.authority, &b.source.name)));
         let sources: Vec<SourceReport> = runs.chunk_by(|a, b| a.source.name == b.source.name).map(report).collect();
