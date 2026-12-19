@@ -18,8 +18,8 @@ use torrential_core::metrics::{
 use torrential_core::text::sanitize;
 use torrential_core::title::Span;
 use torrential_core::{
-    AttemptEvent, Check, Error, ErrorCode, InfoHash, Job, JobStatus, Live, Opens, Player, Plays, Quality, Release,
-    ReleaseId, Skip, SourceOutcome, SourceReport, Swarm, TitleLink, TorrentId, Tried, VideoRef,
+    AttemptEvent, Check, Error, ErrorCode, InfoHash, Job, JobStatus, Live, LocatorId, Opens, Player, Plays, Quality,
+    Release, ReleaseId, Skip, SourceOutcome, SourceReport, Swarm, TitleLink, TorrentId, Tried, VideoRef,
 };
 
 use super::super::accounts::UserId;
@@ -30,7 +30,7 @@ use super::super::magnet::{self, Magnet};
 use super::super::metainfo::Metainfo;
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, FilesInfo, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
-use super::super::search_port::{CheckPriority, CheckStates, Progress};
+use super::super::search_port::{CheckPriority, CheckState, CheckStates, Progress};
 use super::prefetch::{self, Seed};
 use super::{Resolved, contents};
 use crate::log::log;
@@ -356,7 +356,9 @@ async fn walk_started(
     let ffmpeg = ask.plays.remux && ctx.media.ffmpeg.converts();
     let held = ctx.titles.line(&healthy, &title.video, Vec::new(), ask.player, ffmpeg);
     let reused = |r: &Release| ask.player.reuses(Quality::parse(&r.name), ffmpeg);
-    if let Some(release) = held.into_iter().find(|r| r.failed.is_none() && ask.may_try(r) && reused(r))
+    if let Some(release) = held
+        .into_iter()
+        .find(|r| r.failed.is_none() && ask.may_try(r, |id: &LocatorId| resolved_torrent(ctx, id)) && reused(r))
         && let Some(outcome) = walk.try_source(release, 1, &mut report).await
     {
         return outcome;
@@ -392,9 +394,12 @@ async fn walk_started(
     };
     let line_up = |search: &Searching, tried: &[Tried]| {
         let line = ctx.titles.line(&jobs, &title.video, search.releases.clone(), ask.player, ffmpeg);
-        next_up(ask, line, tried, ctx.titles.timing.tries)
+        next_up(line, tried, ctx.titles.timing.tries, |release| {
+            ask.may_try(release, |id: &LocatorId| resolved_torrent(ctx, id))
+        })
     };
     let mut locator_wait: Option<TokioInstant> = None;
+    let mut locator_started: Option<TokioInstant> = None;
     loop {
         let now = TokioInstant::now();
         let ran = search.started.elapsed();
@@ -404,8 +409,17 @@ async fn walk_started(
         });
         let trusted = verified || network_down;
         let answered = search.sources_answered() || search.over();
-        let locator =
-            answered && !trusted && matches!(first.as_ref().map(|release| &release.id), Some(ReleaseId::Locator(_)));
+        let unresolved = first.as_ref().is_some_and(|release| {
+            matches!(release.id, ReleaseId::Locator(_))
+                && search.checks.get(&release.id).is_none_or(|info| info.state == CheckState::Uncheckable)
+        });
+        let locator = answered && !trusted && unresolved;
+        if locator && locator_started.is_none() {
+            locator_started = Some(TokioInstant::now());
+        }
+        if !locator && let Some(at) = locator_started.take() {
+            walk.metrics.record_phase(Phase::LocatorFetch, at.elapsed());
+        }
         let locator_spent = if locator {
             let at = *locator_wait.get_or_insert(now + LOCATOR_AFTER);
             now >= at
@@ -413,9 +427,15 @@ async fn walk_started(
             locator_wait = None;
             false
         };
+        if locator_spent && let Some(at) = locator_started.take() {
+            walk.metrics.record_phase(Phase::LocatorFetch, at.elapsed());
+        }
         let choose_now_done = answered && !locator && search.choose_now_done(ctx.titles.timing.tries);
         let spent = walk.choose_spent(now) || locator_spent || choose_now_done || now >= end;
         if may_start(first.as_ref(), trusted, ran, answered, spent) || now >= end {
+            if let Some(at) = locator_started.take() {
+                walk.metrics.record_phase(Phase::LocatorFetch, at.elapsed());
+            }
             break;
         }
         let strong_after = search.started + STRONG_AFTER;
@@ -760,13 +780,35 @@ impl PlayTitle {
     /// Whether this play may try `release`: never the download it replaces, only the pinned
     /// release when one is, one likely not the title only when pinned, and never one whose name
     /// says a codec the screen does not decode, held here or not. A trial checks again once it
-    /// knows the release's torrent.
-    fn may_try(&self, release: &Release) -> bool {
+    /// knows the release's torrent. A resolved locator also matches its torrent's hash, so
+    /// replacing a stalled torrent skips its locator row and a pin on its old locator ID still
+    /// plays it.
+    fn may_try(&self, release: &Release, resolve: impl Fn(&LocatorId) -> Option<TorrentId>) -> bool {
         let rejected = release.demoted.as_ref().is_some_and(|demoted| demoted.rejected);
-        self.replace.is_none_or(|old| release.id != ReleaseId::Torrent(old))
-            && self.pin.map_or(!rejected, |pin| release.id == pin)
-            && self.plays.decodes(Quality::parse(&release.name))
+        let resolved = match release.id {
+            ReleaseId::Torrent(id) => Some(id),
+            ReleaseId::Locator(id) => resolve(&id),
+        };
+        let replaces = self.replace.is_some_and(|old| release.id == ReleaseId::Torrent(old) || resolved == Some(old));
+        let pinned = match self.pin {
+            None => !rejected,
+            Some(pin) => {
+                release.id == pin
+                    || match pin {
+                        ReleaseId::Locator(id) => {
+                            resolve(&id).is_some_and(|found| release.id == ReleaseId::Torrent(found))
+                        }
+                        ReleaseId::Torrent(_) => false,
+                    }
+            }
+        };
+        !replaces && pinned && self.plays.decodes(Quality::parse(&release.name))
     }
+}
+
+/// The torrent identity a locator release resolves to, including one resolved in the burst.
+fn resolved_torrent(ctx: &Ctx, id: &LocatorId) -> Option<TorrentId> {
+    ctx.search.locators().cached_by_locator(id).map(|found| found.hash.id())
 }
 
 /// What the metadata race knows of one ranked candidate.
@@ -857,9 +899,9 @@ pub fn fetch_early(ctx: &Ctx, here: &BTreeSet<TorrentId>, releases: &[Release]) 
 
 /// The sources `ask` tries next, in the order of its `line`: those it may try and has not
 /// `tried`, as many as it has left of its `tries`.
-fn next_up(ask: &PlayTitle, line: Vec<Release>, tried: &[Tried], tries: usize) -> Vec<Release> {
+fn next_up(line: Vec<Release>, tried: &[Tried], tries: usize, may_try: impl Fn(&Release) -> bool) -> Vec<Release> {
     let tried_ids: HashSet<ReleaseId> = tried.iter().map(|t| t.release).collect();
-    let next = line.into_iter().filter(|r| !tried_ids.contains(&r.id) && ask.may_try(r));
+    let next = line.into_iter().filter(|r| !tried_ids.contains(&r.id) && may_try(r));
     next.take(tries.saturating_sub(tried.len())).collect()
 }
 
@@ -1029,7 +1071,7 @@ async fn files_inner(ctx: &Ctx, release: &Release, deadline: TokioInstant) -> Re
     }
     let cached = match release.id {
         ReleaseId::Torrent(id) => ctx.owner.ask(|reply| Command::Cached { id, reply }).await.ok().flatten(),
-        ReleaseId::Locator(_) => None,
+        ReleaseId::Locator(id) => ctx.owner.ask(|reply| Command::CachedLocator { id, reply }).await.ok().flatten(),
     };
     let source = tokio::time::timeout_at(deadline, downloads::release_source(ctx, release.clone(), cached))
         .await
@@ -1137,7 +1179,7 @@ fn failure(name: &str, tried: &[Tried], pinned: bool, replacing: bool) -> Error 
 mod tests {
     use super::*;
     use crate::daemon::fake;
-    use torrential_core::InfoHash;
+    use torrential_core::{InfoHash, LocatorId};
 
     /// What a play tries unless config.yaml says.
     const TRIES: usize = 6;
@@ -1195,7 +1237,9 @@ mod tests {
         for (replace, pin, tried, expected) in table {
             let tried: Vec<Tried> =
                 tried.iter().map(|n| Tried { release: release(*n).id, reason: Skip::NoVideo }).collect();
-            let next = numbers(next_up(&ask(replace, pin), line.clone(), &tried, TRIES));
+            let ask = ask(replace, pin);
+            let next =
+                numbers(next_up(line.clone(), &tried, TRIES, |release| ask.may_try(release, |_: &LocatorId| None)));
             assert_eq!(next, expected, "replacing {replace:?}, pinned to {pin:?}, {} tried", tried.len());
         }
     }
@@ -1218,8 +1262,13 @@ mod tests {
             ..release(n)
         };
         let line = vec![release(1), demoted(2, false), demoted(3, true)];
-        assert_eq!(numbers(next_up(&ask(None), line.clone(), &[], TRIES)), [1, 2]);
-        assert_eq!(numbers(next_up(&ask(Some(3)), line, &[], TRIES)), [3]);
+        let none = ask(None);
+        assert_eq!(
+            numbers(next_up(line.clone(), &[], TRIES, |release| none.may_try(release, |_: &LocatorId| None))),
+            [1, 2]
+        );
+        let pinned = ask(Some(3));
+        assert_eq!(numbers(next_up(line, &[], TRIES, |release| pinned.may_try(release, |_: &LocatorId| None))), [3]);
     }
 
     #[test]

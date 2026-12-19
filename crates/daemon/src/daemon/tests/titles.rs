@@ -1331,6 +1331,61 @@ async fn a_title_play_reads_the_torrent_file_the_engine_kept_from_an_earlier_fet
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_locator_resolved_in_the_burst_is_not_fetched_again_by_its_trial() {
+    let film = torrent(0xc1, "Night.of.the.Living.Dead.1968.720p.BluRay.x264", &[("Night.1968.720p.mp4", 2 * GIB)]);
+    let url = "https://index.example/night.torrent";
+    let by_link = Release {
+        id: ReleaseId::Locator(LocatorId::from_bytes([0xc2; 20])),
+        magnet: None,
+        torrent_url: Some(url.into()),
+        ..listed(&film, "knaben", Some(40))
+    };
+    let search = fake::Search::scripted(
+        vec![by_link],
+        vec![fake::Source::answers("knaben", 0)],
+        BTreeMap::from([(url.to_string(), film.bytes())]),
+    );
+    search.resolve_locators();
+    let h = Harness::with_search(search);
+    h.swarm.publish(film.clone());
+    h.swarm.set_rate(GIB);
+
+    let steps = h.play_title("tt0063350", None, None).await;
+
+    assert!(steps.last().is_some_and(|step| step.starts_with("playing tt0063350 c1c1c1")), "{steps:?}");
+    assert_eq!(h.search.fetched(), [url], "the burst resolution and the trial share one fetch");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resolved_locator_for_the_stalled_torrent_is_not_retried() {
+    let stalled = torrent(0xd1, "Night.of.the.Living.Dead.1968.1080p.WEB.x264", &[("Night.1968.1080p.mp4", 3 * GIB)]);
+    let other = torrent(0xd2, "night_of_the_living_dead", &[("night_of_the_living_dead.mp4", 700 * MIB)]);
+    let url = "https://index.example/night.torrent";
+    let by_link = Release {
+        id: ReleaseId::Locator(LocatorId::from_bytes([0xd3; 20])),
+        magnet: None,
+        torrent_url: Some(url.into()),
+        ..listed(&stalled, "knaben", Some(40))
+    };
+    let catalog = vec![listed(&stalled, "knaben", Some(60)), by_link, listed(&other, "archive.org", None)];
+    let script = vec![fake::Source::answers("knaben", 0), fake::Source::answers("archive.org", 0)];
+    let search = fake::Search::scripted(catalog, script, BTreeMap::from([(url.to_string(), stalled.bytes())]));
+    search.resolve_locators();
+    let h = Harness::with_search(search);
+    h.swarm.publish(stalled.clone());
+    h.swarm.publish(other.clone());
+    h.swarm.set_rate(100 * MIB);
+    h.play_for(&stalled, &[0], Some("tt0063350")).await.unwrap();
+    h.played(&stalled).await;
+
+    let steps = h.play_title("tt0063350", None, Some(stalled.info_hash.id())).await;
+
+    assert!(steps.iter().all(|step| !step.contains("skipped")), "the stalled locator is never tried: {steps:?}");
+    assert!(steps.last().is_some_and(|step| step.starts_with("playing tt0063350 d2d2d2")), "{steps:?}");
+    assert_eq!(h.search.fetched(), [url]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_held_pack_warms_the_next_episode_with_prefetch_off_and_plays_it_without_searching() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

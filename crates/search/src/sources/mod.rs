@@ -16,7 +16,7 @@ use torrential_core::{Error, ErrorCode, SourceOutcome, text};
 use url::Url;
 
 use crate::http::{FetchError, Http};
-use crate::observation::Observation;
+use crate::observation::{Identity, Observation};
 use crate::store::Store;
 use crate::terms::Terms;
 use crate::{Privacy, SearchConfig, TorznabConfig};
@@ -212,7 +212,29 @@ impl Source {
     pub async fn search(&self, ctx: &Ctx<'_>) -> Result<Vec<Observation>, Failure> {
         let mut rows = self.answer(ctx).await?;
         crate::observation::own_pages(&mut rows);
+        for row in &mut rows {
+            row.locator = self.locator_key(row);
+        }
         Ok(rows)
+    }
+
+    /// The stable key of a locator row: its own page when it has one, else its key-stripped
+    /// saved link. A key in the path keeps a hashed, in-memory-only key.
+    fn locator_key(&self, row: &Observation) -> Option<crate::locator::LocatorKey> {
+        let Identity::Locator { torrent_url } = &row.identity else { return None };
+        let source = &self.meta.name;
+        if row.own_page
+            && let Some(page) = row.info_url.as_deref()
+        {
+            return Some(crate::locator::LocatorKey::canonical(source, page));
+        }
+        match &self.adapter {
+            Adapter::Torznab(torznab) => match torznab.save_link(source, torrent_url) {
+                Some(saved) => Some(crate::locator::LocatorKey::canonical(source, &saved.url)),
+                None => Some(crate::locator::LocatorKey::opaque(source, torrent_url)),
+            },
+            _ => Some(crate::locator::LocatorKey::canonical(source, torrent_url)),
+        }
     }
 
     async fn answer(&self, ctx: &Ctx<'_>) -> Result<Vec<Observation>, Failure> {

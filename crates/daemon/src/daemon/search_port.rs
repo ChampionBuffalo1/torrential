@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use torrential_core::{Error, HexPrefix, Profile, Release, ReleaseId, SearchQuery};
-pub use torrential_search::{CheckPriority, CheckStates, Fetched, Progress, SavedLink, Snapshot};
+pub use torrential_search::{
+    CheckPriority, CheckState, CheckStates, Fetched, LocatorCache, Progress, ResolvedLocator, SavedLink, Snapshot,
+};
 use torrential_search::{Search, SearchConfig};
 
 use super::BoxFuture;
@@ -24,6 +26,12 @@ pub trait SearchPort: Send + Sync {
     fn torrent_url(&self, release: &Release) -> Result<Option<String>, Error>;
     fn saved_link(&self, id: &ReleaseId) -> Option<SavedLink>;
     fn restore(&self, saved: Vec<(Release, Option<SavedLink>)>);
+    /// The shared locator resolution cache.
+    fn locators(&self) -> LocatorCache;
+    /// Resolves a locator release to its hash and trackers, or `None` when it has no link.
+    fn resolve_locator(&self, _release: Release) -> BoxFuture<'_, Result<Option<Arc<ResolvedLocator>>, Error>> {
+        Box::pin(async { Ok(None) })
+    }
     /// Whether every source that listed a release is a known private tracker.
     fn known_private(&self, _sources: &[String]) -> bool {
         false
@@ -75,6 +83,14 @@ impl SearchPort for Search {
 
     fn restore(&self, saved: Vec<(Release, Option<SavedLink>)>) {
         self.cache().restore(saved);
+    }
+
+    fn locators(&self) -> LocatorCache {
+        Search::locators(self)
+    }
+
+    fn resolve_locator(&self, release: Release) -> BoxFuture<'_, Result<Option<Arc<ResolvedLocator>>, Error>> {
+        Box::pin(async move { Search::resolve_locator(self, &release).await })
     }
 
     fn known_private(&self, sources: &[String]) -> bool {

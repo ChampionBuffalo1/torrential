@@ -8,8 +8,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use torrential_core::protocol::{Change, ChangeResult, GetOutcome, GetReply, MetadataSource};
 use torrential_core::time::now;
 use torrential_core::{
-    Error, ErrorCode, HexPrefix, InfoHash, Job, PieceMap, Release, Selection, Target, TitleCard, TitleId, TitleLink,
-    TorrentId,
+    Error, ErrorCode, HexPrefix, InfoHash, Job, LocatorId, PieceMap, Release, Selection, Target, TitleCard, TitleId,
+    TitleLink, TorrentId,
 };
 
 use super::accounts::UserId;
@@ -21,7 +21,7 @@ use super::magnet::{self, Magnet};
 use super::metainfo::{Metainfo, ParseTorrent};
 use super::playing::Playing;
 use super::resolve::{self, Found, Scope, no_download};
-use super::search_port::SavedLink;
+use super::search_port::{LocatorCache, SavedLink};
 use super::shelf::Shelf;
 use super::store::{Store, Tombstone};
 use crate::disk::{Disk, Space};
@@ -216,6 +216,7 @@ pub enum Command {
     Metadata { target: MetaTarget, deadline: Instant, reply: Reply<FilesInfo> },
     Cache { metainfo: Metainfo },
     Cached { id: TorrentId, reply: Reply<Option<Arc<Metainfo>>> },
+    CachedLocator { id: LocatorId, reply: Reply<Option<Arc<Metainfo>>> },
     Status { refs: Vec<String>, reply: Reply<Vec<Job>> },
     WaitingFor { reply: Reply<Option<String>> },
     Room { reply: Reply<plays::Room> },
@@ -302,6 +303,8 @@ pub struct Owner {
     engine: EngineHandle,
     /// Looks up the web seeds that serve every file of a torrent the engine downloads.
     web_seeds: WebSeeds,
+    /// Locator resolutions shared with the search, so a trial reads a fetched `.torrent` once.
+    locators: LocatorCache,
     parse: ParseTorrent,
     /// The disk, and which folders on it answer now. The owner looks in a folder only through it.
     reach: Reach,
@@ -323,6 +326,7 @@ impl Owner {
         shelf: Arc<Shelf>,
         engine: EngineHandle,
         web_seeds: WebSeeds,
+        locators: LocatorCache,
         parse: ParseTorrent,
         disk: Arc<dyn Disk>,
         playing: Playing,
@@ -364,6 +368,7 @@ impl Owner {
             ended: None,
             engine,
             web_seeds,
+            locators,
             parse,
             reach: Reach::new(disk, vec![config.plays.root.clone()]),
             parked: Vec::new(),
@@ -470,13 +475,13 @@ impl Owner {
             Command::Metadata { target, deadline, reply } => self.metadata(target, deadline, reply),
             Command::Cache { metainfo } => {
                 let id = metainfo.info_hash.id();
-                persist(
-                    &format!("save the file list of {}", &id.to_hex()[..6]),
-                    self.store.cache_metainfo(id, &metainfo.bytes, now()),
-                );
+                self.cache_metainfo(id, &metainfo.bytes);
             }
             Command::Cached { id, reply } => {
                 let _ = reply.send(self.cached(id));
+            }
+            Command::CachedLocator { id, reply } => {
+                let _ = reply.send(Ok(self.cached_locator(&id)));
             }
             Command::Status { refs, reply } => {
                 let _ = reply.send(self.resolve_jobs(&refs, "status").map(|ids| self.views(&ids)));
@@ -709,7 +714,7 @@ impl Owner {
             Found::Release(release) => {
                 let cached = match release.id {
                     torrential_core::ReleaseId::Torrent(id) => self.cached(id)?,
-                    torrential_core::ReleaseId::Locator(_) => None,
+                    torrential_core::ReleaseId::Locator(id) => self.cached_locator(&id),
                 };
                 Ok(Resolved::Release { release: Box::new(release.clone()), cached })
             }
@@ -718,8 +723,28 @@ impl Owner {
 
     /// The file list kept from an earlier fetch, if it is there and still parses.
     fn cached(&self, id: TorrentId) -> Result<Option<Arc<Metainfo>>, Error> {
-        let Some(bytes) = self.store.metainfo(id)? else { return Ok(None) };
-        Ok((self.parse)(&bytes).ok().map(Arc::new))
+        if let Some(bytes) = self.store.metainfo(id)? {
+            return Ok((self.parse)(&bytes).ok().map(Arc::new));
+        }
+        Ok(self.cached_locator_by_torrent(&id))
+    }
+
+    fn cached_locator(&self, id: &LocatorId) -> Option<Arc<Metainfo>> {
+        let found = self.locators.cached_by_locator(id)?;
+        let bytes = found.bytes.as_ref()?;
+        let metainfo = (self.parse)(bytes.as_slice()).ok()?;
+        Some(Arc::new(metainfo))
+    }
+
+    fn cached_locator_by_torrent(&self, id: &TorrentId) -> Option<Arc<Metainfo>> {
+        let found = self.locators.cached_by_torrent(id)?;
+        let bytes = found.bytes.as_ref()?;
+        let metainfo = (self.parse)(bytes.as_slice()).ok()?;
+        Some(Arc::new(metainfo))
+    }
+
+    fn cache_metainfo(&mut self, id: TorrentId, bytes: &[u8]) {
+        persist(&format!("save the file list of {}", &id.to_hex()[..6]), self.store.cache_metainfo(id, bytes, now()));
     }
 
     fn record_results(&mut self, saved: Vec<(Release, Option<SavedLink>)>) {
@@ -1026,17 +1051,17 @@ impl Owner {
             Source::Magnet(m) => self.find_job(&m.info_hash)?.unwrap_or(m.info_hash.id()),
             Source::Torrent { metainfo, .. } => self.find_job(&metainfo.info_hash)?.unwrap_or(metainfo.info_hash.id()),
         };
+        let metainfo = match (self.jobs.get(&id).and_then(|j| j.metainfo.clone()), &source) {
+            (Some(metainfo), _) => Some(metainfo),
+            (None, Source::Torrent { metainfo, .. }) => Some(Arc::new(metainfo.clone())),
+            (None, _) => self.cached(id)?,
+        };
         let job = self.jobs.get(&id);
         let before = match job.map(|job| &job.record.intent) {
             None => Before::Absent,
             Some(Intent::Paused) => Before::Paused,
             Some(Intent::Failed { error }) => Before::Failed(error.clone()),
             Some(Intent::Running | Intent::Done { .. }) => Before::Kept,
-        };
-        let metainfo = match (job.and_then(|j| j.metainfo.clone()), &source) {
-            (Some(metainfo), _) => Some(metainfo),
-            (None, Source::Torrent { metainfo, .. }) => Some(Arc::new(metainfo.clone())),
-            (None, _) => self.cached(id)?,
         };
         let short = id.to_hex()[..6].to_string();
         let see_files = |e: Error| {

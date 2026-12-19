@@ -60,7 +60,21 @@ fn assemble(
     checks: &Checks,
     archive_org: ArchiveOrg,
 ) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    let merged = MergeContext { query, terms, checks, archive_org, priority: CheckPriority::Background }
+    assemble_using(query, profile, terms, runs, elapsed_ms, checks, &LocatorCache::default(), archive_org)
+}
+
+#[expect(clippy::too_many_arguments, reason = "mirrors assemble with a locator cache")]
+fn assemble_using(
+    query: &SearchQuery,
+    profile: Profile,
+    terms: &Terms,
+    runs: &[Run],
+    elapsed_ms: u32,
+    checks: &Checks,
+    locators: &LocatorCache,
+    archive_org: ArchiveOrg,
+) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
+    let merged = MergeContext { query, terms, checks, locators, archive_org, priority: CheckPriority::Background }
         .merge(runs, profile, elapsed_ms)
         .checked()?;
     Ok((merged.result, merged.linked, merged.states))
@@ -460,6 +474,47 @@ async fn lawful_private_and_locator_rows_are_uncheckable() {
     for release in &result.releases {
         assert_eq!(states.get(&release.id).map(|info| info.state), Some(CheckState::Uncheckable), "{}", release.name);
     }
+}
+
+#[test]
+fn a_resolved_locator_merges_into_its_torrent_with_its_trackers() {
+    let hash = infohash(&h(0x77)).unwrap();
+    let page = "https://tracker.example/t/1";
+    let tracker = "udp://tracker.example:6969/announce";
+    let mut locator = Observation::new(
+        Identity::Locator { torrent_url: "http://127.0.0.1/dl?apikey=k3y".into() },
+        "Night of the Living Dead 1968",
+    )
+    .unwrap();
+    locator.info_url = Some(page.into());
+    locator.own_page = true;
+    locator.locator = Some(crate::locator::LocatorKey::canonical("tracker", page));
+    locator.peers = Some(Peers { seeders: 30, leechers: None });
+    let mut hashed = row(&h(0x77), "Night.of.the.Living.Dead.1968.1080p");
+    hashed.peers = Some(Peers { seeders: 10, leechers: None });
+    let torznab = source("tracker", 8, false, Privacy::Public);
+    let locators = LocatorCache::default();
+    locators.store(
+        locator.locator.clone().unwrap(),
+        Ok(Arc::new(ResolvedLocator { hash, trackers: vec![tracker.into()], bytes: None, magnet: None })),
+    );
+    let q = SearchQuery::new("night of the living dead");
+    let (result, _, _) = assemble_using(
+        &q,
+        Profile::default(),
+        &Terms::parse(&q.text),
+        &[fresh(&knaben(), vec![hashed]), fresh(&torznab, vec![locator])],
+        0,
+        &Checks::off(),
+        &locators,
+        ArchiveOrg::On,
+    )
+    .unwrap();
+
+    assert_eq!(result.releases.len(), 1);
+    assert_eq!(result.releases[0].id, ReleaseId::Torrent(hash.id()));
+    assert_eq!(result.releases[0].sources, ["knaben", "tracker"]);
+    assert!(result.releases[0].magnet.as_deref().unwrap().contains("tr=udp%3A%2F%2Ftracker.example%3A6969%2Fannounce"));
 }
 
 #[test]

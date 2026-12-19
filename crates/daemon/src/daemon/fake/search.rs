@@ -1,19 +1,25 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
+use torrential_core::metrics::{self, FetchKind, FetchOutcome};
 use torrential_core::{
     Error, ErrorCode, HexPrefix, Profile, Release, ReleaseId, SearchQuery, SearchResult, SourceOutcome, SourceReport,
 };
-use torrential_search::{CheckInfo, CheckPriority, CheckState, CheckStates, SearchConfig, Snapshot, rank};
+use torrential_search::{
+    CheckInfo, CheckPriority, CheckState, CheckStates, LocatorCache, ResolvedLocator, SearchConfig, Snapshot, rank,
+};
 
 use crate::daemon::BoxFuture;
 use crate::daemon::search_port::{Fetched, Progress, RankFor, SavedLink, SearchPort};
 
 /// A search that answers from a fixed catalog, each source after its own delay.
 #[derive(Clone, Default)]
-pub struct Search(Arc<Mutex<State>>);
+pub struct Search {
+    state: Arc<Mutex<State>>,
+    locators: LocatorCache,
+}
 
 #[derive(Default)]
 struct State {
@@ -33,6 +39,8 @@ struct State {
     check_updates: Vec<(Duration, Release, CheckState)>,
     /// Releases whose first check state is still running and unverified.
     pending: Vec<ReleaseId>,
+    /// Resolve locator catalog rows during a title search, as the real search does.
+    resolve_locators: bool,
 }
 
 struct Parts {
@@ -41,6 +49,7 @@ struct Parts {
     delay: Duration,
     check_updates: Vec<(Duration, Release, CheckState)>,
     pending: Vec<ReleaseId>,
+    resolve_locators: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -68,7 +77,7 @@ impl Search {
 
     pub fn scripted(catalog: Vec<Release>, mut script: Vec<Source>, torrents: BTreeMap<String, Vec<u8>>) -> Self {
         script.sort_by_key(|s| s.after);
-        Self(Arc::new(Mutex::new(State {
+        let state = Arc::new(Mutex::new(State {
             catalog,
             torrents,
             magnets: BTreeMap::new(),
@@ -81,58 +90,71 @@ impl Search {
             reconfigured: None,
             check_updates: Vec::new(),
             pending: Vec::new(),
-        })))
+            resolve_locators: false,
+        }));
+        let weak = Arc::downgrade(&state);
+        let fetch = move |url: String| -> BoxFuture<'static, Result<ResolvedLocator, Error>> {
+            let weak = weak.clone();
+            Box::pin(async move { fake_locator_fetch(weak, url).await })
+        };
+        let locators = LocatorCache::new(fetch);
+        Search { state, locators }
     }
 
     #[cfg(test)]
     pub fn searches(&self) -> usize {
-        self.0.lock().unwrap().searches
+        self.state.lock().unwrap().searches
     }
 
     #[cfg(test)]
     pub fn fetched(&self) -> Vec<String> {
-        self.0.lock().unwrap().fetched.clone()
+        self.state.lock().unwrap().fetched.clone()
     }
 
     #[cfg(test)]
     pub fn ranked_for(&self) -> Option<Profile> {
-        self.0.lock().unwrap().ranked_for.clone()
+        self.state.lock().unwrap().ranked_for.clone()
     }
 
     /// The sources the last change set, if any.
     #[cfg(test)]
     pub fn reconfigured(&self) -> Option<SearchConfig> {
-        self.0.lock().unwrap().reconfigured.clone()
+        self.state.lock().unwrap().reconfigured.clone()
     }
 
     #[cfg(test)]
     pub fn serve_torrent(&self, url: &str, bytes: Vec<u8>) {
-        self.0.lock().unwrap().torrents.insert(url.to_string(), bytes);
+        self.state.lock().unwrap().torrents.insert(url.to_string(), bytes);
     }
 
     #[cfg(test)]
     pub fn serve_magnet(&self, url: &str, uri: &str) {
-        self.0.lock().unwrap().magnets.insert(url.to_string(), uri.to_string());
+        self.state.lock().unwrap().magnets.insert(url.to_string(), uri.to_string());
     }
 
     #[cfg(test)]
     pub fn set_delay(&self, delay: Duration) {
-        self.0.lock().unwrap().delay = delay;
+        self.state.lock().unwrap().delay = delay;
+    }
+
+    #[cfg(test)]
+    pub fn resolve_locators(&self) {
+        self.state.lock().unwrap().resolve_locators = true;
     }
 
     #[cfg(test)]
     pub fn script_check(&self, after: Duration, release: Release, state: CheckState) {
-        self.0.lock().unwrap().check_updates.push((after, release, state));
+        self.state.lock().unwrap().check_updates.push((after, release, state));
     }
 
     /// Keeps `release`'s check running and unverified when the sources answer.
     #[cfg(test)]
     pub fn hold_check(&self, release: &Release) {
-        self.0.lock().unwrap().pending.push(release.id);
+        self.state.lock().unwrap().pending.push(release.id);
     }
 
     fn parts(&self) -> Parts {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.searches += 1;
         Parts {
             catalog: state.catalog.clone(),
@@ -140,11 +162,12 @@ impl Search {
             delay: state.delay,
             check_updates: state.check_updates.clone(),
             pending: state.pending.clone(),
+            resolve_locators: state.resolve_locators,
         }
     }
 
     fn remember(&self, result: SearchResult) -> SearchResult {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.recent.retain(|r| !result.releases.iter().any(|n| n.id == r.id));
         state.recent.splice(0..0, result.releases.iter().cloned());
         state.ranked_for = Some(result.query.profile.clone());
@@ -225,7 +248,17 @@ impl SearchPort for Search {
         _priority: CheckPriority,
     ) -> BoxFuture<'a, Result<Snapshot, Error>> {
         Box::pin(async move {
-            let Parts { catalog, script, delay, check_updates, pending } = self.parts();
+            let Parts { catalog, script, delay, check_updates, pending, resolve_locators } = self.parts();
+            let mut catalog = catalog;
+            if resolve_locators && query.wanted.is_some() {
+                for release in &mut catalog {
+                    if matches!(release.id, ReleaseId::Locator(_))
+                        && let Ok(Some(found)) = SearchPort::resolve_locator(self, release.clone()).await
+                    {
+                        release.id = ReleaseId::Torrent(found.hash.id());
+                    }
+                }
+            }
             tokio::time::sleep(delay).await;
             let started = tokio::time::Instant::now();
             for answered in 1..script.len() {
@@ -279,7 +312,7 @@ impl SearchPort for Search {
 
     fn fetch_torrent(&self, url: String) -> BoxFuture<'_, Result<Fetched, Error>> {
         Box::pin(async move {
-            let mut state = self.0.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
             state.fetched.push(url.clone());
             if let Some(uri) = state.magnets.get(&url) {
                 return Ok(Fetched::Magnet(uri.clone()));
@@ -292,7 +325,7 @@ impl SearchPort for Search {
     }
 
     fn find(&self, prefix: &HexPrefix) -> Vec<Release> {
-        self.0.lock().unwrap().recent.iter().filter(|r| prefix.matches(&r.id)).cloned().collect()
+        self.state.lock().unwrap().recent.iter().filter(|r| prefix.matches(&r.id)).cloned().collect()
     }
 
     fn torrent_url(&self, release: &Release) -> Result<Option<String>, Error> {
@@ -304,7 +337,7 @@ impl SearchPort for Search {
     }
 
     fn restore(&self, saved: Vec<(Release, Option<SavedLink>)>) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         for (release, _) in saved {
             if !state.recent.iter().any(|r| r.id == release.id) {
                 state.recent.push(release);
@@ -312,8 +345,51 @@ impl SearchPort for Search {
         }
     }
 
+    fn locators(&self) -> LocatorCache {
+        self.locators.clone()
+    }
+
+    fn resolve_locator(&self, release: Release) -> BoxFuture<'_, Result<Option<Arc<ResolvedLocator>>, Error>> {
+        Box::pin(async move {
+            let Some(url) = release.torrent_url.clone() else { return Ok(None) };
+            let source = release.sources.first().cloned().unwrap_or_default();
+            let own = release.info_url.as_deref();
+            self.locators.resolve_url(&source, own, url).await.map(Some)
+        })
+    }
+
     fn reconfigure(&self, config: &SearchConfig) -> Result<(), Error> {
-        self.0.lock().unwrap().reconfigured = Some(config.clone());
+        self.state.lock().unwrap().reconfigured = Some(config.clone());
         Ok(())
     }
+}
+
+async fn fake_locator_fetch(state: Weak<Mutex<State>>, url: String) -> Result<ResolvedLocator, Error> {
+    let started = std::time::Instant::now();
+    let result = fake_locator_load(state, url);
+    let outcome = match &result {
+        Ok(found) if found.magnet.is_some() => FetchOutcome::MagnetRedirect,
+        Ok(_) => FetchOutcome::Ok,
+        Err(error) if torrential_search::timed_out(error) => FetchOutcome::Timeout,
+        Err(_) => FetchOutcome::Failed,
+    };
+    metrics::torrent_fetch(FetchKind::LocatorTorrent, outcome, started.elapsed().as_secs_f64());
+    result
+}
+
+fn fake_locator_load(state: Weak<Mutex<State>>, url: String) -> Result<ResolvedLocator, Error> {
+    let state = state.upgrade().ok_or_else(|| Error::internal("the fake search is gone"))?;
+    let mut state = state.lock().unwrap();
+    state.fetched.push(url.clone());
+    if let Some(uri) = state.magnets.get(&url).cloned() {
+        let magnet = crate::daemon::magnet::parse(&uri)?;
+        return Ok(ResolvedLocator { hash: magnet.info_hash, trackers: Vec::new(), bytes: None, magnet: Some(uri) });
+    }
+    let Some(bytes) = state.torrents.get(&url).cloned() else {
+        return Err(Error::new(ErrorCode::FetchFailed, "could not fetch the .torrent file: HTTP 404")
+            .with_hint("try the magnet link instead"));
+    };
+    drop(state);
+    let metainfo = super::parse(&bytes)?;
+    Ok(ResolvedLocator { hash: metainfo.info_hash, trackers: Vec::new(), bytes: Some(Arc::new(bytes)), magnet: None })
 }
