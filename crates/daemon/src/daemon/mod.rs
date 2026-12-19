@@ -313,6 +313,9 @@ pub fn start(
         branding: listen.branding,
         history,
     });
+    if ctx.prowlarr.on() {
+        runtime.spawn(prowlarr::resolve_privacy(ctx.clone()));
+    }
     let http = runtime.spawn(http::accept(ctx.clone(), players, reach));
     Ok(Running { ctx, owner: task, engine: thread, http })
 }

@@ -6,14 +6,16 @@
 
 mod routes;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use torrential_core::Error;
 use torrential_core::indexer::ApiKey;
-use torrential_search::{SearchConfig, TorznabConfig};
+use torrential_search::{Privacy, SearchConfig, TorznabConfig};
 use url::Url;
 
 pub use routes::answer;
@@ -129,6 +131,7 @@ struct Tracker {
     /// Prowlarr's Torznab URL for it, from the entry Prowlarr sent last.
     url: Option<String>,
     api_key: Option<String>,
+    privacy: Option<String>,
 }
 
 /// The trackers both apps hold, and the key for Prowlarr.
@@ -136,11 +139,30 @@ pub struct Prowlarr {
     db: Db,
     /// A hash of the key, or `None` while config.yaml names no variable for it, which keeps every route shut.
     key: Option<[u8; 32]>,
+    /// Wakes the lookup of unresolved trackers' privacy.
+    notify: tokio::sync::Notify,
+    /// Failed privacy lookups per Prowlarr indexer, to stop trying one that never answers.
+    failures: Mutex<HashMap<i64, u32>>,
 }
 
 impl Prowlarr {
     pub fn new(db: Db, key: Option<&ApiKey>) -> Self {
-        Self { db, key: key.map(|key| Sha256::digest(key.expose().as_bytes()).into()) }
+        Self {
+            db,
+            key: key.map(|key| Sha256::digest(key.expose().as_bytes()).into()),
+            notify: Default::default(),
+            failures: Default::default(),
+        }
+    }
+
+    /// Whether config.yaml turns the sync on.
+    pub fn on(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// Wakes the lookup of unresolved trackers' privacy.
+    pub(super) fn wake(&self) {
+        self.notify.notify_one();
     }
 
     /// Whether `key` is Prowlarr's. It compares hashes, so the time it takes says
@@ -256,6 +278,7 @@ impl Prowlarr {
             }
         };
         tx.commit().map_err(fail)?;
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&entry.prowlarr_id);
         Ok(Some((id, source)))
     }
 
@@ -270,7 +293,7 @@ impl Prowlarr {
         let conn = self.db.open()?;
         let mut select = conn
             .prepare(
-                "SELECT prowlarr_id, source, name, base_url, api_path, api_key FROM prowlarr_indexers \
+                "SELECT prowlarr_id, source, name, base_url, api_path, api_key, privacy FROM prowlarr_indexers \
                  WHERE protocol = 'torrent' ORDER BY prowlarr_id, updated_at DESC, id DESC",
             )
             .map_err(|e| self.db.fail(e))?;
@@ -283,6 +306,7 @@ impl Prowlarr {
                     name: row.get(2)?,
                     url: torznab_url(&base, &path),
                     api_key: row.get(5)?,
+                    privacy: row.get(6)?,
                 })
             })
             .and_then(Iterator::collect::<Result<Vec<_>, _>>)
@@ -312,9 +336,135 @@ impl Prowlarr {
                 log(&format!("leaving out the Prowlarr tracker {}, whose name another source uses", tracker.name));
                 continue;
             };
-            search.torznab.push(TorznabConfig { name, url, api_key: tracker.api_key });
+            let privacy = tracker.privacy.as_deref().and_then(privacy_of).unwrap_or(Privacy::Unknown);
+            search.torznab.push(TorznabConfig { name, url, api_key: tracker.api_key, privacy });
         }
         Ok(search)
+    }
+
+    /// Resolves unresolved torrent indexers' privacy, returning whether any changed.
+    async fn resolve_pending(&self, http: &reqwest::Client) -> Result<bool, Error> {
+        let rows = {
+            let conn = self.db.open()?;
+            let mut select = conn
+                .prepare(
+                    "SELECT prowlarr_id, base_url, api_key FROM prowlarr_indexers \
+                     WHERE protocol = 'torrent' AND privacy IS NULL ORDER BY prowlarr_id, updated_at DESC, id DESC",
+                )
+                .map_err(|e| self.db.fail(e))?;
+            select
+                .query_map([], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+                })
+                .and_then(Iterator::collect::<Result<Vec<(i64, String, Option<String>)>, _>>)
+                .map_err(|e| self.db.fail(e))?
+        };
+        let mut pending: Vec<(i64, String, Option<String>)> = Vec::new();
+        for row in rows {
+            if pending.last().is_none_or(|last| last.0 != row.0) {
+                pending.push(row);
+            }
+        }
+        let ids: BTreeSet<i64> = pending.iter().map(|(id, ..)| *id).collect();
+        let tired: BTreeSet<i64> = {
+            let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+            failures.retain(|id, _| ids.contains(id));
+            failures.iter().filter(|(_, count)| **count >= MAX_LOOKUP_FAILURES).map(|(id, _)| *id).collect()
+        };
+        let mut changed = false;
+        for (id, base_url, api_key) in pending {
+            if tired.contains(&id) {
+                continue;
+            }
+            match lookup_privacy(http, &base_url, api_key.as_deref(), id).await {
+                Some(privacy) => {
+                    let conn = self.db.open()?;
+                    let changed_rows = conn
+                        .execute(
+                            "UPDATE prowlarr_indexers SET privacy = ?1 WHERE prowlarr_id = ?2",
+                            params![privacy.as_str(), id],
+                        )
+                        .map_err(|e| self.db.fail(e))?;
+                    changed |= changed_rows > 0;
+                    self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                }
+                None => {
+                    let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+                    let count = failures.entry(id).or_default();
+                    *count += 1;
+                    if *count == 1 {
+                        log(&format!("cannot read the privacy of Prowlarr indexer {id}"));
+                    } else if *count == MAX_LOOKUP_FAILURES {
+                        log(&format!("giving up on the privacy of Prowlarr indexer {id} until the next sync"));
+                    }
+                }
+            }
+        }
+        Ok(changed)
+    }
+}
+
+/// Reads Prowlarr's `privacy` value; `semiPrivate` is a private tracker too.
+fn privacy_of(raw: &str) -> Option<Privacy> {
+    match raw.to_ascii_lowercase().as_str() {
+        "public" => Some(Privacy::Public),
+        "private" | "semiprivate" => Some(Privacy::Private),
+        _ => None,
+    }
+}
+
+/// Prowlarr's server root from an indexer's `baseUrl`, which ends in its indexer id.
+fn prowlarr_root(base_url: &str) -> Option<Url> {
+    let mut url = Url::parse(base_url).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let parent = url.path().trim_end_matches('/').rsplit_once('/').map_or("", |(parent, _)| parent);
+    let parent = format!("{parent}/");
+    url.set_path(&parent);
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
+}
+
+async fn lookup_privacy(http: &reqwest::Client, base_url: &str, api_key: Option<&str>, id: i64) -> Option<Privacy> {
+    let root = prowlarr_root(base_url)?;
+    let url = format!("{}/api/v1/indexer/{id}", root.as_str().trim_end_matches('/'));
+    let mut request = http.get(url).timeout(LOOKUP_WITHIN);
+    if let Some(key) = api_key.filter(|key| !key.is_empty()) {
+        request = request.header("X-Api-Key", key);
+    }
+    let response = request.send().await.ok()?.error_for_status().ok()?;
+    let body = response.bytes().await.ok()?;
+    let value: Value = serde_json::from_slice(&body).ok()?;
+    privacy_of(value.get("privacy")?.as_str()?)
+}
+
+const LOOKUP_WITHIN: Duration = Duration::from_secs(10);
+const RETRY: Duration = Duration::from_secs(60);
+const MAX_LOOKUP_FAILURES: u32 = 5;
+
+/// Resolves Prowlarr trackers' privacy outside the resync lock, retrying each indexer a few times.
+pub(super) async fn resolve_privacy(ctx: Arc<Ctx>) {
+    let Ok(http) = reqwest::Client::builder().build() else {
+        log("cannot build the HTTP client for Prowlarr's indexer privacy");
+        return;
+    };
+    loop {
+        match ctx.prowlarr.resolve_pending(&http).await {
+            Ok(true) => {
+                let _writing = ctx.indexers.writing.lock().await;
+                if let Err(e) = resync(ctx.as_ref()) {
+                    log(&format!("cannot use Prowlarr's indexer privacy: {}", e.message));
+                }
+            }
+            Ok(false) => {}
+            Err(e) => log(&format!("cannot store Prowlarr's indexer privacy: {}", e.message)),
+        }
+        tokio::select! {
+            () = ctx.prowlarr.notify.notified() => {}
+            () = tokio::time::sleep(RETRY) => {}
+        }
     }
 }
 
@@ -397,6 +547,68 @@ mod tests {
         assert_eq!(torznab_url("http://prowlarr:9696/1/", "/api").as_deref(), Some("http://prowlarr:9696/1/api"));
         assert_eq!(torznab_url("http://nas/prowlarr/1", "api").as_deref(), Some("http://nas/prowlarr/1/api"));
         assert_eq!(torznab_url("ftp://nas/1/", "/api"), None);
+        assert_eq!(prowlarr_root("http://nas/prowlarr/3/").unwrap().as_str(), "http://nas/prowlarr/");
+        assert_eq!(prowlarr_root("http://prowlarr:9696/1/").unwrap().as_str(), "http://prowlarr:9696/");
+    }
+
+    #[tokio::test]
+    async fn privacy_lookup_retries_after_a_failure_and_maps_semi_private() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&buf[..n]);
+                }
+                requests.push(String::from_utf8_lossy(&head).into_owned());
+                let (status, body) = if attempt == 0 {
+                    ("500 Internal Server Error", "")
+                } else {
+                    ("200 OK", r#"{"privacy":"semiPrivate"}"#)
+                };
+                let response =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            requests
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let db = super::super::db::connect(&dir.path().join("state.db")).unwrap();
+        db.open()
+            .unwrap()
+            .execute(
+                "INSERT INTO prowlarr_indexers (app, prowlarr_id, source, name, base_url, api_path, api_key, protocol, sent, \
+                 added_at, updated_at) VALUES ('radarr', 1, 'fake-tracker', 'Fake Tracker', ?1, '/api', 'PROWLARR_KEY', \
+                 'torrent', '{}', 1, 1)",
+                [format!("http://{addr}/1/")],
+            )
+            .unwrap();
+        let prowlarr = Prowlarr::new(db, None);
+        let http = reqwest::Client::builder().build().unwrap();
+
+        assert!(!prowlarr.resolve_pending(&http).await.unwrap(), "a failed lookup stays unknown");
+        assert_eq!(prowlarr.searched(&SearchConfig::default()).unwrap().torznab[0].privacy, Privacy::Unknown);
+        assert!(prowlarr.resolve_pending(&http).await.unwrap(), "the retry resolves it and maps semiPrivate");
+        assert_eq!(prowlarr.searched(&SearchConfig::default()).unwrap().torznab[0].privacy, Privacy::Private);
+
+        let requests = server.await.unwrap();
+        for request in &requests {
+            assert!(request.starts_with("GET /api/v1/indexer/1 "), "{request}");
+            assert!(request.to_ascii_lowercase().contains("x-api-key: prowlarr_key"), "{request}");
+        }
+        assert_eq!(privacy_of("public"), Some(Privacy::Public));
+        assert_eq!(privacy_of("semiPrivate"), Some(Privacy::Private));
+        assert_eq!(privacy_of("other"), None);
     }
 
     #[test]

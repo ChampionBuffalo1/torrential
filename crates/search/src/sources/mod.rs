@@ -19,7 +19,7 @@ use crate::http::{FetchError, Http};
 use crate::observation::Observation;
 use crate::store::Store;
 use crate::terms::Terms;
-use crate::{SearchConfig, TorznabConfig};
+use crate::{Privacy, SearchConfig, TorznabConfig};
 use torznab::Torznab;
 
 struct Row {
@@ -79,9 +79,10 @@ pub(crate) struct SourceMeta {
     pub name: String,
     pub authority: u16,
     pub lawful: bool,
-    /// A private tracker's announce URLs carry the user's passkey, so only trackers
-    /// from public sources are shared across listings of the same torrent.
-    pub public: bool,
+    /// Only a public source's trackers may be shown, shared, or scraped.
+    pub tracker_privacy: Privacy,
+    /// Its links may carry a secret, such as an API key or a private tracker's passkey.
+    pub links_secret: bool,
 }
 
 pub(crate) struct Source {
@@ -245,11 +246,17 @@ pub(crate) fn registry(config: &SearchConfig) -> Result<Vec<Arc<Source>>, Error>
     // A Torznab source named like a built-in one, such as Prowlarr's Knaben, takes its place.
     for row in BUILTIN.into_iter().filter(|row| !config.torznab.iter().any(|feed| feed.name == row.name)) {
         let base = base_url(row.name, config.endpoints.get(row.name).map_or(row.base, String::as_str))?;
-        let meta = SourceMeta { name: row.name.into(), authority: row.authority, lawful: row.lawful, public: true };
+        let meta = SourceMeta {
+            name: row.name.into(),
+            authority: row.authority,
+            lawful: row.lawful,
+            tracker_privacy: Privacy::Public,
+            links_secret: false,
+        };
         let source = Source { meta: Arc::new(meta), video: row.video, base, adapter: row.adapter };
         sources.push(Arc::new(source));
     }
-    for (after, TorznabConfig { name, url, api_key }) in (BUILTIN.len()..).zip(&config.torznab) {
+    for (after, TorznabConfig { name, url, api_key, privacy }) in (BUILTIN.len()..).zip(&config.torznab) {
         let valid = !name.is_empty()
             && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b));
         if !valid {
@@ -261,7 +268,13 @@ pub(crate) fn registry(config: &SearchConfig) -> Result<Vec<Arc<Source>>, Error>
             return Err(config_error(format!("source name {name:?} is used twice")));
         }
         let authority = u16::try_from(after).unwrap_or(u16::MAX);
-        let meta = SourceMeta { name: name.clone(), authority, lawful: false, public: false };
+        let meta = SourceMeta {
+            name: name.clone(),
+            authority,
+            lawful: false,
+            tracker_privacy: *privacy,
+            links_secret: api_key.is_some() || *privacy != Privacy::Public,
+        };
         let base = url::Url::parse(url)
             .ok()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
@@ -317,6 +330,7 @@ mod tests {
             name: "jackett".into(),
             url: "http://127.0.0.1:9117/api".into(),
             api_key: key.map(String::from),
+            privacy: Privacy::Unknown,
         };
         let config = SearchConfig { torznab: vec![torznab], ..SearchConfig::default() };
         registry(&config).unwrap().into_iter().find(|s| s.meta.name == "jackett").unwrap()

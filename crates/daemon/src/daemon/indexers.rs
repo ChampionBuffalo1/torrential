@@ -7,7 +7,7 @@ use tokio::sync::Mutex;
 use torrential_core::indexer::{ApiKey, Check, Indexer, IndexerList};
 use torrential_core::{Error, ErrorCode};
 use torrential_search::indexers::{Found, Probe};
-use torrential_search::{SearchConfig, TorznabConfig};
+use torrential_search::{Privacy, SearchConfig, TorznabConfig};
 use url::Url;
 
 use super::ctx::Ctx;
@@ -88,6 +88,7 @@ impl Indexers {
                 name: entry.name.clone(),
                 url: entry.url.clone(),
                 api_key: entry.key.resolve(&self.env).map(|key| key.expose().to_string()),
+                privacy: entry.privacy.unwrap_or(Privacy::Unknown),
             })
             .collect();
         let after = SearchConfig { torznab, disabled: listed.disabled.clone(), ..before.clone() };
@@ -145,7 +146,12 @@ pub async fn add(ctx: &Ctx, url: &str, name: Option<String>, key: Option<ApiKey>
         let entry = match at {
             Some(at) => &mut listed.entries[at],
             None => {
-                listed.entries.push(IndexerEntry { name: String::new(), url: url.to_string(), key: Key::None });
+                listed.entries.push(IndexerEntry {
+                    name: String::new(),
+                    url: url.to_string(),
+                    key: Key::None,
+                    privacy: None,
+                });
                 listed.entries.last_mut().expect("just pushed")
             }
         };

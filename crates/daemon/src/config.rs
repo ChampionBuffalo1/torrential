@@ -13,7 +13,7 @@ use torrential_core::{Error, ErrorCode, Playback, Preferences, Screen};
 use torrential_engine::InterfaceName;
 use torrential_search::catalog::CatalogConfig;
 use torrential_search::subtitles::SubtitleConfig;
-use torrential_search::{ArchiveOrg, SearchConfig, TorznabConfig};
+use torrential_search::{ArchiveOrg, Privacy, SearchConfig, TorznabConfig};
 
 use crate::env::{Env, hooks};
 use crate::fsutil::{Writes, write_atomic, write_private};
@@ -412,11 +412,12 @@ struct Torznab {
     url: String,
     api_key: Option<Spanned<String>>,
     api_key_env: Option<Spanned<String>>,
+    privacy: Option<Privacy>,
 }
 
 impl Torznab {
     fn entry(self) -> Result<IndexerEntry, Problem> {
-        let Torznab { name, url, api_key, api_key_env } = self;
+        let Torznab { name, url, api_key, api_key_env, privacy } = self;
         let key = match (api_key, api_key_env) {
             (None, None) => Key::None,
             (Some(Spanned { value, referenced, .. }), None) => Key::Inline(
@@ -429,7 +430,7 @@ impl Torznab {
                 return Err((Some(referenced.line()), message));
             }
         };
-        Ok(IndexerEntry { name, url, key })
+        Ok(IndexerEntry { name, url, key, privacy })
     }
 }
 
@@ -439,6 +440,7 @@ pub struct IndexerEntry {
     pub name: String,
     pub url: String,
     pub key: Key,
+    pub privacy: Option<Privacy>,
 }
 
 /// Where an indexer's API key is.
@@ -666,7 +668,11 @@ fn torznab_item(entry: &IndexerEntry, indent: usize) -> String {
         Key::Inline(key) => format!("{inner}api_key: {}\n", scalar(key.expose())),
         Key::Env(var) => format!("{inner}api_key_env: {}\n", scalar(var)),
     };
-    format!("{dash}- name: {}\n{inner}url: {}\n{key}", scalar(&entry.name), scalar(&entry.url))
+    let privacy = match entry.privacy {
+        Some(privacy) => format!("{inner}privacy: {}\n", privacy.as_str()),
+        None => String::new(),
+    };
+    format!("{dash}- name: {}\n{inner}url: {}\n{key}{privacy}", scalar(&entry.name), scalar(&entry.url))
 }
 
 fn sources_block(indexers: &Indexers) -> String {
@@ -935,7 +941,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         .into_iter()
         .map(|torznab| {
             let line = torznab.api_key_env.as_ref().map(|var| var.referenced.line());
-            let IndexerEntry { name, url, key } = torznab.entry()?;
+            let IndexerEntry { name, url, key, privacy } = torznab.entry()?;
             let api_key = match key {
                 Key::None => None,
                 Key::Inline(key) => Some(key.expose().to_string()),
@@ -946,7 +952,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
                     (line, message)
                 })?),
             };
-            Ok(TorznabConfig { name, url, api_key })
+            Ok(TorznabConfig { name, url, api_key, privacy: privacy.unwrap_or(Privacy::Unknown) })
         })
         .collect::<Result<_, _>>()?;
     let live_checks = file.sources.live_checks.unwrap_or(SearchConfig::LIVE_CHECKS);
@@ -1243,7 +1249,8 @@ sources:
             [TorznabConfig {
                 name: "jackett".into(),
                 url: "http://127.0.0.1:9117/api".into(),
-                api_key: Some("k3y".into())
+                api_key: Some("k3y".into()),
+                privacy: Privacy::Unknown,
             }]
         );
         assert_eq!(parse("", &env()).unwrap(), Config::default());
@@ -1951,7 +1958,7 @@ sources:
             (format!("{indexer}      api_key: ''\n"), "line 5: the \"j\" indexer's api_key is empty"),
             (
                 format!("{indexer}      key: k3y\n"),
-                "line 5: unknown field `key`, expected one of name, url, api_key, api_key_env",
+                "line 5: unknown field `key`, expected one of name, url, api_key, api_key_env, privacy",
             ),
         ];
         for (text, expected) in cases {
@@ -1965,7 +1972,7 @@ sources:
     }
 
     fn entry(name: &str, url: &str, key: Key) -> IndexerEntry {
-        IndexerEntry { name: name.into(), url: url.into(), key }
+        IndexerEntry { name: name.into(), url: url.into(), key, privacy: None }
     }
 
     fn inline(key: &str) -> Key {
@@ -1993,6 +2000,34 @@ sources:
         assert_eq!(listed[0].key.origin(), KeyFrom::Config);
         assert_eq!(listed[1].key.origin(), KeyFrom::Env("JACKETT_KEY".into()));
         assert!(!format!("{listed:?}").contains("k3y"), "{listed:?}");
+    }
+
+    #[test]
+    fn an_indexer_can_override_its_trackers_privacy() {
+        let text = "\
+sources:
+  torznab:
+    - name: public
+      url: http://x/api
+      privacy: public
+    - name: private
+      url: http://x/api
+      privacy: private
+    - name: unknown
+      url: http://x/api
+      privacy: unknown
+    - name: unset
+      url: http://x/api
+";
+        let privacies: Vec<Privacy> = parse(text, &env()).unwrap().search.torznab.iter().map(|t| t.privacy).collect();
+        assert_eq!(privacies, [Privacy::Public, Privacy::Private, Privacy::Unknown, Privacy::Unknown]);
+        let folder = Folder::new();
+        folder.write(text);
+        let listed = indexers(&folder.paths).unwrap().entries;
+        let entries: Vec<Option<Privacy>> = listed.iter().map(|e| e.privacy).collect();
+        assert_eq!(entries, [Some(Privacy::Public), Some(Privacy::Private), Some(Privacy::Unknown), None]);
+        folder.save_indexers(listed.clone(), &[]);
+        assert_eq!(indexers(&folder.paths).unwrap().entries, listed);
     }
 
     #[test]

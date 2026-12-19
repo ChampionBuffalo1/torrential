@@ -99,9 +99,12 @@ async fn reply(ctx: &Ctx, app: App, request: &Request, route: &str) -> Result<Re
         (Method::Post, "indexer", _) => save(ctx, app, None, &request.body).await?,
         (Method::Put, _, Some(id)) => save(ctx, app, Some(id), &request.body).await?,
         (Method::Delete, _, Some(id)) => {
-            let _writing = ctx.indexers.writing.lock().await;
-            ctx.prowlarr.delete(app, id)?;
-            resync(ctx)?;
+            {
+                let _writing = ctx.indexers.writing.lock().await;
+                ctx.prowlarr.delete(app, id)?;
+                resync(ctx)?;
+            }
+            ctx.prowlarr.wake();
             log(&format!("Prowlarr's {} app took out its entry {id}", app.as_str()));
             Reply::Json("200 OK", json!({}))
         }
@@ -121,12 +124,16 @@ async fn save(ctx: &Ctx, app: App, id: Option<i64>, body: &[u8]) -> Result<Reply
             ));
         }
     };
-    let _writing = ctx.indexers.writing.lock().await;
-    let base = ctx.indexers.search()?;
-    let Some((saved, source)) = ctx.prowlarr.put(app, id, &sent, &entry, &taken(&base))? else {
-        return Ok(Reply::Empty("404 Not Found"));
+    let (saved, source) = {
+        let _writing = ctx.indexers.writing.lock().await;
+        let base = ctx.indexers.search()?;
+        let Some(saved) = ctx.prowlarr.put(app, id, &sent, &entry, &taken(&base))? else {
+            return Ok(Reply::Empty("404 Not Found"));
+        };
+        resync(ctx)?;
+        saved
     };
-    resync(ctx)?;
+    ctx.prowlarr.wake();
     if id.is_none() {
         log(&format!("Prowlarr's {} app sent {}, searched as {source}", app.as_str(), entry.name));
     }
