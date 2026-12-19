@@ -10,7 +10,7 @@ use torrential_core::{
 };
 
 use crate::classify;
-use crate::live::Checks;
+use crate::live::{Checks, order_trackers};
 use crate::observation::{Identity, Item, Observation, VideoFile, build_magnet};
 use crate::rank::{self, FAKE_MBPS};
 use crate::sources::{Failure, SourceMeta};
@@ -291,12 +291,13 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms) -> Candidate {
         Privacy::Unknown
     };
     let any_public = privacy == Privacy::Public;
-    let trackers: BTreeSet<&String> = group
-        .iter()
-        .filter(|(s, _)| s.tracker_privacy == Privacy::Public || !any_public)
-        .flat_map(|(_, o)| &o.trackers)
-        .collect();
-    let trackers: Vec<String> = trackers.into_iter().take(MAX_TRACKERS).cloned().collect();
+    let trackers = order_trackers(
+        group
+            .iter()
+            .filter(|(s, _)| s.tracker_privacy == Privacy::Public || !any_public)
+            .flat_map(|(_, o)| &o.trackers),
+    );
+    let trackers: Vec<String> = trackers.into_iter().take(MAX_TRACKERS).collect();
     let hash = combined_hash(group);
     let link =
         group.iter().filter_map(|(s, o)| o.torrent_url().map(|url| (s.authority, s.links_secret, url, &s.name))).min();

@@ -9,20 +9,13 @@ use crate::observation::{Identity, Observation, Peers, count, infohash, percent,
 
 /// The trackers thepiratebay.org adds to the magnets it prints (`print_trackers` in
 /// its `static/main.js`). apibay returns bare hashes.
-const TRACKERS: [&str; 13] = [
+const TRACKERS: [&str; 6] = [
     "udp://tracker.opentrackr.org:1337",
     "udp://open.stealth.si:80/announce",
     "udp://tracker.torrent.eu.org:451/announce",
     "udp://tracker.bittor.pw:1337/announce",
-    "udp://public.popcorn-tracker.org:6969/announce",
     "udp://tracker.dler.org:6969/announce",
-    "udp://exodus.desync.com:6969",
     "udp://open.demonii.com:1337/announce",
-    "udp://glotorrents.pw:6969/announce",
-    "udp://tracker.coppersurfer.tk:6969",
-    "udp://torrent.gresille.org:80/announce",
-    "udp://p4p.arenabg.com:1337",
-    "udp://tracker.internetwarriors.net:1337",
 ];
 
 pub(super) async fn search(ctx: &Ctx<'_>, base: &Url) -> Result<Vec<Observation>, Failure> {
@@ -112,7 +105,7 @@ mod tests {
         assert_eq!(lts.category, Some(Category::Software));
         assert_eq!(lts.flags.iter().collect::<Vec<_>>(), [&Flag::Trusted]);
         assert_eq!(lts.info_url.as_deref(), Some("https://thepiratebay.org/description.php?id=59191690"));
-        assert_eq!(lts.trackers.len(), 13);
+        assert_eq!(lts.trackers.len(), 6);
 
         let escaped = all.iter().find(|o| o.name().starts_with("Linux Command Line (Hands-On)")).unwrap();
         assert_eq!(escaped.name(), "Linux Command Line (Hands-On) Ubuntu Linux & Linux Scripting");
