@@ -29,7 +29,7 @@ use super::super::magnet::{self, Magnet};
 use super::super::metainfo::Metainfo;
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
-use super::super::search_port::{CheckStates, Progress};
+use super::super::search_port::Progress;
 use super::prefetch::{self, Seed};
 use super::{Resolved, contents};
 use crate::log::log;
@@ -364,8 +364,6 @@ async fn walk_started(
         started: Instant::now(),
         releases: Vec::new(),
         sources: Vec::new(),
-        checks: CheckStates::new(),
-        answered: false,
         error: None,
     };
     let line_up = |search: &Searching, tried: &[Tried]| {
@@ -458,10 +456,6 @@ struct Searching<'a> {
     /// Ranked for playing here.
     releases: Vec<Release>,
     sources: Vec<SourceReport>,
-    /// What is known of each shown release's live check.
-    checks: CheckStates,
-    /// Every source has answered, or the search deadline passed.
-    answered: bool,
     error: Option<Error>,
 }
 
@@ -470,36 +464,17 @@ impl Searching<'_> {
         self.search.over()
     }
 
-    /// Every source has answered, or the search deadline passed.
-    #[allow(dead_code)]
-    fn sources_answered(&self) -> bool {
-        self.answered
-    }
-
-    /// The checks of the releases at the top `tries` positions are done or uncheckable.
-    #[allow(dead_code)]
-    fn choose_now_done(&self, tries: usize) -> bool {
-        self.releases
-            .iter()
-            .take(tries)
-            .all(|release| self.checks.get(&release.id).is_some_and(|state| state.settled()))
-    }
-
     /// Waits for the next source answer or check update, and keeps what the search has found by
     /// then. Once the search is over it never returns.
     async fn next(&mut self) {
         match self.search.next().await {
-            Answer::SoFar(Progress { result, pending, checks, .. }) => {
+            Answer::SoFar(Progress { result, .. }) => {
                 self.releases = result.releases;
                 self.sources = result.sources;
-                self.checks = checks;
-                self.answered = pending.is_empty();
             }
             Answer::Done(Ok(snapshot)) => {
                 self.releases = snapshot.result.releases;
                 self.sources = snapshot.result.sources;
-                self.checks = snapshot.checks;
-                self.answered = true;
             }
             Answer::Done(Err(error)) => self.error = Some(error),
         }
