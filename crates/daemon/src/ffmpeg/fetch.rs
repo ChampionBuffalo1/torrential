@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
+use torrential_core::metrics::{self, FetchOutcome};
 use torrential_core::{Error, ErrorCode};
 
 use super::{INSTALL, Programs, Tools, blocked_error, complaint};
@@ -511,9 +512,11 @@ async fn fetch(build: &Build, root: &Path, report: &watch::Sender<Stage>) -> Res
         Ok(partial.finish(&folder)?)
     }
     .await;
+    let outcome = if fetched.is_ok() { FetchOutcome::Ok } else { FetchOutcome::Failed };
+    metrics::ffmpeg_fetch(outcome, started.elapsed().as_secs_f64());
     match &fetched {
         Ok(_) => {
-            log(&format!("fetched ffmpeg {} in {} s", build.version, started.elapsed().as_secs()));
+            log(&format!("fetched ffmpeg {}", build.version));
         }
         Err(Failure::Again(error) | Failure::Refused(error) | Failure::Blocked(error)) => {
             log(&format!("cannot fetch ffmpeg: {}", error.message));

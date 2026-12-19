@@ -53,32 +53,41 @@ fn builder() -> Result<PrometheusBuilder, BuildError> {
     Ok(builder)
 }
 
-/// Starts the metrics listener at `address`, or answers `None` when it is off, the recorder cannot
-/// be installed, or the address cannot be bound. A bind failure is logged once and does not stop
-/// the engine.
-pub(crate) fn spawn(
-    runtime: &tokio::runtime::Handle,
-    address: Option<SocketAddr>,
-) -> Option<tokio::task::JoinHandle<()>> {
+/// The metrics tasks that run until the engine stops.
+pub(crate) struct Tasks {
+    listener: Option<tokio::task::JoinHandle<()>>,
+    sampler: tokio::task::JoinHandle<()>,
+    upkeep: tokio::task::JoinHandle<()>,
+}
+
+impl Tasks {
+    pub(crate) fn abort(&self) {
+        if let Some(listener) = &self.listener {
+            listener.abort();
+        }
+        self.sampler.abort();
+        self.upkeep.abort();
+    }
+}
+
+/// Starts the metrics listener at `address`, or answers `None` when it is off or the recorder cannot
+/// be installed. A bind failure is logged once and does not stop the engine.
+pub(crate) fn spawn(runtime: &tokio::runtime::Handle, address: Option<SocketAddr>) -> Option<Tasks> {
     let address = address?;
     let handle = (*handle()?).clone();
-    runtime.spawn(upkeep(handle.clone()));
-    let listener = match bind(address) {
-        Ok(listener) => listener,
+    let sampler = runtime.spawn(super::resources::run());
+    let upkeep = runtime.spawn(upkeep(handle.clone()));
+    let listener = match bind(address).and_then(|listener| {
+        let _entered = runtime.enter();
+        TcpListener::from_std(listener)
+    }) {
+        Ok(listener) => Some(runtime.spawn(serve(listener, handle))),
         Err(error) => {
             log(&format!("cannot listen for metrics on {address}: {error}"));
-            return None;
+            None
         }
     };
-    let _entered = runtime.enter();
-    let listener = match TcpListener::from_std(listener) {
-        Ok(listener) => listener,
-        Err(error) => {
-            log(&format!("cannot listen for metrics on {address}: {error}"));
-            return None;
-        }
-    };
-    Some(runtime.spawn(serve(listener, handle)))
+    Some(Tasks { listener, sampler, upkeep })
 }
 
 /// Drains recorded histogram samples between scrapes, so they don't pile up when nothing scrapes.

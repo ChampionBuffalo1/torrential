@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use torrential_core::metrics::{self, PlayerReportResult};
 use torrential_core::{Error, ErrorCode};
 
 use super::super::http::{Connection, Request};
@@ -63,14 +64,22 @@ impl Reports {
     /// `LINES` in this window. An invalid play ID is an error, as in a stream's URL.
     pub fn line(&self, play: &str, message: &str, now: Instant) -> Result<Option<String>, Error> {
         if !is_play_id(play) {
+            metrics::player_report(PlayerReportResult::Invalid);
             return Err(Error::new(ErrorCode::Usage, format!("{play} is not a play ID")));
         }
         Ok(match self.admit(play, now) {
-            Admit::Write => Some(format!("player {play}: {}", one_line(message))),
+            Admit::Write => {
+                metrics::player_report(PlayerReportResult::Logged);
+                Some(format!("player {play}: {}", one_line(message)))
+            }
             Admit::Mute => {
+                metrics::player_report(PlayerReportResult::Muted);
                 Some(format!("player {play}: over {LINES} reports in a minute, dropping the rest of this minute"))
             }
-            Admit::Drop => None,
+            Admit::Drop => {
+                metrics::player_report(PlayerReportResult::Dropped);
+                None
+            }
         })
     }
 

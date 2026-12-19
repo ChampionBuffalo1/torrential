@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
+use torrential_core::metrics;
 use torrential_core::{Error, ErrorCode, InfoHash, PieceMap, Slice, TorrentId};
 use torrential_engine as lt;
 
@@ -425,14 +426,23 @@ impl Libtorrent {
     }
 
     fn stats(&mut self) {
+        let mut totals = metrics::EngineStats::default();
         for (&id, t) in &self.torrents {
             let Ok(status) = self.session.status(id) else { continue };
+            let sampled = sample(&status, t);
+            totals.verified_bytes = totals.verified_bytes.saturating_add(sampled.verified);
             if !status.paused {
                 let (piece_map, missing) = (piece_map(&self.session, id, t), missing(&self.session, id, t));
-                let stats = Stats { piece_map, missing, ..sample(&status, t) };
+                let stats = Stats { piece_map, missing, ..sampled };
+                totals.down_rate = totals.down_rate.saturating_add(stats.down_rate);
+                totals.up_rate = totals.up_rate.saturating_add(stats.up_rate);
+                totals.peers = totals.peers.saturating_add(stats.peers);
+                totals.seeds = totals.seeds.saturating_add(stats.seeds);
+                totals.active_downloads = totals.active_downloads.saturating_add(1);
                 self.events.push(EngineEvent::Stats { id, stats });
             }
         }
+        metrics::engine_stats(totals);
     }
 
     fn report_paused(&mut self, id: TorrentId) {
