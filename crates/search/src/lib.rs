@@ -430,17 +430,13 @@ impl Search {
         let merge = self.inner.merge_context(query, terms, priority);
         let mut landed = checks.subscribe();
         let mut locator_landed = locators.subscribe();
-        let mut last_states: Option<CheckStates> = None;
-        let mut last_result: Option<SearchResult> = None;
-        let report = |runs: &[Option<Run>],
-                      check_only: bool,
-                      last_states: &mut Option<CheckStates>,
-                      last_result: &mut Option<SearchResult>| {
+        let mut last: Option<Snapshot> = None;
+        let report = |runs: &[Option<Run>], check_only: bool, last: &mut Option<Snapshot>| {
             let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
             let elapsed = millis(started.elapsed());
             let Merged { result, linked, states, .. } = merge.merge(&answered_runs, rank_for(), elapsed);
-            let changed = last_states.as_ref() != Some(&states)
-                || last_result.as_ref().is_none_or(|last| result_changed(last, &result));
+            let changed =
+                last.as_ref().is_none_or(|last| last.checks != states || result_changed(&last.result, &result));
             if check_only && !changed {
                 return;
             }
@@ -451,32 +447,23 @@ impl Search {
                 .filter(|(_, runs)| runs.iter().any(Option::is_none))
                 .map(|(s, _)| s.meta.name.clone())
                 .collect();
-            *last_states = Some(states.clone());
-            *last_result = Some(result.clone());
+            *last = Some(Snapshot { result: result.clone(), checks: states.clone() });
             emit(&progress, Progress { result, pending, checks: states, check_only });
         };
         while !lookups.is_empty() {
-            let (mut answer, mut check_landing, mut locator_landing): (
-                Option<Option<(usize, Run)>>,
-                Option<bool>,
-                bool,
-            ) = (None, None, false);
+            let mut answer: Option<Option<(usize, Run)>> = None;
+            let mut landing: Option<bool> = None;
             tokio::select! {
                 biased;
                 next = lookups.next() => answer = Some(next),
-                changed = landed.changed(), if last_states.is_some() => check_landing = Some(changed.is_ok()),
-                changed = locator_landed.changed(), if last_states.is_some() => {
-                    if changed.is_err() {
-                        break;
-                    }
-                    locator_landing = true;
-                }
+                changed = landed.changed(), if last.is_some() => landing = Some(changed.is_ok()),
+                changed = locator_landed.changed(), if last.is_some() => landing = Some(changed.is_ok()),
             }
-            if check_landing.is_some() || locator_landing {
-                if check_landing == Some(false) {
+            if let Some(ok) = landing {
+                if !ok {
                     break;
                 }
-                report(&runs, true, &mut last_states, &mut last_result);
+                report(&runs, true, &mut last);
                 continue;
             }
             let Some(answer) = answer else { break };
@@ -488,7 +475,7 @@ impl Search {
                 runs[index] = Some(run);
             }
             if !lookups.is_empty() {
-                report(&runs, false, &mut last_states, &mut last_result);
+                report(&runs, false, &mut last);
             }
         }
         let runs: Vec<Run> = runs.into_iter().flatten().collect();
@@ -525,16 +512,14 @@ impl Search {
         loop {
             let elapsed = millis(started.elapsed());
             let Merged { result, linked, states, covered } = merge.merge(&runs, rank_for(), elapsed);
-            let changed = last_states.as_ref() != Some(&states);
+            let changed = last.as_ref().is_none_or(|last| last.checks != states);
             let checking =
-                !covered || last_states.as_ref().is_some_and(|last| last.values().any(|info| info.in_flight()));
+                !covered || last.as_ref().is_some_and(|last| last.checks.values().any(|info| info.in_flight()));
             if changed && checking {
                 cache.remember(self.inner.saved_links(linked));
-                emit(
-                    &progress,
-                    Progress { result, pending: Vec::new(), checks: states.clone(), check_only: last_states.is_some() },
-                );
-                last_states = Some(states);
+                let check_only = last.is_some();
+                last = Some(Snapshot { result: result.clone(), checks: states.clone() });
+                emit(&progress, Progress { result, pending: Vec::new(), checks: states, check_only });
             }
             if covered || Instant::now() >= background_end {
                 break;
