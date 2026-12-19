@@ -139,7 +139,7 @@ impl fmt::Display for VideoRef {
 }
 
 /// Enough of a title to list it.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct TitleCard {
     pub id: TitleId,
@@ -148,13 +148,28 @@ pub struct TitleCard {
     /// A film's year, or the year a series began.
     pub year: Option<u16>,
     /// IMDb's rating, 0 to 10, written with the one decimal IMDb shows.
-    #[serde(serialize_with = "one_decimal")]
     pub rating: Option<f32>,
 }
 
+#[derive(Serialize)]
+struct TitleCardWire<'a> {
+    id: &'a TitleId,
+    kind: Kind,
+    name: &'a str,
+    year: Option<u16>,
+    rating: Option<f64>,
+}
+
+impl Serialize for TitleCard {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let TitleCard { id, kind, name, year, rating } = self;
+        TitleCardWire { id, kind: *kind, name, year: *year, rating: rating.map(one_decimal) }.serialize(serializer)
+    }
+}
+
 /// Writes 7.6 as `7.6`, which an `f32` would write as `7.599999904632568`.
-fn one_decimal<S: Serializer>(rating: &Option<f32>, s: S) -> Result<S::Ok, S::Error> {
-    rating.map(|rating| (f64::from(rating) * 10.0).round() / 10.0).serialize(s)
+fn one_decimal(rating: f32) -> f64 {
+    (f64::from(rating) * 10.0).round() / 10.0
 }
 
 /// One title as the catalog describes it. Pictures are served by title ID, so only whether each
