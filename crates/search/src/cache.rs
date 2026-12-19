@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use torrential_core::metrics::{self, CacheEvent};
 use torrential_core::{HexPrefix, Release, ReleaseId};
 
 use crate::observation::Observation;
@@ -89,8 +90,17 @@ impl ResultCache {
 
     pub(crate) fn answer(&self, key: &AnswerKey, now: Instant) -> Option<Arc<Vec<Observation>>> {
         let state = self.lock();
-        let (at, rows) = state.answers.get(key)?;
-        (now.saturating_duration_since(*at) < TTL).then(|| rows.clone())
+        let Some((at, rows)) = state.answers.get(key) else {
+            metrics::title_cache_event(CacheEvent::Miss);
+            return None;
+        };
+        if now.saturating_duration_since(*at) < TTL {
+            metrics::title_cache_event(CacheEvent::Hit);
+            Some(rows.clone())
+        } else {
+            metrics::title_cache_event(CacheEvent::Miss);
+            None
+        }
     }
 
     pub(crate) fn store(&self, key: AnswerKey, rows: Arc<Vec<Observation>>, now: Instant) {

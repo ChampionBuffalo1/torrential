@@ -266,6 +266,7 @@ impl Harness {
             telemetry: Default::default(),
             turnstile: outside.turnstile.clone(),
             turnstile_appearance: outside.turnstile_appearance,
+            metrics: None,
         };
         let running =
             start(&handle, &db, ports, config(dir.path(), outside), outside.timing, "0.1.0".into(), listen).unwrap();
@@ -1945,6 +1946,7 @@ async fn the_other_downloads_keep_trickling_between_ffprobes_read_of_a_film_and_
 
 mod accounts;
 mod cast;
+mod metrics;
 mod plays;
 mod prowlarr;
 mod titles;

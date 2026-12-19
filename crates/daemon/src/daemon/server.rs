@@ -185,6 +185,7 @@ async fn play_title(
     to: Destination,
     steps: mpsc::UnboundedSender<AttemptEvent>,
 ) -> Result<Response, Error> {
+    let received = Instant::now();
     let _playing = ctx.playing.open()?;
     let TitleRequest { video, source } = request;
     let user = ctx.accounts.oldest_admin()?;
@@ -205,7 +206,7 @@ async fn play_title(
         user,
         held_only: false,
     };
-    let played = match attempt::run(ctx, ask, |step| drop(steps.send(step))).await {
+    let played = match attempt::run_since(ctx, ask, received, |step| drop(steps.send(step))).await {
         Outcome::Played(played) => *played,
         Outcome::Failed { error, tried } if tried.is_empty() => return Err(error),
         Outcome::Failed { error, tried } => return Err(error.with_details(Details::Tried(tried))),
