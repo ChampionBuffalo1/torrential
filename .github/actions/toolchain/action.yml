@@ -11,6 +11,10 @@ inputs:
 runs:
   using: composite
   steps:
+    - shell: bash
+      run: |
+        git submodule update --init --depth 1 vendor/libtorrent
+        git -C vendor/libtorrent submodule update --init --depth 1 deps/try_signal
     - if: runner.os == 'macOS'
       uses: cachix/install-nix-action@v31
     - if: runner.os == 'macOS'
@@ -55,7 +59,20 @@ runs:
       uses: ilammy/msvc-dev-cmd@v1
     # Only sccache and release.sh's toolchain, not target/: sccache rebuilds target/ from its cache,
     # and SCCACHE_CACHE_SIZE then bounds what each entry adds to the repository's 10 GB.
-    - uses: actions/cache@v6
+    # Only main saves: a pull request's entry serves no other branch and pushes main's out of the 10 GB.
+    - if: github.event_name != 'pull_request'
+      uses: actions/cache@v6
+      with:
+        path: |
+          target/linux/cargo
+          target/linux/rustup
+          target/linux/sccache
+        key: cargo-${{ inputs.kind }}-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'vendor/libtorrent/CMakeLists.txt', 'crates/engine/build.rs') }}-${{ github.sha }}
+        restore-keys: |
+          cargo-${{ inputs.kind }}-${{ inputs.target }}-${{ hashFiles('Cargo.lock', 'vendor/libtorrent/CMakeLists.txt', 'crates/engine/build.rs') }}-
+          cargo-${{ inputs.kind }}-${{ inputs.target }}-
+    - if: github.event_name == 'pull_request'
+      uses: actions/cache/restore@v6
       with:
         path: |
           target/linux/cargo
