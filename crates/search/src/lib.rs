@@ -434,14 +434,13 @@ impl Search {
         let mut last_result: Option<SearchResult> = None;
         let report = |runs: &[Option<Run>],
                       check_only: bool,
-                      locator: bool,
                       last_states: &mut Option<CheckStates>,
                       last_result: &mut Option<SearchResult>| {
             let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
             let elapsed = millis(started.elapsed());
             let Merged { result, linked, states, .. } = merge.merge(&answered_runs, rank_for(), elapsed);
             let changed = last_states.as_ref() != Some(&states)
-                || (locator && last_result.as_ref().is_none_or(|last| result_changed(last, &result)));
+                || last_result.as_ref().is_none_or(|last| result_changed(last, &result));
             if check_only && !changed {
                 return;
             }
@@ -477,7 +476,7 @@ impl Search {
                 if check_landing == Some(false) {
                     break;
                 }
-                report(&runs, true, locator_landing, &mut last_states, &mut last_result);
+                report(&runs, true, &mut last_states, &mut last_result);
                 continue;
             }
             let Some(answer) = answer else { break };
@@ -489,7 +488,7 @@ impl Search {
                 runs[index] = Some(run);
             }
             if !lookups.is_empty() {
-                report(&runs, false, false, &mut last_states, &mut last_result);
+                report(&runs, false, &mut last_states, &mut last_result);
             }
         }
         let runs: Vec<Run> = runs.into_iter().flatten().collect();
