@@ -60,6 +60,8 @@ pub struct PlayTitle {
     pub hidden: Hidden,
     /// Whose place it resumes from and whose download it is, or no one's.
     pub user: Option<UserId>,
+    /// Whether to play only a download already here, never search or try another release.
+    pub held_only: bool,
 }
 
 pub enum Outcome {
@@ -175,6 +177,10 @@ async fn walk(
         && let Some(outcome) = walk.try_source(release, 1, &mut report).await
     {
         return outcome;
+    }
+    if ask.held_only {
+        let error = failure(&title.name(), &walk.tried, ask.pin.is_some(), ask.replace.is_some());
+        return ended(&mut report, Outcome::Failed { error, tried: walk.tried });
     }
     if let Some(interface) = waiting_for {
         return ended(&mut report, Outcome::Failed { error: unreachable(&interface), tried: walk.tried });
@@ -390,7 +396,10 @@ impl Walk<'_> {
                     && self.ask.hidden.incognito.is_none()
                 {
                     let ask = self.ask;
-                    let seed = Seed { player: ask.player, plays: ask.plays, hidden: ask.hidden.clone(), job: id, file };
+                    let span =
+                        release.span.unwrap_or_else(|| self.title.video.episode.map_or(Span::Film, Span::Episode));
+                    let seed =
+                        Seed { player: ask.player, plays: ask.plays, hidden: ask.hidden.clone(), job: id, file, span };
                     ctx.titles.prefetch.seed(user, &video, seed);
                 }
                 let resume_at = resume_at(ctx, user, &video);
@@ -762,6 +771,7 @@ mod tests {
             to: Destination::Plays,
             hidden: Default::default(),
             user: None,
+            held_only: false,
         };
         let line: Vec<Release> = (1..=12).map(release).collect();
         type Row<'a> = (Option<u8>, Option<u8>, &'a [u8], &'a [u8]);
@@ -791,6 +801,7 @@ mod tests {
             to: Destination::Plays,
             hidden: Default::default(),
             user: None,
+            held_only: false,
         };
         let demoted = |n: u8, rejected: bool| Release {
             demoted: Some(torrential_core::Demoted { why: "archive.org: 42 min, expected 96".into(), rejected }),

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::task::AbortHandle;
-use torrential_core::title::title_name;
+use torrential_core::title::{Span, title_name};
 use torrential_core::watching::{FINISHED_SHARE, FINISHED_WITHIN, Watched, following};
 use torrential_core::{Player, Plays, TorrentId, VideoRef};
 
@@ -23,6 +23,9 @@ use crate::playback::media::RUNTIME_BYTES;
 
 /// How long a prefetch goes on trying sources, and waits for the play on screen to have its file.
 pub const BUDGET: Duration = Duration::from_secs(30 * 60);
+/// The share played at which a held pack's next file starts downloading when config.yaml leaves
+/// search prefetch off.
+const WARM_AT: u8 = 90;
 /// Seconds of the next episode's start a prefetch fetches: enough to start at once, with the rest
 /// of the file coming as it plays.
 const HEAD_SECONDS: u64 = 20;
@@ -45,6 +48,8 @@ pub struct Seed {
     pub hidden: Hidden,
     pub job: TorrentId,
     pub file: u32,
+    /// What of the series the download holds, so a pack can warm the next episode.
+    pub span: Span,
 }
 
 /// What the player shows of the next episode.
@@ -89,8 +94,10 @@ struct State {
 
 pub struct Prefetch {
     ctx: Weak<Ctx>,
-    /// The percent played that starts it, or `None` when config.yaml leaves it off.
-    at: Option<u8>,
+    /// Whether a prefetch of an episode no download here covers searches for its sources.
+    search: bool,
+    /// The percent played that starts fetching the next episode's start.
+    warm_at: u8,
     /// How long before an episode ends, or from its credits when they start earlier, the player
     /// shows Up next. Time left, not a share, so it comes at the same point in a short episode and
     /// a long one.
@@ -100,7 +107,7 @@ pub struct Prefetch {
 
 impl Prefetch {
     pub fn new(ctx: Weak<Ctx>, at: Option<u8>, card_before: Duration) -> Self {
-        Self { ctx, at, card_before, state: Mutex::default() }
+        Self { ctx, search: at.is_some(), warm_at: at.unwrap_or(WARM_AT), card_before, state: Mutex::default() }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -110,25 +117,29 @@ impl Prefetch {
     /// `user` plays the episode `video` as `seed` says. Watching it to the end again fetches
     /// the next one again.
     pub fn seed(&self, user: &UserId, video: &VideoRef, seed: Seed) {
-        if self.at.is_none() || video.episode.is_none() {
+        if video.episode.is_none() {
             return;
         }
         let key = (user.clone(), video.clone());
         let mut state = self.state();
-        state.fired.remove(&key);
+        state.seeds.retain(|(owner, _), _| owner != user);
+        state.fired.retain(|(owner, _)| owner != user);
         state.seeds.insert(key, seed);
     }
 
     /// `user` is where `watched` says: past the share, the next episode's start starts coming,
     /// once.
     pub fn saved(&self, user: &UserId, watched: &Watched) {
-        let Some(at) = self.at else { return };
-        if !past(watched, at) {
+        if !past(watched, self.warm_at) {
             return;
         }
         let key = (user.clone(), watched.video.clone());
         let mut state = self.state();
         let Some(seed) = state.seeds.get(&key).cloned() else { return };
+        // With search prefetch off, only a pack can hold the next episode.
+        if !self.search && matches!(seed.span, Span::Film | Span::Episode(_)) {
+            return;
+        }
         if !state.fired.insert(key) {
             return;
         }
@@ -261,10 +272,15 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
         Err(error) => return fail(format!("cannot tell which episode follows {from}: {error}")),
     };
     let Some(next) = following(&details, episode, torrential_core::time::now()) else { return };
+    if !prefetch.search && !seed.span.covers(Some(next)) {
+        return;
+    }
     let video = VideoRef { title: from.title.clone(), episode: Some(next) };
     let name = title_name(&details.card, Some(next));
     prefetch.note(&user, |running| running.next = Some(video.clone()));
-    ctx.web.segments.warm(video.clone());
+    if prefetch.search {
+        ctx.web.segments.warm(video.clone());
+    }
     log(&format!("fetching the start of {name} ahead"));
     let ask = PlayTitle {
         video,
@@ -275,6 +291,7 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
         to: Destination::Plays,
         hidden: seed.hidden,
         user: Some(user.clone()),
+        held_only: !prefetch.search,
     };
     let played = match attempt::prefetch(&ctx, ask, (seed.job, seed.file)).await {
         Outcome::Played(played) => *played,

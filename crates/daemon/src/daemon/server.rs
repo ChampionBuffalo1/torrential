@@ -203,6 +203,7 @@ async fn play_title(
         to: to.clone(),
         hidden: Default::default(),
         user,
+        held_only: false,
     };
     let played = match attempt::run(ctx, ask, |step| drop(steps.send(step))).await {
         Outcome::Played(played) => *played,

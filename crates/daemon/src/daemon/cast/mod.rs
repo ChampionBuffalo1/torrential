@@ -978,6 +978,7 @@ async fn find(
                 to: Destination::Plays,
                 hidden: Default::default(),
                 user: user.cloned(),
+                held_only: false,
             };
             let outcome = attempt::run(ctx, ask, |step| {
                 if let AttemptEvent::Resolved { title, video, .. } = &step {
