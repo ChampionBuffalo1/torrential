@@ -2,11 +2,12 @@ import { CheckIcon } from "@heroicons/react/16/solid";
 import { artUrl, type EpisodeInfo, type TitlePage, type Watched } from "../api";
 import { day, minutesLeft } from "../lib/format";
 import { videoOf } from "../lib/video";
-import { Link, playPath } from "../router";
+import { Link, navigate, playPath, titlePath } from "../router";
+import { buttonClass } from "../ui/Button";
 import { Meter } from "../ui/Meter";
 import { Select } from "../ui/Select";
 import { Blank, Picture } from "./Picture";
-import { episodeName, seasonName } from "./words";
+import { episodeCode, episodeName, seasonName } from "./words";
 
 /** The regular seasons in order, then the specials. */
 export function seasonOrder(page: TitlePage): number[] {
@@ -58,6 +59,7 @@ function EpisodeRow({
   next: boolean;
 }) {
   const aired = episode.has_aired;
+  const video = videoOf(id, episode);
   const started = watched && !watched.finished && watched.duration ? watched.position / watched.duration : null;
   const body = (
     <>
@@ -91,15 +93,38 @@ function EpisodeRow({
     </>
   );
   return (
-    <li>
+    <li className={aired ? "flex flex-col items-end gap-1 rounded-lg hover:bg-white/5 sm:relative sm:block" : ""}>
       {aired ? (
-        <Link
-          href={playPath(videoOf(id, episode))}
-          aria-current={next ? "true" : undefined}
-          className={`${ROW} hover:bg-white/5`}
-        >
-          {body}
-        </Link>
+        <>
+          <Link
+            href={playPath(video)}
+            aria-current={next ? "true" : undefined}
+            onClick={(event) => {
+              if (
+                event.defaultPrevented ||
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
+              // Replaces the title entry so Back from the player lands on this episode's sources.
+              navigate(titlePath(id, { season: episode.season, sources: video }), { replace: true });
+            }}
+            className={`${ROW} w-full sm:pr-20`}
+          >
+            {body}
+          </Link>
+          <Link
+            href={titlePath(id, { season: episode.season, sources: video })}
+            replace
+            aria-label={`Sources of ${episodeCode(episode)}`}
+            className={`${buttonClass({ variant: "quiet", size: "small" })} text-pencil sm:absolute sm:right-2 sm:bottom-2`}
+          >
+            Sources
+          </Link>
+        </>
       ) : (
         <div aria-disabled="true" title="This episode has not aired" className={`${ROW} opacity-50`}>
           {body}

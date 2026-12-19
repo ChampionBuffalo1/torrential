@@ -3,6 +3,7 @@ import { Fragment, type ReactNode, useEffect } from "react";
 import { artUrl, setSaved, type TitlePage as Title } from "../api";
 import { setTitle } from "../lib/brand";
 import { count, list, minutes, minutesLeft, sentence } from "../lib/format";
+import { videoOf } from "../lib/video";
 import { Link, navigate, playPath, titlePath } from "../router";
 import { CastButton } from "../cast/CastButton";
 import { Button, buttonClass } from "../ui/Button";
@@ -171,10 +172,15 @@ function Details({
   onChange: (page: Title) => void;
 }) {
   const primary = primaryOf(page);
-  const listed = sources ?? primary?.video ?? null;
-  const listedEpisode = listed ? findEpisode(page, listed) : null;
+  const played = primary?.video ?? null;
   const seasonOf = (video: string | null | undefined) => (video ? (findEpisode(page, video)?.season ?? null) : null);
-  const shownSeason = season ?? seasonOf(sources) ?? seasonOf(primary?.video) ?? seasonOrder(page)[0] ?? null;
+  const shownSeason = season ?? seasonOf(sources) ?? seasonOf(played) ?? seasonOrder(page)[0] ?? null;
+  const shownEpisodes =
+    shownSeason === null ? [] : (page.seasons.find((s) => s.number === shownSeason)?.episodes ?? []);
+  const inShownSeason = seasonOf(played) === shownSeason;
+  const aired = shownEpisodes.find((episode) => episode.has_aired) ?? null;
+  const listed = sources ?? (page.kind === "series" && !inShownSeason && aired ? videoOf(page.id, aired) : played);
+  const listedEpisode = listed ? findEpisode(page, listed) : null;
 
   return (
     <main className="flex flex-col gap-12 pt-[min(24vh,--spacing(52))]">
@@ -213,7 +219,13 @@ function Details({
           season={shownSeason}
           next={primary?.video ?? null}
           onSeason={(number) =>
-            navigate(titlePath(page.id, { season: number, sources: sources ?? undefined }), { replace: true })
+            navigate(
+              titlePath(page.id, {
+                season: number,
+                sources: sources && seasonOf(sources) === number ? sources : undefined,
+              }),
+              { replace: true },
+            )
           }
         />
       )}

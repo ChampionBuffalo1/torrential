@@ -128,10 +128,12 @@ interface StartingProps {
   step: 0 | 1 | 2 | 3;
   /** How the download that plays is doing, under the steps. */
   readout?: ReactNode;
+  /** The page that lists this title's sources, when no source was pinned. */
+  sources?: string | null;
 }
 
 /** The screen before the first frame of a title: what plays, and what the engine is doing toward it. */
-export function TitleStarting({ attempt, naming, backdrop, step, readout }: StartingProps) {
+export function TitleStarting({ attempt, naming, backdrop, step, readout, sources }: StartingProps) {
   const playing = step >= 2 && attempt.trying ? `Playing source ${attempt.trying.rank} of ${attempt.trying.of}` : null;
   return (
     <div className="absolute inset-0">
@@ -144,6 +146,11 @@ export function TitleStarting({ attempt, naming, backdrop, step, readout }: Star
             step={step}
           />
           {readout && <div className="min-h-5 text-sm text-soft">{readout}</div>}
+          {sources && (
+            <Link href={sources} className={`${buttonClass({ variant: "quiet" })} self-start`}>
+              Choose a source
+            </Link>
+          )}
           <PassedList title="Passed over" passed={attempt.passed} />
         </div>
       </div>

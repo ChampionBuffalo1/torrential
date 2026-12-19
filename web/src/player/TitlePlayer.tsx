@@ -335,6 +335,7 @@ function Session({ video, source, onRetry }: Props & { onRetry: () => void }) {
               naming={naming}
               backdrop={backdrop}
               step={session.stage === "reading" ? 2 : heard.found === null && !heard.trying ? 0 : 1}
+              sources={source ? null : titlePath(id, { sources: heard.video })}
               readout={
                 session.stage === "reading" && session.ffmpeg ? (
                   <FfmpegReadout fetching={session.ffmpeg} />
