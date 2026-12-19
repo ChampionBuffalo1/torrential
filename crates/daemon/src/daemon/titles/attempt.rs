@@ -537,7 +537,6 @@ impl Searching<'_> {
     }
 
     /// Every source has answered, or the search deadline passed.
-    #[allow(dead_code)]
     fn sources_answered(&self) -> bool {
         self.answered
     }
@@ -632,17 +631,16 @@ impl Walk<'_, '_> {
             metrics::first_listed_delay(started.elapsed().as_secs_f64());
             return 0;
         }
-        let started_at = started;
         let raced = &candidates[..candidates.len().min(RACED)];
         let episode = self.title.video.episode;
         let timing = self.ctx.titles.timing;
         let wait_cap = timing.file_list.min(LISTED_AFTER);
-        let hard_until = self.within_choose(started_at, timing.file_list);
+        let hard_until = self.within_choose(started, timing.file_list);
         let deadline = self.end.min(hard_until);
         let choose_by = self.choose_deadline();
         let mut state: Vec<Listed> = vec![Listed::Pending; raced.len()];
-        let mut grace: Vec<TokioInstant> = vec![started_at; raced.len()];
-        let mut latest = started_at;
+        let mut grace: Vec<TokioInstant> = vec![started; raced.len()];
+        let mut latest = started;
         let mut asking = JoinSet::new();
         for (index, release) in raced.iter().enumerate() {
             let Some(magnet) = magnet_for(self.ctx, self.here, release) else {
@@ -651,7 +649,7 @@ impl Walk<'_, '_> {
             };
             let asked = *self.asked.entry(release.id).or_insert_with(TokioInstant::now);
             let remaining = wait_cap.saturating_sub(asked.elapsed());
-            grace[index] = within(started_at, remaining, choose_by);
+            grace[index] = within(started, remaining, choose_by);
             let own = deadline.min(asked + timing.file_list);
             latest = latest.max(own);
             let (reply, answer) = oneshot::channel();
