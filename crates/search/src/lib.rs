@@ -209,11 +209,15 @@ struct OwnedMergeContext {
     query: SearchQuery,
     terms: Terms,
     priority: CheckPriority,
+    runs: Vec<Run>,
+    started: Instant,
+    rank_for: Arc<dyn Fn() -> Profile + Send + Sync>,
 }
 
 impl OwnedMergeContext {
-    fn merge(&self, inner: &Inner, runs: &[Run], profile: Profile, elapsed_ms: u32) -> Merged {
-        inner.merge_context(&self.query, &self.terms, self.priority).merge(runs, profile, elapsed_ms)
+    fn merge(&self, inner: &Inner) -> Merged {
+        let elapsed_ms = millis(self.started.elapsed());
+        inner.merge_context(&self.query, &self.terms, self.priority).merge(&self.runs, (self.rank_for)(), elapsed_ms)
     }
 }
 
@@ -381,9 +385,8 @@ impl Search {
         // By source, then by text, so runs merge in the same order however they finish.
         let mut lookups: FuturesUnordered<_> = lookups.collect();
         let mut runs: Vec<Option<Run>> = vec![None; selected.len() * texts.len()];
-        let checks = &self.inner.checks;
         let merge = self.inner.merge_context(query, terms, priority);
-        let mut landed = checks.subscribe();
+        let mut landed = self.inner.checks.subscribe();
         let mut last_states: Option<CheckStates> = None;
         let report = |runs: &[Option<Run>], check_only: bool, last_states: &mut Option<CheckStates>| {
             let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
@@ -436,21 +439,10 @@ impl Search {
             let snapshot = Snapshot { result, checks: states };
             if !covered {
                 let inner = Arc::downgrade(&self.inner);
-                let query = query.clone();
-                let terms = terms.clone();
-                let runs = runs.clone();
-                let rank_for = rank_for.clone();
+                let ctx =
+                    OwnedMergeContext { query: query.clone(), terms: terms.clone(), priority, runs, started, rank_for };
                 let progress = progress.clone();
-                tokio::spawn(background(
-                    inner,
-                    OwnedMergeContext { query, terms, priority },
-                    rank_for,
-                    runs,
-                    started,
-                    progress,
-                    snapshot.checks.clone(),
-                    landed,
-                ));
+                tokio::spawn(background(inner, ctx, progress, snapshot.checks.clone(), landed));
             }
             return Ok(snapshot);
         }
@@ -674,22 +666,17 @@ fn emit(progress: &Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>, update: Progress
 
 /// Keeps ranking and caching a title's results as its background checks land, until its checked
 /// candidates are covered or the background cap passes.
-#[allow(clippy::too_many_arguments)]
 async fn background(
     inner: Weak<Inner>,
-    merge: OwnedMergeContext,
-    rank_for: Arc<dyn Fn() -> Profile + Send + Sync>,
-    runs: Vec<Run>,
-    started: Instant,
+    ctx: OwnedMergeContext,
     progress: Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>,
     mut last: CheckStates,
     mut landed: watch::Receiver<u64>,
 ) {
-    let end = started + BACKGROUND_CHECKS_FOR;
+    let end = ctx.started + BACKGROUND_CHECKS_FOR;
     loop {
         let Some(inner) = inner.upgrade() else { break };
-        let elapsed = millis(started.elapsed());
-        let Merged { result, linked, states, covered } = merge.merge(&inner, &runs, rank_for(), elapsed);
+        let Merged { result, linked, states, covered } = ctx.merge(&inner);
         if last != states {
             inner.cache.remember(inner.saved_links(linked));
             emit(&progress, Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });
