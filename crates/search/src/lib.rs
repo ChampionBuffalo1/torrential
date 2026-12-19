@@ -43,7 +43,7 @@ use torrential_core::metrics::{self, SearchCached, SearchOutcome};
 use torrential_core::{Error, ErrorCode, Profile, Release, ReleaseId, SearchQuery, SearchResult, text};
 use url::Url;
 
-use crate::assemble::{Answer, Linked, MergeContext, Merged, OwnedMergeContext, Run, vet};
+use crate::assemble::{Answer, Linked, MergeContext, Merged, Run, vet};
 use crate::cache::AnswerKey;
 pub use crate::cache::ResultCache;
 pub use crate::http::Fetched;
@@ -202,6 +202,19 @@ struct Inner {
     servers: Mutex<VecDeque<Servers>>,
     checks: Checks,
     archive_org: ArchiveOrg,
+}
+
+/// A [`MergeContext`]'s search inputs owned for a background task.
+struct OwnedMergeContext {
+    query: SearchQuery,
+    terms: Terms,
+    priority: CheckPriority,
+}
+
+impl OwnedMergeContext {
+    fn merge(&self, inner: &Inner, runs: &[Run], profile: Profile, elapsed_ms: u32) -> Merged {
+        inner.merge_context(&self.query, &self.terms, self.priority).merge(runs, profile, elapsed_ms)
+    }
 }
 
 struct Registry {
@@ -369,8 +382,7 @@ impl Search {
         let mut lookups: FuturesUnordered<_> = lookups.collect();
         let mut runs: Vec<Option<Run>> = vec![None; selected.len() * texts.len()];
         let checks = &self.inner.checks;
-        let archive_org = self.inner.archive_org;
-        let merge = MergeContext { query, terms, checks, archive_org, priority };
+        let merge = self.inner.merge_context(query, terms, priority);
         let mut landed = checks.subscribe();
         let mut last_states: Option<CheckStates> = None;
         let report = |runs: &[Option<Run>], check_only: bool, last_states: &mut Option<CheckStates>| {
@@ -431,7 +443,7 @@ impl Search {
                 let progress = progress.clone();
                 tokio::spawn(background(
                     inner,
-                    OwnedMergeContext { query, terms, archive_org, priority },
+                    OwnedMergeContext { query, terms, priority },
                     rank_for,
                     runs,
                     started,
@@ -564,6 +576,15 @@ impl Inner {
         self.registry.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    fn merge_context<'a>(
+        &'a self,
+        query: &'a SearchQuery,
+        terms: &'a Terms,
+        priority: CheckPriority,
+    ) -> MergeContext<'a> {
+        MergeContext { query, terms, checks: &self.checks, archive_org: self.archive_org, priority }
+    }
+
     /// Starts asking archive.org for `item`'s servers, for a download of it that may start soon.
     fn ask_servers(&self, item: archive_org::Item) {
         let identifier = item.identifier().to_string();
@@ -668,7 +689,7 @@ async fn background(
     loop {
         let Some(inner) = inner.upgrade() else { break };
         let elapsed = millis(started.elapsed());
-        let Merged { result, linked, states, covered } = merge.merge(&inner.checks, &runs, rank_for(), elapsed);
+        let Merged { result, linked, states, covered } = merge.merge(&inner, &runs, rank_for(), elapsed);
         if last != states {
             inner.cache.remember(inner.saved_links(linked));
             emit(&progress, Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });

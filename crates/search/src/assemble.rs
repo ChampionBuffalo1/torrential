@@ -52,27 +52,6 @@ pub(crate) struct MergeContext<'a> {
     pub priority: CheckPriority,
 }
 
-/// A [`MergeContext`] that owns its search inputs, for a background task.
-pub(crate) struct OwnedMergeContext {
-    pub query: SearchQuery,
-    pub terms: Terms,
-    pub archive_org: ArchiveOrg,
-    pub priority: CheckPriority,
-}
-
-impl OwnedMergeContext {
-    pub(crate) fn merge(&self, checks: &Checks, runs: &[Run], profile: Profile, elapsed_ms: u32) -> Merged {
-        MergeContext {
-            query: &self.query,
-            terms: &self.terms,
-            checks,
-            archive_org: self.archive_org,
-            priority: self.priority,
-        }
-        .merge(runs, profile, elapsed_ms)
-    }
-}
-
 /// A merged search with what its results link to and what is known of their checks.
 pub(crate) struct Merged {
     pub result: SearchResult,
