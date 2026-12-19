@@ -54,6 +54,7 @@ use crate::live::Checks;
 pub use crate::live::{CheckInfo, CheckPriority, CheckState, Dht};
 use crate::locator::LocatorKey;
 pub use crate::locator::{LocatorCache, ResolvedLocator};
+use crate::rank::SaturationBuckets;
 use crate::sources::{Ctx, Failure, Source, Stores, archive_org};
 pub use crate::sources::{SavedLink, builtin, lawful};
 use crate::terms::Terms;
@@ -206,6 +207,7 @@ struct Inner {
     servers: Mutex<VecDeque<Servers>>,
     checks: Checks,
     locators: LocatorCache,
+    buckets: SaturationBuckets,
     archive_org: ArchiveOrg,
 }
 
@@ -281,10 +283,11 @@ impl Search {
         self.inner.checks.set_dht(dht);
     }
 
-    /// Drops a release's cached live count after its torrent stalled or failed, so the next
-    /// search checks it again.
+    /// Drops a release's cached live count and remembered swarm bucket after its torrent stalled
+    /// or failed, so the next search checks it again.
     pub fn forget_live(&self, id: ReleaseId) {
         self.inner.checks.forget(id);
+        self.inner.buckets.forget(id);
     }
 
     /// Whether every source that listed a release is a known private tracker.
@@ -448,9 +451,17 @@ impl Search {
                 }
                 let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
                 let elapsed = millis(started.elapsed());
-                let Merged { result, linked, states, .. } =
-                    MergeContext { query, terms, runs: &answered_runs, checks, locators, archive_org, priority }
-                        .merge(rank_for(), elapsed);
+                let Merged { result, linked, states, .. } = MergeContext {
+                    query,
+                    terms,
+                    runs: &answered_runs,
+                    checks,
+                    locators,
+                    buckets: &self.inner.buckets,
+                    archive_org,
+                    priority,
+                }
+                .merge(rank_for(), elapsed);
                 let changed = last_states.as_ref() != Some(&states)
                     || last_result.as_ref().is_none_or(|last| result_changed(last, &result));
                 if last_states.is_some() && changed {
@@ -478,9 +489,17 @@ impl Search {
             if !lookups.is_empty() {
                 let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
                 let elapsed = millis(started.elapsed());
-                let Merged { result, linked, states, .. } =
-                    MergeContext { query, terms, runs: &answered_runs, checks, locators, archive_org, priority }
-                        .merge(rank_for(), elapsed);
+                let Merged { result, linked, states, .. } = MergeContext {
+                    query,
+                    terms,
+                    runs: &answered_runs,
+                    checks,
+                    locators,
+                    buckets: &self.inner.buckets,
+                    archive_org,
+                    priority,
+                }
+                .merge(rank_for(), elapsed);
                 cache.remember(self.inner.saved_links(linked));
                 let pending: Vec<String> = selected
                     .iter()
@@ -497,10 +516,18 @@ impl Search {
         if query.wanted.is_some() {
             let elapsed = millis(started.elapsed());
             let before_locator = locators.version();
-            let Merged { result, linked, states, covered } =
-                MergeContext { query, terms, runs: &runs, checks, locators, archive_org, priority }
-                    .merge(rank_for(), elapsed)
-                    .checked()?;
+            let Merged { result, linked, states, covered } = MergeContext {
+                query,
+                terms,
+                runs: &runs,
+                checks,
+                locators,
+                buckets: &self.inner.buckets,
+                archive_org,
+                priority,
+            }
+            .merge(rank_for(), elapsed)
+            .checked()?;
             cache.remember(self.inner.saved_links(linked));
             let snapshot = Snapshot { result, checks: states };
             let locator_changed = locators.version() != before_locator;
@@ -532,9 +559,17 @@ impl Search {
         let background_end = started + Duration::from_millis(query.timeout_ms.into()) + live::WITHIN;
         loop {
             let elapsed = millis(started.elapsed());
-            let Merged { result, linked, states, covered } =
-                MergeContext { query, terms, runs: &runs, checks, locators, archive_org, priority }
-                    .merge(rank_for(), elapsed);
+            let Merged { result, linked, states, covered } = MergeContext {
+                query,
+                terms,
+                runs: &runs,
+                checks,
+                locators,
+                buckets: &self.inner.buckets,
+                archive_org,
+                priority,
+            }
+            .merge(rank_for(), elapsed);
             let changed = last_states.as_ref() != Some(&states);
             let checking =
                 !covered || last_states.as_ref().is_some_and(|last| last.values().any(|info| info.in_flight()));
@@ -555,10 +590,18 @@ impl Search {
             }
         }
         let elapsed = millis(started.elapsed());
-        let Merged { result, linked, states, .. } =
-            MergeContext { query, terms, runs: &runs, checks, locators, archive_org, priority }
-                .merge(rank_for(), elapsed)
-                .checked()?;
+        let Merged { result, linked, states, .. } = MergeContext {
+            query,
+            terms,
+            runs: &runs,
+            checks,
+            locators,
+            buckets: &self.inner.buckets,
+            archive_org,
+            priority,
+        }
+        .merge(rank_for(), elapsed)
+        .checked()?;
         cache.remember(self.inner.saved_links(linked));
         Ok(Snapshot { result, checks: states })
     }
@@ -651,6 +694,7 @@ impl Inner {
             servers: Mutex::default(),
             checks,
             locators,
+            buckets: SaturationBuckets::default(),
             archive_org,
         })
     }
@@ -886,6 +930,7 @@ async fn background(
             runs: &runs,
             checks: &inner.checks,
             locators: &inner.locators,
+            buckets: &inner.buckets,
             archive_org,
             priority,
         }

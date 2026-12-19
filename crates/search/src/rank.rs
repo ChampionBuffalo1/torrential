@@ -2,13 +2,15 @@
 //! screen, how a swarm stands, and the chain that sorts a search's candidates by them.
 
 use std::cmp::{Ordering, Reverse};
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::sync::{Arc, Mutex};
 
 use torrential_core::filetype::FileType;
 use torrential_core::title::{Span, Wanted};
 use torrential_core::{
-    Arch, Category, Codec, Container, Decoding, Flag, Language, Player, Plays, Profile, Quality, Resolution, Sort,
-    Swarm, name,
+    Arch, Category, Codec, Container, Decoding, Flag, Language, Player, Plays, Profile, Quality, ReleaseId, Resolution,
+    Sort, Swarm, name,
 };
 
 use crate::assemble::Candidate;
@@ -34,71 +36,133 @@ pub fn swarm(seeders: Option<u32>, lawful: bool) -> Option<Swarm> {
 /// The share of an edge a count must pass to move after a release's bucket was set, so noisy
 /// tracker counts near an edge do not swap releases between refreshes.
 const SWARM_HYSTERESIS: f64 = 0.2;
+/// Mbit/s assumed when a film or episode's bitrate is unknown.
+const DEFAULT_MBPS: f64 = 8.0;
+/// Peers per Mbit/s needed for a comfortable stream.
+const PEERS_PER_MBPS: f64 = 2.5;
+/// The fewest peers a stream needs to be comfortable, for small encodes.
+const MIN_COMFORTABLE: f64 = 6.0;
+/// The fair bucket's edge as a share of the comfortable edge.
+const FAIR_SHARE: f64 = 4.0;
+/// How many releases remember the saturation bucket they last ranked in.
+const MOST_REMEMBERED: usize = 4096;
+
+/// How comfortably a swarm saturates a stream, from best to worst.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Saturation {
+    Comfortable,
+    Fair,
+    Weak,
+    Unknown,
+}
+
+/// The saturation bucket each release last ranked in, for hysteresis at a bucket edge. Shared
+/// between searches and bounded, evicting the least recently used release first.
+#[derive(Clone, Default)]
+pub(crate) struct SaturationBuckets {
+    shared: Arc<Mutex<Remembered>>,
+}
+
+#[derive(Default)]
+struct Remembered {
+    buckets: HashMap<ReleaseId, (Saturation, u64)>,
+    seq: u64,
+}
+
+impl SaturationBuckets {
+    /// The bucket `id` last ranked in.
+    pub(crate) fn bucket(&self, id: ReleaseId) -> Option<Saturation> {
+        let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        state.seq = state.seq.wrapping_add(1);
+        let seq = state.seq;
+        let (bucket, used) = state.buckets.get_mut(&id)?;
+        *used = seq;
+        Some(*bucket)
+    }
+
+    /// Remembers the bucket `id` ranked in, evicting the least recently used release when full.
+    pub(crate) fn remember(&self, id: ReleaseId, bucket: Saturation) {
+        let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        state.seq = state.seq.wrapping_add(1);
+        let seq = state.seq;
+        if !state.buckets.contains_key(&id) && state.buckets.len() >= MOST_REMEMBERED {
+            if let Some(oldest) = state.buckets.iter().min_by_key(|(_, (_, used))| *used).map(|(id, _)| *id) {
+                state.buckets.remove(&oldest);
+            }
+        }
+        state.buckets.insert(id, (bucket, seq));
+    }
+
+    pub(crate) fn forget(&self, id: ReleaseId) {
+        let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        state.buckets.remove(&id);
+    }
+}
 
 /// Peers needed for a comfortable stream: about twenty at 8 Mbit/s, scaled by the film or
 /// episode's bitrate and with a floor for small encodes.
 fn comfortable(mbps: Option<f64>) -> f64 {
-    (mbps.unwrap_or(8.0) * 2.5).ceil().max(6.0)
+    (mbps.unwrap_or(DEFAULT_MBPS) * PEERS_PER_MBPS).ceil().max(MIN_COMFORTABLE)
 }
 
 fn fair(comfortable: f64) -> f64 {
-    (comfortable / 4.0).ceil().max(1.0)
+    (comfortable / FAIR_SHARE).ceil().max(1.0)
 }
 
-fn hysteresis(raw: u8, seeders: Option<u32>, mbps: Option<f64>, previous: Option<u8>) -> u8 {
+fn hysteresis(raw: Saturation, seeders: Option<u32>, mbps: Option<f64>, previous: Option<Saturation>) -> Saturation {
     let (Some(previous), Some(seeders)) = (previous, seeders) else { return raw };
-    if previous > 2 || raw > 2 || previous == raw {
+    if matches!(previous, Saturation::Unknown) || matches!(raw, Saturation::Unknown) || previous == raw {
         return raw;
     }
     let count = f64::from(seeders);
     let comfortable = comfortable(mbps);
     let fair = fair(comfortable);
     if raw < previous {
-        let edge = if previous == 2 { fair } else { comfortable };
+        let edge = if previous == Saturation::Weak { fair } else { comfortable };
         if count >= edge * (1.0 + SWARM_HYSTERESIS) { raw } else { previous }
     } else {
-        let edge = if previous == 0 { comfortable } else { fair };
+        let edge = if previous == Saturation::Comfortable { comfortable } else { fair };
         if count < edge * (1.0 - SWARM_HYSTERESIS) { raw } else { previous }
     }
 }
 
-/// How comfortably `seeders` saturate a stream of `mbps`: 0 comfortable, 1 fair, 2 weak, 3
-/// unknown. The thresholds scale with the bitrate, an unverified count stays at most fair, and
-/// `previous` is the bucket the release last ranked in for hysteresis at an edge.
+/// How comfortably `seeders` saturate a stream of `mbps`. The thresholds scale with the bitrate,
+/// an unverified count stays at most fair, and `previous` is the bucket the release last ranked
+/// in for hysteresis at an edge.
 pub(crate) fn saturation(
     seeders: Option<u32>,
     mbps: Option<f64>,
     tier: Swarm,
     unverified: bool,
-    previous: Option<u8>,
-) -> u8 {
+    previous: Option<Saturation>,
+) -> Saturation {
     let raw = match seeders {
         None => {
             if tier == Swarm::Strong {
-                0
+                Saturation::Comfortable
             } else {
-                3
+                Saturation::Unknown
             }
         }
-        Some(0) => 3,
+        Some(0) => Saturation::Unknown,
         Some(seeders) => {
             let count = f64::from(seeders);
             let comfortable = comfortable(mbps);
             if count >= comfortable {
-                0
+                Saturation::Comfortable
             } else if count >= fair(comfortable) {
-                1
+                Saturation::Fair
             } else {
-                2
+                Saturation::Weak
             }
         }
     };
     let bucket = match tier {
         Swarm::Strong | Swarm::Fair => hysteresis(raw, seeders, mbps, previous),
-        Swarm::Weak => hysteresis(raw, seeders, mbps, previous).max(2),
-        Swarm::Unknown => 3,
+        Swarm::Weak => hysteresis(raw, seeders, mbps, previous).max(Saturation::Weak),
+        Swarm::Unknown => Saturation::Unknown,
     };
-    if unverified { bucket.max(1) } else { bucket }
+    if unverified { bucket.max(Saturation::Fair) } else { bucket }
 }
 
 /// The Mbit/s at each resolution that looks right and streams comfortably. A small encode of a
@@ -289,8 +353,8 @@ struct PlayRank {
     undecodable: bool,
     /// Ahead of the screen's resolution: a remux that fits the screen still does not stream.
     off_band: bool,
-    /// Bitrate-scaled swarm bucket: 0 comfortable, 1 fair, 2 weak, 3 unknown.
-    saturation: u8,
+    /// Bitrate-scaled swarm bucket.
+    saturation: Saturation,
     /// An unverified release ranks just below verified ones of the same swarm tier.
     unverified: bool,
     undated: bool,
@@ -367,7 +431,7 @@ fn rank_cmp(
                 && !c.release.flags.contains(&Flag::PublicDomain),
             undecodable: decoding == 2,
             off_band: t.mbps.is_some_and(|mbps| !band(c.quality.resolution).contains(&mbps)),
-            saturation: if neutral { 1 } else { t.saturation },
+            saturation: if neutral { Saturation::Fair } else { t.saturation },
             unverified: !neutral && !(c.verified || c.network_down),
             undated: t.undated,
             standing: Reverse(standing(c)),
@@ -542,16 +606,17 @@ mod tests {
 
     #[test]
     fn comfortable_swarm_buckets_scale_with_bitrate_and_hold_their_edge() {
-        assert_eq!(saturation(Some(20), Some(8.0), Swarm::Strong, false, None), 0);
-        assert_eq!(saturation(Some(19), Some(8.0), Swarm::Strong, false, None), 1);
-        assert_eq!(saturation(Some(25), Some(40.0), Swarm::Strong, false, None), 1);
-        assert_eq!(saturation(Some(100), Some(40.0), Swarm::Strong, false, None), 0);
+        use Saturation::{Comfortable, Fair};
+        assert_eq!(saturation(Some(20), Some(8.0), Swarm::Strong, false, None), Comfortable);
+        assert_eq!(saturation(Some(19), Some(8.0), Swarm::Strong, false, None), Fair);
+        assert_eq!(saturation(Some(25), Some(40.0), Swarm::Strong, false, None), Fair);
+        assert_eq!(saturation(Some(100), Some(40.0), Swarm::Strong, false, None), Comfortable);
 
-        assert_eq!(saturation(Some(21), Some(8.0), Swarm::Strong, false, Some(1)), 1);
-        assert_eq!(saturation(Some(24), Some(8.0), Swarm::Strong, false, Some(1)), 0);
-        assert_eq!(saturation(Some(18), Some(8.0), Swarm::Strong, false, Some(0)), 0);
-        assert_eq!(saturation(Some(15), Some(8.0), Swarm::Strong, false, Some(0)), 1);
-        assert_eq!(saturation(Some(5000), Some(8.0), Swarm::Fair, true, None), 1);
+        assert_eq!(saturation(Some(21), Some(8.0), Swarm::Strong, false, Some(Fair)), Fair);
+        assert_eq!(saturation(Some(24), Some(8.0), Swarm::Strong, false, Some(Fair)), Comfortable);
+        assert_eq!(saturation(Some(18), Some(8.0), Swarm::Strong, false, Some(Comfortable)), Comfortable);
+        assert_eq!(saturation(Some(15), Some(8.0), Swarm::Strong, false, Some(Comfortable)), Fair);
+        assert_eq!(saturation(Some(5000), Some(8.0), Swarm::Fair, true, None), Fair);
     }
 
     #[test]

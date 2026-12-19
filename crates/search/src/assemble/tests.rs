@@ -60,10 +60,20 @@ fn assemble(
     checks: &Checks,
     archive_org: ArchiveOrg,
 ) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    assemble_using(query, profile, terms, runs, elapsed_ms, checks, &LocatorCache::default(), archive_org)
+    assemble_using(
+        query,
+        profile,
+        terms,
+        runs,
+        elapsed_ms,
+        checks,
+        &LocatorCache::default(),
+        &SaturationBuckets::default(),
+        archive_org,
+    )
 }
 
-#[expect(clippy::too_many_arguments, reason = "mirrors assemble with a locator cache")]
+#[expect(clippy::too_many_arguments, reason = "mirrors assemble with a locator cache and remembered buckets")]
 fn assemble_using(
     query: &SearchQuery,
     profile: Profile,
@@ -72,12 +82,21 @@ fn assemble_using(
     elapsed_ms: u32,
     checks: &Checks,
     locators: &LocatorCache,
+    buckets: &SaturationBuckets,
     archive_org: ArchiveOrg,
 ) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    let merged =
-        MergeContext { query, terms, runs, checks, locators, archive_org, priority: CheckPriority::Background }
-            .merge(profile, elapsed_ms)
-            .checked()?;
+    let merged = MergeContext {
+        query,
+        terms,
+        runs,
+        checks,
+        locators,
+        buckets,
+        archive_org,
+        priority: CheckPriority::Background,
+    }
+    .merge(profile, elapsed_ms)
+    .checked()?;
     Ok((merged.result, merged.linked, merged.states))
 }
 
@@ -508,6 +527,7 @@ fn a_resolved_locator_merges_into_its_torrent_with_its_trackers() {
         0,
         &Checks::off(),
         &locators,
+        &SaturationBuckets::default(),
         ArchiveOrg::On,
     )
     .unwrap();
@@ -1943,21 +1963,22 @@ async fn live_evidence_outranks_indexer_counts_in_order() {
     let by_hash = |hash: u8| result.releases.iter().find(|r| r.id == ReleaseId::Torrent(id(hash))).unwrap();
     assert_eq!(
         (by_hash(0x91).seeders, by_hash(0x92).seeders, by_hash(0x93).seeders, by_hash(0x94).seeders),
-        (Some(12), Some(12), Some(5000), Some(0))
+        (Some(12), Some(12), Some(5000), Some(5000))
     );
     assert!(states[&ReleaseId::Torrent(id(0x91))].verified);
     assert!(states[&ReleaseId::Torrent(id(0x92))].verified);
     assert!(!states[&ReleaseId::Torrent(id(0x93))].verified);
     assert!(!states[&ReleaseId::Torrent(id(0x94))].verified, "(0, 0) is no evidence");
+    assert_eq!(states[&ReleaseId::Torrent(id(0x94))].state, CheckState::Unreachable);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stale_live_count_is_not_trusted_and_is_rechecked() {
     let checks = Checks::new(5, crate::http::Http::new().unwrap());
     let id = TorrentId::from_bytes([0x95; 20]);
     let row = video(0x95, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(300), 3 * GB);
     checks.taken(id, Live::Trackers { seeders: 300, leechers: 0 });
-    checks.age(id, std::time::Duration::from_secs(61 * 60));
+    tokio::time::advance(std::time::Duration::from_secs(61 * 60)).await;
     let q = for_title(&night(Namesakes::Leading, 1968), Profile::default());
     let (result, _, states) = assemble(
         &q,
@@ -1980,18 +2001,21 @@ async fn a_stale_live_count_is_not_trusted_and_is_rechecked() {
 fn a_swarm_bucket_holds_its_edge_between_refreshes() {
     let id = |hash: u8| TorrentId::from_bytes([hash; 20]);
     let checks = Checks::off();
+    let buckets = SaturationBuckets::default();
     let better = video(0x91, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(1), 3 * GB);
     let worse = video(0x90, "Night.of.the.Living.Dead.1080p.BluRay.x264", Some(1), 3 * GB);
     let wanted = night(Namesakes::Leading, 1968);
     let q = for_title(&wanted, Profile::default());
     let order = || -> Vec<u8> {
-        let (result, _, _) = assemble(
+        let (result, _, _) = assemble_using(
             &q,
             Profile::default(),
             &Terms::parse(&q.text),
             &[fresh(&knaben(), vec![better.clone(), worse.clone()])],
             0,
             &checks,
+            &LocatorCache::default(),
+            &buckets,
             ArchiveOrg::On,
         )
         .unwrap();

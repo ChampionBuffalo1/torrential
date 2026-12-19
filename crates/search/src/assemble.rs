@@ -10,10 +10,10 @@ use torrential_core::{
 };
 
 use crate::classify;
-use crate::live::{CheckInfo, CheckPriority, CheckState, Checks, order_trackers};
+use crate::live::{CheckInfo, CheckPriority, CheckState, Checks, live_evidence, order_trackers};
 use crate::locator::{LocatorCache, LocatorKey, ResolvedLocator};
 use crate::observation::{Identity, Item, Observation, VideoFile, build_magnet};
-use crate::rank::{self, FAKE_MBPS};
+use crate::rank::{self, FAKE_MBPS, Saturation, SaturationBuckets};
 use crate::sources::{Failure, SourceMeta};
 use crate::terms::{Relevance, Terms};
 use crate::{ArchiveOrg, CheckStates, Privacy};
@@ -51,6 +51,7 @@ pub(crate) struct MergeContext<'a> {
     pub runs: &'a [Run],
     pub checks: &'a Checks,
     pub locators: &'a LocatorCache,
+    pub buckets: &'a SaturationBuckets,
     pub archive_org: ArchiveOrg,
     pub priority: CheckPriority,
 }
@@ -75,7 +76,8 @@ impl Merged {
 
 impl MergeContext<'_> {
     pub(crate) fn merge(&self, profile: Profile, elapsed_ms: u32) -> Merged {
-        let (query, terms, runs, checks, locators) = (self.query, self.terms, self.runs, self.checks, self.locators);
+        let (query, terms, runs, checks, locators, buckets) =
+            (self.query, self.terms, self.runs, self.checks, self.locators, self.buckets);
         let (archive_org, priority) = (self.archive_org, self.priority);
         let mut runs: Vec<&Run> = runs.iter().collect();
         runs.sort_by(|a, b| (a.source.authority, &a.source.name).cmp(&(b.source.authority, &b.source.name)));
@@ -97,7 +99,7 @@ impl MergeContext<'_> {
         for c in &mut kept {
             let Some(title) = &mut c.title else { continue };
             let unverified = !(c.verified || c.network_down);
-            let previous = checks.bucket(c.release.id);
+            let previous = buckets.bucket(c.release.id);
             title.saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
         }
         rank::rank(&mut kept, query.sort, &profile);
@@ -132,7 +134,7 @@ impl MergeContext<'_> {
             c.network_down = down;
             c.verified = verified(c, checks);
             refresh_swarm(c, counted);
-            remember_saturation(c, checks);
+            remember_saturation(c, buckets);
         }
         rank::rank(&mut kept, query.sort, &profile);
         let covered = !checks.enabled()
@@ -300,8 +302,8 @@ pub(crate) struct Candidate {
 #[derive(Clone)]
 pub(crate) struct TitleFit {
     pub(crate) swarm: Swarm,
-    /// Bitrate-scaled swarm bucket: 0 comfortable, 1 fair, 2 weak, 3 unknown.
-    pub(crate) saturation: u8,
+    /// Bitrate-scaled swarm bucket.
+    pub(crate) saturation: Saturation,
     /// Other titles share the name and this release names no year.
     pub(crate) undated: bool,
     /// Mbit/s per film or episode. `None` when the size or the runtime is unknown.
@@ -411,24 +413,28 @@ fn seed_counts(group: &[Sighting<'_>]) -> Vec<SeedCount> {
 /// an empty DHT or a tracker `(0, 0)` is no evidence, leaving the swarm unknown; indexer counts
 /// are the last fallback and stay unverified for the gate. When no swarm in the search answered,
 /// the network is likely down, so the indexers' counts stand. A lawful catalog serves its files
-/// over HTTP, so its swarm is not counted. Returns whether some swarm answered.
+/// over HTTP, so its swarm is not counted. Returns whether some swarm answered with evidence.
 fn live(candidates: &mut [Candidate], checks: &Checks) -> bool {
     for c in candidates.iter_mut().filter(|c| !c.lawful) {
         if let Some(id) = c.check_id() {
             c.release.live = checks.known(id);
         }
     }
-    if !candidates.iter().any(|c| c.release.live.is_some_and(|live| live != Live::Unreachable)) {
+    if !candidates.iter().any(|c| c.release.live.is_some_and(live_evidence)) {
         candidates.iter_mut().for_each(|c| c.release.live = None);
         return false;
     }
     for c in candidates.iter_mut() {
-        match c.release.live {
-            Some(Live::Trackers { seeders, leechers }) => {
+        let Some(live) = c.release.live else { continue };
+        if !live_evidence(live) {
+            continue;
+        }
+        match live {
+            Live::Trackers { seeders, leechers } => {
                 (c.release.seeders, c.release.leechers) = (Some(seeders), Some(leechers));
             }
-            Some(Live::Dht { peers }) => (c.release.seeders, c.release.leechers) = (Some(peers), None),
-            Some(Live::Unreachable) | None => {}
+            Live::Dht { peers } => (c.release.seeders, c.release.leechers) = (Some(peers), None),
+            Live::Unreachable => {}
         }
     }
     true
@@ -632,7 +638,7 @@ fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg, counted: b
     c.release.swarm = Some(swarm);
     c.title = Some(TitleFit {
         swarm,
-        saturation: 1,
+        saturation: Saturation::Fair,
         undated: wanted.namesakes == Namesakes::Leading && reading.year.is_none(),
         mbps: bitrate,
         other_words: wanted.other_words(&c.release.name),
@@ -673,14 +679,16 @@ fn refresh_swarm(c: &mut Candidate, counted: bool) {
     }
 }
 
-/// Sets the candidate's bitrate-scaled swarm bucket, remembering it for hysteresis on later
-/// checks so a count near an edge does not swap releases between refreshes.
-fn remember_saturation(c: &mut Candidate, checks: &Checks) {
+/// Sets the candidate's bitrate-scaled swarm bucket, remembering verified evidence for hysteresis
+/// on later checks so a count near an edge does not swap releases between refreshes.
+fn remember_saturation(c: &mut Candidate, buckets: &SaturationBuckets) {
     let Some(title) = &mut c.title else { return };
     let unverified = !(c.verified || c.network_down);
-    let previous = checks.bucket(c.release.id);
+    let previous = buckets.bucket(c.release.id);
     let saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
-    checks.remember_bucket(c.release.id, saturation);
+    if !unverified {
+        buckets.remember(c.release.id, saturation);
+    }
     title.saturation = saturation;
 }
 
