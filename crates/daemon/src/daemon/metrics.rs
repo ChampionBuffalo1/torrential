@@ -12,6 +12,7 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::log::log;
 
 const MAX_HEAD: usize = 8 * 1024;
+const ACCEPT_PAUSE: Duration = Duration::from_millis(250);
 const READ_WAIT: Duration = Duration::from_secs(5);
 const UPKEEP_EVERY: Duration = Duration::from_secs(5);
 const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -113,6 +114,7 @@ pub(crate) async fn serve(listener: TcpListener, handle: PrometheusHandle) {
             }
             Err(error) => {
                 log(&format!("cannot accept a metrics connection: {error}"));
+                tokio::time::sleep(ACCEPT_PAUSE).await;
                 continue;
             }
         }

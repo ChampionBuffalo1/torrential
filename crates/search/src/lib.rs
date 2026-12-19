@@ -211,6 +211,19 @@ struct Inner {
     archive_org: ArchiveOrg,
 }
 
+/// A [`MergeContext`]'s search inputs owned for a background task.
+struct OwnedMergeContext {
+    query: SearchQuery,
+    terms: Terms,
+    priority: CheckPriority,
+}
+
+impl OwnedMergeContext {
+    fn merge(&self, inner: &Inner, runs: &[Run], profile: Profile, elapsed_ms: u32) -> Merged {
+        inner.merge_context(&self.query, &self.terms, self.priority).merge(runs, profile, elapsed_ms)
+    }
+}
+
 struct Registry {
     enabled: Vec<Arc<Source>>,
     disabled: Vec<String>,
@@ -423,11 +436,34 @@ impl Search {
         let mut runs: Vec<Option<Run>> = vec![None; selected.len() * texts.len()];
         let checks = &self.inner.checks;
         let locators = &self.inner.locators;
-        let archive_org = self.inner.archive_org;
+        let merge = self.inner.merge_context(query, terms, priority);
         let mut landed = checks.subscribe();
         let mut locator_landed = locators.subscribe();
         let mut last_states: Option<CheckStates> = None;
         let mut last_result: Option<SearchResult> = None;
+        let report = |runs: &[Option<Run>],
+                      check_only: bool,
+                      last_states: &mut Option<CheckStates>,
+                      last_result: &mut Option<SearchResult>| {
+            let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
+            let elapsed = millis(started.elapsed());
+            let Merged { result, linked, states, .. } = merge.merge(&answered_runs, rank_for(), elapsed);
+            let changed = last_states.as_ref() != Some(&states)
+                || last_result.as_ref().is_none_or(|last| result_changed(last, &result));
+            if check_only && !changed {
+                return;
+            }
+            cache.remember(self.inner.saved_links(linked));
+            let pending: Vec<String> = selected
+                .iter()
+                .zip(runs.chunks(texts.len()))
+                .filter(|(_, runs)| runs.iter().any(Option::is_none))
+                .map(|(s, _)| s.meta.name.clone())
+                .collect();
+            *last_states = Some(states.clone());
+            *last_result = Some(result.clone());
+            emit(&progress, Progress { result, pending, checks: states, check_only });
+        };
         while !lookups.is_empty() {
             let (mut answer, mut check_landing, mut locator_landing): (
                 Option<Option<(usize, Run)>>,
@@ -449,33 +485,7 @@ impl Search {
                 if check_landing == Some(false) {
                     break;
                 }
-                let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
-                let elapsed = millis(started.elapsed());
-                let Merged { result, linked, states, .. } = MergeContext {
-                    query,
-                    terms,
-                    runs: &answered_runs,
-                    checks,
-                    locators,
-                    buckets: &self.inner.buckets,
-                    archive_org,
-                    priority,
-                }
-                .merge(rank_for(), elapsed);
-                let changed = last_states.as_ref() != Some(&states)
-                    || last_result.as_ref().is_none_or(|last| result_changed(last, &result));
-                if last_states.is_some() && changed {
-                    cache.remember(self.inner.saved_links(linked));
-                    let pending: Vec<String> = selected
-                        .iter()
-                        .zip(runs.chunks(texts.len()))
-                        .filter(|(_, runs)| runs.iter().any(Option::is_none))
-                        .map(|(s, _)| s.meta.name.clone())
-                        .collect();
-                    last_states = Some(states.clone());
-                    last_result = Some(result.clone());
-                    emit(&progress, Progress { result, pending, checks: states, check_only: true });
-                }
+                report(&runs, true, &mut last_states, &mut last_result);
                 continue;
             }
             let Some(answer) = answer else { break };
@@ -487,47 +497,14 @@ impl Search {
                 runs[index] = Some(run);
             }
             if !lookups.is_empty() {
-                let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
-                let elapsed = millis(started.elapsed());
-                let Merged { result, linked, states, .. } = MergeContext {
-                    query,
-                    terms,
-                    runs: &answered_runs,
-                    checks,
-                    locators,
-                    buckets: &self.inner.buckets,
-                    archive_org,
-                    priority,
-                }
-                .merge(rank_for(), elapsed);
-                cache.remember(self.inner.saved_links(linked));
-                let pending: Vec<String> = selected
-                    .iter()
-                    .zip(runs.chunks(texts.len()))
-                    .filter(|(_, runs)| runs.iter().any(Option::is_none))
-                    .map(|(s, _)| s.meta.name.clone())
-                    .collect();
-                last_states = Some(states.clone());
-                last_result = Some(result.clone());
-                emit(&progress, Progress { result, pending, checks: states, check_only: false });
+                report(&runs, false, &mut last_states, &mut last_result);
             }
         }
         let runs: Vec<Run> = runs.into_iter().flatten().collect();
         if query.wanted.is_some() {
             let elapsed = millis(started.elapsed());
             let before_locator = locators.version();
-            let Merged { result, linked, states, covered } = MergeContext {
-                query,
-                terms,
-                runs: &runs,
-                checks,
-                locators,
-                buckets: &self.inner.buckets,
-                archive_org,
-                priority,
-            }
-            .merge(rank_for(), elapsed)
-            .checked()?;
+            let Merged { result, linked, states, covered } = merge.merge(&runs, rank_for(), elapsed).checked()?;
             cache.remember(self.inner.saved_links(linked));
             let snapshot = Snapshot { result, checks: states };
             let locator_changed = locators.version() != before_locator;
@@ -541,13 +518,10 @@ impl Search {
                 let progress = progress.clone();
                 tokio::spawn(background(
                     inner,
-                    query,
+                    OwnedMergeContext { query, terms, priority },
                     rank_for,
-                    terms,
                     runs,
                     started,
-                    archive_org,
-                    priority,
                     progress,
                     snapshot.clone(),
                     landed,
@@ -559,17 +533,7 @@ impl Search {
         let background_end = started + Duration::from_millis(query.timeout_ms.into()) + live::WITHIN;
         loop {
             let elapsed = millis(started.elapsed());
-            let Merged { result, linked, states, covered } = MergeContext {
-                query,
-                terms,
-                runs: &runs,
-                checks,
-                locators,
-                buckets: &self.inner.buckets,
-                archive_org,
-                priority,
-            }
-            .merge(rank_for(), elapsed);
+            let Merged { result, linked, states, covered } = merge.merge(&runs, rank_for(), elapsed);
             let changed = last_states.as_ref() != Some(&states);
             let checking =
                 !covered || last_states.as_ref().is_some_and(|last| last.values().any(|info| info.in_flight()));
@@ -590,18 +554,7 @@ impl Search {
             }
         }
         let elapsed = millis(started.elapsed());
-        let Merged { result, linked, states, .. } = MergeContext {
-            query,
-            terms,
-            runs: &runs,
-            checks,
-            locators,
-            buckets: &self.inner.buckets,
-            archive_org,
-            priority,
-        }
-        .merge(rank_for(), elapsed)
-        .checked()?;
+        let Merged { result, linked, states, .. } = merge.merge(&runs, rank_for(), elapsed).checked()?;
         cache.remember(self.inner.saved_links(linked));
         Ok(Snapshot { result, checks: states })
     }
@@ -765,6 +718,23 @@ impl Inner {
         Ok(None)
     }
 
+    fn merge_context<'a>(
+        &'a self,
+        query: &'a SearchQuery,
+        terms: &'a Terms,
+        priority: CheckPriority,
+    ) -> MergeContext<'a> {
+        MergeContext {
+            query,
+            terms,
+            checks: &self.checks,
+            locators: &self.locators,
+            buckets: &self.buckets,
+            archive_org: self.archive_org,
+            priority,
+        }
+    }
+
     /// Starts asking archive.org for `item`'s servers, for a download of it that may start soon.
     fn ask_servers(&self, item: archive_org::Item) {
         let identifier = item.identifier().to_string();
@@ -907,13 +877,10 @@ fn emit(progress: &Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>, update: Progress
 #[allow(clippy::too_many_arguments)]
 async fn background(
     inner: Weak<Inner>,
-    query: SearchQuery,
+    merge: OwnedMergeContext,
     rank_for: Arc<dyn Fn() -> Profile + Send + Sync>,
-    terms: Terms,
     runs: Vec<Run>,
     started: Instant,
-    archive_org: ArchiveOrg,
-    priority: CheckPriority,
     progress: Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>,
     mut last: Snapshot,
     mut landed: watch::Receiver<u64>,
@@ -924,17 +891,7 @@ async fn background(
     loop {
         let Some(inner) = inner.upgrade() else { break };
         let elapsed = millis(started.elapsed());
-        let Merged { result, linked, states, covered } = MergeContext {
-            query: &query,
-            terms: &terms,
-            runs: &runs,
-            checks: &inner.checks,
-            locators: &inner.locators,
-            buckets: &inner.buckets,
-            archive_org,
-            priority,
-        }
-        .merge(rank_for(), elapsed);
+        let Merged { result, linked, states, covered } = merge.merge(&inner, &runs, rank_for(), elapsed);
         if last.checks != states || result_changed(&last.result, &result) {
             inner.cache.remember(inner.saved_links(linked));
             last = Snapshot { result: result.clone(), checks: states.clone() };
@@ -967,11 +924,7 @@ fn locator_keys(runs: &[Run]) -> HashSet<LocatorKey> {
 }
 
 fn result_changed(last: &SearchResult, result: &SearchResult) -> bool {
-    last.query != result.query
-        || last.releases != result.releases
-        || last.total != result.total
-        || last.hidden_adult != result.hidden_adult
-        || last.sources != result.sources
+    *last != SearchResult { elapsed_ms: last.elapsed_ms, ..result.clone() }
 }
 
 fn millis(d: Duration) -> u32 {

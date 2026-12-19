@@ -85,18 +85,10 @@ fn assemble_using(
     buckets: &SaturationBuckets,
     archive_org: ArchiveOrg,
 ) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    let merged = MergeContext {
-        query,
-        terms,
-        runs,
-        checks,
-        locators,
-        buckets,
-        archive_org,
-        priority: CheckPriority::Background,
-    }
-    .merge(profile, elapsed_ms)
-    .checked()?;
+    let merged =
+        MergeContext { query, terms, checks, locators, buckets, archive_org, priority: CheckPriority::Background }
+            .merge(runs, profile, elapsed_ms)
+            .checked()?;
     Ok((merged.result, merged.linked, merged.states))
 }
 

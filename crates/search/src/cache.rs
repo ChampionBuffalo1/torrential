@@ -3,13 +3,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared};
+use futures_util::future::BoxFuture;
 use tokio::time::Instant;
 use torrential_core::metrics::{self, CacheEvent, SearchCached, SearchOutcome};
 use torrential_core::{HexPrefix, Release, ReleaseId};
 
 use crate::assemble::Answer;
-use crate::flight::SingleFlight;
+use crate::flight::{FlightFuture, SingleFlight};
 use crate::observation::Observation;
 use crate::sources::{Failure, SavedLink};
 
@@ -39,8 +39,6 @@ pub struct ResultCache {
     state: Arc<Mutex<State>>,
     locators: crate::locator::LocatorCache,
 }
-
-type FlightFuture = Shared<BoxFuture<'static, FetchedAnswer>>;
 
 #[derive(Default)]
 struct State {
@@ -207,7 +205,6 @@ impl ResultCache {
         fetch: impl FnOnce() -> BoxFuture<'static, FetchedAnswer>,
     ) -> (Answer, bool) {
         let now = Instant::now();
-        let mut fetch = Some(fetch);
         let plan = {
             let mut state = self.lock();
             if !fresh {
@@ -233,7 +230,7 @@ impl ResultCache {
                     Cached::Stale(rows) => {
                         metrics::title_cache_event(CacheEvent::StaleServe);
                         if state.flights.join(&key).is_none() {
-                            let fetch = (fetch.take().expect("a fetch for a background refresh"))();
+                            let fetch = fetch();
                             metrics::title_cache_event(CacheEvent::RefreshStart);
                             let _ = self.start_flight(&mut state, &key, fetch, true);
                         }
@@ -263,7 +260,7 @@ impl ResultCache {
                 if !fresh {
                     metrics::title_cache_event(CacheEvent::Miss);
                 }
-                let fetch = (fetch.take().expect("a fetch for a new lookup"))();
+                let fetch = fetch();
                 (self.start_flight(&mut state, &key, fetch, false), true)
             };
             (shared, leader)
@@ -317,7 +314,7 @@ impl ResultCache {
         key: &AnswerKey,
         fetch: BoxFuture<'static, FetchedAnswer>,
         background: bool,
-    ) -> FlightFuture {
+    ) -> FlightFuture<FetchedAnswer> {
         let weak = Arc::downgrade(&self.state);
         let store_key = key.clone();
         let source = key.source.clone();
