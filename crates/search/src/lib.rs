@@ -43,7 +43,7 @@ use torrential_core::metrics::{self, SearchCached, SearchOutcome};
 use torrential_core::{Error, ErrorCode, Profile, Release, ReleaseId, SearchQuery, SearchResult, text};
 use url::Url;
 
-use crate::assemble::{Answer, Linked, MergeContext, Merged, Run, vet};
+use crate::assemble::{Answer, Linked, MergeContext, Merged, OwnedMergeContext, Run, vet};
 use crate::cache::AnswerKey;
 pub use crate::cache::ResultCache;
 pub use crate::http::Fetched;
@@ -370,8 +370,26 @@ impl Search {
         let mut runs: Vec<Option<Run>> = vec![None; selected.len() * texts.len()];
         let checks = &self.inner.checks;
         let archive_org = self.inner.archive_org;
+        let merge = MergeContext { query, terms, checks, archive_org, priority };
         let mut landed = checks.subscribe();
         let mut last_states: Option<CheckStates> = None;
+        let report = |runs: &[Option<Run>], check_only: bool, last_states: &mut Option<CheckStates>| {
+            let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
+            let elapsed = millis(started.elapsed());
+            let Merged { result, linked, states, .. } = merge.merge(&answered_runs, rank_for(), elapsed);
+            if check_only && last_states.as_ref() == Some(&states) {
+                return;
+            }
+            cache.remember(self.inner.saved_links(linked));
+            let pending: Vec<String> = selected
+                .iter()
+                .zip(runs.chunks(texts.len()))
+                .filter(|(_, runs)| runs.iter().any(Option::is_none))
+                .map(|(s, _)| s.meta.name.clone())
+                .collect();
+            emit(&progress, Progress { result, pending, checks: states.clone(), check_only });
+            *last_states = Some(states);
+        };
         while !lookups.is_empty() {
             let (mut answer, mut check_landing): (Option<Option<(usize, Run)>>, Option<bool>) = (None, None);
             tokio::select! {
@@ -383,22 +401,7 @@ impl Search {
                 if !changed {
                     break;
                 }
-                let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
-                let elapsed = millis(started.elapsed());
-                let Merged { result, linked, states, .. } =
-                    MergeContext { query, terms, runs: &answered_runs, checks, archive_org, priority }
-                        .merge(rank_for(), elapsed);
-                if last_states.as_ref() != Some(&states) {
-                    cache.remember(self.inner.saved_links(linked));
-                    let pending: Vec<String> = selected
-                        .iter()
-                        .zip(runs.chunks(texts.len()))
-                        .filter(|(_, runs)| runs.iter().any(Option::is_none))
-                        .map(|(s, _)| s.meta.name.clone())
-                        .collect();
-                    emit(&progress, Progress { result, pending, checks: states.clone(), check_only: true });
-                    last_states = Some(states);
-                }
+                report(&runs, true, &mut last_states);
                 continue;
             }
             let Some(answer) = answer else { break };
@@ -410,29 +413,13 @@ impl Search {
                 runs[index] = Some(run);
             }
             if !lookups.is_empty() {
-                let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
-                let elapsed = millis(started.elapsed());
-                let Merged { result, linked, states, .. } =
-                    MergeContext { query, terms, runs: &answered_runs, checks, archive_org, priority }
-                        .merge(rank_for(), elapsed);
-                cache.remember(self.inner.saved_links(linked));
-                let pending: Vec<String> = selected
-                    .iter()
-                    .zip(runs.chunks(texts.len()))
-                    .filter(|(_, runs)| runs.iter().any(Option::is_none))
-                    .map(|(s, _)| s.meta.name.clone())
-                    .collect();
-                emit(&progress, Progress { result, pending, checks: states.clone(), check_only: false });
-                last_states = Some(states);
+                report(&runs, false, &mut last_states);
             }
         }
         let runs: Vec<Run> = runs.into_iter().flatten().collect();
         if query.wanted.is_some() {
             let elapsed = millis(started.elapsed());
-            let Merged { result, linked, states, covered } =
-                MergeContext { query, terms, runs: &runs, checks, archive_org, priority }
-                    .merge(rank_for(), elapsed)
-                    .checked()?;
+            let Merged { result, linked, states, covered } = merge.merge(&runs, rank_for(), elapsed).checked()?;
             cache.remember(self.inner.saved_links(linked));
             let snapshot = Snapshot { result, checks: states };
             if !covered {
@@ -444,13 +431,10 @@ impl Search {
                 let progress = progress.clone();
                 tokio::spawn(background(
                     inner,
-                    query,
+                    OwnedMergeContext { query, terms, archive_org, priority },
                     rank_for,
-                    terms,
                     runs,
                     started,
-                    archive_org,
-                    priority,
                     progress,
                     snapshot.checks.clone(),
                     landed,
@@ -461,8 +445,7 @@ impl Search {
         let background_end = deadline + live::WITHIN;
         loop {
             let elapsed = millis(started.elapsed());
-            let Merged { result, linked, states, covered } =
-                MergeContext { query, terms, runs: &runs, checks, archive_org, priority }.merge(rank_for(), elapsed);
+            let Merged { result, linked, states, covered } = merge.merge(&runs, rank_for(), elapsed);
             let changed = last_states.as_ref() != Some(&states);
             let checking =
                 !covered || last_states.as_ref().is_some_and(|last| last.values().any(|info| info.in_flight()));
@@ -483,10 +466,7 @@ impl Search {
             }
         }
         let elapsed = millis(started.elapsed());
-        let Merged { result, linked, states, .. } =
-            MergeContext { query, terms, runs: &runs, checks, archive_org, priority }
-                .merge(rank_for(), elapsed)
-                .checked()?;
+        let Merged { result, linked, states, .. } = merge.merge(&runs, rank_for(), elapsed).checked()?;
         cache.remember(self.inner.saved_links(linked));
         Ok(Snapshot { result, checks: states })
     }
@@ -676,13 +656,10 @@ fn emit(progress: &Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>, update: Progress
 #[allow(clippy::too_many_arguments)]
 async fn background(
     inner: Weak<Inner>,
-    query: SearchQuery,
+    merge: OwnedMergeContext,
     rank_for: Arc<dyn Fn() -> Profile + Send + Sync>,
-    terms: Terms,
     runs: Vec<Run>,
     started: Instant,
-    archive_org: ArchiveOrg,
-    priority: CheckPriority,
     progress: Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>,
     mut last: CheckStates,
     mut landed: watch::Receiver<u64>,
@@ -691,9 +668,7 @@ async fn background(
     loop {
         let Some(inner) = inner.upgrade() else { break };
         let elapsed = millis(started.elapsed());
-        let Merged { result, linked, states, covered } =
-            MergeContext { query: &query, terms: &terms, runs: &runs, checks: &inner.checks, archive_org, priority }
-                .merge(rank_for(), elapsed);
+        let Merged { result, linked, states, covered } = merge.merge(&inner.checks, &runs, rank_for(), elapsed);
         if last != states {
             inner.cache.remember(inner.saved_links(linked));
             emit(&progress, Progress { result, pending: Vec::new(), checks: states.clone(), check_only: true });

@@ -60,8 +60,8 @@ fn assemble(
     checks: &Checks,
     archive_org: ArchiveOrg,
 ) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    let merged = MergeContext { query, terms, runs, checks, archive_org, priority: CheckPriority::Background }
-        .merge(profile, elapsed_ms)
+    let merged = MergeContext { query, terms, checks, archive_org, priority: CheckPriority::Background }
+        .merge(runs, profile, elapsed_ms)
         .checked()?;
     Ok((merged.result, merged.linked, merged.states))
 }
