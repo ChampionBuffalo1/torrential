@@ -97,10 +97,7 @@ impl MergeContext<'_> {
         }
         let (mut kept, hidden_adult) = filter(candidates, query, archive_org, counted);
         for c in &mut kept {
-            let Some(title) = &mut c.title else { continue };
-            let unverified = !(c.verified || c.network_down);
-            let previous = buckets.bucket(c.release.id);
-            title.saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
+            set_saturation(c, buckets, false);
         }
         rank::rank(&mut kept, query.sort, &profile);
         let selected = select_checks(&kept, query, checks, &profile);
@@ -134,7 +131,7 @@ impl MergeContext<'_> {
             c.network_down = down;
             c.verified = verified(c, checks);
             refresh_swarm(c, counted);
-            remember_saturation(c, buckets);
+            set_saturation(c, buckets, true);
         }
         rank::rank(&mut kept, query.sort, &profile);
         let covered = !checks.enabled()
@@ -681,12 +678,12 @@ fn refresh_swarm(c: &mut Candidate, counted: bool) {
 
 /// Sets the candidate's bitrate-scaled swarm bucket, remembering verified evidence for hysteresis
 /// on later checks so a count near an edge does not swap releases between refreshes.
-fn remember_saturation(c: &mut Candidate, buckets: &SaturationBuckets) {
+fn set_saturation(c: &mut Candidate, buckets: &SaturationBuckets, remember: bool) {
     let Some(title) = &mut c.title else { return };
     let unverified = !(c.verified || c.network_down);
     let previous = buckets.bucket(c.release.id);
     let saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
-    if !unverified {
+    if remember && !unverified {
         buckets.remember(c.release.id, saturation);
     }
     title.saturation = saturation;

@@ -134,7 +134,7 @@ impl CheckState {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CheckInfo {
     pub state: CheckState,
-    /// Lawful, known-private, checks off, or a fresh non-unreachable live result.
+    /// Lawful, known-private, checks off, or fresh live evidence.
     pub verified: bool,
     /// Every checkable release was unreachable, so the indexer counts stand as a fallback.
     pub network_down: bool,
@@ -425,7 +425,7 @@ fn pump(shared: &Arc<Pool>, state: &mut Schedule) {
 }
 
 fn kept_for(live: Live) -> Duration {
-    if live == Live::Unreachable { UNREACHABLE_FOR } else { KEPT_FOR }
+    if live_evidence(live) { KEPT_FOR } else { UNREACHABLE_FOR }
 }
 
 /// The most seeders any of `trackers` reports for `id`, else what the DHT knows, by [`WITHIN`].
