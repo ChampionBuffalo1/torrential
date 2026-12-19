@@ -216,11 +216,15 @@ struct OwnedMergeContext {
     query: SearchQuery,
     terms: Terms,
     priority: CheckPriority,
+    runs: Vec<Run>,
+    started: Instant,
+    rank_for: Arc<dyn Fn() -> Profile + Send + Sync>,
 }
 
 impl OwnedMergeContext {
-    fn merge(&self, inner: &Inner, runs: &[Run], profile: Profile, elapsed_ms: u32) -> Merged {
-        inner.merge_context(&self.query, &self.terms, self.priority).merge(runs, profile, elapsed_ms)
+    fn merge(&self, inner: &Inner) -> Merged {
+        let elapsed_ms = millis(self.started.elapsed());
+        inner.merge_context(&self.query, &self.terms, self.priority).merge(&self.runs, (self.rank_for)(), elapsed_ms)
     }
 }
 
@@ -434,22 +438,17 @@ impl Search {
         // By source, then by text, so runs merge in the same order however they finish.
         let mut lookups: FuturesUnordered<_> = lookups.collect();
         let mut runs: Vec<Option<Run>> = vec![None; selected.len() * texts.len()];
-        let checks = &self.inner.checks;
         let locators = &self.inner.locators;
         let merge = self.inner.merge_context(query, terms, priority);
-        let mut landed = checks.subscribe();
+        let mut landed = self.inner.checks.subscribe();
         let mut locator_landed = locators.subscribe();
-        let mut last_states: Option<CheckStates> = None;
-        let mut last_result: Option<SearchResult> = None;
-        let report = |runs: &[Option<Run>],
-                      check_only: bool,
-                      last_states: &mut Option<CheckStates>,
-                      last_result: &mut Option<SearchResult>| {
+        let mut last: Option<Snapshot> = None;
+        let report = |runs: &[Option<Run>], check_only: bool, last: &mut Option<Snapshot>| {
             let answered_runs: Vec<Run> = runs.iter().flatten().cloned().collect();
             let elapsed = millis(started.elapsed());
             let Merged { result, linked, states, .. } = merge.merge(&answered_runs, rank_for(), elapsed);
-            let changed = last_states.as_ref() != Some(&states)
-                || last_result.as_ref().is_none_or(|last| result_changed(last, &result));
+            let changed =
+                last.as_ref().is_none_or(|last| last.checks != states || result_changed(&last.result, &result));
             if check_only && !changed {
                 return;
             }
@@ -460,32 +459,23 @@ impl Search {
                 .filter(|(_, runs)| runs.iter().any(Option::is_none))
                 .map(|(s, _)| s.meta.name.clone())
                 .collect();
-            *last_states = Some(states.clone());
-            *last_result = Some(result.clone());
+            *last = Some(Snapshot { result: result.clone(), checks: states.clone() });
             emit(&progress, Progress { result, pending, checks: states, check_only });
         };
         while !lookups.is_empty() {
-            let (mut answer, mut check_landing, mut locator_landing): (
-                Option<Option<(usize, Run)>>,
-                Option<bool>,
-                bool,
-            ) = (None, None, false);
+            let mut answer: Option<Option<(usize, Run)>> = None;
+            let mut landing: Option<bool> = None;
             tokio::select! {
                 biased;
                 next = lookups.next() => answer = Some(next),
-                changed = landed.changed(), if last_states.is_some() => check_landing = Some(changed.is_ok()),
-                changed = locator_landed.changed(), if last_states.is_some() => {
-                    if changed.is_err() {
-                        break;
-                    }
-                    locator_landing = true;
-                }
+                changed = landed.changed(), if last.is_some() => landing = Some(changed.is_ok()),
+                changed = locator_landed.changed(), if last.is_some() => landing = Some(changed.is_ok()),
             }
-            if check_landing.is_some() || locator_landing {
-                if check_landing == Some(false) {
+            if let Some(ok) = landing {
+                if !ok {
                     break;
                 }
-                report(&runs, true, &mut last_states, &mut last_result);
+                report(&runs, true, &mut last);
                 continue;
             }
             let Some(answer) = answer else { break };
@@ -497,7 +487,7 @@ impl Search {
                 runs[index] = Some(run);
             }
             if !lookups.is_empty() {
-                report(&runs, false, &mut last_states, &mut last_result);
+                report(&runs, false, &mut last);
             }
         }
         let runs: Vec<Run> = runs.into_iter().flatten().collect();
@@ -511,22 +501,10 @@ impl Search {
             let keys = locator_keys(&runs);
             if !covered || locators.in_flight_for(&keys) || locator_changed {
                 let inner = Arc::downgrade(&self.inner);
-                let query = query.clone();
-                let terms = terms.clone();
-                let runs = runs.clone();
-                let rank_for = rank_for.clone();
+                let ctx =
+                    OwnedMergeContext { query: query.clone(), terms: terms.clone(), priority, runs, started, rank_for };
                 let progress = progress.clone();
-                tokio::spawn(background(
-                    inner,
-                    OwnedMergeContext { query, terms, priority },
-                    rank_for,
-                    runs,
-                    started,
-                    progress,
-                    snapshot.clone(),
-                    landed,
-                    locators.subscribe(),
-                ));
+                tokio::spawn(background(inner, ctx, progress, snapshot.clone(), landed, locators.subscribe()));
             }
             return Ok(snapshot);
         }
@@ -534,16 +512,14 @@ impl Search {
         loop {
             let elapsed = millis(started.elapsed());
             let Merged { result, linked, states, covered } = merge.merge(&runs, rank_for(), elapsed);
-            let changed = last_states.as_ref() != Some(&states);
+            let changed = last.as_ref().is_none_or(|last| last.checks != states);
             let checking =
-                !covered || last_states.as_ref().is_some_and(|last| last.values().any(|info| info.in_flight()));
+                !covered || last.as_ref().is_some_and(|last| last.checks.values().any(|info| info.in_flight()));
             if changed && checking {
                 cache.remember(self.inner.saved_links(linked));
-                emit(
-                    &progress,
-                    Progress { result, pending: Vec::new(), checks: states.clone(), check_only: last_states.is_some() },
-                );
-                last_states = Some(states);
+                let check_only = last.is_some();
+                last = Some(Snapshot { result: result.clone(), checks: states.clone() });
+                emit(&progress, Progress { result, pending: Vec::new(), checks: states, check_only });
             }
             if covered || Instant::now() >= background_end {
                 break;
@@ -874,24 +850,19 @@ fn emit(progress: &Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>, update: Progress
 
 /// Keeps ranking and caching a title's results as its background checks land, until its checked
 /// candidates are covered or the background cap passes.
-#[allow(clippy::too_many_arguments)]
 async fn background(
     inner: Weak<Inner>,
-    merge: OwnedMergeContext,
-    rank_for: Arc<dyn Fn() -> Profile + Send + Sync>,
-    runs: Vec<Run>,
-    started: Instant,
+    ctx: OwnedMergeContext,
     progress: Arc<Mutex<Box<dyn FnMut(Progress) + Send>>>,
     mut last: Snapshot,
     mut landed: watch::Receiver<u64>,
     mut locator_landed: watch::Receiver<u64>,
 ) {
-    let end = started + BACKGROUND_CHECKS_FOR;
-    let keys = locator_keys(&runs);
+    let end = ctx.started + BACKGROUND_CHECKS_FOR;
+    let keys = locator_keys(&ctx.runs);
     loop {
         let Some(inner) = inner.upgrade() else { break };
-        let elapsed = millis(started.elapsed());
-        let Merged { result, linked, states, covered } = merge.merge(&inner, &runs, rank_for(), elapsed);
+        let Merged { result, linked, states, covered } = ctx.merge(&inner);
         if last.checks != states || result_changed(&last.result, &result) {
             inner.cache.remember(inner.saved_links(linked));
             last = Snapshot { result: result.clone(), checks: states.clone() };
