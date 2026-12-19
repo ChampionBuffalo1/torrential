@@ -8,7 +8,9 @@ use tokio::net::TcpListener;
 use torrential_core::error::Details;
 use torrential_core::title::{Namesakes, Wanted};
 use torrential_core::{Category, ErrorCode, Flag, HexPrefix, SearchQuery, SourceOutcome};
-use torrential_search::{Fetched, Privacy, Progress, ResultCache, SavedLink, Search, SearchConfig, TorznabConfig};
+use torrential_search::{
+    CheckPriority, Fetched, Privacy, Progress, ResultCache, SavedLink, Search, SearchConfig, TorznabConfig,
+};
 
 #[derive(Clone)]
 struct Reply {
@@ -483,9 +485,20 @@ async fn progress_shows_each_answer_and_the_final_ranking_is_unchanged() {
     let mut q = query("ubuntu", &sources);
     q.limit = 200;
     let streamed = Search::new(&server.config(&sources), ResultCache::new()).unwrap();
-    let mut updates: Vec<Progress> = Vec::new();
-
-    let last = streamed.search_with_progress(&q, || q.profile.clone(), |p| updates.push(p)).await.unwrap();
+    let updates = Arc::new(Mutex::new(Vec::<Progress>::new()));
+    let sink = updates.clone();
+    let profile = q.profile.clone();
+    let last = streamed
+        .search_with_checks(
+            &q,
+            move || profile.clone(),
+            move |p| sink.lock().unwrap().push(p),
+            CheckPriority::Background,
+        )
+        .await
+        .unwrap()
+        .result;
+    let updates = updates.lock().unwrap().clone();
     let whole = Search::new(&server.config(&sources), ResultCache::new()).unwrap().search(&q).await.unwrap();
 
     let seen: Vec<String> = updates
@@ -534,9 +547,20 @@ async fn a_title_searches_each_of_its_queries_and_reports_each_source_that_lists
     };
     let q = SearchQuery { wanted: Some(wanted), ..query("night of the living dead", &sources) };
     let search = Search::new(&server.config(&sources), ResultCache::new()).unwrap();
-    let mut updates: Vec<Progress> = Vec::new();
-
-    let result = search.search_with_progress(&q, || q.profile.clone(), |p| updates.push(p)).await.unwrap();
+    let updates = Arc::new(Mutex::new(Vec::<Progress>::new()));
+    let sink = updates.clone();
+    let profile = q.profile.clone();
+    let result = search
+        .search_with_checks(
+            &q,
+            move || profile.clone(),
+            move |p| sink.lock().unwrap().push(p),
+            CheckPriority::Background,
+        )
+        .await
+        .unwrap()
+        .result;
+    let updates = updates.lock().unwrap().clone();
 
     let spans: Vec<(&str, String)> =
         result.releases.iter().map(|r| (r.name.as_str(), r.span.map(|s| s.to_string()).unwrap_or_default())).collect();

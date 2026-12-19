@@ -51,6 +51,21 @@ fn failed(source: &Arc<SourceMeta>, failure: Failure) -> Run {
     Run { source: source.clone(), answer: Answer::Failed(failure), elapsed_ms: 6000 }
 }
 
+fn assemble(
+    query: &SearchQuery,
+    profile: Profile,
+    terms: &Terms,
+    runs: &[Run],
+    elapsed_ms: u32,
+    checks: &Checks,
+    archive_org: ArchiveOrg,
+) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
+    let merged = MergeContext { query, terms, checks, archive_org, priority: CheckPriority::Background }
+        .merge(runs, profile, elapsed_ms)
+        .checked()?;
+    Ok((merged.result, merged.linked, merged.states))
+}
+
 fn search(query: &SearchQuery, runs: &[Run]) -> SearchResult {
     assemble(query, query.profile.clone(), &Terms::parse(&query.text), runs, 1200, &Checks::off(), ArchiveOrg::On)
         .unwrap()
@@ -443,7 +458,7 @@ async fn lawful_private_and_locator_rows_are_uncheckable() {
     .unwrap();
     assert_eq!(result.releases.len(), 3);
     for release in &result.releases {
-        assert_eq!(states.get(&release.id), Some(&CheckState::Uncheckable), "{}", release.name);
+        assert_eq!(states.get(&release.id).map(|info| info.state), Some(CheckState::Uncheckable), "{}", release.name);
     }
 }
 
@@ -1592,7 +1607,7 @@ fn live_counts_rank_in_place_of_the_indexers_unless_no_swarm_answered() {
         let (result, _, states) =
             assemble(&q, Profile::default(), &Terms::parse(&q.text), &runs, 0, checks, ArchiveOrg::On).unwrap();
         let rows = result.releases.iter().map(|r| (r.seeders, r.live)).collect::<Vec<_>>();
-        let states = result.releases.iter().map(|r| states[&r.id]).collect::<Vec<_>>();
+        let states = result.releases.iter().map(|r| states[&r.id].state).collect::<Vec<_>>();
         (rows, states)
     };
 
@@ -1795,6 +1810,115 @@ fn archive_org_items_that_are_not_the_film_rank_last_and_say_why() {
         ],
         "an item that is likely not the film goes after every other"
     );
+}
+
+#[tokio::test]
+async fn unverified_counts_are_capped_and_rank_just_below_verified_ones() {
+    let checks = Checks::new(5, crate::http::Http::new().unwrap());
+    let id = |hash: u8| TorrentId::from_bytes([hash; 20]);
+    let raw = video(0x81, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(100), 3 * GB);
+    let verified = video(0x82, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(8), 3 * GB);
+    let zero = video(0x83, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(100), 3 * GB);
+    checks.taken(id(0x82), Live::Trackers { seeders: 12, leechers: 3 });
+    checks.taken(id(0x83), Live::Trackers { seeders: 0, leechers: 5 });
+    let q = for_title(&night(Namesakes::Leading, 1968), Profile::default());
+    let (result, _, states) = assemble(
+        &q,
+        Profile::default(),
+        &Terms::parse(&q.text),
+        &[fresh(&knaben(), vec![raw, verified, zero])],
+        0,
+        &checks,
+        ArchiveOrg::On,
+    )
+    .unwrap();
+    let order: Vec<u8> = result
+        .releases
+        .iter()
+        .map(|r| match r.id {
+            ReleaseId::Torrent(id) => *id.as_bytes().first().unwrap(),
+            ReleaseId::Locator(_) => 0,
+        })
+        .collect();
+    assert_eq!(order, [0x82, 0x81, 0x83], "verified Fair, unverified capped Fair, checked zero low tier");
+    let info = |hash: u8| states[&ReleaseId::Torrent(id(hash))];
+    assert!(info(0x82).verified && info(0x82).state == CheckState::Positive);
+    assert!(!info(0x81).verified, "an unchecked indexer count is unverified");
+    assert_eq!(info(0x81).state, CheckState::Counting);
+    assert!(info(0x83).verified, "zero-with-leechers is a fresh checked dead observation");
+    let swarm = |hash: u8| result.releases.iter().find(|r| r.id == ReleaseId::Torrent(id(hash))).unwrap().swarm;
+    assert_eq!((swarm(0x82), swarm(0x81), swarm(0x83)), (Some(Swarm::Fair), Some(Swarm::Fair), Some(Swarm::Unknown)));
+}
+
+#[tokio::test]
+async fn lawful_private_unreachable_and_checks_off_evidence() {
+    let q = for_title(&night(Namesakes::Leading, 1968), Profile::default());
+    let terms = Terms::parse(&q.text);
+    let id = |hash: u8| TorrentId::from_bytes([hash; 20]);
+    let private = source("private", 8, false, Privacy::Private);
+    let mut lawful_row = video(0x71, "Night of the Living Dead (1968)", None, 2 * GB);
+    lawful_row.flags.insert(Flag::PublicDomain);
+    let private_row = video(0x72, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(40), 3 * GB);
+    let public_row = video(0x73, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(40), 3 * GB);
+
+    let checks = Checks::new(5, crate::http::Http::new().unwrap());
+    let (_, _, states) = assemble(
+        &q,
+        Profile::default(),
+        &terms,
+        &[fresh(&archive(), vec![lawful_row.clone()]), fresh(&private, vec![private_row.clone()])],
+        0,
+        &checks,
+        ArchiveOrg::On,
+    )
+    .unwrap();
+    assert!(states[&ReleaseId::Torrent(id(0x71))].verified, "lawful/public-domain is verified");
+    assert!(states[&ReleaseId::Torrent(id(0x72))].verified, "known-private indexer count is verified");
+    assert_eq!(states[&ReleaseId::Torrent(id(0x72))].state, CheckState::Uncheckable);
+    assert!(checks.started().is_empty(), "lawful and private rows are not checked");
+
+    let checks = Checks::new(5, crate::http::Http::new().unwrap());
+    checks.taken(id(0x73), Live::Unreachable);
+    let (result, _, states) = assemble(
+        &q,
+        Profile::default(),
+        &terms,
+        &[fresh(&knaben(), vec![public_row.clone()])],
+        0,
+        &checks,
+        ArchiveOrg::On,
+    )
+    .unwrap();
+    let info = states[&ReleaseId::Torrent(id(0x73))];
+    assert!(!info.verified && info.network_down, "all-unreachable falls back but Unreachable is not verified");
+    assert_eq!(info.state, CheckState::Unreachable);
+    assert_eq!(result.releases[0].swarm, Some(Swarm::Strong), "network-down lets indexer counts stand");
+
+    let unreachable = video(0x74, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(40), 3 * GB);
+    let positive = video(0x75, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(8), 3 * GB);
+    let checks = Checks::new(5, crate::http::Http::new().unwrap());
+    checks.taken(id(0x74), Live::Unreachable);
+    checks.taken(id(0x75), Live::Trackers { seeders: 12, leechers: 0 });
+    let (result, _, states) = assemble(
+        &q,
+        Profile::default(),
+        &terms,
+        &[fresh(&knaben(), vec![unreachable, positive])],
+        0,
+        &checks,
+        ArchiveOrg::On,
+    )
+    .unwrap();
+    let info = states[&ReleaseId::Torrent(id(0x74))];
+    assert!(!info.verified && !info.network_down, "mixed evidence keeps Unreachable unverified");
+    let unreachable_swarm = result.releases.iter().find(|r| r.id == ReleaseId::Torrent(id(0x74))).unwrap().swarm;
+    assert_eq!(unreachable_swarm, Some(Swarm::Weak), "Unreachable keeps its Weak cap");
+
+    let checks = Checks::new(0, crate::http::Http::new().unwrap());
+    let (_, _, states) =
+        assemble(&q, Profile::default(), &terms, &[fresh(&knaben(), vec![public_row])], 0, &checks, ArchiveOrg::On)
+            .unwrap();
+    assert!(states[&ReleaseId::Torrent(id(0x73))].verified, "live_checks 0 trusts indexer counts");
 }
 
 #[test]

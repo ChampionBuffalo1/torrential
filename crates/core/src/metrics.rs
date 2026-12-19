@@ -15,6 +15,7 @@ pub const SEARCH_DURATION_SECONDS: &str = "torrential_search_duration_seconds";
 pub const SEARCH_TOTAL: &str = "torrential_search_total";
 pub const LIVE_CHECK_DURATION_SECONDS: &str = "torrential_live_check_duration_seconds";
 pub const LIVE_CHECKS_TOTAL: &str = "torrential_live_checks_total";
+pub const LIVE_CHECK_QUEUE_TOTAL: &str = "torrential_live_check_queue_total";
 pub const TRACKER_SCRAPES_TOTAL: &str = "torrential_tracker_scrapes_total";
 pub const TRACKER_ZERO_SUPPRESSION_TOTAL: &str = "torrential_tracker_zero_suppression_total";
 pub const DHT_PEERS: &str = "torrential_dht_peers";
@@ -170,6 +171,13 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "Live swarm check outcomes.",
         labels: &["kind", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: LIVE_CHECK_QUEUE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Live swarm checks queued and dropped by priority.",
+        labels: &["event", "priority"],
         buckets: &[],
     },
     Metric {
@@ -769,6 +777,38 @@ impl LiveOutcome {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LiveQueueEvent {
+    Queued,
+    Dropped,
+}
+
+impl LiveQueueEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Dropped => "dropped",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LivePriority {
+    Play,
+    Prefetch,
+    Background,
+}
+
+impl LivePriority {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Play => "play",
+            Self::Prefetch => "prefetch",
+            Self::Background => "background",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrackerProtocol {
     Udp,
     Http,
@@ -1135,6 +1175,10 @@ pub fn live_check(kind: LiveKind, outcome: LiveOutcome, secs: f64) {
     )
     .record(secs);
     metrics::counter!(LIVE_CHECKS_TOTAL, "kind" => kind.as_str(), "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn live_check_queue(event: LiveQueueEvent, priority: LivePriority) {
+    metrics::counter!(LIVE_CHECK_QUEUE_TOTAL, "event" => event.as_str(), "priority" => priority.as_str()).increment(1);
 }
 
 pub fn tracker_scrape(protocol: TrackerProtocol, outcome: TrackerOutcome) {

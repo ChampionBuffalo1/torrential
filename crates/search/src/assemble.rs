@@ -10,7 +10,7 @@ use torrential_core::{
 };
 
 use crate::classify;
-use crate::live::{CheckState, Checks, order_trackers};
+use crate::live::{CheckInfo, CheckPriority, CheckState, Checks, order_trackers};
 use crate::observation::{Identity, Item, Observation, VideoFile, build_magnet};
 use crate::rank::{self, FAKE_MBPS};
 use crate::sources::{Failure, SourceMeta};
@@ -18,6 +18,8 @@ use crate::terms::{Relevance, Terms};
 use crate::{ArchiveOrg, CheckStates, Privacy};
 
 const MAX_TRACKERS: usize = 32;
+/// A title's burst checks as many candidates as it can show, up to this bound.
+const TITLE_CHECKS: usize = 10;
 
 #[derive(Clone)]
 pub(crate) struct Run {
@@ -41,61 +43,84 @@ pub(crate) fn vet(terms: &Terms, rows: Vec<Observation>) -> Result<Vec<Observati
 
 pub(crate) type Linked = (Release, Option<String>);
 
-pub(crate) fn assemble(
-    query: &SearchQuery,
-    profile: Profile,
-    terms: &Terms,
-    runs: &[Run],
-    elapsed_ms: u32,
-    checks: &Checks,
-    archive_org: ArchiveOrg,
-) -> Result<(SearchResult, Vec<Linked>, CheckStates), Error> {
-    let (result, linked, states) = merged(query, profile, terms, runs, elapsed_ms, checks, archive_org);
-    if !result.sources.iter().any(|r| r.outcome.is_ok()) {
-        return Err(all_failed(result.sources));
-    }
-    Ok((result, linked, states))
+/// The parts of a merge fixed for the whole search.
+pub(crate) struct MergeContext<'a> {
+    pub query: &'a SearchQuery,
+    pub terms: &'a Terms,
+    pub checks: &'a Checks,
+    pub archive_org: ArchiveOrg,
+    pub priority: CheckPriority,
 }
 
-pub(crate) fn merged(
-    query: &SearchQuery,
-    profile: Profile,
-    terms: &Terms,
-    runs: &[Run],
-    elapsed_ms: u32,
-    checks: &Checks,
-    archive_org: ArchiveOrg,
-) -> (SearchResult, Vec<Linked>, CheckStates) {
-    let mut runs: Vec<&Run> = runs.iter().collect();
-    runs.sort_by(|a, b| (a.source.authority, &a.source.name).cmp(&(b.source.authority, &b.source.name)));
-    let sources: Vec<SourceReport> = runs.chunk_by(|a, b| a.source.name == b.source.name).map(report).collect();
-    let sightings = runs.iter().flat_map(|run| {
-        let rows: &[Observation] = match &run.answer {
-            Answer::Fresh(rows) | Answer::Cached(rows) => rows,
-            Answer::Failed(_) => &[],
-        };
-        rows.iter().map(|row| (&*run.source, row))
-    });
-    let mut candidates = merge(sightings, terms);
-    let counted = live(&mut candidates, checks);
-    let (mut kept, hidden_adult) = filter(candidates, query, archive_org, counted);
-    rank::rank(&mut kept, query.sort, &profile);
-    for c in kept.iter().filter(|c| !c.lawful && c.privacy != Privacy::Private).take(checks.top) {
-        if let ReleaseId::Torrent(id) = c.release.id {
-            let trackers: &[String] = if c.privacy == Privacy::Public { &c.trackers } else { &[] };
-            checks.start(id, trackers);
+/// A merged search with what its results link to and what is known of their checks.
+pub(crate) struct Merged {
+    pub result: SearchResult,
+    pub linked: Vec<Linked>,
+    pub states: CheckStates,
+    pub covered: bool,
+}
+
+impl Merged {
+    /// The merged result, failing with `providers_unavailable` when no source answered.
+    pub(crate) fn checked(self) -> Result<Self, Error> {
+        if !self.result.sources.iter().any(|r| r.outcome.is_ok()) {
+            return Err(all_failed(self.result.sources));
         }
+        Ok(self)
     }
-    for c in &mut kept {
-        c.check = check_state(c, checks);
+}
+
+impl MergeContext<'_> {
+    pub(crate) fn merge(&self, runs: &[Run], profile: Profile, elapsed_ms: u32) -> Merged {
+        let &MergeContext { query, terms, checks, archive_org, priority } = self;
+        let mut runs: Vec<&Run> = runs.iter().collect();
+        runs.sort_by(|a, b| (a.source.authority, &a.source.name).cmp(&(b.source.authority, &b.source.name)));
+        let sources: Vec<SourceReport> = runs.chunk_by(|a, b| a.source.name == b.source.name).map(report).collect();
+        let sightings = runs.iter().flat_map(|run| {
+            let rows: &[Observation] = match &run.answer {
+                Answer::Fresh(rows) | Answer::Cached(rows) => rows,
+                Answer::Failed(_) => &[],
+            };
+            rows.iter().map(|row| (&*run.source, row))
+        });
+        let mut candidates = merge(sightings, terms);
+        let counted = live(&mut candidates, checks);
+        for c in &mut candidates {
+            c.check = check_state(c, checks);
+            c.verified = verified(c, checks);
+        }
+        let (mut kept, hidden_adult) = filter(candidates, query, archive_org, counted);
+        rank::rank(&mut kept, query.sort, &profile);
+        let selected = select_checks(&kept, query, checks, &profile);
+        for (rank, id) in selected.iter().enumerate() {
+            let Some(c) = kept.iter().find(|c| c.release.id == *id) else { continue };
+            let Some((torrent, trackers)) = check_target(c) else { continue };
+            let rank = u16::try_from(rank).unwrap_or(u16::MAX);
+            checks.start(torrent, trackers, priority, rank);
+        }
+        let down = network_down(&kept, counted, checks);
+        for c in &mut kept {
+            c.check = check_state(c, checks);
+            c.network_down = down;
+            c.verified = verified(c, checks);
+            refresh_swarm(c, counted);
+        }
+        rank::rank(&mut kept, query.sort, &profile);
+        let covered = !checks.enabled()
+            || selected
+                .iter()
+                .all(|id| kept.iter().find(|c| c.release.id == *id).is_none_or(|c| check_state(c, checks).settled()));
+        let total = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+        kept.truncate(query.limit.into());
+        let states: CheckStates = kept
+            .iter()
+            .map(|c| (c.release.id, CheckInfo { state: c.check, verified: c.verified, network_down: c.network_down }))
+            .collect();
+        let releases = kept.iter().map(Candidate::shown).collect();
+        let query = SearchQuery { profile, ..query.clone() };
+        let result = SearchResult { query, releases, total, hidden_adult, sources, elapsed_ms };
+        Merged { result, linked: kept.into_iter().map(|c| (c.release, c.private_url)).collect(), states, covered }
     }
-    let total = u32::try_from(kept.len()).unwrap_or(u32::MAX);
-    kept.truncate(query.limit.into());
-    let states: CheckStates = kept.iter().map(|c| (c.release.id, c.check)).collect();
-    let releases = kept.iter().map(Candidate::shown).collect();
-    let query = SearchQuery { profile, ..query.clone() };
-    let result = SearchResult { query, releases, total, hidden_adult, sources, elapsed_ms };
-    (result, kept.into_iter().map(|c| (c.release, c.private_url)).collect(), states)
 }
 
 /// What is known of a candidate's check: lawful, private-tracker, and locator rows are not
@@ -107,6 +132,65 @@ fn check_state(c: &Candidate, checks: &Checks) -> CheckState {
     match c.release.id {
         ReleaseId::Torrent(id) => checks.state(id),
         ReleaseId::Locator(_) => CheckState::Uncheckable,
+    }
+}
+
+/// Whether the candidate's evidence is trusted for the early-start gate.
+fn verified(c: &Candidate, checks: &Checks) -> bool {
+    let trusted =
+        c.lawful || c.release.flags.contains(&Flag::PublicDomain) || c.privacy == Privacy::Private || !checks.enabled();
+    CheckInfo::from_live(c.check, c.release.live, trusted, c.network_down).verified
+}
+
+/// Whether no swarm answered at all while a check was attempted, so the network is likely down.
+fn network_down(kept: &[Candidate], counted: bool, checks: &Checks) -> bool {
+    if counted || !checks.enabled() {
+        return false;
+    }
+    let mut in_flight = false;
+    let mut unreachable = false;
+    for c in kept.iter().filter(|c| checkable(c)) {
+        match check_state(c, checks) {
+            CheckState::Queued | CheckState::Counting => in_flight = true,
+            CheckState::Unreachable => unreachable = true,
+            _ => {}
+        }
+    }
+    !in_flight && unreachable
+}
+
+fn checkable(c: &Candidate) -> bool {
+    !c.lawful && c.privacy != Privacy::Private && matches!(c.release.id, ReleaseId::Torrent(_))
+}
+
+fn check_target(c: &Candidate) -> Option<(TorrentId, &[String])> {
+    if !checkable(c) {
+        return None;
+    }
+    let ReleaseId::Torrent(id) = c.release.id else { return None };
+    let trackers: &[String] = if c.privacy == Privacy::Public { &c.trackers } else { &[] };
+    Some((id, trackers))
+}
+
+/// The candidates a search checks now, in priority order. A title bursts over the union of its
+/// top results by current ranking and by ranking with the swarm key neutralized, up to its result
+/// limit; a generic search checks its top `live_checks` candidates.
+fn select_checks(kept: &[Candidate], query: &SearchQuery, checks: &Checks, profile: &Profile) -> Vec<ReleaseId> {
+    if !checks.enabled() {
+        return Vec::new();
+    }
+    if query.wanted.is_some() {
+        let limit = usize::from(query.limit).min(TITLE_CHECKS);
+        let neutral = rank::rank_neutral(kept, query.sort, profile);
+        let mut ids = Vec::new();
+        for c in kept.iter().take(limit).chain(neutral.iter().take(limit).map(|&index| &kept[index])) {
+            if !ids.contains(&c.release.id) {
+                ids.push(c.release.id);
+            }
+        }
+        ids
+    } else {
+        kept.iter().filter(|c| checkable(c)).take(checks.top).map(|c| c.release.id).collect()
     }
 }
 
@@ -147,6 +231,7 @@ fn all_failed(sources: Vec<SourceReport>) -> Error {
         .with_details(Details::Sources(sources))
 }
 
+#[derive(Clone)]
 pub(crate) struct Candidate {
     pub release: Release,
     hash: Option<InfoHash>,
@@ -164,6 +249,10 @@ pub(crate) struct Candidate {
     pub(crate) lawful: bool,
     /// What is known of its live check.
     check: CheckState,
+    /// Whether its swarm evidence is trusted for the early-start gate.
+    pub(crate) verified: bool,
+    /// Whether no swarm answered at all, so the indexer counts stand as a fallback.
+    pub(crate) network_down: bool,
     pub(crate) quality: Quality,
     pub(crate) resolution: Option<Resolution>,
     pub(crate) arches: Vec<Arch>,
@@ -177,6 +266,7 @@ pub(crate) struct Candidate {
 }
 
 /// How a release of the wanted title plays here. Its span is in `release.span`.
+#[derive(Clone)]
 pub(crate) struct TitleFit {
     pub(crate) swarm: Swarm,
     /// Other titles share the name and this release names no year.
@@ -362,6 +452,8 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms) -> Candidate {
         downloads: group.iter().filter_map(|(_, o)| o.downloads).max(),
         lawful: group.iter().any(|(s, _)| s.lawful),
         check: CheckState::Unchecked,
+        verified: false,
+        network_down: false,
         quality,
         resolution,
         arches,
@@ -439,12 +531,8 @@ fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg, counted: b
             });
     }
     let uncountable = counted && c.hash.is_none() && !c.lawful;
-    let swarm = match c.release.live {
-        Some(Live::Unreachable) => rank::swarm(c.release.seeders, c.lawful)?.max(Swarm::Weak),
-        Some(_) => rank::swarm(c.release.seeders, c.lawful).unwrap_or(Swarm::Unknown),
-        None if uncountable => rank::swarm(c.release.seeders, c.lawful)?.max(Swarm::Unknown),
-        None => rank::swarm(c.release.seeders, c.lawful)?,
-    };
+    let trusted = c.verified || c.network_down;
+    let swarm = fitted_swarm(c.release.live, c.release.seeders, c.lawful, uncountable, trusted)?;
     let bitrate = rank::bitrate(c.release.size, reading.span, wanted);
     if bitrate.is_some_and(|mbps| mbps < FAKE_MBPS) {
         return None;
@@ -458,6 +546,35 @@ fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg, counted: b
         other_words: wanted.other_words(&c.release.name),
     });
     Some(c)
+}
+
+/// The ranking tier of a release, with an unverified raw indexer count capped at `Fair`, except
+/// when no swarm answered at all and the indexer counts stand as they do without checks.
+fn fitted_swarm(
+    live: Option<Live>,
+    seeders: Option<u32>,
+    lawful: bool,
+    uncountable: bool,
+    trusted: bool,
+) -> Option<Swarm> {
+    let swarm = match live {
+        Some(Live::Unreachable) => rank::swarm(seeders, lawful)?.max(Swarm::Weak),
+        Some(_) => rank::swarm(seeders, lawful).unwrap_or(Swarm::Unknown),
+        None if uncountable => rank::swarm(seeders, lawful)?.max(Swarm::Unknown),
+        None => rank::swarm(seeders, lawful)?,
+    };
+    Some(if !trusted && swarm == Swarm::Strong { Swarm::Fair } else { swarm })
+}
+
+/// Applies the evidence change after checks start or land to an already fitted candidate.
+fn refresh_swarm(c: &mut Candidate, counted: bool) {
+    let Some(title) = &mut c.title else { return };
+    let uncountable = counted && c.hash.is_none() && !c.lawful;
+    let trusted = c.verified || c.network_down;
+    if let Some(swarm) = fitted_swarm(c.release.live, c.release.seeders, c.lawful, uncountable, trusted) {
+        c.release.swarm = Some(swarm);
+        title.swarm = swarm;
+    }
 }
 
 /// Words in an archive.org item's name that say it is about the title, not the title.
