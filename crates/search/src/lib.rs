@@ -447,7 +447,7 @@ impl Search {
                         .merge(rank_for(), elapsed);
                 let changed = last_states.as_ref() != Some(&states)
                     || last_result.as_ref().is_none_or(|last| result_changed(last, &result));
-                if last_states.is_some() && changed {
+                if changed {
                     cache.remember(self.inner.saved_links(linked));
                     let pending: Vec<String> = selected
                         .iter()
@@ -916,11 +916,7 @@ fn locator_keys(runs: &[Run]) -> HashSet<LocatorKey> {
 }
 
 fn result_changed(last: &SearchResult, result: &SearchResult) -> bool {
-    last.query != result.query
-        || last.releases != result.releases
-        || last.total != result.total
-        || last.hidden_adult != result.hidden_adult
-        || last.sources != result.sources
+    *last != SearchResult { elapsed_ms: last.elapsed_ms, ..result.clone() }
 }
 
 fn millis(d: Duration) -> u32 {

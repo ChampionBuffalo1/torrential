@@ -12,6 +12,7 @@ use torrential_core::{Error, ErrorCode, InfoHash, LocatorId, TorrentId};
 use url::Url;
 
 use crate::flight::{FlightFuture, SingleFlight};
+use crate::http::FetchError;
 use crate::observation::hex;
 
 /// How long a successful locator resolution is reused.
@@ -226,12 +227,8 @@ impl LocatorCache {
         self.peek(key).and_then(Result::ok)
     }
 
-    pub(crate) fn peek_by_locator(&self, id: &LocatorId) -> Option<Resolution> {
-        self.lock().peek_locator(id, Instant::now())
-    }
-
     pub fn cached_by_locator(&self, id: &LocatorId) -> Option<Arc<ResolvedLocator>> {
-        self.peek_by_locator(id).and_then(Result::ok)
+        self.lock().peek_locator(id, Instant::now()).and_then(Result::ok)
     }
 
     pub fn cached_by_torrent(&self, id: &TorrentId) -> Option<Arc<ResolvedLocator>> {
@@ -313,7 +310,10 @@ impl LocatorCache {
                     Err(_) => {
                         return Err(Error::new(
                             ErrorCode::FetchFailed,
-                            "could not fetch the .torrent file: no response in 8 seconds",
+                            format!(
+                                "could not fetch the .torrent file: {}",
+                                crate::fetch_reason(FetchError::Timeout(PERMIT_FOR))
+                            ),
                         ));
                     }
                 },
