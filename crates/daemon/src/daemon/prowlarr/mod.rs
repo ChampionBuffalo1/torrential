@@ -393,7 +393,9 @@ impl Prowlarr {
                     let count = failures.entry(id).or_default();
                     *count += 1;
                     if *count == 1 {
-                        log(&format!("cannot read the privacy of Prowlarr indexer {id}, will retry"));
+                        log(&format!("cannot read the privacy of Prowlarr indexer {id}"));
+                    } else if *count == MAX_LOOKUP_FAILURES {
+                        log(&format!("giving up on the privacy of Prowlarr indexer {id} until the next sync"));
                     }
                 }
             }

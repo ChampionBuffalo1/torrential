@@ -34,7 +34,7 @@ const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
 const UNREACHABLE_FOR: Duration = Duration::from_secs(5 * 60);
 const MOST_KEPT: usize = 4096;
 /// Trackers asked per torrent.
-pub(crate) const MOST_TRACKERS: usize = 8;
+const MOST_TRACKERS: usize = 8;
 /// Reliable public trackers, asked first.
 const GOOD_TRACKERS: [&str; 3] = ["tracker.opentrackr.org", "tracker.torrent.eu.org", "tracker.dler.org"];
 /// Hosts that no longer answer. Indexers still list them in their own answers (knaben, nyaa).
