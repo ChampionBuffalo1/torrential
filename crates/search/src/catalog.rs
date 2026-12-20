@@ -396,7 +396,7 @@ impl Catalog {
                 metrics::title_by_person_dropped(TitleByPersonDroppedReason::NotCredited);
             } else if details.genres.iter().any(|genre| genre == "Short") {
                 metrics::title_by_person_dropped(TitleByPersonDroppedReason::Short);
-            } else if !kept.iter().any(|card: &TitleCard| card.id == details.card.id) {
+            } else {
                 kept.push(details.card);
             }
         }
@@ -437,59 +437,38 @@ impl Catalog {
     }
 
     async fn art_picture(&self, id: &TitleId, kind: ArtKind, outcome: &mut TitleArtOutcome) -> Result<Picture, Error> {
-        let kept_trailer = if kind == ArtKind::Trailer {
-            match self.kept(id).await {
-                Some((_, described)) => Some(described.pictures.address(kind).cloned()),
-                None => None,
-            }
-        } else {
-            None
-        };
-        let mut name = picture_name(id, kind, kept_trailer.as_ref().and_then(|address| address.as_ref()));
-        if let Some(kept) = self.store.get(&name).await {
-            if let Some(format) = ImageFormat::of(&kept.bytes) {
-                self.store.touch(&name).await;
-                *outcome = TitleArtOutcome::CacheHit;
-                return Ok(Picture { bytes: kept.bytes, format });
-            }
-            metrics::cache_io_failure(CacheKind::Pictures, CacheOperation::DecodeCorrupt);
-        }
-        let mut missed = format!("{name}.miss");
-        if let Some(miss) = self.store.get(&missed).await
-            && miss.age() < MISS_FOR
-        {
-            *outcome = TitleArtOutcome::MissCached;
-            return Err(Error::new(ErrorCode::NotFound, String::from_utf8_lossy(&miss.bytes)));
+        let kept = if kind == ArtKind::Trailer { self.kept(id).await } else { None };
+        let mut name = picture_name(id, kind, kept.as_ref().and_then(|(_, described)| described.pictures.trailer_id()));
+        if let Some(picture) = self.cached_picture(&name, outcome).await? {
+            return Ok(picture);
         }
         if !self.online {
             *outcome = TitleArtOutcome::MissOffline;
             return Err(turned_off(&format!("the picture for {id} is not kept on this machine")));
         }
         let remembered = self.remembered_address(id, kind).is_some();
-        let address = match &kept_trailer {
-            Some(address) => Ok(address.clone()),
-            None => self.picture_address(id, kind).await,
+        let (address, trailer): (Result<Option<Url>, Error>, Option<String>) = if kind == ArtKind::Trailer {
+            let described = match kept {
+                Some((_, described)) => Ok(described),
+                None => self.described_from(id, None).await,
+            };
+            match described {
+                Ok(described) => {
+                    (Ok(described.pictures.address(kind).cloned()), described.pictures.trailer_id().map(str::to_owned))
+                }
+                Err(error) => (Err(error), None),
+            }
+        } else {
+            (self.picture_address(id, kind).await, None)
         };
         let address = match address {
             Ok(Some(url)) => {
-                if kind == ArtKind::Trailer {
-                    let named = picture_name(id, kind, Some(&url));
+                if let Some(trailer) = trailer {
+                    let named = picture_name(id, kind, Some(&trailer));
                     if named != name {
                         name = named;
-                        missed = format!("{name}.miss");
-                        if let Some(kept) = self.store.get(&name).await {
-                            if let Some(format) = ImageFormat::of(&kept.bytes) {
-                                self.store.touch(&name).await;
-                                *outcome = TitleArtOutcome::CacheHit;
-                                return Ok(Picture { bytes: kept.bytes, format });
-                            }
-                            metrics::cache_io_failure(CacheKind::Pictures, CacheOperation::DecodeCorrupt);
-                        }
-                        if let Some(miss) = self.store.get(&missed).await
-                            && miss.age() < MISS_FOR
-                        {
-                            *outcome = TitleArtOutcome::MissCached;
-                            return Err(Error::new(ErrorCode::NotFound, String::from_utf8_lossy(&miss.bytes)));
+                        if let Some(picture) = self.cached_picture(&name, outcome).await? {
+                            return Ok(picture);
                         }
                     }
                 }
@@ -535,8 +514,29 @@ impl Catalog {
             Lack::TooLarge => TitleArtOutcome::MissTooLarge,
         };
         let error = lack.error(id, kind);
+        let missed = format!("{name}.miss");
         self.store.put(&missed, error.message.as_bytes()).await;
         Err(error)
+    }
+
+    /// The picture kept under `name`, or the miss kept for it. `None` when neither answers.
+    async fn cached_picture(&self, name: &str, outcome: &mut TitleArtOutcome) -> Result<Option<Picture>, Error> {
+        if let Some(kept) = self.store.get(name).await {
+            if let Some(format) = ImageFormat::of(&kept.bytes) {
+                self.store.touch(name).await;
+                *outcome = TitleArtOutcome::CacheHit;
+                return Ok(Some(Picture { bytes: kept.bytes, format }));
+            }
+            metrics::cache_io_failure(CacheKind::Pictures, CacheOperation::DecodeCorrupt);
+        }
+        let missed = format!("{name}.miss");
+        if let Some(miss) = self.store.get(&missed).await
+            && miss.age() < MISS_FOR
+        {
+            *outcome = TitleArtOutcome::MissCached;
+            return Err(Error::new(ErrorCode::NotFound, String::from_utf8_lossy(&miss.bytes)));
+        }
+        Ok(None)
     }
 
     /// IMDb's films and series for `words`, in its order.
@@ -660,7 +660,12 @@ impl Catalog {
     }
 
     async fn described(&self, id: &TitleId) -> Result<Described, Error> {
-        let kept = match self.kept(id).await {
+        self.described_from(id, self.kept(id).await).await
+    }
+
+    /// `id`'s details, given the copy kept on disk when the caller already read it.
+    async fn described_from(&self, id: &TitleId, kept: Option<(Duration, Described)>) -> Result<Described, Error> {
+        let kept = match kept {
             Some((age, described)) if age < fresh_for(described.details.card.kind) => {
                 metrics::title_details_cache(TitleDetailsCacheEvent::FreshHit);
                 return Ok(described);
@@ -811,11 +816,10 @@ impl Catalog {
         if let Some(known) = self.remembered_address(id, kind) {
             return Ok(Some(known));
         }
-        let described = match self.kept(id).await {
-            Some((_, described)) => described,
-            None => self.described(id).await?,
-        };
-        Ok(described.pictures.address(kind).cloned())
+        match self.kept(id).await {
+            Some((_, described)) => Ok(described.pictures.address(kind).cloned()),
+            None => Ok(self.described_from(id, None).await?.pictures.address(kind).cloned()),
+        }
     }
 
     fn remembered_address(&self, id: &TitleId, kind: ArtKind) -> Option<Url> {
@@ -924,22 +928,18 @@ fn details_name(id: &TitleId) -> String {
     format!("{}/{id}.json", store::TITLES)
 }
 
-fn picture_name(id: &TitleId, kind: ArtKind, trailer: Option<&Url>) -> String {
+fn picture_name(id: &TitleId, kind: ArtKind, trailer: Option<&str>) -> String {
     let kind = match kind {
         ArtKind::Poster => "poster".to_string(),
         ArtKind::Background => "background".to_string(),
         ArtKind::Logo => "logo".to_string(),
-        ArtKind::Trailer => match trailer.and_then(trailer_id) {
-            Some(id) => format!("trailer-{id}"),
+        ArtKind::Trailer => match trailer {
+            Some(trailer) => format!("trailer-{trailer}"),
             None => "trailer".to_string(),
         },
         ArtKind::Thumbnail(e) => format!("s{}e{}", e.season, e.episode),
     };
     format!("{}/{id}.{kind}", store::PICTURES)
-}
-
-fn trailer_id(url: &Url) -> Option<&str> {
-    url.path().strip_prefix("/vi/")?.strip_suffix("/maxresdefault.jpg")
 }
 
 fn turned_off(why: &str) -> Error {

@@ -34,12 +34,18 @@ pub struct Described {
     pub pictures: Pictures,
 }
 
+/// A trailer's still and the YouTube video it shows.
+struct Trailer {
+    id: String,
+    url: Url,
+}
+
 #[derive(Default)]
 pub struct Pictures {
     poster: Option<Url>,
     background: Option<Url>,
     logo: Option<Url>,
-    trailer: Option<Url>,
+    trailer: Option<Trailer>,
     thumbnails: HashMap<Episode, Url>,
 }
 
@@ -49,9 +55,14 @@ impl Pictures {
             ArtKind::Poster => self.poster.as_ref(),
             ArtKind::Background => self.background.as_ref(),
             ArtKind::Logo => self.logo.as_ref(),
-            ArtKind::Trailer => self.trailer.as_ref(),
+            ArtKind::Trailer => self.trailer.as_ref().map(|trailer| &trailer.url),
             ArtKind::Thumbnail(episode) => self.thumbnails.get(&episode),
         }
+    }
+
+    /// The YouTube video of the trailer whose still `address` names.
+    pub fn trailer_id(&self) -> Option<&str> {
+        self.trailer.as_ref().map(|trailer| trailer.id.as_str())
     }
 }
 
@@ -361,9 +372,12 @@ pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_j
         poster: address(meta.poster.clone()),
         background: address(meta.background.clone()),
         logo: address(meta.logo.clone()),
-        trailer: trailers
-            .first()
-            .and_then(|id| address(Some(format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg")))),
+        trailer: trailers.first().and_then(|id| {
+            Some(Trailer {
+                id: id.clone(),
+                url: address(Some(format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg")))?,
+            })
+        }),
         thumbnails: episodes.iter().filter_map(|(info, url)| Some((info.episode, url.clone()?))).collect(),
     };
     let details = TitleDetails {
