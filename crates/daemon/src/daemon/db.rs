@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::Connection;
+use torrential_core::metrics::{self, StateErrorKind};
 use torrential_core::{Error, ErrorCode};
 
 pub(super) const MIGRATIONS: &[&str] = &[
@@ -279,11 +280,11 @@ impl Db {
             let backup = self.path.with_extension(format!("v{version}.bak"));
             let _ = std::fs::remove_file(&backup);
             conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()])
-                .map_err(|e| corrupt(&self.path, &format!("backup before migrating failed: {e}")))?;
+                .map_err(|e| migration_failed(&self.path, &format!("backup before migrating failed: {e}")))?;
         }
         let tx = conn.unchecked_transaction().map_err(|e| self.fail(e))?;
         for migration in &migrations[version..] {
-            tx.execute_batch(migration).map_err(|e| corrupt(&self.path, &format!("migration failed: {e}")))?;
+            tx.execute_batch(migration).map_err(|e| migration_failed(&self.path, &format!("migration failed: {e}")))?;
         }
         tx.pragma_update(None, "user_version", migrations.len() as i64).map_err(|e| self.fail(e))?;
         tx.commit().map_err(|e| self.fail(e))
@@ -292,18 +293,49 @@ impl Db {
 
 pub fn sql_error(path: &Path, e: rusqlite::Error) -> Error {
     use rusqlite::ErrorCode as Sql;
-    match e.sqlite_error_code() {
+    let sql = e.sqlite_error_code();
+    match sql {
         Some(Sql::DatabaseCorrupt | Sql::NotADatabase) => corrupt(path, &e.to_string()),
         Some(Sql::DiskFull) => {
+            metrics::state_error(StateErrorKind::DiskFull);
             Error::new(ErrorCode::StorageError, format!("the disk containing {} is full", path.display()))
                 .with_hint("free some space on that disk")
         }
-        _ => Error::new(ErrorCode::StateCorrupt, format!("{}: {e}", path.display()))
-            .with_hint(format!("see {}", path.with_file_name("engine.log").display())),
+        Some(Sql::DatabaseBusy | Sql::DatabaseLocked) => {
+            metrics::state_error(StateErrorKind::Busy);
+            Error::new(ErrorCode::StateCorrupt, format!("{}: {e}", path.display()))
+                .with_hint(format!("see {}", path.with_file_name("engine.log").display()))
+        }
+        Some(
+            Sql::SystemIoFailure
+            | Sql::CannotOpen
+            | Sql::ReadOnly
+            | Sql::PermissionDenied
+            | Sql::FileLockingProtocolFailed,
+        ) => {
+            metrics::state_error(StateErrorKind::Io);
+            Error::new(ErrorCode::StateCorrupt, format!("{}: {e}", path.display()))
+                .with_hint(format!("see {}", path.with_file_name("engine.log").display()))
+        }
+        _ => {
+            metrics::state_error(StateErrorKind::Corrupt);
+            Error::new(ErrorCode::StateCorrupt, format!("{}: {e}", path.display()))
+                .with_hint(format!("see {}", path.with_file_name("engine.log").display()))
+        }
     }
 }
 
 pub fn corrupt(path: &Path, reason: &str) -> Error {
+    metrics::state_error(StateErrorKind::Corrupt);
+    Error::new(ErrorCode::StateCorrupt, format!("the state database {} is damaged: {reason}", path.display()))
+        .with_hint(format!(
+            "the state is never reset automatically; move {} aside to start fresh, or restore a backup",
+            path.display()
+        ))
+}
+
+fn migration_failed(path: &Path, reason: &str) -> Error {
+    metrics::state_error(StateErrorKind::MigrationFailed);
     Error::new(ErrorCode::StateCorrupt, format!("the state database {} is damaged: {reason}", path.display()))
         .with_hint(format!(
             "the state is never reset automatically; move {} aside to start fresh, or restore a backup",
@@ -314,6 +346,7 @@ pub fn corrupt(path: &Path, reason: &str) -> Error {
 /// A newer torrential migrated the database past `known`. It kept the database it migrated from
 /// as `state.v{known}.bak`, the state this version last wrote.
 fn newer(path: &Path, version: usize, known: usize) -> Error {
+    metrics::state_error(StateErrorKind::Corrupt);
     let backup = path.with_extension(format!("v{known}.bak"));
     let error = Error::new(
         ErrorCode::StateCorrupt,

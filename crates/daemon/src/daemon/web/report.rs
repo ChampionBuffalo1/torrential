@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use torrential_core::metrics::{self, PlayerReportResult};
+use torrential_core::metrics::{self, PlayerProblemCategory, PlayerProblemSeverity, PlayerReportResult};
 use torrential_core::{Error, ErrorCode};
 
 use super::super::http::{Connection, Request};
@@ -70,6 +70,8 @@ impl Reports {
         Ok(match self.admit(play, now) {
             Admit::Write => {
                 metrics::player_report(PlayerReportResult::Logged);
+                let (severity, category) = classify_problem(message);
+                metrics::player_problem(severity, category);
                 Some(format!("player {play}: {}", one_line(message)))
             }
             Admit::Mute => {
@@ -131,6 +133,46 @@ fn is_play_id(play: &str) -> bool {
     (8..=64).contains(&play.len()) && play.bytes().all(named)
 }
 
+fn classify_problem(message: &str) -> (PlayerProblemSeverity, PlayerProblemCategory) {
+    let severity = match message.split_whitespace().next() {
+        Some("fatal") => PlayerProblemSeverity::Fatal,
+        Some("retried") => PlayerProblemSeverity::Retried,
+        _ => PlayerProblemSeverity::Unknown,
+    };
+    let text = message.to_ascii_lowercase();
+    let category = if text.contains("keysystem")
+        || text.contains("keyload")
+        || text.contains("fragdecrypt")
+        || text.contains("keyerror")
+    {
+        PlayerProblemCategory::Key
+    } else if text.contains("manifest")
+        || text.contains("levelload")
+        || text.contains("levelparsing")
+        || text.contains("levelswitch")
+        || text.contains("levelempty")
+        || text.contains("audiotrack")
+        || text.contains("subtitletrack")
+    {
+        PlayerProblemCategory::Manifest
+    } else if text.contains("frag") || text.contains("segment") {
+        PlayerProblemCategory::Segment
+    } else if text.contains("native error")
+        || text.contains("mediaerror")
+        || text.contains("muxerror")
+        || text.contains("buffer")
+        || text.contains("mediasource")
+        || text.contains("recover media")
+    {
+        PlayerProblemCategory::Media
+    } else if text.contains("networkerror") || text.contains("http error") || text.contains("timeout") {
+        PlayerProblemCategory::Network
+    } else {
+        PlayerProblemCategory::Other
+    };
+    (severity, category)
+}
+
 /// The first `MESSAGE` characters of `message`, with each control character, newlines included,
 /// as a space, so one report is one line of the log.
 fn one_line(message: &str) -> String {
@@ -188,6 +230,23 @@ mod tests {
         assert_eq!(reports.line(PLAY, "fatal", start + Duration::from_secs(59)).unwrap(), None);
         assert!(reports.line("another-play", "fatal", start + Duration::from_secs(59)).unwrap().is_some());
         assert!(reports.line(PLAY, "fatal", start + Duration::from_secs(60)).unwrap().is_some(), "a new minute");
+    }
+
+    #[test]
+    fn player_reports_map_to_bounded_severity_and_category() {
+        let classify = |message| {
+            let (severity, category) = classify_problem(message);
+            (severity.as_str(), category.as_str())
+        };
+        assert_eq!(classify("fatal mediaError fragParsingError: no moof (segment 41)"), ("fatal", "segment"));
+        assert_eq!(classify("retried networkError manifestLoadError: HTTP Error 503"), ("retried", "manifest"));
+        assert_eq!(classify("fatal networkError keyLoadError: HTTP Error 403"), ("fatal", "key"));
+        assert_eq!(classify("retried networkError fragLoadError: HTTP Error 503 (segment 7)"), ("retried", "segment"));
+        assert_eq!(classify("fatal networkError levelLoadError: HTTP Error 500"), ("fatal", "manifest"));
+        assert_eq!(classify("fatal mediaError bufferAppendError: bad"), ("fatal", "media"));
+        assert_eq!(classify("fatal networkError manifestLoadError at /api/x"), ("fatal", "manifest"));
+        assert_eq!(classify("fatal otherError internalException: boom"), ("fatal", "other"));
+        assert_eq!(classify("audio to stream 2"), ("unknown", "other"));
     }
 
     #[test]

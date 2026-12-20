@@ -11,6 +11,7 @@ pub fn persist(what: &str, result: Result<(), impl std::fmt::Display>) -> bool {
     match result {
         Ok(()) => true,
         Err(error) => {
+            torrential_core::metrics::state_error(torrential_core::metrics::StateErrorKind::WriteFailed);
             log(&format!("cannot {what}: {error}"));
             false
         }

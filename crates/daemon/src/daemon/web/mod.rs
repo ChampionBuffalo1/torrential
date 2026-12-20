@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use torrential_core::metrics;
 use torrential_core::protocol::Change;
 use torrential_core::{
     Category, Error, ErrorCode, Job, Profile, Release, SearchQuery, SearchResult, Target, TorrentId,
@@ -530,7 +531,12 @@ fn status(code: ErrorCode) -> &'static str {
     }
 }
 
+pub(super) fn record_api_error(request: &Request, code: ErrorCode) {
+    metrics::api_error(super::http::classify_route(&request.path), code);
+}
+
 async fn fail(conn: &mut Connection<'_>, request: &Request, error: &Error) -> io::Result<bool> {
+    record_api_error(request, error.code);
     conn.json(status(error.code), &ErrorBody { error }, request).await
 }
 
@@ -587,7 +593,10 @@ async fn results(
                 result.releases = order(result.releases);
                 break SearchLine::Done { result };
             }
-            Answer::Done(Err(error)) => break SearchLine::Error { error },
+            Answer::Done(Err(error)) => {
+                record_api_error(request, error.code);
+                break SearchLine::Error { error };
+            }
         }
     };
     line(conn, &last).await?;
@@ -607,6 +616,9 @@ async fn ffmpeg(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool
         Some(stage) => follow(conn, stage).await?,
         None => FfmpegLine::Ready,
     };
+    if let FfmpegLine::Error { error } = &last {
+        record_api_error(request, error.code);
+    }
     line(conn, &last).await?;
     conn.end().await
 }

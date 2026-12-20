@@ -22,6 +22,7 @@ use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRe
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior, named_params, params};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, watch};
+use torrential_core::metrics::{self, AuthEvent};
 use torrential_core::{Error, ErrorCode};
 
 use super::db::{Db, sql_error};
@@ -348,7 +349,14 @@ impl Accounts {
         from: IpAddr,
         now: i64,
     ) -> Result<(), Refused> {
-        self.limits().admit(&session.name, from, now)?;
+        if let Err(refused) = self.limits().admit(&session.name, from, now) {
+            match &refused {
+                Refused::TooManyTries => metrics::auth_event(AuthEvent::TooManyTries),
+                Refused::Wait(_) => metrics::auth_event(AuthEvent::UserWait),
+                _ => {}
+            }
+            return Err(refused);
+        }
         let phc: String = self
             .conn()
             .query_row("SELECT password FROM users WHERE id = ?1", [&session.user], |r| r.get(0))
@@ -357,6 +365,7 @@ impl Accounts {
             .ok_or_else(gone)?;
         let typed = current.to_string();
         if !self.hashing(move || password::verify(&typed, &phc)).await? {
+            metrics::auth_event(AuthEvent::BadLogin);
             log(&format!("refused a password change for {:?} from {from}: wrong password", session.name));
             self.limits().wrong(&session.name, now);
             return Err(Refused::BadLogin);
@@ -446,6 +455,11 @@ impl Accounts {
         now: i64,
     ) -> Result<(Session, Token), Refused> {
         if let Err(refused) = self.limits().admit(name, from, now) {
+            match &refused {
+                Refused::TooManyTries => metrics::auth_event(AuthEvent::TooManyTries),
+                Refused::Wait(_) => metrics::auth_event(AuthEvent::UserWait),
+                _ => {}
+            }
             log(&format!("refused a sign-in for {name:?} from {from}: {refused}"));
             return Err(refused);
         }
@@ -455,6 +469,7 @@ impl Accounts {
         let user = match stored {
             Some((user, _)) if right => user,
             _ => {
+                metrics::auth_event(AuthEvent::BadLogin);
                 let reason = if stored.is_some() { "wrong password" } else { "no such user" };
                 log(&format!("refused a sign-in for {name:?} from {from}: {reason}"));
                 if let Some(wait) = self.limits().wrong(name, now) {
@@ -471,7 +486,9 @@ impl Accounts {
                 .execute("UPDATE users SET password = ?1 WHERE id = ?2", params![hash, user.id])
                 .map_err(|e| self.fail(e))?;
         }
-        Ok(self.start(&user, remember, agent, from, now)?)
+        let opened = self.start(&user, remember, agent, from, now)?;
+        metrics::auth_event(AuthEvent::LoginOk);
+        Ok(opened)
     }
 
     pub(crate) fn start(

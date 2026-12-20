@@ -7,6 +7,7 @@ use futures_util::future::{BoxFuture, Shared, join_all};
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 use torrential_core::filetype::{FileType, Kind};
+use torrential_core::metrics::{self, SourceRowOutcome};
 use torrential_core::{Category, Codec, Error, ErrorCode, Flag};
 use url::Url;
 
@@ -80,7 +81,7 @@ const VIDEO_FORMATS: [&str; 14] = [
     "Ogg Theora",
 ];
 
-pub(super) async fn search(ctx: &Ctx<'_>, base: &Url) -> Result<Vec<Observation>, Failure> {
+pub(super) async fn search(ctx: &Ctx<'_>, base: &Url, source: &str) -> Result<Vec<Observation>, Failure> {
     let mut url = at(base, "advancedsearch.php");
     {
         let q = format!("title:({}) AND btih:* AND NOT mediatype:collection", ctx.terms.words().join(" "));
@@ -92,7 +93,7 @@ pub(super) async fn search(ctx: &Ctx<'_>, base: &Url) -> Result<Vec<Observation>
         pairs.append_pair("sort[]", "downloads desc").append_pair("rows", "50").append_pair("output", "json");
     }
     let body = ctx.http.get(&url, 4 << 20, ctx.deadline).await?;
-    let mut items = items(&body, base).map_err(Failure::BadResponse)?;
+    let mut items = items(&body, base, source).map_err(Failure::BadResponse)?;
     if let Some(wanted) = ctx.wanted {
         let until = (ctx.started + LISTS_BY).min(ctx.deadline);
         let of_title = |o: &Observation| o.category == Some(Category::Video) && wanted.fit(o.name()).is_some();
@@ -292,22 +293,25 @@ impl Text {
 }
 
 #[cfg(test)]
-fn parse(body: &[u8], base: &Url) -> Result<Vec<Observation>, String> {
-    Ok(items(body, base)?.into_iter().map(|(_, observation)| observation).collect())
+fn parse(body: &[u8], base: &Url, source: &str) -> Result<Vec<Observation>, String> {
+    Ok(items(body, base, source)?.into_iter().map(|(_, observation)| observation).collect())
 }
 
 /// Each item an answer lists, by its identifier.
-fn items(body: &[u8], base: &Url) -> Result<Vec<(String, Observation)>, String> {
+fn items(body: &[u8], base: &Url, source: &str) -> Result<Vec<(String, Observation)>, String> {
     let feed: Feed = serde_json::from_slice(body).map_err(|e| format!("advancedsearch JSON: {e}"))?;
-    Ok(feed
-        .response
-        .docs
-        .into_iter()
-        .filter_map(|doc| {
-            let id = doc.identifier.clone();
-            Some((id, observation(doc, base)?))
-        })
-        .collect())
+    let mut kept = Vec::new();
+    for doc in feed.response.docs {
+        let id = doc.identifier.clone();
+        match observation(doc, base) {
+            Ok(observation) => {
+                metrics::source_row(source, SourceRowOutcome::Kept);
+                kept.push((id, observation));
+            }
+            Err(outcome) => metrics::source_row(source, outcome),
+        }
+    }
+    Ok(kept)
 }
 
 /// Archive.org identifiers start with a letter or digit, then letters, digits, `-`, `_`, and `.`.
@@ -316,16 +320,21 @@ fn is_identifier(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-fn observation(doc: Doc, base: &Url) -> Option<Observation> {
+fn observation(doc: Doc, base: &Url) -> Result<Observation, SourceRowOutcome> {
     let id = &doc.identifier;
     if !is_identifier(id) {
-        return None;
+        return Err(SourceRowOutcome::DroppedBadRow);
     }
-    let hash = doc.btih.as_ref().and_then(Text::first).and_then(infohash)?;
+    let raw_hash = doc.btih.as_ref().and_then(Text::first);
+    let hash = match raw_hash {
+        Some(raw) if !raw.trim().is_empty() => infohash(raw).ok_or(SourceRowOutcome::DroppedBadRow)?,
+        _ => return Err(SourceRowOutcome::DroppedMissingHash),
+    };
     let torrent_url = web_url(at(base, &format!("download/{id}/{id}_archive.torrent")).as_str());
     let name = doc.title.as_ref().and_then(Text::first).unwrap_or(id);
     let license = doc.licenseurl.as_ref().and_then(Text::first).unwrap_or_default().to_ascii_lowercase();
-    let mut obs = Observation::new(Identity::Hash { hash, torrent_url }, name)?
+    let mut obs = Observation::new(Identity::Hash { hash, torrent_url }, name)
+        .ok_or(SourceRowOutcome::DroppedMissingName)?
         .flag(Flag::PublicDomain, license.contains("publicdomain"))
         .flag(
             Flag::CreativeCommons,
@@ -341,7 +350,7 @@ fn observation(doc: Doc, base: &Url) -> Option<Observation> {
         year: doc.year.as_ref().and_then(year),
         listed: false,
     });
-    Some(obs)
+    Ok(obs)
 }
 
 fn year(value: &serde_json::Value) -> Option<u16> {
@@ -465,7 +474,9 @@ mod tests {
     #[test]
     fn reads_items_with_their_licenses() {
         let base = Url::parse("https://archive.org/").unwrap();
-        let all = parse(&fixture::read("archive.org/advancedsearch.php-night-of-the-living-dead.json"), &base).unwrap();
+        let all =
+            parse(&fixture::read("archive.org/advancedsearch.php-night-of-the-living-dead.json"), &base, "archive.org")
+                .unwrap();
         assert_eq!(all.len(), 50);
         let dvd = all
             .iter()
@@ -530,7 +541,8 @@ mod tests {
     #[test]
     fn a_film_filed_as_audio_is_video() {
         let base = Url::parse("https://archive.org/").unwrap();
-        let all = parse(&fixture::read("archive.org/advancedsearch.php-big-buck-bunny.json"), &base).unwrap();
+        let all =
+            parse(&fixture::read("archive.org/advancedsearch.php-big-buck-bunny.json"), &base, "archive.org").unwrap();
         let category = |id: &str| {
             let page = format!("https://archive.org/details/{id}");
             all.iter().find(|o| o.info_url.as_deref() == Some(page.as_str())).unwrap().category
