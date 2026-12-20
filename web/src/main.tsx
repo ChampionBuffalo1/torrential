@@ -4,6 +4,7 @@ import { ActivityPage } from "./admin/activity/ActivityPage";
 import { PeoplePage } from "./admin/PeoplePage";
 import { CastBar } from "./cast/CastBar";
 import { DownloadsPage } from "./downloads/DownloadsPage";
+import { ExplorePage } from "./explore/ExplorePage";
 import { Home } from "./home/Home";
 import "./index.css";
 import { loadAccount, useAccount, useUser } from "./lib/account";
@@ -36,7 +37,7 @@ function App() {
     case "home":
       return <Home query={route.query} />;
     case "explore":
-      return null;
+      return <ExplorePage filter={route.filter} />;
     case "title":
       return <TitlePage key={route.id} id={route.id} season={route.season} sources={route.sources} />;
     case "play":
