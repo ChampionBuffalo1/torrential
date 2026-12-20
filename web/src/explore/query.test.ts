@@ -69,6 +69,8 @@ test("malformed explore values fall back to their defaults and genre names are c
   expect(parse(`/explore?year=${current + 1}`).year).toBeNull();
   expect(parse("/explore?rating=5").rating).toBeNull();
   expect(parse("/explore?rating=0").rating).toBeNull();
+  expect(parse("/explore?rating=7.0").rating).toBeNull();
+  expect(parse("/explore?rating=07").rating).toBeNull();
   expect(parse("/explore?type=all&sort=popular")).toEqual(DEFAULT_EXPLORE);
 });
 

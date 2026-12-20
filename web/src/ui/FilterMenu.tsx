@@ -1,0 +1,217 @@
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { isBack } from "../lib/tv";
+
+export interface FilterMenuOption<T extends string = string> {
+  value: T;
+  label: string;
+}
+
+export interface FilterMenuProps<T extends string = string> {
+  /** The visible label above the field, or inline before the value in the compact variant. */
+  label: string;
+  valueLabel: string;
+  /** The field has a non-default filter set, so its selected look shows. */
+  active?: boolean;
+  /** Names the menu for screen readers; the label by default. */
+  menuLabel?: string;
+  /** A line at the top of the menu, such as `All Cinemeta genres`. */
+  header?: string;
+  options: readonly FilterMenuOption<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  /** Number of radio columns in the menu. */
+  columns?: 1 | 3;
+  /** Width of the menu, such as `w-[32.5rem]`. */
+  widthClass?: string;
+  /** Which edge of the trigger the menu lines up with. */
+  align?: "start" | "end";
+  /** `compact` is the phone's inline `Sort by Popular` button with no label above it. */
+  variant?: "field" | "compact";
+  /** The value is the unfiltered placeholder (`Any genre`), shown in soft text. */
+  placeholder?: boolean;
+  className?: string;
+  triggerClassName?: string;
+}
+
+/** An anchored radio menu: a button showing the value, and a list of mutually exclusive choices. */
+export function FilterMenu<T extends string>({
+  label,
+  valueLabel,
+  active = false,
+  menuLabel,
+  header,
+  options,
+  value,
+  onChange,
+  columns = 1,
+  widthClass,
+  align = "start",
+  variant = "field",
+  placeholder = false,
+  className = "",
+  triggerClassName = "",
+}: FilterMenuProps<T>) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const labelId = useId();
+  const valueId = useId();
+  const menuId = useId();
+  const compact = variant === "compact";
+
+  useEffect(() => {
+    if (!open) return;
+    const current = menu.current;
+    if (!current) return;
+    const checked = current.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]');
+    const first = current.querySelector<HTMLButtonElement>('[role="menuitemradio"]');
+    const chosen = checked ?? first;
+    if (chosen) {
+      chosen.focus({ preventScroll: true });
+      chosen.scrollIntoView({ block: "nearest" });
+    }
+    const away = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    addEventListener("pointerdown", away);
+    return () => removeEventListener("pointerdown", away);
+  }, [open]);
+
+  const close = (refocus: boolean) => {
+    setOpen(false);
+    if (refocus) trigger.current?.focus();
+  };
+
+  const choose = (next: T) => {
+    if (next !== value) onChange(next);
+    close(true);
+  };
+
+  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!open) return;
+    if (isBack(event.nativeEvent)) {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+      return;
+    }
+    if (event.key === "Tab") {
+      setOpen(false);
+      trigger.current?.focus();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
+    const items = [...(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])];
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    let next = 0;
+    if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = items.length - 1;
+    else if (event.key === "ArrowDown") next = at < 0 ? 0 : (at + 1) % items.length;
+    else next = at < 0 ? items.length - 1 : (at - 1 + items.length) % items.length;
+    event.preventDefault();
+    items[next]?.focus();
+  };
+
+  const three = columns === 3;
+  const fieldLook = active
+    ? "bg-action/10 text-ink inset-ring-[1.5px] inset-ring-action"
+    : "bg-field text-soft inset-ring inset-ring-rule";
+  const triggerLook = compact
+    ? "flex h-11 cursor-pointer items-center gap-2 rounded-[0.625rem] bg-raised px-3.5 text-sm text-soft inset-ring inset-ring-rule hover:bg-white/5"
+    : `flex h-12 cursor-pointer items-center justify-between gap-3 rounded-[0.6875rem] pr-3 pl-4 text-left text-[0.9375rem] focus-visible:-outline-offset-2 ${fieldLook}`;
+
+  return (
+    <div ref={root} onKeyDown={keys} className={`relative flex flex-col gap-[0.4375rem] ${className}`}>
+      {!compact && (
+        <span id={labelId} className="text-[0.8125rem] font-semibold text-soft">
+          {label}
+        </span>
+      )}
+      <button
+        ref={trigger}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-labelledby={compact ? undefined : `${labelId} ${valueId}`}
+        onClick={() => setOpen(!open)}
+        className={`${triggerLook} ${triggerClassName}`}
+      >
+        {compact ? (
+          <>
+            <span>{label}</span>
+            <b id={valueId} className="font-semibold text-ink">
+              {valueLabel}
+            </b>
+          </>
+        ) : (
+          <span id={valueId} className={`truncate ${active || !placeholder ? "font-semibold text-ink" : ""}`}>
+            {valueLabel}
+          </span>
+        )}
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.6}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="size-4 shrink-0 text-soft"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      {open && (
+        <div
+          ref={menu}
+          id={menuId}
+          role="menu"
+          aria-label={menuLabel ?? label}
+          data-overlay=""
+          className={`absolute top-full z-30 flex animate-pop flex-col rounded-[0.875rem] bg-menu shadow-[0_24px_48px_-12px_rgba(0,0,0,0.7)] inset-ring inset-ring-rule motion-reduce:animate-none ${
+            three ? "gap-1.5 p-2.5" : "gap-0.5 p-2"
+          } ${align === "end" ? "right-0" : "left-0"} ${widthClass ?? (three ? "w-[32.5rem]" : "w-[14.375rem]")}`}
+        >
+          {header && (
+            <div className={`shrink-0 text-[0.8125rem] text-soft ${three ? "px-2.5 pt-1 pb-1.5" : "px-3 pt-1.5 pb-2"}`}>
+              {header}
+            </div>
+          )}
+          <div
+            className={`max-h-[22.5rem] overflow-y-auto overscroll-contain ${
+              three ? "grid grid-cols-3 gap-0.5" : "flex flex-col gap-0.5"
+            }`}
+          >
+            {options.map((option) => {
+              const selected = option.value === value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  tabIndex={-1}
+                  onClick={() => choose(option.value)}
+                  className={`flex h-11 min-w-0 cursor-pointer items-center gap-3 rounded-[0.5625rem] px-2.5 text-left text-[0.90625rem] text-ink focus-visible:bg-white/5 ${
+                    selected ? "bg-action/10" : "hover:bg-white/5"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`size-[1.125rem] shrink-0 rounded-full border ${
+                      selected ? "border-[0.28125rem] border-action" : "border-[0.09375rem] border-soft"
+                    }`}
+                  />
+                  <span className="truncate">{option.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

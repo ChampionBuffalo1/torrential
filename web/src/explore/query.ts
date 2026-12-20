@@ -46,7 +46,7 @@ export const GENRES: readonly string[] = [
 
 const CANONICAL: ReadonlyMap<string, string> = new Map(GENRES.map((genre) => [genre.toLowerCase(), genre]));
 const FIRST_YEAR = 1920;
-const RATINGS = [6, 7, 8] as const;
+const RATING_TEXT = /^[678]$/;
 
 /** The filter an Explore address names. Missing or unknown values fall back to the defaults. */
 export function parseExploreSearch(params: URLSearchParams): ExploreFilter {
@@ -57,15 +57,11 @@ export function parseExploreSearch(params: URLSearchParams): ExploreFilter {
   const sort = params.get("sort");
   const current = new Date().getFullYear();
   const parsedYear = year !== null && /^\d{4}$/.test(year) ? Number(year) : null;
-  const parsedRating = rating !== null ? Number(rating) : null;
   return {
     type: type === "movies" || type === "shows" ? type : "all",
     genre: genre === null ? null : (CANONICAL.get(genre.toLowerCase()) ?? null),
     year: parsedYear !== null && parsedYear >= FIRST_YEAR && parsedYear <= current ? parsedYear : null,
-    rating:
-      parsedRating !== null && (RATINGS as readonly number[]).includes(parsedRating)
-        ? (parsedRating as 6 | 7 | 8)
-        : null,
+    rating: rating !== null && RATING_TEXT.test(rating) ? (Number(rating) as 6 | 7 | 8) : null,
     sort: sort === "featured" || sort === "new" ? sort : "popular",
   };
 }
