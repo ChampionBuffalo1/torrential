@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use torrential_core::filetype::extension;
+use torrential_core::metrics::{self, CastOperation, CastOutcome};
 use torrential_core::text::sanitize;
 use torrential_core::time::now;
 use torrential_core::title::Span;
@@ -216,7 +217,10 @@ impl Casts {
         if searched != before || (recent && !fresh) {
             return self.list();
         }
-        let answers = ssdp::search(self.find, &Names::read().lan).await.unwrap_or_default();
+        let answers = ssdp::search(self.find, &Names::read().lan).await.ok();
+        let search_failed = answers.is_none();
+        let answers: Vec<ssdp::Heard> = answers.unwrap_or_default().into_iter().collect();
+        let heard_any = !answers.is_empty();
         let known: HashMap<String, Arc<Renderer>> = {
             let state = self.state();
             state.tvs.values().map(|k| (k.location.clone(), k.renderer.clone())).collect()
@@ -241,6 +245,14 @@ impl Casts {
                 seen.push(Known { renderer, location, missed: 0 });
             }
         }
+        let outcome = if search_failed || (heard_any && seen.is_empty()) {
+            CastOutcome::Error
+        } else if seen.is_empty() {
+            CastOutcome::Empty
+        } else {
+            CastOutcome::Ok
+        };
+        metrics::cast_operation(CastOperation::Search, outcome);
         self.state().found(seen);
         self.list()
     }
@@ -249,6 +261,16 @@ impl Casts {
     /// Returns the cast as it changes, and the steps of finding a title's source.
     /// `user` keeps the place it plays from and to, and the download it plays.
     pub async fn start(
+        &self,
+        request: CastRequest,
+        user: Option<UserId>,
+    ) -> Result<(watch::Receiver<Cast>, broadcast::Receiver<AttemptEvent>), Error> {
+        let result = self.start_cast(request, user).await;
+        metrics::cast_operation(CastOperation::Start, error_outcome(&result));
+        result
+    }
+
+    async fn start_cast(
         &self,
         request: CastRequest,
         user: Option<UserId>,
@@ -306,6 +328,12 @@ impl Casts {
     /// Asks the cast on the TV `tv` names, or the only cast playing, to pause, resume, seek, stop,
     /// or set the volume, and returns it after.
     pub async fn control(&self, tv: Option<&str>, action: CastAction) -> Result<Cast, Error> {
+        let result = self.control_cast(tv, action).await;
+        metrics::cast_operation(CastOperation::Control, error_outcome(&result));
+        result
+    }
+
+    async fn control_cast(&self, tv: Option<&str>, action: CastAction) -> Result<Cast, Error> {
         let control = {
             let state = self.state();
             let live: Vec<&Entry> = state.casts.values().filter(|entry| !entry.view.borrow().ended()).collect();
@@ -392,6 +420,31 @@ impl Casts {
         if state.casts.get(tv).is_some_and(|entry| entry.id == id) {
             state.casts.remove(tv);
         }
+    }
+}
+
+fn outcome_of_code(code: ErrorCode) -> CastOutcome {
+    match code {
+        ErrorCode::NotFound => CastOutcome::Empty,
+        ErrorCode::FetchFailed => CastOutcome::Refused,
+        ErrorCode::NetworkUnavailable => CastOutcome::Lost,
+        _ => CastOutcome::Error,
+    }
+}
+
+fn error_outcome<T>(result: &Result<T, Error>) -> CastOutcome {
+    match result {
+        Ok(_) => CastOutcome::Ok,
+        Err(error) => outcome_of_code(error.code),
+    }
+}
+
+fn failed_outcome<T>(result: &Result<T, Failed>) -> CastOutcome {
+    match result {
+        Ok(_) => CastOutcome::Ok,
+        Err(Failed::Refused(..)) => CastOutcome::Refused,
+        Err(Failed::Timeout(_)) => CastOutcome::Timeout,
+        Err(Failed::Gone(_)) => CastOutcome::Lost,
     }
 }
 
@@ -487,7 +540,10 @@ impl Run {
         drop(steps);
         let error = match found {
             None => None,
-            Some(Err(error)) => Some(error),
+            Some(Err(error)) => {
+                metrics::cast_operation(CastOperation::Play, outcome_of_code(error.code));
+                Some(error)
+            }
             Some(Ok(found)) => {
                 self.view.send_modify(|cast| {
                     cast.name = found.name.clone();
@@ -497,7 +553,9 @@ impl Run {
                     cast.subtitle = found.subtitle.as_ref().map(|(_, path)| path.clone());
                     cast.state = CastState::Loading;
                 });
-                self.play(&found, &mut control).await.err()
+                let played = self.play(&found, &mut control).await;
+                metrics::cast_operation(CastOperation::Play, error_outcome(&played));
+                played.err()
             }
         };
         if let Some(error) = &error {
@@ -568,6 +626,12 @@ impl Run {
     /// first. One that does not answer may still hold what it played before, which a Play would
     /// bring back, so the cast fails there.
     async fn send(&self, url: &str, metadata: &str) -> Result<(), Error> {
+        let result = self.send_request(url, metadata).await;
+        metrics::cast_operation(CastOperation::Send, failed_outcome(&result));
+        result.map_err(Error::from)
+    }
+
+    async fn send_request(&self, url: &str, metadata: &str) -> Result<(), Failed> {
         let set = [("InstanceID", "0"), ("CurrentURI", url), ("CurrentURIMetaData", metadata)];
         match self.transport("SetAVTransportURI", &set).await {
             Ok(_) => {}
@@ -575,7 +639,7 @@ impl Run {
                 let _ = self.transport("Stop", &[("InstanceID", "0")]).await;
                 self.transport("SetAVTransportURI", &set).await?;
             }
-            Err(gone @ Failed::Gone(_)) => return Err(gone.into()),
+            Err(gone @ (Failed::Gone(_) | Failed::Timeout(_))) => return Err(gone),
         }
         self.transport("Play", &[("InstanceID", "0"), ("Speed", "1")]).await?;
         Ok(())
@@ -726,6 +790,12 @@ impl Run {
 
     /// Seeks by the time into the video, or by the absolute time on a TV that has only that.
     async fn seek(&self, position: f64) -> Result<(), Failed> {
+        let result = self.seek_at(position).await;
+        metrics::cast_operation(CastOperation::Seek, failed_outcome(&result));
+        result
+    }
+
+    async fn seek_at(&self, position: f64) -> Result<(), Failed> {
         let target = upnp::clock(position);
         let seek = |unit| [("InstanceID", "0"), ("Unit", unit), ("Target", target.as_str())];
         match self.transport("Seek", &seek("REL_TIME")).await {
@@ -737,6 +807,12 @@ impl Run {
     /// What the TV does, and where it is when it says. A TV that faults on where it is still
     /// says whether it plays.
     async fn poll(&self, volume: bool) -> Result<Polled, Failed> {
+        let result = self.poll_tv(volume).await;
+        metrics::cast_operation(CastOperation::Poll, failed_outcome(&result));
+        result
+    }
+
+    async fn poll_tv(&self, volume: bool) -> Result<Polled, Failed> {
         let transport = self.transport("GetTransportInfo", &[("InstanceID", "0")]).await?;
         let position = self.transport("GetPositionInfo", &[("InstanceID", "0")]).await.unwrap_or_default();
         let volume = match (&self.tv.rendering, volume) {
@@ -849,7 +925,7 @@ impl Contact {
         match polled {
             Ok(Polled { transport: Some(_), .. }) => (self.answered, self.said) = (now, now),
             Ok(_) | Err(Failed::Refused(..)) => self.answered = now,
-            Err(Failed::Gone(_)) => {}
+            Err(Failed::Gone(_) | Failed::Timeout(_)) => {}
         }
     }
 

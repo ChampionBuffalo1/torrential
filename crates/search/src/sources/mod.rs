@@ -239,12 +239,13 @@ impl Source {
 
     async fn answer(&self, ctx: &Ctx<'_>) -> Result<Vec<Observation>, Failure> {
         let base = &self.base;
+        let source = &self.meta.name;
         match &self.adapter {
-            Adapter::ArchiveOrg => archive_org::search(ctx, base).await,
-            Adapter::Knaben => knaben::search(ctx, base).await,
-            Adapter::Apibay => apibay::search(ctx, base).await,
-            Adapter::Nyaa => nyaa::search(ctx, base).await,
-            Adapter::Torznab(torznab) => torznab.search(ctx, base).await,
+            Adapter::ArchiveOrg => archive_org::search(ctx, base, source).await,
+            Adapter::Knaben => knaben::search(ctx, base, source).await,
+            Adapter::Apibay => apibay::search(ctx, base, source).await,
+            Adapter::Nyaa => nyaa::search(ctx, base, source).await,
+            Adapter::Torznab(torznab) => torznab.search(ctx, base, source).await,
         }
     }
 }

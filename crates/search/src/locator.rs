@@ -8,6 +8,7 @@ use futures_util::future::BoxFuture;
 use sha1::{Digest, Sha1};
 use tokio::sync::{Semaphore, watch};
 use tokio::time::Instant;
+use torrential_core::metrics::{self, LocatorCacheEvent};
 use torrential_core::{Error, ErrorCode, InfoHash, LocatorId, TorrentId};
 use url::Url;
 
@@ -119,6 +120,7 @@ impl State {
                 self.entries.iter().filter(|(_, entry)| !fresh(entry, now)).map(|(key, _)| key.clone()).collect();
             for key in expired {
                 self.forget(&key);
+                metrics::locator_cache_event(LocatorCacheEvent::Expired);
             }
         }
         while !existed && self.entries.len() >= MAX_ENTRIES && self.evict_oldest() {}
@@ -153,6 +155,7 @@ impl State {
             return false;
         };
         self.forget(&oldest);
+        metrics::locator_cache_event(LocatorCacheEvent::Evicted);
         true
     }
 
@@ -267,11 +270,13 @@ impl LocatorCache {
         let joined = {
             let state = self.lock();
             if let Some(Ok(found)) = state.peek(&key, now) {
+                metrics::locator_cache_event(LocatorCacheEvent::Hit);
                 return Ok(found);
             }
             state.flights.join(&key)
         };
         if let Some(shared) = joined {
+            metrics::locator_cache_event(LocatorCacheEvent::SingleFlightJoin);
             return shared.await;
         }
         match self.start(key.clone(), url, true) {
@@ -279,6 +284,9 @@ impl LocatorCache {
             None => {
                 let state = self.lock();
                 if let Some(entry) = state.entries.get(&key).filter(|entry| fresh(entry, Instant::now())) {
+                    if entry.result.is_err() {
+                        metrics::locator_cache_event(LocatorCacheEvent::FailureHit);
+                    }
                     entry.result.clone()
                 } else {
                     Err(Error::internal("locator resolution is not available"))
@@ -294,13 +302,22 @@ impl LocatorCache {
         let gate = host.map(|host| self.host_gate(&host));
         let now = Instant::now();
         let mut state = self.lock();
-        if state.peek(&key, now).is_some_and(|kept| kept.is_ok() || !retry_failed) {
+        if let Some(kept) = state.peek(&key, now)
+            && (kept.is_ok() || !retry_failed)
+        {
+            metrics::locator_cache_event(if kept.is_ok() {
+                LocatorCacheEvent::Hit
+            } else {
+                LocatorCacheEvent::FailureHit
+            });
             return None;
         }
         if let Some(shared) = state.flights.join(&key) {
+            metrics::locator_cache_event(LocatorCacheEvent::SingleFlightJoin);
             return Some(shared);
         }
         let fetch = state.fetch.clone()?;
+        metrics::locator_cache_event(LocatorCacheEvent::Miss);
         let future = (fetch)(url);
         let run = async move {
             let _permit = match gate {
@@ -308,6 +325,7 @@ impl LocatorCache {
                     Ok(Ok(permit)) => Some(permit),
                     Ok(Err(_)) => None,
                     Err(_) => {
+                        metrics::locator_cache_event(LocatorCacheEvent::PermitTimeout);
                         return Err(Error::new(
                             ErrorCode::FetchFailed,
                             format!(
