@@ -21,7 +21,7 @@ import { Picture } from "./Picture";
 import { SeeMore } from "./PosterCard";
 import { RelatedRail } from "./RelatedRail";
 import { Sources } from "./Sources";
-import { TitleInfo, type TitleInfoItem } from "./TitleInfo";
+import { hasInfo, TitleInfo, type TitleInfoItem } from "./TitleInfo";
 import { TrailerCard } from "./TrailerCard";
 import { useTitle } from "./useTitle";
 import { cadence, episodeCode, episodeTotal, findEpisode, placesLabel, statusNote } from "./words";
@@ -183,24 +183,14 @@ function GenreRail({ pageId, genre }: { pageId: string; genre: string }) {
   if (problem || value?.offline) return null;
   const title = `${genre} movies`;
   const controls = <SeeMore filter={filter} />;
-  if (!value && !cached) {
-    return (
-      <div className="pt-2">
-        <RelatedRail title={title} controls={controls} cards={null} />
-      </div>
-    );
-  }
-  const items = value ? value.items : (cached?.items ?? []);
+  const items = value ? value.items : cached?.items;
   const cards = items
-    .filter((item) => item.id !== pageId)
-    .slice(0, 10)
-    .map(({ id, kind, name, year, rating }) => ({ id, kind, name, year, rating }));
-  if (cards.length === 0) return null;
-  return (
-    <div className="pt-2">
-      <RelatedRail title={title} controls={controls} cards={cards} />
-    </div>
-  );
+    ? items
+        .filter((item) => item.id !== pageId)
+        .slice(0, 10)
+        .map(({ id, kind, name, year, rating }) => ({ id, kind, name, year, rating }))
+    : null;
+  return <RelatedRail title={title} controls={controls} cards={cards} className="pt-2" />;
 }
 
 function FilmRail({ page }: { page: Title }) {
@@ -310,14 +300,19 @@ function FilmFacts({ page }: { page: Title }) {
     { label: "Awards", value: page.awards },
     { label: placesLabel(countries), value: countries.join(", "), wide: true },
   ];
+  const showDetails = !tv || hasInfo(info);
+  const showTrailers = !tv && page.trailers.length > 0;
+  if (!showDetails && !showTrailers) return null;
   return (
     <div className="flex flex-wrap items-start gap-x-14 gap-y-10">
-      <section className="flex min-w-0 flex-[1_1_27.5rem] flex-col gap-5">
-        <h2 className="text-lg leading-[normal] font-semibold text-ink">Details</h2>
-        <TitleInfo items={info} columns="fill" />
-        {!tv && <OutsideLinks id={page.id} kind={page.kind} tmdb={page.tmdb_id} />}
-      </section>
-      {!tv && page.trailers.length > 0 && (
+      {showDetails && (
+        <section className="flex min-w-0 flex-[1_1_27.5rem] flex-col gap-5">
+          <h2 className="text-lg leading-[normal] font-semibold text-ink">Details</h2>
+          <TitleInfo items={info} columns="fill" />
+          {!tv && <OutsideLinks id={page.id} kind={page.kind} tmdb={page.tmdb_id} />}
+        </section>
+      )}
+      {showTrailers && (
         <div className="min-w-0 flex-[0_1_32.5rem]">
           <TrailerCard id={page.id} name={page.name} trailers={page.trailers} size="large" />
         </div>

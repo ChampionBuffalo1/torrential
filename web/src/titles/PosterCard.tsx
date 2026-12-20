@@ -63,9 +63,9 @@ function RailSkeletonBody() {
   );
 }
 
-export function RailSkeleton({ label }: { label: string }) {
+export function RailSkeleton({ label, className }: { label: string; className?: string }) {
   return (
-    <div role="status" aria-label={label} aria-busy="true">
+    <div role="status" aria-label={label} aria-busy="true" className={className}>
       <RailSkeletonBody />
     </div>
   );

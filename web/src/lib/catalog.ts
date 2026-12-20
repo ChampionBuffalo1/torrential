@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { type ApiError, asApiError, exploreOptions } from "../api";
 import type { ExploreOptions } from "../wire";
-import { useJobs } from "./jobs";
+import { type JobsView, useJobs } from "./jobs";
 import { useLinkMode } from "./linkMode";
 
 export type CatalogState =
@@ -60,7 +60,7 @@ export function useCatalog(): CatalogState {
   return useSyncExternalStore(subscribe, () => state);
 }
 
-export function catalogEnabled(linkMode: boolean, online: boolean | null, link: string): boolean {
+export function catalogEnabled(linkMode: boolean, online: boolean | null, link: JobsView["link"]): boolean {
   return !linkMode && link !== "lost" && online === true;
 }
 
