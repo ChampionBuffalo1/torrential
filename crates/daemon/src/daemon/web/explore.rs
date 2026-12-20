@@ -1,7 +1,7 @@
-//! Explore's catalog browsing and Home's trending rails.
+//! Explore's catalog browsing and Home's themed discovery rails.
 
 use serde_json::Value;
-use torrential_core::catalog::{CatalogPage, CatalogSort, CatalogType, ExploreOptions, HomeTrending};
+use torrential_core::catalog::{CatalogPage, CatalogSort, CatalogType, ExploreOptions, HomeRail, HomeTrending};
 use torrential_core::metrics::{self, CatalogValidation, HomeTrendingOutcome};
 use torrential_core::{Error, ErrorCode, TitleCard};
 use torrential_search::catalog::{
@@ -14,6 +14,62 @@ use super::value;
 
 const TRENDING_MOST: usize = 6;
 const MAX_CURSOR_BYTES: usize = 4096;
+const DAY_SECONDS: i64 = 24 * 60 * 60;
+/// The fixed rails before the genre themes: Trending, Top rated, New.
+const FIXED_THEMES: usize = 3;
+
+/// A themed catalog query Home's rails rotate through once a day.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Theme {
+    Trending,
+    TopRated,
+    New,
+    Genre(&'static str),
+}
+
+impl Theme {
+    /// How many themes are in one rotation: the fixed ones and each approved genre.
+    const COUNT: usize = FIXED_THEMES + GENRES.len();
+
+    fn at(index: usize) -> Self {
+        match index {
+            0 => Self::Trending,
+            1 => Self::TopRated,
+            2 => Self::New,
+            other => Self::Genre(GENRES[(other - FIXED_THEMES) % GENRES.len()]),
+        }
+    }
+
+    fn title(self, kind: CatalogType) -> String {
+        let noun = match kind {
+            CatalogType::Movies => "movies",
+            CatalogType::Shows => "TV shows",
+            CatalogType::All => "titles",
+        };
+        match self {
+            Self::Trending => format!("Trending {noun}"),
+            Self::TopRated => format!("Top rated {noun}"),
+            Self::New => format!("New {noun}"),
+            Self::Genre(genre) => format!("{genre} {noun}"),
+        }
+    }
+
+    fn request(self, kind: CatalogType) -> BrowseRequest {
+        let (sort, genre) = match self {
+            Self::Trending => (CatalogSort::Popular, None),
+            Self::TopRated => (CatalogSort::Featured, None),
+            Self::New => (CatalogSort::New, None),
+            Self::Genre(genre) => (CatalogSort::Popular, Some(genre.to_string())),
+        };
+        BrowseRequest { kind, sort, genre, year: None, min_rating: None, cursor: None }
+    }
+}
+
+/// The theme Home shows on the UTC day that contains `now`.
+fn daily_theme(now: i64) -> Theme {
+    let day = now.div_euclid(DAY_SECONDS).rem_euclid(Theme::COUNT as i64) as usize;
+    Theme::at(day)
+}
 
 /// `GET /api/explore`: one page of the selected Cinemeta catalog, filtered locally.
 pub(super) async fn browse(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
@@ -106,19 +162,11 @@ pub(super) fn options(ctx: &Ctx) -> Result<Value, Error> {
     })
 }
 
-/// `GET /api/home/trending`: the first Popular page's films and series for Home's rails.
+/// `GET /api/home/trending`: the day's themed rails for Home, one for films and one for series.
 pub(super) async fn trending(ctx: &Ctx) -> Result<Value, Error> {
-    let movies_request = BrowseRequest {
-        kind: CatalogType::Movies,
-        sort: CatalogSort::Popular,
-        genre: None,
-        year: None,
-        min_rating: None,
-        cursor: None,
-    };
-    let shows_request = BrowseRequest { kind: CatalogType::Shows, ..movies_request.clone() };
+    let theme = daily_theme(torrential_core::time::now());
     let (movies, shows) =
-        tokio::join!(ctx.titles.catalog.browse(&movies_request), ctx.titles.catalog.browse(&shows_request));
+        tokio::join!(load_rail(ctx, CatalogType::Movies, theme), load_rail(ctx, CatalogType::Shows, theme));
     let (movies, shows) = match (movies, shows) {
         (Ok(movies), Ok(shows)) => (movies, shows),
         (Err(error), _) | (_, Err(error)) => {
@@ -126,8 +174,8 @@ pub(super) async fn trending(ctx: &Ctx) -> Result<Value, Error> {
             return Err(error);
         }
     };
-    let offline = movies.offline || shows.offline;
-    let stale = movies.stale || shows.stale;
+    let offline = movies.0.offline || shows.0.offline;
+    let stale = movies.0.stale || shows.0.stale;
     let outcome = if offline {
         HomeTrendingOutcome::Offline
     } else if stale {
@@ -136,13 +184,101 @@ pub(super) async fn trending(ctx: &Ctx) -> Result<Value, Error> {
         HomeTrendingOutcome::Ok
     };
     metrics::home_trending(outcome);
-    let cards = |page: CatalogPage| -> Vec<TitleCard> {
-        page.items.into_iter().take(TRENDING_MOST).map(|item| item.card).collect()
+    let rail = |kind: CatalogType, (page, shown): (CatalogPage, Theme)| -> Option<HomeRail> {
+        let cards: Vec<TitleCard> = page.items.into_iter().take(TRENDING_MOST).map(|item| item.card).collect();
+        if cards.is_empty() {
+            return None;
+        }
+        let request = shown.request(kind);
+        Some(HomeRail { title: shown.title(kind), kind, sort: request.sort, genre: request.genre, cards })
     };
-    value(HomeTrending { movies: cards(movies), shows: cards(shows), offline, stale })
+    let rails: Vec<HomeRail> =
+        [rail(CatalogType::Movies, movies), rail(CatalogType::Shows, shows)].into_iter().flatten().collect();
+    value(HomeTrending { rails, offline, stale })
+}
+
+/// Fetches one rail's page, falling back to the kind's Trending page when the day's theme has no
+/// titles. Returns the page and the theme actually shown.
+async fn load_rail(ctx: &Ctx, kind: CatalogType, theme: Theme) -> Result<(CatalogPage, Theme), Error> {
+    let page = ctx.titles.catalog.browse(&theme.request(kind)).await?;
+    if !page.items.is_empty() || theme == Theme::Trending {
+        return Ok((page, theme));
+    }
+    let page = ctx.titles.catalog.browse(&Theme::Trending.request(kind)).await?;
+    Ok((page, Theme::Trending))
 }
 
 fn rejected(message: impl Into<String>, hint: impl Into<String>, reason: CatalogValidation) -> Error {
     metrics::catalog_validation_error(reason);
     Error::new(ErrorCode::Usage, message).with_hint(hint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_rotates_its_themed_rails_each_utc_day_and_repeats_after_each_theme() {
+        let day = |number: i64| daily_theme(number * DAY_SECONDS);
+        assert_eq!(
+            (day(0), daily_theme(DAY_SECONDS - 1), day(1), day(2), day(3)),
+            (Theme::Trending, Theme::Trending, Theme::TopRated, Theme::New, Theme::Genre("Action"))
+        );
+        let last = i64::try_from(Theme::COUNT).unwrap() - 1;
+        assert_eq!(day(last), Theme::Genre("Western"));
+        assert_eq!(day(last + 1), Theme::Trending);
+        let genres: Vec<&str> = (FIXED_THEMES..Theme::COUNT)
+            .map(|index| match Theme::at(index) {
+                Theme::Genre(genre) => genre,
+                other => panic!("{other:?} is not a genre theme"),
+            })
+            .collect();
+        assert_eq!(genres, GENRES);
+    }
+
+    #[test]
+    fn each_theme_names_its_rails_and_asks_the_catalog_for_them() {
+        assert_eq!(
+            (
+                Theme::Trending.title(CatalogType::Movies),
+                Theme::Trending.title(CatalogType::Shows),
+                Theme::TopRated.title(CatalogType::Movies),
+                Theme::TopRated.title(CatalogType::Shows),
+                Theme::New.title(CatalogType::Movies),
+                Theme::New.title(CatalogType::Shows),
+                Theme::Genre("Action").title(CatalogType::Movies),
+                Theme::Genre("Action").title(CatalogType::Shows),
+            ),
+            (
+                "Trending movies".to_string(),
+                "Trending TV shows".to_string(),
+                "Top rated movies".to_string(),
+                "Top rated TV shows".to_string(),
+                "New movies".to_string(),
+                "New TV shows".to_string(),
+                "Action movies".to_string(),
+                "Action TV shows".to_string(),
+            )
+        );
+        let request = |theme: Theme, kind| {
+            let request = theme.request(kind);
+            (request.kind, request.sort, request.genre, request.year, request.min_rating, request.cursor)
+        };
+        assert_eq!(
+            request(Theme::Trending, CatalogType::Movies),
+            (CatalogType::Movies, CatalogSort::Popular, None, None, None, None)
+        );
+        assert_eq!(
+            request(Theme::TopRated, CatalogType::Shows),
+            (CatalogType::Shows, CatalogSort::Featured, None, None, None, None)
+        );
+        assert_eq!(
+            request(Theme::New, CatalogType::Movies),
+            (CatalogType::Movies, CatalogSort::New, None, None, None, None)
+        );
+        assert_eq!(
+            request(Theme::Genre("Action"), CatalogType::Shows),
+            (CatalogType::Shows, CatalogSort::Popular, Some("Action".to_string()), None, None, None)
+        );
+    }
 }

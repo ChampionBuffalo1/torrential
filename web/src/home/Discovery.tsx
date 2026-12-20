@@ -1,7 +1,7 @@
 import { ChevronRightIcon } from "@heroicons/react/24/outline";
 import { useEffect, useState } from "react";
-import { type ApiError, artUrl, type HomeTrending, trending, type TitleCard } from "../api";
-import { DEFAULT_EXPLORE, explorePath } from "../explore/query";
+import { type ApiError, artUrl, type HomeRail, type HomeTrending, trending, type TitleCard } from "../api";
+import { DEFAULT_EXPLORE, type ExploreFilter, explorePath } from "../explore/query";
 import { retryCatalog, useCatalog } from "../lib/catalog";
 import { sentence } from "../lib/format";
 import { useJobs } from "../lib/jobs";
@@ -72,10 +72,15 @@ function PosterCard({ card }: { card: TitleCard }) {
   );
 }
 
-function SeeMore({ type }: { type: "movies" | "shows" }) {
+/** The Explore filters that list the same titles as a themed Home rail. */
+export function railExploreFilter(rail: HomeRail): ExploreFilter {
+  return { ...DEFAULT_EXPLORE, type: rail.kind, sort: rail.sort, genre: rail.genre };
+}
+
+function SeeMore({ filter }: { filter: ExploreFilter }) {
   return (
     <Link
-      href={explorePath({ ...DEFAULT_EXPLORE, type })}
+      href={explorePath(filter)}
       className="relative hit-area inline-flex min-h-11 items-center gap-0.5 text-sm font-medium text-soft hover:text-ink tv:hidden sm:h-10 sm:min-h-0 sm:gap-1 sm:rounded-[0.625rem] sm:bg-raised sm:pr-2.5 sm:pl-3.5 sm:font-semibold sm:text-ink sm:inset-ring sm:inset-ring-rule sm:hover:bg-white/8"
     >
       See more
@@ -84,10 +89,15 @@ function SeeMore({ type }: { type: "movies" | "shows" }) {
   );
 }
 
-function TrendingRail({ title, type, cards }: { title: string; type: "movies" | "shows"; cards: TitleCard[] }) {
+function ThemedRail({ rail }: { rail: HomeRail }) {
   return (
-    <HorizontalRail title={title} label={title} gapClass="gap-3.5 max-sm:gap-2" controls={<SeeMore type={type} />}>
-      {cards.map((card) => (
+    <HorizontalRail
+      title={rail.title}
+      label={rail.title}
+      gapClass="gap-3.5 max-sm:gap-2"
+      controls={<SeeMore filter={railExploreFilter(rail)} />}
+    >
+      {rail.cards.map((card) => (
         <li key={card.id} className="w-[12.25rem] flex-none snap-start max-sm:w-28 tv:w-[8.9167rem]">
           <PosterCard card={card} />
         </li>
@@ -133,7 +143,7 @@ function DiscoveryError({ error, onRetry }: { error: ApiError; onRetry: () => vo
   );
 }
 
-/** The trending movie and TV show rails, fetched separately from the personal shelf. */
+/** Home's themed discovery rails, fetched separately from the personal shelf. */
 export function Discovery() {
   const linkMode = useLinkMode();
   const catalog = useCatalog();
@@ -180,12 +190,13 @@ export function Discovery() {
     return <DiscoveryError error={state.error} onRetry={() => setAttempt((times) => times + 1)} />;
   }
   if (view === "ready" && state.kind === "ready") {
-    const { movies, shows } = state.data;
-    if (movies.length === 0 && shows.length === 0) return null;
+    const { rails } = state.data;
+    if (rails.length === 0) return null;
     return (
       <>
-        {movies.length > 0 && <TrendingRail title="Trending movies" type="movies" cards={movies} />}
-        {shows.length > 0 && <TrendingRail title="Trending TV shows" type="shows" cards={shows} />}
+        {rails.map((rail) => (
+          <ThemedRail key={`${rail.kind}:${rail.title}`} rail={rail} />
+        ))}
       </>
     );
   }

@@ -246,12 +246,24 @@ pub struct ExploreOptions {
     pub current_year: u16,
 }
 
-/// The most popular films and series for Home.
+/// One themed rail of Home's discovery section: its heading, catalog query and first titles.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HomeRail {
+    /// Such as `Action movies` or `Top rated TV shows`.
+    pub title: String,
+    pub kind: CatalogType,
+    pub sort: CatalogSort,
+    /// The rail's genre filter, when it is for one genre.
+    pub genre: Option<String>,
+    pub cards: Vec<TitleCard>,
+}
+
+/// The themed rails for Home, rotating by the day.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct HomeTrending {
-    pub movies: Vec<TitleCard>,
-    pub shows: Vec<TitleCard>,
+    pub rails: Vec<HomeRail>,
     pub offline: bool,
     pub stale: bool,
 }

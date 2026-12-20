@@ -98,6 +98,7 @@ pub fn declarations(cfg: &Config) -> Vec<String> {
         CatalogItem::decl(cfg),
         CatalogPage::decl(cfg),
         ExploreOptions::decl(cfg),
+        HomeRail::decl(cfg),
         HomeTrending::decl(cfg),
         WatchedWire::decl(cfg),
         Next::decl(cfg),
