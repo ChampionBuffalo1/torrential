@@ -52,7 +52,6 @@ const REDIRECTS: usize = 5;
 /// The hosts the catalogs' pictures are on: Cinemeta's under metahub.space, IMDb's under
 /// media-amazon.com, image.tmdb.org, where Cinemeta's episode pictures redirect, and YouTube's
 /// trailer stills under ytimg.com. A host matches an entry that it is or ends with after a dot.
-/// The first three were checked live on 2026-11-13.
 const PICTURE_HOSTS: &[&str] = &["metahub.space", "media-amazon.com", "image.tmdb.org", "ytimg.com"];
 /// The hosts the catalog listings may be fetched from, besides the mirror.
 const CATALOG_HOSTS: &[&str] = &["v3-cinemeta.strem.io", "cinemeta-catalogs.strem.io"];
@@ -349,7 +348,8 @@ impl Catalog {
     /// turned off.
     pub async fn by_person(&self, name: &str, not: &TitleId) -> Result<Vec<TitleCard>, Error> {
         let started = Instant::now();
-        if !self.online {
+        let name = name.trim();
+        if !self.online || name.is_empty() {
             metrics::title_by_person_duration(TitleByPersonOutcome::Empty, started.elapsed().as_secs_f64());
             return Ok(Vec::new());
         }
@@ -362,10 +362,11 @@ impl Catalog {
             }
         };
         let mut candidates = Vec::new();
+        let mut seen = HashSet::new();
         for listed in hits {
             if listed.card.id == *not {
                 metrics::title_by_person_dropped(TitleByPersonDroppedReason::SelfTitle);
-            } else {
+            } else if seen.insert(listed.card.id.clone()) {
                 candidates.push(listed.card.id);
             }
         }
@@ -395,7 +396,7 @@ impl Catalog {
                 metrics::title_by_person_dropped(TitleByPersonDroppedReason::NotCredited);
             } else if details.genres.iter().any(|genre| genre == "Short") {
                 metrics::title_by_person_dropped(TitleByPersonDroppedReason::Short);
-            } else {
+            } else if !kept.iter().any(|card: &TitleCard| card.id == details.card.id) {
                 kept.push(details.card);
             }
         }
@@ -436,22 +437,15 @@ impl Catalog {
     }
 
     async fn art_picture(&self, id: &TitleId, kind: ArtKind, outcome: &mut TitleArtOutcome) -> Result<Picture, Error> {
-        let resolved = if kind == ArtKind::Trailer {
-            match self.picture_address(id, kind).await {
-                Ok(address) => Some(address),
-                Err(error) => {
-                    *outcome = if error.code == ErrorCode::Usage {
-                        TitleArtOutcome::MissNotConfigured
-                    } else {
-                        TitleArtOutcome::FetchFailed
-                    };
-                    return Err(error);
-                }
+        let kept_trailer = if kind == ArtKind::Trailer {
+            match self.kept(id).await {
+                Some((_, described)) => Some(described.pictures.address(kind).cloned()),
+                None => None,
             }
         } else {
             None
         };
-        let name = picture_name(id, kind, resolved.as_ref().and_then(|address| address.as_ref()));
+        let mut name = picture_name(id, kind, kept_trailer.as_ref().and_then(|address| address.as_ref()));
         if let Some(kept) = self.store.get(&name).await {
             if let Some(format) = ImageFormat::of(&kept.bytes) {
                 self.store.touch(&name).await;
@@ -460,7 +454,7 @@ impl Catalog {
             }
             metrics::cache_io_failure(CacheKind::Pictures, CacheOperation::DecodeCorrupt);
         }
-        let missed = format!("{name}.miss");
+        let mut missed = format!("{name}.miss");
         if let Some(miss) = self.store.get(&missed).await
             && miss.age() < MISS_FOR
         {
@@ -472,9 +466,36 @@ impl Catalog {
             return Err(turned_off(&format!("the picture for {id} is not kept on this machine")));
         }
         let remembered = self.remembered_address(id, kind).is_some();
-        let address = match resolved {
-            Some(address) => Ok(address),
+        let address = match &kept_trailer {
+            Some(address) => Ok(address.clone()),
             None => self.picture_address(id, kind).await,
+        };
+        let address = match address {
+            Ok(Some(url)) => {
+                if kind == ArtKind::Trailer {
+                    let named = picture_name(id, kind, Some(&url));
+                    if named != name {
+                        name = named;
+                        missed = format!("{name}.miss");
+                        if let Some(kept) = self.store.get(&name).await {
+                            if let Some(format) = ImageFormat::of(&kept.bytes) {
+                                self.store.touch(&name).await;
+                                *outcome = TitleArtOutcome::CacheHit;
+                                return Ok(Picture { bytes: kept.bytes, format });
+                            }
+                            metrics::cache_io_failure(CacheKind::Pictures, CacheOperation::DecodeCorrupt);
+                        }
+                        if let Some(miss) = self.store.get(&missed).await
+                            && miss.age() < MISS_FOR
+                        {
+                            *outcome = TitleArtOutcome::MissCached;
+                            return Err(Error::new(ErrorCode::NotFound, String::from_utf8_lossy(&miss.bytes)));
+                        }
+                    }
+                }
+                Ok(Some(url))
+            }
+            other => other,
         };
         let lack = match address {
             Ok(None) => Lack::Unnamed,
@@ -917,7 +938,6 @@ fn picture_name(id: &TitleId, kind: ArtKind, trailer: Option<&Url>) -> String {
     format!("{}/{id}.{kind}", store::PICTURES)
 }
 
-/// The YouTube video ID of a trailer still's address.
 fn trailer_id(url: &Url) -> Option<&str> {
     url.path().strip_prefix("/vi/")?.strip_suffix("/maxresdefault.jpg")
 }
