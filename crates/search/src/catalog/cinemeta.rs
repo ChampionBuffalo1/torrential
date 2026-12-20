@@ -1,12 +1,15 @@
 //! Cinemeta's answers, read into the core catalog types. Nothing else sees its JSON.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use torrential_core::catalog::Episode;
 use torrential_core::catalog::{Countries, Country, ShowStatus};
-use torrential_core::metrics::{self, CatalogRow};
+use torrential_core::metrics::{
+    self, CatalogAsset, CatalogAssetOutcome, CinemetaKind, ListingAnomaly, ListingRowOutcome, TitleDetailsField,
+    TitleDetailsFieldState, TitleDetailsKind, TitleDetailsParseOutcome,
+};
 use torrential_core::{Art, ArtKind, EpisodeInfo, Kind, Season, TitleCard, TitleDetails, TitleId};
 use url::Url;
 
@@ -245,16 +248,44 @@ impl Meta {
 pub(crate) fn page(body: &[u8], kind: Kind) -> Result<ListingPage, serde_json::Error> {
     let listing: Listing = serde_json::from_slice(body)?;
     let metas = listing.metas.unwrap_or_default();
-    let has_more = listing.has_more.unwrap_or(metas.len() >= 50);
+    let kind_metric = metric_kind(kind);
+    let row_count = metas.len();
+    let has_more = match listing.has_more {
+        Some(has_more) => has_more,
+        None => {
+            metrics::catalog_listing_anomaly(kind_metric, ListingAnomaly::HasMoreAbsent);
+            metrics::catalog_listing_anomaly(kind_metric, ListingAnomaly::HasMoreInferred);
+            row_count >= 50
+        }
+    };
+    if has_more && row_count == 0 {
+        metrics::catalog_listing_anomaly(kind_metric, ListingAnomaly::EmptyWithHasMore);
+    }
+    if has_more && (1..50).contains(&row_count) {
+        metrics::catalog_listing_anomaly(kind_metric, ListingAnomaly::ShortHasMore);
+    }
+    if row_count > 50 {
+        metrics::catalog_listing_anomaly(kind_metric, ListingAnomaly::Over50Rows);
+    }
     let mut items = Vec::new();
+    let mut seen = HashSet::new();
     for meta in metas {
-        let item = Meta::deserialize(meta).ok().and_then(|meta| meta.listing_item(kind));
-        match item {
+        let meta = match Meta::deserialize(meta) {
+            Ok(meta) => meta,
+            Err(_) => {
+                metrics::catalog_listing_row(kind_metric, ListingRowOutcome::DroppedDeserialize);
+                continue;
+            }
+        };
+        match meta.listing_item(kind) {
             Some(item) => {
-                metrics::catalog_row(CatalogRow::Kept);
+                metrics::catalog_listing_row(kind_metric, ListingRowOutcome::Kept);
+                if !seen.insert(item.card.id.clone()) {
+                    metrics::catalog_listing_anomaly(kind_metric, ListingAnomaly::DuplicateId);
+                }
                 items.push(item);
             }
-            None => metrics::catalog_row(CatalogRow::Dropped),
+            None => metrics::catalog_listing_row(kind_metric, ListingRowOutcome::DroppedNoCard),
         }
     }
     Ok(ListingPage { items, has_more })
@@ -270,16 +301,49 @@ pub fn listing(body: &[u8], kind: Kind) -> Result<Vec<Listed>, serde_json::Error
 /// The title `id` as a details answer describes it. `None` when the answer names no such title, as
 /// Cinemeta's `{}` for a film asked for as a series, or a meta with no ID or no name for an unknown ID.
 pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_json::Error> {
-    let meta = serde_json::from_slice::<Answer>(body)?.meta;
-    let Some(mut meta) = meta.and_then(|meta| Meta::deserialize(meta).ok()) else { return Ok(None) };
-    let Some(kind) = meta.kind.as_deref().and_then(kind) else { return Ok(None) };
-    let Some(card) = meta.card(kind).filter(|card| card.id == *id) else { return Ok(None) };
-    let videos = std::mem::take(&mut meta.videos).unwrap_or_default();
-    let videos = videos.into_iter().filter_map(|video| Video::deserialize(video).ok());
-    let episodes: Vec<(EpisodeInfo, Option<Url>)> = match kind {
-        Kind::Film => Vec::new(),
-        Kind::Series => videos.filter_map(episode).collect(),
+    let answer = match serde_json::from_slice::<Answer>(body) {
+        Ok(answer) => answer,
+        Err(error) => {
+            metrics::title_details_parse(TitleDetailsKind::Unknown, TitleDetailsParseOutcome::DeserializeDrop);
+            return Err(error);
+        }
     };
+    let Some(meta_value) = answer.meta else {
+        metrics::title_details_parse(TitleDetailsKind::Unknown, TitleDetailsParseOutcome::EmptyAnswer);
+        return Ok(None);
+    };
+    let guessed = title_kind_of(&meta_value);
+    let Some(mut meta) = Meta::deserialize(meta_value).ok() else {
+        metrics::title_details_parse(guessed, TitleDetailsParseOutcome::DeserializeDrop);
+        return Ok(None);
+    };
+    let Some(kind) = meta.kind.as_deref().and_then(kind) else {
+        metrics::title_details_parse(guessed, TitleDetailsParseOutcome::MissingKind);
+        return Ok(None);
+    };
+    let kind_metric = title_kind(kind);
+    let Some(card) = meta.card(kind) else {
+        metrics::title_details_parse(kind_metric, TitleDetailsParseOutcome::MissingCard);
+        return Ok(None);
+    };
+    if card.id != *id {
+        metrics::title_details_parse(kind_metric, TitleDetailsParseOutcome::IdMismatch);
+        return Ok(None);
+    }
+    let videos = std::mem::take(&mut meta.videos).unwrap_or_default();
+    let mut episodes = Vec::new();
+    if kind == Kind::Series {
+        for video in videos {
+            let Ok(video) = Video::deserialize(video) else {
+                metrics::title_details_parse(kind_metric, TitleDetailsParseOutcome::VideoDrop);
+                continue;
+            };
+            match episode(video) {
+                Some(episode) => episodes.push(episode),
+                None => metrics::title_details_parse(kind_metric, TitleDetailsParseOutcome::VideoDrop),
+            }
+        }
+    }
     let pictures = Pictures {
         poster: address(meta.poster.clone()),
         background: address(meta.background.clone()),
@@ -309,7 +373,74 @@ pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_j
         creators: names(meta.creator.clone()),
         awards: meta.awards(),
     };
+    let fields = [
+        (TitleDetailsField::Released, details.released.is_some()),
+        (TitleDetailsField::Languages, !details.languages.is_empty()),
+        (TitleDetailsField::CountryNames, !details.country_names.is_empty()),
+        (TitleDetailsField::Status, details.status.is_some()),
+        (TitleDetailsField::Directors, !details.directors.is_empty()),
+        (TitleDetailsField::Writers, !details.writers.is_empty()),
+        (TitleDetailsField::Creators, !details.creators.is_empty()),
+        (TitleDetailsField::Awards, details.awards.is_some()),
+        (TitleDetailsField::RuntimeMin, details.runtime_min.is_some()),
+        (TitleDetailsField::Genres, !details.genres.is_empty()),
+        (TitleDetailsField::Cast, !details.cast.is_empty()),
+        (TitleDetailsField::Countries, !details.countries.is_empty()),
+        (TitleDetailsField::Synopsis, details.synopsis.is_some()),
+        (TitleDetailsField::Rating, details.card.rating.is_some()),
+        (TitleDetailsField::Poster, details.art.poster),
+        (TitleDetailsField::Background, details.art.background),
+        (TitleDetailsField::Logo, details.art.logo),
+        (TitleDetailsField::Seasons, !details.seasons.is_empty()),
+    ];
+    for (field, present) in fields {
+        let state = if present { TitleDetailsFieldState::Present } else { TitleDetailsFieldState::Missing };
+        metrics::title_details_field(kind_metric, field, state);
+    }
+    metrics::title_details_parse(kind_metric, TitleDetailsParseOutcome::Ok);
     Ok(Some(Described { details, pictures }))
+}
+
+fn title_kind(kind: Kind) -> TitleDetailsKind {
+    match kind {
+        Kind::Film => TitleDetailsKind::Movie,
+        Kind::Series => TitleDetailsKind::Series,
+    }
+}
+
+fn title_kind_of(meta: &Value) -> TitleDetailsKind {
+    match meta.get("type").and_then(Value::as_str) {
+        Some("movie") => TitleDetailsKind::Movie,
+        Some("series") => TitleDetailsKind::Series,
+        _ => TitleDetailsKind::Unknown,
+    }
+}
+
+pub(crate) fn metric_asset(text: Option<&str>, asset: CatalogAsset) -> Option<Url> {
+    match text {
+        None => {
+            metrics::catalog_listing_asset(asset, CatalogAssetOutcome::Missing);
+            None
+        }
+        Some(text) => match Url::parse(text.trim()) {
+            Ok(url) => {
+                metrics::catalog_listing_asset(asset, CatalogAssetOutcome::Present);
+                Some(url)
+            }
+            Err(_) => {
+                metrics::catalog_listing_asset(asset, CatalogAssetOutcome::Unparseable);
+                None
+            }
+        },
+    }
+}
+
+/// Maps a core kind to the bounded Cinemeta metric label.
+pub(crate) fn metric_kind(kind: Kind) -> CinemetaKind {
+    match kind {
+        Kind::Film => CinemetaKind::Movie,
+        Kind::Series => CinemetaKind::Series,
+    }
 }
 
 fn episode(video: Video) -> Option<(EpisodeInfo, Option<Url>)> {

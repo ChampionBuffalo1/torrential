@@ -27,12 +27,23 @@ pub const CINEMETA_RESPONSE_BYTES: &str = "torrential_cinemeta_response_bytes";
 pub const CATALOG_CACHE_TOTAL: &str = "torrential_catalog_cache_total";
 pub const CATALOG_PERMIT_WAIT_SECONDS: &str = "torrential_catalog_permit_wait_seconds";
 pub const CATALOG_CACHE_BYTES: &str = "torrential_catalog_cache_bytes";
-pub const CATALOG_ROWS_TOTAL: &str = "torrential_catalog_rows_total";
+pub const CATALOG_LISTING_ROWS_TOTAL: &str = "torrential_catalog_listing_rows_total";
+pub const CATALOG_LISTING_ANOMALIES_TOTAL: &str = "torrential_catalog_listing_anomalies_total";
+pub const CATALOG_FILTER_ROWS_TOTAL: &str = "torrential_catalog_filter_rows_total";
+pub const CATALOG_BROWSE_EMPTY_TOTAL: &str = "torrential_catalog_browse_empty_total";
+pub const CATALOG_STREAM_ENDS_TOTAL: &str = "torrential_catalog_stream_ends_total";
+pub const CATALOG_YEAR_ROLLOVERS_TOTAL: &str = "torrential_catalog_year_rollovers_total";
+pub const CATALOG_LISTING_ASSETS_TOTAL: &str = "torrential_catalog_listing_assets_total";
 pub const CATALOG_BROWSE_DURATION_SECONDS: &str = "torrential_catalog_browse_duration_seconds";
 pub const CATALOG_BROWSE_PAGES_SCANNED: &str = "torrential_catalog_browse_pages_scanned";
 pub const CATALOG_BROWSE_ITEMS_RETURNED: &str = "torrential_catalog_browse_items_returned";
 pub const CATALOG_VALIDATION_ERRORS_TOTAL: &str = "torrential_catalog_validation_errors_total";
 pub const HOME_TRENDING_TOTAL: &str = "torrential_home_trending_total";
+pub const TITLE_ART_REQUESTS_TOTAL: &str = "torrential_title_art_requests_total";
+pub const TITLE_DETAILS_PARSE_TOTAL: &str = "torrential_title_details_parse_total";
+pub const TITLE_DETAILS_FIELDS_TOTAL: &str = "torrential_title_details_fields_total";
+pub const TITLE_DETAILS_CACHE_TOTAL: &str = "torrential_title_details_cache_total";
+pub const CACHE_IO_FAILURES_TOTAL: &str = "torrential_cache_io_failures_total";
 pub const DOWNLOAD_RATE_BYTES_PER_SECOND: &str = "torrential_download_rate_bytes_per_second";
 pub const UPLOAD_RATE_BYTES_PER_SECOND: &str = "torrential_upload_rate_bytes_per_second";
 pub const PEERS: &str = "torrential_peers";
@@ -274,10 +285,52 @@ pub const METRICS: &[Metric] = &[
         buckets: &[],
     },
     Metric {
-        name: CATALOG_ROWS_TOTAL,
+        name: CATALOG_LISTING_ROWS_TOTAL,
         kind: MetricKind::Counter,
-        help: "Cinemeta catalog rows kept or dropped as malformed.",
-        labels: &["result"],
+        help: "Cinemeta catalog listing rows kept or dropped while parsing.",
+        labels: &["kind", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: CATALOG_LISTING_ANOMALIES_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Cinemeta catalog listing page-shape anomalies.",
+        labels: &["kind", "anomaly"],
+        buckets: &[],
+    },
+    Metric {
+        name: CATALOG_FILTER_ROWS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Catalog listing rows dropped by local filters or deduplication.",
+        labels: &["reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: CATALOG_BROWSE_EMPTY_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Empty or truncated catalog browse terminal states.",
+        labels: &["sort", "state"],
+        buckets: &[],
+    },
+    Metric {
+        name: CATALOG_STREAM_ENDS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Catalog browse streams ended by reason.",
+        labels: &["kind", "reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: CATALOG_YEAR_ROLLOVERS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Multi-year new catalog stream year rollovers.",
+        labels: &["kind"],
+        buckets: &[],
+    },
+    Metric {
+        name: CATALOG_LISTING_ASSETS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Poster and background coverage on remembered catalog listing rows.",
+        labels: &["asset", "outcome"],
         buckets: &[],
     },
     Metric {
@@ -313,6 +366,41 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "Home trending responses by outcome.",
         labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: TITLE_ART_REQUESTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Title art requests by kind and outcome.",
+        labels: &["kind", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: TITLE_DETAILS_PARSE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Title details meta parse outcomes.",
+        labels: &["kind", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: TITLE_DETAILS_FIELDS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Title details field coverage by kind and field.",
+        labels: &["kind", "field", "state"],
+        buckets: &[],
+    },
+    Metric {
+        name: TITLE_DETAILS_CACHE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Title details disk cache events.",
+        labels: &["event"],
+        buckets: &[],
+    },
+    Metric {
+        name: CACHE_IO_FAILURES_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Cache storage and corrupt-cache failures by cache and operation.",
+        labels: &["cache", "operation"],
         buckets: &[],
     },
     Metric {
@@ -1137,16 +1225,370 @@ impl CatalogCacheEvent {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CatalogRow {
-    Kept,
-    Dropped,
+pub enum CinemetaKind {
+    Movie,
+    Series,
 }
 
-impl CatalogRow {
+impl CinemetaKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Series => "series",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ListingRowOutcome {
+    Kept,
+    DroppedDeserialize,
+    DroppedNoCard,
+}
+
+impl ListingRowOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Kept => "kept",
-            Self::Dropped => "dropped",
+            Self::DroppedDeserialize => "dropped_deserialize",
+            Self::DroppedNoCard => "dropped_no_card",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ListingAnomaly {
+    HasMoreAbsent,
+    HasMoreInferred,
+    EmptyWithHasMore,
+    ShortHasMore,
+    Over50Rows,
+    DuplicateId,
+}
+
+impl ListingAnomaly {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HasMoreAbsent => "has_more_absent",
+            Self::HasMoreInferred => "has_more_inferred",
+            Self::EmptyWithHasMore => "empty_with_has_more",
+            Self::ShortHasMore => "short_has_more",
+            Self::Over50Rows => "over_50_rows",
+            Self::DuplicateId => "duplicate_id",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogFilterReason {
+    KindMismatch,
+    Genre,
+    Year,
+    Rating,
+    DuplicateId,
+}
+
+impl CatalogFilterReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KindMismatch => "kind_mismatch",
+            Self::Genre => "genre",
+            Self::Year => "year",
+            Self::Rating => "rating",
+            Self::DuplicateId => "duplicate_id",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogBrowseEmptyState {
+    EmptyWithCursor,
+    EmptyEnd,
+    TruncatedNonempty,
+    TruncatedEmpty,
+}
+
+impl CatalogBrowseEmptyState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EmptyWithCursor => "empty_with_cursor",
+            Self::EmptyEnd => "empty_end",
+            Self::TruncatedNonempty => "truncated_nonempty",
+            Self::TruncatedEmpty => "truncated_empty",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogStreamEnd {
+    NoHasMore,
+    ManifestMin,
+    PageCap,
+    OfflineMiss,
+    CacheOnly,
+}
+
+impl CatalogStreamEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoHasMore => "no_has_more",
+            Self::ManifestMin => "manifest_min",
+            Self::PageCap => "page_cap",
+            Self::OfflineMiss => "offline_miss",
+            Self::CacheOnly => "cache_only",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogAsset {
+    Poster,
+    Background,
+}
+
+impl CatalogAsset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Poster => "poster",
+            Self::Background => "background",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogAssetOutcome {
+    Present,
+    Missing,
+    Unparseable,
+}
+
+impl CatalogAssetOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::Missing => "missing",
+            Self::Unparseable => "unparseable",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleArtKind {
+    Poster,
+    Background,
+    Logo,
+    Thumbnail,
+}
+
+impl TitleArtKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Poster => "poster",
+            Self::Background => "background",
+            Self::Logo => "logo",
+            Self::Thumbnail => "thumbnail",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleArtOutcome {
+    CacheHit,
+    Remembered,
+    Fetched,
+    MissCached,
+    MissNoAddress,
+    MissBadHost,
+    MissNotImage,
+    MissTooLarge,
+    MissUpstreamStatus,
+    MissOffline,
+    MissNotConfigured,
+    FetchFailed,
+}
+
+impl TitleArtOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CacheHit => "cache_hit",
+            Self::Remembered => "remembered",
+            Self::Fetched => "fetched",
+            Self::MissCached => "miss_cached",
+            Self::MissNoAddress => "miss_no_address",
+            Self::MissBadHost => "miss_bad_host",
+            Self::MissNotImage => "miss_not_image",
+            Self::MissTooLarge => "miss_too_large",
+            Self::MissUpstreamStatus => "miss_upstream_status",
+            Self::MissOffline => "miss_offline",
+            Self::MissNotConfigured => "miss_not_configured",
+            Self::FetchFailed => "fetch_failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleDetailsKind {
+    Movie,
+    Series,
+    Unknown,
+}
+
+impl TitleDetailsKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Series => "series",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleDetailsParseOutcome {
+    Ok,
+    EmptyAnswer,
+    MissingKind,
+    MissingCard,
+    IdMismatch,
+    DeserializeDrop,
+    VideoDrop,
+}
+
+impl TitleDetailsParseOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::EmptyAnswer => "empty_answer",
+            Self::MissingKind => "missing_kind",
+            Self::MissingCard => "missing_card",
+            Self::IdMismatch => "id_mismatch",
+            Self::DeserializeDrop => "deserialize_drop",
+            Self::VideoDrop => "video_drop",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleDetailsField {
+    Released,
+    Languages,
+    CountryNames,
+    Status,
+    Directors,
+    Writers,
+    Creators,
+    Awards,
+    RuntimeMin,
+    Genres,
+    Cast,
+    Countries,
+    Synopsis,
+    Rating,
+    Poster,
+    Background,
+    Logo,
+    Seasons,
+}
+
+impl TitleDetailsField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Released => "released",
+            Self::Languages => "languages",
+            Self::CountryNames => "country_names",
+            Self::Status => "status",
+            Self::Directors => "directors",
+            Self::Writers => "writers",
+            Self::Creators => "creators",
+            Self::Awards => "awards",
+            Self::RuntimeMin => "runtime_min",
+            Self::Genres => "genres",
+            Self::Cast => "cast",
+            Self::Countries => "countries",
+            Self::Synopsis => "synopsis",
+            Self::Rating => "rating",
+            Self::Poster => "poster",
+            Self::Background => "background",
+            Self::Logo => "logo",
+            Self::Seasons => "seasons",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleDetailsFieldState {
+    Present,
+    Missing,
+}
+
+impl TitleDetailsFieldState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::Missing => "missing",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleDetailsCacheEvent {
+    FreshHit,
+    StaleHit,
+    Miss,
+    OfflineHit,
+    OfflineMiss,
+    Corrupt,
+}
+
+impl TitleDetailsCacheEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FreshHit => "fresh_hit",
+            Self::StaleHit => "stale_hit",
+            Self::Miss => "miss",
+            Self::OfflineHit => "offline_hit",
+            Self::OfflineMiss => "offline_miss",
+            Self::Corrupt => "corrupt",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CacheKind {
+    CatalogPages,
+    Titles,
+    Pictures,
+    ArchiveFiles,
+}
+
+impl CacheKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CatalogPages => "catalog_pages",
+            Self::Titles => "titles",
+            Self::Pictures => "pictures",
+            Self::ArchiveFiles => "archive_files",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CacheOperation {
+    Read,
+    Write,
+    Trim,
+    Touch,
+    DecodeCorrupt,
+}
+
+impl CacheOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Trim => "trim",
+            Self::Touch => "touch",
+            Self::DecodeCorrupt => "decode_corrupt",
         }
     }
 }
@@ -1525,8 +1967,98 @@ pub fn catalog_cache_bytes(bytes: u64) {
     metrics::gauge!(CATALOG_CACHE_BYTES).set(bytes as f64);
 }
 
-pub fn catalog_row(result: CatalogRow) {
-    metrics::counter!(CATALOG_ROWS_TOTAL, "result" => result.as_str()).increment(1);
+pub fn catalog_listing_row(kind: CinemetaKind, outcome: ListingRowOutcome) {
+    metrics::counter!(
+        CATALOG_LISTING_ROWS_TOTAL,
+        "kind" => kind.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+}
+
+pub fn catalog_listing_anomaly(kind: CinemetaKind, anomaly: ListingAnomaly) {
+    metrics::counter!(
+        CATALOG_LISTING_ANOMALIES_TOTAL,
+        "kind" => kind.as_str(),
+        "anomaly" => anomaly.as_str()
+    )
+    .increment(1);
+}
+
+pub fn catalog_filter_row(reason: CatalogFilterReason) {
+    metrics::counter!(CATALOG_FILTER_ROWS_TOTAL, "reason" => reason.as_str()).increment(1);
+}
+
+pub fn catalog_browse_empty_state(sort: CatalogBrowseSort, state: CatalogBrowseEmptyState) {
+    metrics::counter!(
+        CATALOG_BROWSE_EMPTY_TOTAL,
+        "sort" => sort.as_str(),
+        "state" => state.as_str()
+    )
+    .increment(1);
+}
+
+pub fn catalog_stream_end(kind: CinemetaKind, reason: CatalogStreamEnd) {
+    metrics::counter!(
+        CATALOG_STREAM_ENDS_TOTAL,
+        "kind" => kind.as_str(),
+        "reason" => reason.as_str()
+    )
+    .increment(1);
+}
+
+pub fn catalog_year_rollover(kind: CinemetaKind) {
+    metrics::counter!(CATALOG_YEAR_ROLLOVERS_TOTAL, "kind" => kind.as_str()).increment(1);
+}
+
+pub fn catalog_listing_asset(asset: CatalogAsset, outcome: CatalogAssetOutcome) {
+    metrics::counter!(
+        CATALOG_LISTING_ASSETS_TOTAL,
+        "asset" => asset.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+}
+
+pub fn title_art_request(kind: TitleArtKind, outcome: TitleArtOutcome) {
+    metrics::counter!(
+        TITLE_ART_REQUESTS_TOTAL,
+        "kind" => kind.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+}
+
+pub fn title_details_parse(kind: TitleDetailsKind, outcome: TitleDetailsParseOutcome) {
+    metrics::counter!(
+        TITLE_DETAILS_PARSE_TOTAL,
+        "kind" => kind.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+}
+
+pub fn title_details_field(kind: TitleDetailsKind, field: TitleDetailsField, state: TitleDetailsFieldState) {
+    metrics::counter!(
+        TITLE_DETAILS_FIELDS_TOTAL,
+        "kind" => kind.as_str(),
+        "field" => field.as_str(),
+        "state" => state.as_str()
+    )
+    .increment(1);
+}
+
+pub fn title_details_cache(event: TitleDetailsCacheEvent) {
+    metrics::counter!(TITLE_DETAILS_CACHE_TOTAL, "event" => event.as_str()).increment(1);
+}
+
+pub fn cache_io_failure(cache: CacheKind, operation: CacheOperation) {
+    metrics::counter!(
+        CACHE_IO_FAILURES_TOTAL,
+        "cache" => cache.as_str(),
+        "operation" => operation.as_str()
+    )
+    .increment(1);
 }
 
 pub fn catalog_browse(sort: CatalogBrowseSort, outcome: CatalogBrowseOutcome, secs: f64) {

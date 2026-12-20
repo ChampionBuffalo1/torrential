@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use torrential_core::metrics::{self, CacheKind, CacheOperation};
+
 /// The folder of each title's details, kept as Cinemeta answered them.
 pub const TITLES: &str = "titles";
 /// The folder of pictures, and of the misses remembered for a day.
@@ -49,8 +51,29 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let at = tokio::fs::metadata(&path).await.ok()?.modified().ok()?;
-                Some(Kept { bytes: Arc::new(tokio::fs::read(&path).await.ok()?), at })
+                let meta = match tokio::fs::metadata(&path).await {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        return None;
+                    }
+                };
+                let at = match meta.modified() {
+                    Ok(at) => at,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        return None;
+                    }
+                };
+                match tokio::fs::read(&path).await {
+                    Ok(bytes) => Some(Kept { bytes: Arc::new(bytes), at }),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        None
+                    }
+                }
             }
             Store::Memory(items) => lock(items).get(name).cloned(),
         }
@@ -63,7 +86,10 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let Some(folder) = path.parent() else { return false };
+                let Some(folder) = path.parent() else {
+                    fail(name, CacheOperation::Write);
+                    return false;
+                };
                 let n = NEXT.fetch_add(1, Ordering::Relaxed);
                 let tmp = dir.join(format!("{name}.{}.{n}{TMP}", std::process::id()));
                 let written = async {
@@ -73,6 +99,7 @@ impl Store {
                 };
                 let written = written.await.is_ok();
                 if !written {
+                    fail(name, CacheOperation::Write);
                     let _ = tokio::fs::remove_file(&tmp).await;
                 }
                 written
@@ -89,8 +116,21 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let at = tokio::fs::metadata(&path).await.ok()?.modified().ok()?;
-                SystemTime::now().duration_since(at).ok()
+                let meta = match tokio::fs::metadata(&path).await {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        return None;
+                    }
+                };
+                match meta.modified() {
+                    Ok(at) => SystemTime::now().duration_since(at).ok(),
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        None
+                    }
+                }
             }
             Store::Memory(items) => lock(items).get(name).map(Kept::age),
         }
@@ -101,10 +141,13 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let _ = tokio::task::spawn_blocking(move || {
+                let result = tokio::task::spawn_blocking(move || {
                     std::fs::File::options().write(true).open(path)?.set_modified(SystemTime::now())
                 })
                 .await;
+                if !matches!(result, Ok(Ok(()))) {
+                    fail(name, CacheOperation::Touch);
+                }
             }
             Store::Memory(items) => {
                 if let Some(kept) = lock(items).get_mut(name) {
@@ -120,19 +163,29 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let dir = dir.join(folder);
-                tokio::task::spawn_blocking(move || {
+                let result = tokio::task::spawn_blocking(move || {
                     let mut items = Vec::new();
-                    collect_files(&dir, &mut items)?;
+                    match collect_files(&dir, &mut items) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return std::io::Result::Ok(0),
+                        Err(error) => return Err(error),
+                    }
                     let (removed, remaining) = oldest_over(items, budget);
                     for path in removed {
-                        let _ = std::fs::remove_file(path);
+                        if std::fs::remove_file(&path).is_err() {
+                            return Err(std::io::Error::other("cannot remove a cached file"));
+                        }
                     }
                     std::io::Result::Ok(remaining)
                 })
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or(0)
+                .await;
+                match result {
+                    Ok(Ok(remaining)) => remaining,
+                    _ => {
+                        fail(folder, CacheOperation::Trim);
+                        0
+                    }
+                }
             }
             Store::Memory(items) => {
                 let mut items = lock(items);
@@ -146,6 +199,22 @@ impl Store {
                 remaining
             }
         }
+    }
+}
+
+fn cache_kind(name: &str) -> Option<CacheKind> {
+    match name.split('/').next()? {
+        "catalogs" => Some(CacheKind::CatalogPages),
+        "titles" => Some(CacheKind::Titles),
+        "pictures" => Some(CacheKind::Pictures),
+        "files" => Some(CacheKind::ArchiveFiles),
+        _ => None,
+    }
+}
+
+fn fail(name: &str, operation: CacheOperation) {
+    if let Some(cache) = cache_kind(name) {
+        metrics::cache_io_failure(cache, operation);
     }
 }
 

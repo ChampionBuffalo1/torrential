@@ -14,8 +14,9 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use torrential_core::catalog::{CatalogItem, CatalogPage, CatalogSort, CatalogType};
 use torrential_core::metrics::{
-    self, CatalogBrowseOutcome, CatalogBrowseSort, CatalogCacheEvent, CatalogValidation, CinemetaCatalog,
-    CinemetaEndpoint, CinemetaOutcome,
+    self, CacheKind, CacheOperation, CatalogBrowseEmptyState, CatalogBrowseOutcome, CatalogBrowseSort,
+    CatalogCacheEvent, CatalogFilterReason, CatalogStreamEnd, CatalogValidation, CinemetaCatalog, CinemetaEndpoint,
+    CinemetaOutcome,
 };
 use torrential_core::{Error, ErrorCode, Kind, TitleId};
 use url::Url;
@@ -237,6 +238,24 @@ impl Catalog {
         let sort = sort_metric(request.sort);
         match &result {
             Ok(page) => {
+                let state = if page.truncated {
+                    Some(if page.items.is_empty() {
+                        CatalogBrowseEmptyState::TruncatedEmpty
+                    } else {
+                        CatalogBrowseEmptyState::TruncatedNonempty
+                    })
+                } else if page.items.is_empty() {
+                    Some(if page.next_cursor.is_some() {
+                        CatalogBrowseEmptyState::EmptyWithCursor
+                    } else {
+                        CatalogBrowseEmptyState::EmptyEnd
+                    })
+                } else {
+                    None
+                };
+                if let Some(state) = state {
+                    metrics::catalog_browse_empty_state(sort, state);
+                }
                 let outcome = if page.offline {
                     CatalogBrowseOutcome::Offline
                 } else if page.stale {
@@ -292,11 +311,13 @@ impl Catalog {
                 let key = page_key(&plan, &streams[index]);
                 if prefetched.contains_key(&key) {
                     if streams[index].offset == 0 && pages >= MAX_SCANNED_PAGES {
+                        let kind = streams[index].kind;
                         streams[index].done = true;
                         streams[index].skip = 0;
                         streams[index].offset = 0;
                         lookahead[index] = false;
                         truncated = true;
+                        metrics::catalog_stream_end(cinemeta_kind(kind), CatalogStreamEnd::PageCap);
                         continue;
                     }
                     if streams[index].offset == 0 {
@@ -310,11 +331,13 @@ impl Catalog {
                     continue;
                 }
                 if streams[index].offset == 0 && pages >= MAX_SCANNED_PAGES {
+                    let kind = streams[index].kind;
                     streams[index].done = true;
                     streams[index].skip = 0;
                     streams[index].offset = 0;
                     lookahead[index] = false;
                     truncated = true;
+                    metrics::catalog_stream_end(cinemeta_kind(kind), CatalogStreamEnd::PageCap);
                     continue;
                 }
                 if streams[index].offset == 0 {
@@ -375,7 +398,7 @@ impl Catalog {
                 }
                 let Some(page) = loaded[index].clone() else { continue };
                 if (streams[index].offset as usize) >= page.items.len() {
-                    advance_stream(&mut streams[index], page.has_more, &plan);
+                    advance_stream(&mut streams[index], page.has_more, &plan, self.online);
                     loaded[index] = None;
                     consumed = true;
                     continue;
@@ -388,11 +411,14 @@ impl Catalog {
                 scanned_rows += 1;
                 consumed = true;
                 if (streams[index].offset as usize) >= page.items.len() {
-                    advance_stream(&mut streams[index], page.has_more, &plan);
+                    advance_stream(&mut streams[index], page.has_more, &plan, self.online);
                     loaded[index] = None;
                 }
-                let matched = matches(&plan, streams[index].kind, &row, source_year);
-                if matched && seen.insert(row.card.id.clone()) {
+                if let Some(reason) = filter_drop(&plan, streams[index].kind, &row, source_year) {
+                    metrics::catalog_filter_row(reason);
+                } else if !seen.insert(row.card.id.clone()) {
+                    metrics::catalog_filter_row(CatalogFilterReason::DuplicateId);
+                } else {
                     self.remember_listings(std::slice::from_ref(&row));
                     out.push(CatalogItem { card: row.card.clone(), genres: row.genres.clone() });
                 }
@@ -408,6 +434,7 @@ impl Catalog {
 
         if pages >= MAX_SCANNED_PAGES {
             for stream in streams.iter_mut().filter(|stream| !stream.done && stream.offset == 0) {
+                metrics::catalog_stream_end(cinemeta_kind(stream.kind), CatalogStreamEnd::PageCap);
                 stream.done = true;
                 stream.skip = 0;
                 stream.offset = 0;
@@ -482,7 +509,13 @@ async fn load_uncached(
 ) -> PageLoad {
     let name = key.cache_name();
     let cached = match store.get(&name).await {
-        Some(kept) => serde_json::from_slice::<ListingPage>(&kept.bytes).ok().map(|page| (kept.age(), Arc::new(page))),
+        Some(kept) => match serde_json::from_slice::<ListingPage>(&kept.bytes) {
+            Ok(page) => Some((kept.age(), Arc::new(page))),
+            Err(_) => {
+                metrics::cache_io_failure(CacheKind::CatalogPages, CacheOperation::DecodeCorrupt);
+                None
+            }
+        },
         None => None,
     };
     if let Some((age, page)) = &cached
@@ -600,6 +633,7 @@ fn use_page_result(
             Ok(true)
         }
         None => {
+            metrics::catalog_stream_end(cinemeta_kind(streams[index].kind), CatalogStreamEnd::OfflineMiss);
             streams[index].done = true;
             streams[index].skip = 0;
             streams[index].offset = 0;
@@ -717,6 +751,9 @@ fn initial_streams(plan: &Plan) -> Vec<StreamCursor> {
                 (CatalogSort::New, None) => false,
                 _ => true,
             };
+            if !valid {
+                metrics::catalog_stream_end(cinemeta_kind(kind), CatalogStreamEnd::ManifestMin);
+            }
             StreamCursor {
                 kind,
                 year: if plan.sort == CatalogSort::New { source_year.filter(|_| valid) } else { None },
@@ -736,7 +773,7 @@ fn page_key(plan: &Plan, stream: &StreamCursor) -> PageKey {
     PageKey { kind: stream.kind, stream: Stream::of(plan.sort), genre, skip: stream.skip }
 }
 
-fn advance_stream(stream: &mut StreamCursor, has_more: bool, plan: &Plan) {
+fn advance_stream(stream: &mut StreamCursor, has_more: bool, plan: &Plan, online: bool) {
     if has_more {
         stream.skip += SOURCE_PAGE;
         stream.offset = 0;
@@ -751,22 +788,31 @@ fn advance_stream(stream: &mut StreamCursor, has_more: bool, plan: &Plan) {
             stream.year = Some(year - 1);
             stream.skip = 0;
             stream.offset = 0;
+            metrics::catalog_year_rollover(cinemeta_kind(stream.kind));
             return;
         }
+        stream.done = true;
+        stream.skip = 0;
+        stream.offset = 0;
+        let reason = if online { CatalogStreamEnd::ManifestMin } else { CatalogStreamEnd::CacheOnly };
+        metrics::catalog_stream_end(cinemeta_kind(stream.kind), reason);
+        return;
     }
     stream.done = true;
     stream.skip = 0;
     stream.offset = 0;
+    let reason = if online { CatalogStreamEnd::NoHasMore } else { CatalogStreamEnd::CacheOnly };
+    metrics::catalog_stream_end(cinemeta_kind(stream.kind), reason);
 }
 
-fn matches(plan: &Plan, kind: Kind, item: &ListingItem, source_year: Option<u16>) -> bool {
+fn filter_drop(plan: &Plan, kind: Kind, item: &ListingItem, source_year: Option<u16>) -> Option<CatalogFilterReason> {
     if item.card.kind != kind {
-        return false;
+        return Some(CatalogFilterReason::KindMismatch);
     }
     if let Some(genre) = &plan.genre
         && !item.genres.iter().any(|listed| listed.eq_ignore_ascii_case(genre))
     {
-        return false;
+        return Some(CatalogFilterReason::Genre);
     }
     let wanted_year = match plan.sort {
         CatalogSort::New => source_year,
@@ -775,14 +821,21 @@ fn matches(plan: &Plan, kind: Kind, item: &ListingItem, source_year: Option<u16>
     if let Some(year) = wanted_year
         && release_year(item) != Some(year)
     {
-        return false;
+        return Some(CatalogFilterReason::Year);
     }
     if let Some(min) = plan.min_rating
         && !item.card.rating.is_some_and(|rating| rating >= min)
     {
-        return false;
+        return Some(CatalogFilterReason::Rating);
     }
-    true
+    None
+}
+
+fn cinemeta_kind(kind: Kind) -> torrential_core::metrics::CinemetaKind {
+    match kind {
+        Kind::Film => torrential_core::metrics::CinemetaKind::Movie,
+        Kind::Series => torrential_core::metrics::CinemetaKind::Series,
+    }
 }
 
 fn release_year(item: &ListingItem) -> Option<u16> {

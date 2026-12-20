@@ -6,7 +6,9 @@ use std::time::Instant;
 use torrential_core::catalog::Country;
 use torrential_core::catalog::Episode;
 use torrential_core::catalog::{CatalogItem, CatalogPage, CatalogSort, CatalogType};
-use torrential_core::metrics::{self, CatalogBrowseOutcome, CatalogBrowseSort, CatalogValidation};
+use torrential_core::metrics::{
+    self, CatalogBrowseOutcome, CatalogBrowseSort, CatalogValidation, TitleArtKind, TitleArtOutcome,
+};
 use torrential_core::title::normalized;
 use torrential_core::{Art, ArtKind, EpisodeInfo, Error, ErrorCode, Kind, Season, TitleCard, TitleDetails, TitleId};
 use torrential_search::catalog::{BrowseRequest, Catalog, CatalogConfig, ImageFormat, Picture};
@@ -374,6 +376,14 @@ impl CatalogPort for Fake {
                 .then(|| Picture { bytes: Arc::new(PIXEL.to_vec()), format: ImageFormat::Png })
                 .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("Cinemeta names no such picture for {id}")))
         });
+        let art_kind = match kind {
+            ArtKind::Poster => TitleArtKind::Poster,
+            ArtKind::Background => TitleArtKind::Background,
+            ArtKind::Logo => TitleArtKind::Logo,
+            ArtKind::Thumbnail(_) => TitleArtKind::Thumbnail,
+        };
+        let outcome = if found.is_ok() { TitleArtOutcome::Fetched } else { TitleArtOutcome::MissNoAddress };
+        metrics::title_art_request(art_kind, outcome);
         Box::pin(async move { found })
     }
 

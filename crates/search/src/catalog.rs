@@ -21,7 +21,10 @@ use std::time::Duration;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
-use torrential_core::metrics::{self, CinemetaCatalog, CinemetaEndpoint, CinemetaOutcome};
+use torrential_core::metrics::{
+    self, CacheKind, CacheOperation, CatalogAsset, CinemetaCatalog, CinemetaEndpoint, CinemetaOutcome, TitleArtKind,
+    TitleArtOutcome, TitleDetailsCacheEvent,
+};
 use torrential_core::title::normalized;
 use torrential_core::{ArtKind, Error, ErrorCode, Kind, TitleCard, TitleDetails, TitleId};
 use url::{Host, Origin, Url};
@@ -324,30 +327,43 @@ impl Catalog {
     /// address on a host the catalogs keep pictures on, at most 5 MiB, and only bytes that start
     /// like JPEG, PNG, or WebP.
     pub async fn art(&self, id: &TitleId, kind: ArtKind) -> Result<Picture, Error> {
+        let mut outcome = TitleArtOutcome::FetchFailed;
+        let result = self.art_picture(id, kind, &mut outcome).await;
+        metrics::title_art_request(art_kind(kind), outcome);
+        result
+    }
+
+    async fn art_picture(&self, id: &TitleId, kind: ArtKind, outcome: &mut TitleArtOutcome) -> Result<Picture, Error> {
         let name = picture_name(id, kind);
-        if let Some(kept) = self.store.get(&name).await
-            && let Some(format) = ImageFormat::of(&kept.bytes)
-        {
-            self.store.touch(&name).await;
-            return Ok(Picture { bytes: kept.bytes, format });
+        if let Some(kept) = self.store.get(&name).await {
+            if let Some(format) = ImageFormat::of(&kept.bytes) {
+                self.store.touch(&name).await;
+                *outcome = TitleArtOutcome::CacheHit;
+                return Ok(Picture { bytes: kept.bytes, format });
+            }
+            metrics::cache_io_failure(CacheKind::Pictures, CacheOperation::DecodeCorrupt);
         }
         let missed = format!("{name}.miss");
         if let Some(miss) = self.store.get(&missed).await
             && miss.age() < MISS_FOR
         {
+            *outcome = TitleArtOutcome::MissCached;
             return Err(Error::new(ErrorCode::NotFound, String::from_utf8_lossy(&miss.bytes)));
         }
         if !self.online {
+            *outcome = TitleArtOutcome::MissOffline;
             return Err(turned_off(&format!("the picture for {id} is not kept on this machine")));
         }
-        let lack = match self.picture_address(id, kind).await? {
-            None => Lack::Unnamed,
-            Some(url) if !self.picture_from.allows(&url) => Lack::Elsewhere,
-            Some(url) => match self.pictures.get(&url, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await {
+        let remembered = self.remembered_address(id, kind).is_some();
+        let lack = match self.picture_address(id, kind).await {
+            Ok(None) => Lack::Unnamed,
+            Ok(Some(url)) if !self.picture_from.allows(&url) => Lack::Elsewhere,
+            Ok(Some(url)) => match self.pictures.get(&url, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await {
                 Ok(bytes) => match ImageFormat::of(&bytes) {
                     Some(format) => {
                         self.store.put(&name, &bytes).await;
                         let _ = self.store.trim(store::PICTURES, PICTURES_BUDGET).await;
+                        *outcome = if remembered { TitleArtOutcome::Remembered } else { TitleArtOutcome::Fetched };
                         return Ok(Picture { bytes: Arc::new(bytes), format });
                     }
                     None => Lack::NotImage,
@@ -355,8 +371,26 @@ impl Catalog {
                 Err(FetchError::TooLarge(_)) => Lack::TooLarge,
                 Err(FetchError::Status(status)) if (300..400).contains(&status) => Lack::Elsewhere,
                 Err(FetchError::Status(status)) if (400..500).contains(&status) => Lack::Status(status),
-                Err(e) => return Err(failed(&format!("fetch a picture for {id}"), e)),
+                Err(e) => {
+                    *outcome = TitleArtOutcome::FetchFailed;
+                    return Err(failed(&format!("fetch a picture for {id}"), e));
+                }
             },
+            Err(error) => {
+                *outcome = if error.code == ErrorCode::Usage {
+                    TitleArtOutcome::MissNotConfigured
+                } else {
+                    TitleArtOutcome::FetchFailed
+                };
+                return Err(error);
+            }
+        };
+        *outcome = match &lack {
+            Lack::Unnamed => TitleArtOutcome::MissNoAddress,
+            Lack::Elsewhere => TitleArtOutcome::MissBadHost,
+            Lack::Status(_) => TitleArtOutcome::MissUpstreamStatus,
+            Lack::NotImage => TitleArtOutcome::MissNotImage,
+            Lack::TooLarge => TitleArtOutcome::MissTooLarge,
         };
         let error = lack.error(id, kind);
         self.store.put(&missed, error.message.as_bytes()).await;
@@ -456,16 +490,18 @@ impl Catalog {
             remembered.clear();
         }
         for item in items {
+            let poster = cinemeta::metric_asset(item.poster.as_deref(), CatalogAsset::Poster);
+            let background = cinemeta::metric_asset(item.background.as_deref(), CatalogAsset::Background);
             let entry = remembered.entry(item.card.id.clone()).or_insert(Remembered {
                 kind: item.card.kind,
                 poster: None,
                 background: None,
             });
             entry.kind = item.card.kind;
-            if let Some(poster) = item.poster.as_deref().and_then(|text| Url::parse(text.trim()).ok()) {
+            if let Some(poster) = poster {
                 entry.poster = Some(poster);
             }
-            if let Some(background) = item.background.as_deref().and_then(|text| Url::parse(text.trim()).ok()) {
+            if let Some(background) = background {
                 entry.background = Some(background);
             }
         }
@@ -473,11 +509,27 @@ impl Catalog {
 
     async fn described(&self, id: &TitleId) -> Result<Described, Error> {
         let kept = match self.kept(id).await {
-            Some((age, described)) if age < fresh_for(described.details.card.kind) => return Ok(described),
-            kept => kept.map(|(_, described)| described),
+            Some((age, described)) if age < fresh_for(described.details.card.kind) => {
+                metrics::title_details_cache(TitleDetailsCacheEvent::FreshHit);
+                return Ok(described);
+            }
+            kept => kept,
         };
         if !self.online {
-            return kept.ok_or_else(|| turned_off(&format!("{id} is not kept on this machine")));
+            return match kept {
+                Some((_, described)) => {
+                    metrics::title_details_cache(TitleDetailsCacheEvent::OfflineHit);
+                    Ok(described)
+                }
+                None => {
+                    metrics::title_details_cache(TitleDetailsCacheEvent::OfflineMiss);
+                    Err(turned_off(&format!("{id} is not kept on this machine")))
+                }
+            };
+        }
+        let kept = kept.map(|(_, described)| described);
+        if kept.is_none() {
+            metrics::title_details_cache(TitleDetailsCacheEvent::Miss);
         }
         let kind =
             kept.as_ref().map(|d| d.details.card.kind).or_else(|| self.listed(id).map(|remembered| remembered.kind));
@@ -486,10 +538,20 @@ impl Catalog {
                 self.keep_details(id, &body).await;
                 Ok(described)
             }
-            Ok(None) => {
-                kept.ok_or_else(|| Error::new(ErrorCode::NotFound, format!("Cinemeta has no film or series {id}")))
-            }
-            Err(e) => kept.ok_or_else(|| failed(&format!("look up {id} on Cinemeta"), e)),
+            Ok(None) => match kept {
+                Some(described) => {
+                    metrics::title_details_cache(TitleDetailsCacheEvent::StaleHit);
+                    Ok(described)
+                }
+                None => Err(Error::new(ErrorCode::NotFound, format!("Cinemeta has no film or series {id}"))),
+            },
+            Err(e) => match kept {
+                Some(described) => {
+                    metrics::title_details_cache(TitleDetailsCacheEvent::StaleHit);
+                    Ok(described)
+                }
+                None => Err(failed(&format!("look up {id} on Cinemeta"), e)),
+            },
         }
     }
 
@@ -502,7 +564,13 @@ impl Catalog {
     /// The kept copy of a title's details and its age.
     async fn kept(&self, id: &TitleId) -> Option<(Duration, Described)> {
         let kept = self.store.get(&details_name(id)).await?;
-        Some((kept.age(), cinemeta::described(&kept.bytes, id).ok().flatten()?))
+        match cinemeta::described(&kept.bytes, id) {
+            Ok(Some(described)) => Some((kept.age(), described)),
+            _ => {
+                metrics::cache_io_failure(CacheKind::Titles, CacheOperation::DecodeCorrupt);
+                None
+            }
+        }
     }
 
     /// Asks Cinemeta for `id` as `kind`, or when the kind is not known as a series and then as a
@@ -588,15 +656,8 @@ impl Catalog {
     /// Where Cinemeta says a picture is: a poster a search named, or else what the title's details
     /// name. A stale copy of the details names pictures well enough.
     pub async fn picture_address(&self, id: &TitleId, kind: ArtKind) -> Result<Option<Url>, Error> {
-        if let Some(remembered) = self.listed(id) {
-            let known = match kind {
-                ArtKind::Poster => remembered.poster,
-                ArtKind::Background => remembered.background,
-                _ => None,
-            };
-            if known.is_some() {
-                return Ok(known);
-            }
+        if let Some(known) = self.remembered_address(id, kind) {
+            return Ok(Some(known));
         }
         let described = match self.kept(id).await {
             Some((_, described)) => described,
@@ -605,8 +666,26 @@ impl Catalog {
         Ok(described.pictures.address(kind).cloned())
     }
 
+    fn remembered_address(&self, id: &TitleId, kind: ArtKind) -> Option<Url> {
+        let remembered = self.listed(id)?;
+        match kind {
+            ArtKind::Poster => remembered.poster,
+            ArtKind::Background => remembered.background,
+            _ => None,
+        }
+    }
+
     fn listed(&self, id: &TitleId) -> Option<Remembered> {
         lock(&self.listed).get(id).cloned()
+    }
+}
+
+fn art_kind(kind: ArtKind) -> TitleArtKind {
+    match kind {
+        ArtKind::Poster => TitleArtKind::Poster,
+        ArtKind::Background => TitleArtKind::Background,
+        ArtKind::Logo => TitleArtKind::Logo,
+        ArtKind::Thumbnail(_) => TitleArtKind::Thumbnail,
     }
 }
 
