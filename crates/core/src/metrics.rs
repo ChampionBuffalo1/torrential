@@ -2017,6 +2017,7 @@ impl SubtitleOperation {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SubtitleOutcome {
     Ok,
+    Failed,
     Empty,
     NotFound,
     Timeout,
@@ -2030,6 +2031,7 @@ impl SubtitleOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
+            Self::Failed => "failed",
             Self::Empty => "empty",
             Self::NotFound => "not_found",
             Self::Timeout => "timeout",
@@ -2037,36 +2039,6 @@ impl SubtitleOutcome {
             Self::Http => "http",
             Self::Connect => "connect",
             Self::CacheHit => "cache_hit",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SubtitleFetchOperation {
-    Find,
-    Fetch,
-}
-
-impl SubtitleFetchOperation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Find => "find",
-            Self::Fetch => "fetch",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SubtitleDurationOutcome {
-    Ok,
-    Failed,
-}
-
-impl SubtitleDurationOutcome {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ok => "ok",
-            Self::Failed => "failed",
         }
     }
 }
@@ -2230,7 +2202,7 @@ pub fn subtitle_request(operation: SubtitleOperation, outcome: SubtitleOutcome) 
     .increment(1);
 }
 
-pub fn subtitle_fetch_duration(operation: SubtitleFetchOperation, outcome: SubtitleDurationOutcome, secs: f64) {
+pub fn subtitle_fetch_duration(operation: SubtitleOperation, outcome: SubtitleOutcome, secs: f64) {
     metrics::histogram!(
         SUBTITLE_FETCH_DURATION_SECONDS,
         "operation" => operation.as_str(),

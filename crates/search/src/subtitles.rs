@@ -14,9 +14,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use torrential_core::catalog::Episode;
 use torrential_core::cut::Cut;
-use torrential_core::metrics::{
-    self, SubtitleDurationOutcome, SubtitleFetchOperation, SubtitleOperation, SubtitleOutcome,
-};
+use torrential_core::metrics::{self, SubtitleOperation, SubtitleOutcome};
 use torrential_core::title::Title;
 use torrential_core::{Error, ErrorCode};
 use url::Url;
@@ -166,8 +164,8 @@ impl Online {
         if !self.online {
             metrics::subtitle_request(SubtitleOperation::Find, SubtitleOutcome::Empty);
             metrics::subtitle_fetch_duration(
-                SubtitleFetchOperation::Find,
-                SubtitleDurationOutcome::Ok,
+                SubtitleOperation::Find,
+                SubtitleOutcome::Ok,
                 started.elapsed().as_secs_f64(),
             );
             return Some(Found::default());
@@ -179,8 +177,8 @@ impl Online {
             Ok(None) => {
                 metrics::subtitle_request(SubtitleOperation::Find, SubtitleOutcome::NotFound);
                 metrics::subtitle_fetch_duration(
-                    SubtitleFetchOperation::Find,
-                    SubtitleDurationOutcome::Ok,
+                    SubtitleOperation::Find,
+                    SubtitleOutcome::Ok,
                     started.elapsed().as_secs_f64(),
                 );
                 return Some(Found::default());
@@ -188,8 +186,8 @@ impl Online {
             Err(error) => {
                 metrics::subtitle_request(SubtitleOperation::Find, fetch_outcome(&error));
                 metrics::subtitle_fetch_duration(
-                    SubtitleFetchOperation::Find,
-                    SubtitleDurationOutcome::Failed,
+                    SubtitleOperation::Find,
+                    SubtitleOutcome::Failed,
                     started.elapsed().as_secs_f64(),
                 );
                 return None;
@@ -216,8 +214,8 @@ impl Online {
         if !answered {
             metrics::subtitle_request(SubtitleOperation::Find, failure.unwrap_or(SubtitleOutcome::Empty));
             metrics::subtitle_fetch_duration(
-                SubtitleFetchOperation::Find,
-                SubtitleDurationOutcome::Failed,
+                SubtitleOperation::Find,
+                SubtitleOutcome::Failed,
                 started.elapsed().as_secs_f64(),
             );
             return None;
@@ -226,11 +224,7 @@ impl Online {
         let subtitles = best(subtitles, cut);
         let outcome = if subtitles.is_empty() { SubtitleOutcome::Empty } else { SubtitleOutcome::Ok };
         metrics::subtitle_request(SubtitleOperation::Find, outcome);
-        metrics::subtitle_fetch_duration(
-            SubtitleFetchOperation::Find,
-            SubtitleDurationOutcome::Ok,
-            started.elapsed().as_secs_f64(),
-        );
+        metrics::subtitle_fetch_duration(SubtitleOperation::Find, SubtitleOutcome::Ok, started.elapsed().as_secs_f64());
         Some(Found { title: Some(matched.title), subtitles })
     }
 
@@ -248,8 +242,8 @@ impl Online {
         let Some(url) = url else {
             metrics::subtitle_request(SubtitleOperation::Fetch, SubtitleOutcome::Http);
             metrics::subtitle_fetch_duration(
-                SubtitleFetchOperation::Fetch,
-                SubtitleDurationOutcome::Failed,
+                SubtitleOperation::Fetch,
+                SubtitleOutcome::Failed,
                 started.elapsed().as_secs_f64(),
             );
             return Err(failed("its address is not a web address".into()));
@@ -259,8 +253,8 @@ impl Online {
                 let outcome = if bytes.is_empty() { SubtitleOutcome::Empty } else { SubtitleOutcome::Ok };
                 metrics::subtitle_request(SubtitleOperation::Fetch, outcome);
                 metrics::subtitle_fetch_duration(
-                    SubtitleFetchOperation::Fetch,
-                    SubtitleDurationOutcome::Ok,
+                    SubtitleOperation::Fetch,
+                    SubtitleOutcome::Ok,
                     started.elapsed().as_secs_f64(),
                 );
                 Ok(bytes)
@@ -268,8 +262,8 @@ impl Online {
             Err(error) => {
                 metrics::subtitle_request(SubtitleOperation::Fetch, fetch_outcome(&error));
                 metrics::subtitle_fetch_duration(
-                    SubtitleFetchOperation::Fetch,
-                    SubtitleDurationOutcome::Failed,
+                    SubtitleOperation::Fetch,
+                    SubtitleOutcome::Failed,
                     started.elapsed().as_secs_f64(),
                 );
                 Err(failed(crate::fetch_reason(error)))
