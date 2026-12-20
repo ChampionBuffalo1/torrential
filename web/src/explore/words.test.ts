@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DEFAULT_EXPLORE, type ExploreFilter } from "./query";
+import { DEFAULT_EXPLORE, type ExploreFilter, type YearRange } from "./query";
 import {
   emptyBody,
   emptyExplore,
@@ -12,22 +12,26 @@ import {
 } from "./words";
 
 const filter = (change: Partial<ExploreFilter>): ExploreFilter => ({ ...DEFAULT_EXPLORE, ...change });
+const year = (from: number, to = from): YearRange => ({ from, to });
 
 test("result headings match the approved strings", () => {
   expect(exploreHeading(DEFAULT_EXPLORE)).toBe("Popular films and shows");
-  expect(exploreHeading(filter({ type: "movies", genre: "Sci-Fi", year: 2024, rating: 7 }))).toBe(
+  expect(exploreHeading(filter({ type: "movies", genre: "Sci-Fi", year: year(2024), rating: 7 }))).toBe(
     "Sci-Fi films from 2024, rated 7 and up",
   );
-  expect(exploreHeading(filter({ type: "shows", genre: "Drama", year: 2023, sort: "featured" }))).toBe(
+  expect(exploreHeading(filter({ type: "shows", genre: "Drama", year: year(2023), sort: "featured" }))).toBe(
     "Featured drama shows from 2023",
   );
-  expect(exploreHeading(filter({ type: "movies", genre: "Western", year: 2026, rating: 8 }))).toBe(
+  expect(exploreHeading(filter({ type: "movies", genre: "Western", year: year(2026), rating: 8 }))).toBe(
     "Western films from 2026, rated 8 and up",
+  );
+  expect(exploreHeading(filter({ genre: "Sci-Fi", year: year(2020, 2024) }))).toBe(
+    "Sci-Fi films and shows from 2020–2024",
   );
 });
 
 test("result headings cover type, sort, genre case and rating without a year", () => {
-  expect(exploreHeading(filter({ type: "all", genre: "Western", year: 2026, rating: 8 }))).toBe(
+  expect(exploreHeading(filter({ type: "all", genre: "Western", year: year(2026), rating: 8 }))).toBe(
     "Western films and shows from 2026, rated 8 and up",
   );
   expect(exploreHeading(filter({ type: "movies", sort: "new" }))).toBe("New films");
@@ -36,12 +40,14 @@ test("result headings cover type, sort, genre case and rating without a year", (
   expect(exploreHeading(filter({ type: "all", genre: "Action" }))).toBe("Action films and shows");
   expect(exploreHeading(filter({ type: "all", genre: "Action", sort: "new" }))).toBe("New action films and shows");
   expect(exploreHeading(filter({ type: "movies", genre: "Sci-Fi", rating: 7 }))).toBe("Sci-Fi films rated 7 and up");
-  expect(exploreHeading(filter({ type: "all", year: 2024 }))).toBe("Films and shows from 2024");
-  expect(exploreHeading(filter({ type: "shows", year: 2023, sort: "featured" }))).toBe("Featured shows from 2023");
+  expect(exploreHeading(filter({ type: "all", year: year(2024) }))).toBe("Films and shows from 2024");
+  expect(exploreHeading(filter({ type: "shows", year: year(2023), sort: "featured" }))).toBe(
+    "Featured shows from 2023",
+  );
 });
 
 test("the empty state copy matches the approved Western 2026 rated 8+ artboard", () => {
-  const answer = emptyExplore(filter({ type: "movies", genre: "Western", year: 2026, rating: 8 }));
+  const answer = emptyExplore(filter({ type: "movies", genre: "Western", year: year(2026), rating: 8 }));
   expect(answer).toEqual({
     heading: "No westerns from 2026 rated 8 and up",
     body: "Nothing in Cinemeta’s Popular list fits all three filters. Remove one, or clear them all.",
@@ -51,13 +57,13 @@ test("the empty state copy matches the approved Western 2026 rated 8+ artboard",
 });
 
 test("the empty state builder follows sort, filter count, type and pluralization", () => {
-  expect(emptyExplore(filter({ type: "shows", genre: "Drama", year: 2023, sort: "featured" }))).toEqual({
+  expect(emptyExplore(filter({ type: "shows", genre: "Drama", year: year(2023), sort: "featured" }))).toEqual({
     heading: "No drama shows from 2023",
     body: "Nothing in Cinemeta’s Featured list fits both filters. Remove one, or clear them all.",
     remove: { key: "year", label: "Remove “2023”" },
     clear: "Clear all filters",
   });
-  expect(emptyExplore(filter({ type: "all", genre: "Comedy", year: 2024, rating: 6, sort: "new" }))).toEqual({
+  expect(emptyExplore(filter({ type: "all", genre: "Comedy", year: year(2024), rating: 6, sort: "new" }))).toEqual({
     heading: "No comedies from 2024 rated 6 and up",
     body: "Nothing in Cinemeta’s New list fits all three filters. Remove one, or clear them all.",
     remove: { key: "rating", label: "Remove “Rated 6+”" },
@@ -69,7 +75,9 @@ test("the empty state builder follows sort, filter count, type and pluralization
     remove: { key: "genre", label: "Remove “Action”" },
     clear: "Clear all filters",
   });
-  expect(emptyHeading(filter({ type: "movies", genre: "Documentary", year: 2020 }))).toBe("No documentaries from 2020");
+  expect(emptyHeading(filter({ type: "movies", genre: "Documentary", year: year(2020) }))).toBe(
+    "No documentaries from 2020",
+  );
   expect(emptyHeading(filter({ type: "shows", rating: 7 }))).toBe("No shows rated 7 and up");
   expect(emptyHeading(filter({ type: "movies" }))).toBe("No films");
   expect(emptyBody(filter({ type: "movies", sort: "new" }))).toBe(
@@ -81,8 +89,8 @@ test("the empty state builder follows sort, filter count, type and pluralization
 test("the filter count and its words follow the genres, years and ratings set", () => {
   expect(filterCount(DEFAULT_EXPLORE)).toBe(0);
   expect(filterCount(filter({ type: "shows", sort: "new", genre: "Drama" }))).toBe(1);
-  expect(filterCount(filter({ genre: "Drama", year: 2023 }))).toBe(2);
-  expect(filterCount(filter({ genre: "Drama", year: 2023, rating: 8 }))).toBe(3);
+  expect(filterCount(filter({ genre: "Drama", year: year(2023) }))).toBe(2);
+  expect(filterCount(filter({ genre: "Drama", year: year(2023), rating: 8 }))).toBe(3);
   expect([filterCountWords(1), filterCountWords(2), filterCountWords(3)]).toEqual([
     "this filter",
     "both filters",
