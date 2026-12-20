@@ -2,7 +2,7 @@ import type { CatalogSort, CatalogType } from "../api";
 import { FilterChip } from "../ui/FilterChip";
 import { FilterMenu, type FilterMenuGroup, type FilterMenuOption } from "../ui/FilterMenu";
 import { SegmentedControl, type SegmentedOption } from "../ui/SegmentedControl";
-import { activeChips, DEFAULT_EXPLORE, type ExploreFilter, GENRES, groupYearsByDecade } from "./query";
+import { activeChips, clearExploreFilters, type ExploreFilter, GENRES, groupYearsByDecade } from "./query";
 
 const TYPE_OPTIONS: readonly SegmentedOption<CatalogType>[] = [
   { value: "all", label: "All" },
@@ -155,7 +155,7 @@ export function ExploreFilters({
             {chips.map((chip) => (
               <FilterChip key={chip.key} label={chip.label} onRemove={() => onApply(chip.remove(filter))} />
             ))}
-            <ClearAll onClear={() => onApply(DEFAULT_EXPLORE)} />
+            <ClearAll onClear={() => onApply(clearExploreFilters(filter))} />
           </div>
         )}
       </section>
@@ -194,7 +194,7 @@ export function ExploreFilters({
             {chips.map((chip) => (
               <FilterChip key={chip.key} label={chip.label} onRemove={() => onApply(chip.remove(filter))} />
             ))}
-            <ClearAll onClear={() => onApply(DEFAULT_EXPLORE)} />
+            <ClearAll onClear={() => onApply(clearExploreFilters(filter))} />
           </div>
         )}
       </div>

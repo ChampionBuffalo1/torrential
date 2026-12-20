@@ -116,6 +116,11 @@ export function equalExplore(a: ExploreFilter, b: ExploreFilter): boolean {
   return a.type === b.type && a.genre === b.genre && a.year === b.year && a.rating === b.rating && a.sort === b.sort;
 }
 
+/** `filter` with its genre, year and rating cleared, keeping the chosen type and sort. */
+export function clearExploreFilters(filter: ExploreFilter): ExploreFilter {
+  return patchExplore(filter, { genre: null, year: null, rating: null });
+}
+
 /** The five most common approved genres in these titles, breaking ties by the approved order. */
 export function topGenres(items: readonly CatalogItem[]): string[] {
   const counts = new Map<string, number>();

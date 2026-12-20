@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { CatalogItem } from "../wire";
 import {
   activeChips,
+  clearExploreFilters,
   DEFAULT_EXPLORE,
   equalExplore,
   exploreKey,
@@ -103,6 +104,24 @@ test("an explore path leaves out defaults and parses back to the same filter", (
   expect(explorePath(filters[2])).toBe("/explore?type=shows&genre=Drama&year=2023&sort=featured");
   expect(explorePath(filters[3])).toBe("/explore?rating=8&sort=new");
   for (const filter of filters) expect(parse(explorePath(filter))).toEqual(filter);
+});
+
+test("clearing filters keeps the chosen type and sort", () => {
+  const filter = {
+    ...DEFAULT_EXPLORE,
+    type: "shows" as const,
+    genre: "Drama",
+    year: 2023,
+    rating: 7 as const,
+    sort: "featured" as const,
+  };
+  expect(clearExploreFilters(filter)).toEqual({
+    type: "shows",
+    genre: null,
+    year: null,
+    rating: null,
+    sort: "featured",
+  });
 });
 
 test("malformed explore values fall back to their defaults and genre names are canonicalized", () => {

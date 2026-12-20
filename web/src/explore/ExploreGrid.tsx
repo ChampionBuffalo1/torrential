@@ -2,9 +2,9 @@ import { useEffect, useRef } from "react";
 import { titlePath } from "../router";
 import { Skeleton } from "../ui/Skeleton";
 import { TitleGrid } from "../titles/TitleGrid";
-import { DEFAULT_EXPLORE, type ExploreFilter, patchExplore } from "./query";
+import { clearExploreFilters, type ExploreFilter, patchExplore } from "./query";
 import type { ExploreState } from "./useExplore";
-import { emptyExplore, exploreHeading } from "./words";
+import { emptyExplore, exploreEndLine, exploreHeading } from "./words";
 
 const CARD_ACTION =
   "inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-[0.625rem] px-[18px] text-[15px] font-semibold";
@@ -170,7 +170,7 @@ function EmptyState({ filter, onApply }: { filter: ExploreFilter; onApply: (next
             {remove.label}
           </button>
         )}
-        <button type="button" onClick={() => onApply(DEFAULT_EXPLORE)} className={QUIET_ACTION}>
+        <button type="button" onClick={() => onApply(clearExploreFilters(filter))} className={QUIET_ACTION}>
           {copy.clear}
         </button>
       </div>
@@ -244,7 +244,7 @@ export function ExploreGrid({
       {state.loadingMore && <LoadingFooter />}
       {state.moreError && !state.loadingMore && <MoreError onRetry={retryMore} />}
       {!state.loadingMore && !state.moreError && state.nextCursor === null && (
-        <p className="text-center text-[14px] text-soft">That’s everything for these filters.</p>
+        <p className="text-center text-[14px] text-soft">{exploreEndLine(state.truncated, state.stale)}</p>
       )}
       {hasMore && <div ref={sentinel} aria-hidden="true" className="h-px" />}
     </>

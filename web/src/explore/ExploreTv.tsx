@@ -5,10 +5,12 @@ import { Link, titlePath } from "../router";
 import { Blank, Picture } from "../titles/Picture";
 import { Header } from "../ui/Header";
 import { Skeleton } from "../ui/Skeleton";
-import { DEFAULT_EXPLORE, type ExploreFilter, GENRES, patchExplore } from "./query";
+import { clearExploreFilters, type ExploreFilter, GENRES, patchExplore } from "./query";
 import { useGenreRow } from "./useGenres";
 import type { ExploreState } from "./useExplore";
-import { emptyExplore, exploreHeading } from "./words";
+import { emptyExplore, exploreEndLine, exploreHeading } from "./words";
+
+const TV_COLUMNS = 7;
 
 const SORT_LABELS: Record<CatalogSort, string> = {
   popular: "Popular",
@@ -320,7 +322,7 @@ function TvFilterDialog({
       <div className="grid shrink-0 grid-cols-2 gap-[0.4167rem] border-t border-rule px-[1.3333rem] pt-[0.5rem] pb-[1rem]">
         <button
           type="button"
-          onClick={() => setDraft((before) => patchExplore(before, { genre: null, year: null, rating: null }))}
+          onClick={() => setDraft((before) => clearExploreFilters(before))}
           className={`${RAISED_ACTION} w-full`}
         >
           Clear
@@ -455,6 +457,7 @@ const TvCard = memo(function TvCard({
     <li className="w-[8.9167rem] shrink-0">
       <Link
         href={titlePath(item.id)}
+        aria-label={[item.name, factsOf(item)].filter(Boolean).join(", ")}
         onFocus={() => onFocus(item.id, index)}
         className="group/card block rounded-[0.5833rem] tv:focus:outline-none"
       >
@@ -520,20 +523,20 @@ export function ExploreTv({
   const [dialog, setDialog] = useState<"filters" | "sort" | null>(null);
   const { genres: topGenres } = useGenreRow(filter.type, { enabled: !lookupsOff });
   const items = state.items;
-  const itemCount = useRef(items.length);
-  itemCount.current = items.length;
+  const rows = chunk(items, TV_COLUMNS);
+  const rowCount = useRef(rows.length);
+  rowCount.current = rows.length;
   const activeItem = items.find((item) => item.id === focusedId) ?? items[0] ?? null;
   const empty = emptyExplore(filter);
 
   const focusItem = useCallback(
     (id: string, index: number) => {
       setFocusedId(id);
-      if (index >= itemCount.current - 4) loadMore();
+      if (index >= (rowCount.current - 2) * TV_COLUMNS) loadMore();
     },
     [loadMore],
   );
 
-  const rows = chunk(items, 7);
   const firstRow = rows[0] ?? [];
   const remainingRows = rows.slice(1);
   const moreActive =
@@ -653,7 +656,7 @@ export function ExploreTv({
                   {empty.remove.label}
                 </button>
               )}
-              <button type="button" onClick={() => onApply(DEFAULT_EXPLORE)} className={QUIET_ACTION}>
+              <button type="button" onClick={() => onApply(clearExploreFilters(filter))} className={QUIET_ACTION}>
                 {empty.clear}
               </button>
             </TvStateCard>
@@ -671,7 +674,7 @@ export function ExploreTv({
               {remainingRows.length > 0 && (
                 <div className="mt-[0.5rem] flex flex-col gap-[1.1667rem]">
                   {remainingRows.map((row, at) => (
-                    <TvRow key={at} items={row} startIndex={(at + 1) * 7} onFocus={focusItem} />
+                    <TvRow key={at} items={row} startIndex={(at + 1) * TV_COLUMNS} onFocus={focusItem} />
                   ))}
                 </div>
               )}
@@ -689,7 +692,7 @@ export function ExploreTv({
                 </div>
               )}
               {!state.loadingMore && !state.moreError && state.nextCursor === null && (
-                <p className="text-center text-[0.9167rem] text-soft">That’s everything for these filters.</p>
+                <p className="text-center text-[0.9167rem] text-soft">{exploreEndLine(state.truncated, state.stale)}</p>
               )}
             </>
           )}

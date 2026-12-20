@@ -42,7 +42,7 @@ export function appendPage(data: ExplorePageData, page: CatalogPage, previousCur
   return {
     items: added.length > 0 ? [...data.items, ...added] : data.items,
     nextCursor: advanced ? page.next_cursor : null,
-    truncated: data.truncated || page.truncated,
+    truncated: data.truncated || page.truncated || (page.next_cursor !== null && !advanced),
     offline: data.offline || page.offline,
     stale: data.stale || page.stale,
   };
@@ -108,6 +108,71 @@ export function rememberExplore(key: string, data: ExplorePageData): void {
   }
 }
 
+export function forgetExplore(key: string): void {
+  cache.delete(key);
+}
+
+interface InflightFirstPage {
+  controller: AbortController;
+  promise: Promise<CatalogPage>;
+  waiting: number;
+}
+
+const firstPages = new Map<string, InflightFirstPage>();
+
+/** Fetches a first page, sharing the request between callers waiting on the same filter. */
+export function firstExplorePage(filter: ExploreFilter, signal: AbortSignal): Promise<CatalogPage> {
+  const key = exploreKey(filter);
+  let entry = firstPages.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const promise = explore(filter, null, controller.signal);
+    const started: InflightFirstPage = { controller, promise, waiting: 0 };
+    firstPages.set(key, started);
+    entry = started;
+    const clear = () => {
+      if (firstPages.get(key) === started) firstPages.delete(key);
+    };
+    void promise.then(clear, clear);
+  }
+  const shared = entry;
+  shared.waiting += 1;
+  return new Promise<CatalogPage>((resolve, reject) => {
+    let settled = false;
+    const leave = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      shared.waiting -= 1;
+      if (shared.waiting === 0) {
+        shared.controller.abort();
+        if (firstPages.get(key) === shared) firstPages.delete(key);
+      }
+    };
+    const onAbort = () => {
+      leave();
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    shared.promise.then(
+      (page) => {
+        if (settled) return;
+        leave();
+        resolve(page);
+      },
+      (error) => {
+        if (settled) return;
+        leave();
+        reject(error);
+      },
+    );
+  });
+}
+
 /** Keeps a genre's first page so opening that filter shows it at once. */
 export function warmExplore(filter: ExploreFilter, page: CatalogPage): void {
   if (page.items.length === 0 && page.next_cursor !== null) return;
@@ -164,7 +229,10 @@ export function useExplore(filter: ExploreFilter, { enabled = true }: UseExplore
           let cursor: string | null = null;
           let emptySeen = 0;
           for (;;) {
-            const page = await explore(activeFilter, cursor, controller.signal);
+            const page: CatalogPage =
+              cursor === null
+                ? await firstExplorePage(activeFilter, controller.signal)
+                : await explore(activeFilter, cursor, controller.signal);
             if (controller.signal.aborted || seq !== sequence.current) return;
             data = appendPage(data, page, cursor);
             if (shouldContinueEmpty(page, cursor, emptySeen)) {
@@ -173,7 +241,7 @@ export function useExplore(filter: ExploreFilter, { enabled = true }: UseExplore
               continue;
             }
             if (page.items.length === 0 && page.next_cursor !== null) {
-              data = { ...data, nextCursor: null };
+              data = { ...data, nextCursor: null, truncated: true };
             }
             break;
           }
@@ -249,7 +317,7 @@ export function useExplore(filter: ExploreFilter, { enabled = true }: UseExplore
               continue;
             }
             if (page.items.length === 0 && page.next_cursor !== null) {
-              data = { ...data, nextCursor: null };
+              data = { ...data, nextCursor: null, truncated: true };
             }
             break;
           }
@@ -258,7 +326,14 @@ export function useExplore(filter: ExploreFilter, { enabled = true }: UseExplore
           dispatch({ type: "ready", key: activeKey, data });
         } catch (thrown) {
           if (controller.signal.aborted || seq !== sequence.current) return;
-          dispatch({ type: "failed", key: activeKey, error: asApiError(thrown), more: true });
+          const error = asApiError(thrown);
+          if (error.code === "usage") {
+            forgetExplore(activeKey);
+            dispatch({ type: "start", key: activeKey });
+            setAttempt((times) => times + 1);
+            return;
+          }
+          dispatch({ type: "failed", key: activeKey, error, more: true });
         } finally {
           if (requestAbort.current === controller) {
             requestAbort.current = null;

@@ -116,6 +116,12 @@ export function emptyExplore(filter: ExploreFilter): ExploreEmptyCopy {
   };
 }
 
+/** The line under a list with no next page; a truncated or stale list may have more titles. */
+export function exploreEndLine(truncated: boolean, stale: boolean): string {
+  if (truncated || stale) return "Showing the first matches. Narrow the filters to see more.";
+  return "That’s everything for these filters.";
+}
+
 /** The Home artboard's incognito notice. */
 export const INCOGNITO_HOME = {
   lead: "Incognito.",

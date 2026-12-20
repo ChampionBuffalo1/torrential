@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { type CatalogItem, type CatalogPage, type CatalogType, explore } from "../api";
 import { afterPaint } from "../lib/idle";
 import { DEFAULT_EXPLORE, exploreKey, patchExplore, pickGenreArt, TOP_GENRES, topGenres } from "./query";
-import { cachedExplore, warmExplore } from "./useExplore";
+import { cachedExplore, firstExplorePage, warmExplore } from "./useExplore";
 
 export interface GenreRow {
   genres: string[];
@@ -36,7 +36,7 @@ async function loadGenreRow(type: CatalogType, signal: AbortSignal): Promise<Gen
     cursor = cached.nextCursor;
     truncated = cached.truncated;
   } else {
-    const page = await explore(filter, null, signal);
+    const page = await firstExplorePage(filter, signal);
     if (signal.aborted) return null;
     add(page);
     cursor = page.next_cursor;
@@ -56,7 +56,7 @@ async function loadGenreRow(type: CatalogType, signal: AbortSignal): Promise<Gen
     genres.map(async (genre) => {
       const genreFilter = patchExplore(DEFAULT_EXPLORE, { type, genre });
       try {
-        const page = await explore(genreFilter, null, signal);
+        const page = await firstExplorePage(genreFilter, signal);
         return { genre, genreFilter, page };
       } catch {
         return { genre, genreFilter, page: null };

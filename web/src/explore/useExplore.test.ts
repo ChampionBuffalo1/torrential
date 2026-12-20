@@ -7,6 +7,8 @@ import {
   emptyData,
   EXPLORE_CACHE_LIMIT,
   exploreReducer,
+  firstExplorePage,
+  forgetExplore,
   initialExploreState,
   rememberExplore,
   shouldContinueEmpty,
@@ -59,9 +61,44 @@ test("a truncated page, a stalled cursor, or a repeated cursor ends the list", (
     nextCursor: null,
     truncated: true,
   });
-  expect(appendPage(emptyData(), page([item("tt1")], "same"), "same").nextCursor).toBeNull();
+  expect(appendPage(emptyData(), page([item("tt1")], "same"), "same")).toMatchObject({
+    nextCursor: null,
+    truncated: true,
+  });
   const first = appendPage(emptyData(), page([item("tt1")], "c1"), null);
-  expect(appendPage(first, page([item("tt2")], "c1"), "c1").nextCursor).toBeNull();
+  expect(appendPage(first, page([item("tt2")], "c1"), "c1")).toMatchObject({
+    nextCursor: null,
+    truncated: true,
+  });
+});
+
+test("first pages for the same filter share one request and an aborting caller does not cancel the other", async () => {
+  const realFetch = globalThis.fetch;
+  const asked: string[] = [];
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  globalThis.fetch = (async (input: string) => {
+    asked.push(input);
+    await gate;
+    return new Response(JSON.stringify(page([item("tt1")], null)));
+  }) as unknown as typeof fetch;
+  try {
+    const first = new AbortController();
+    const second = new AbortController();
+    const filter = patchExplore(DEFAULT_EXPLORE, { type: "movies" });
+    const aborted = firstExplorePage(filter, first.signal);
+    const shared = firstExplorePage(filter, second.signal);
+    first.abort();
+    release();
+    expect(await aborted.catch(() => null)).toBeNull();
+    const result = await shared;
+    expect(asked).toEqual(["/api/explore?type=movies"]);
+    expect(result.items.map((entry) => entry.id)).toEqual(["tt1"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test("empty pages with a cursor auto-continue until titles, the end, the cap, or the guard", () => {
@@ -145,6 +182,8 @@ test("a cached list comes back ready with its rows and cursor, and the cache sta
   }
   expect(cachedExplore(oldest)).toBeNull();
   expect(cachedExplore(`explore-test-cache-${EXPLORE_CACHE_LIMIT}`)).not.toBeNull();
+  forgetExplore(`explore-test-cache-${EXPLORE_CACHE_LIMIT}`);
+  expect(cachedExplore(`explore-test-cache-${EXPLORE_CACHE_LIMIT}`)).toBeNull();
 });
 
 test("warming a genre page seeds the cache, except an empty first page that still has a cursor", () => {

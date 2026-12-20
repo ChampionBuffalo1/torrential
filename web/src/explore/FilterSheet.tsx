@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { CatalogSort } from "../api";
 import { isBack } from "../lib/tv";
 import { SegmentedControl, type SegmentedOption } from "../ui/SegmentedControl";
-import { DEFAULT_EXPLORE, type ExploreFilter, GENRES, patchExplore } from "./query";
+import { clearExploreFilters, type ExploreFilter, GENRES, patchExplore } from "./query";
 
 const TYPE_OPTIONS: readonly SegmentedOption<ExploreFilter["type"]>[] = [
   { value: "all", label: "All" },
@@ -252,7 +252,7 @@ export function FilterSheet({
       <div className="grid shrink-0 grid-cols-2 gap-2.5 border-t border-rule px-[18px] pt-3 pb-[max(20px,env(safe-area-inset-bottom))]">
         <button
           type="button"
-          onClick={() => setDraft(DEFAULT_EXPLORE)}
+          onClick={() => setDraft((before) => clearExploreFilters(before))}
           className="inline-flex h-11 w-full cursor-pointer items-center justify-center rounded-[0.625rem] bg-raised px-[18px] text-[15px] font-semibold text-ink inset-ring inset-ring-rule hover:bg-white/5"
         >
           Clear
