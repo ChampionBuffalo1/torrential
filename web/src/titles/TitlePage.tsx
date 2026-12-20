@@ -256,10 +256,10 @@ function SeriesRow({
     },
     {
       label: "Premiered",
-      value: page.released !== null ? <span className="tabular-nums">{day(page.released)}</span> : null,
+      value: page.released !== null ? day(page.released) : null,
     },
     { label: "Aired", value: cadence(page) ?? "" },
-    { label: "Episodes", value: <span className="tabular-nums">{episodeTotal(page)}</span> },
+    { label: "Episodes", value: episodeTotal(page) },
     { label: placesLabel(page.country_names), value: page.country_names.join(", ") },
   ];
   return (
