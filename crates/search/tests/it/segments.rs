@@ -113,6 +113,9 @@ async fn a_bad_request_or_an_unreadable_reply_is_no_answer() {
 async fn introdb_that_does_not_answer_is_given_up_on_within_seconds() {
     let (base, _) = serve(Vec::new(), true).await;
     let started = Instant::now();
-    assert_eq!(IntroDb::new(&base).unwrap().segments(&video("tt0903747:1:1")).await.ok(), None);
-    assert!(started.elapsed() < Duration::from_secs(10), "waited {:?}", started.elapsed());
+    assert_eq!(
+        IntroDb::with_timeout(&base, Duration::from_millis(200)).unwrap().segments(&video("tt0903747:1:1")).await.ok(),
+        None
+    );
+    assert!(started.elapsed() < Duration::from_secs(1), "waited {:?}", started.elapsed());
 }

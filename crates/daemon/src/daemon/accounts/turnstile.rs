@@ -34,7 +34,7 @@ struct Verdict {
 impl Checker {
     pub(crate) fn new(keys: Turnstile, appearance: Appearance) -> Result<Self, Error> {
         let http = reqwest::Client::builder()
-            .timeout(WITHIN)
+            .timeout(keys.siteverify_wait.unwrap_or(WITHIN))
             .build()
             .map_err(|e| Error::internal(format!("cannot make the Turnstile client: {e}")))?;
         Ok(Self { keys, appearance, http })

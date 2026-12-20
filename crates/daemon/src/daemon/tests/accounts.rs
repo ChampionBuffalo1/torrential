@@ -784,9 +784,12 @@ async fn an_account_made_while_the_engine_starts_listening_still_opens_it_to_the
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_connection_from_the_network_that_sends_no_whole_request_closes_within_ten_seconds() {
+async fn a_connection_from_the_network_that_sends_no_whole_request_closes_within_the_request_wait() {
     let ip = lan();
-    let h = Harness::new();
+    let h = Harness::with_outside(
+        fake::Search::new(fake::isos()),
+        Outside { request_wait: Some(Duration::from_millis(200)), ..Outside::default() },
+    );
     h.running.ctx.gate.set_up();
     listening(&h, ip, true).await;
     let port = h.running.ctx.http_port;
@@ -802,7 +805,7 @@ async fn a_connection_from_the_network_that_sends_no_whole_request_closes_within
         [(idle, "a connection that sends nothing"), (slow, "a head that never ends"), (body, "a body that never comes")]
     {
         let mut rest = Vec::new();
-        tokio::time::timeout(Duration::from_secs(12), stream.read_to_end(&mut rest))
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut rest))
             .await
             .unwrap_or_else(|_| panic!("{what} stays open"))
             .unwrap();
@@ -1039,6 +1042,7 @@ async fn checked_showing(siteverify: &Siteverify, turnstile_appearance: Appearan
     let env = Env::from_pairs([
         (hooks::ENGINE, "fake"),
         (hooks::TURNSTILE_ENDPOINT, siteverify.url.as_str()),
+        (hooks::TURNSTILE_WAIT, "200ms"),
         (TURNSTILE_SITE_KEY, "0x4site"),
         (TURNSTILE_SECRET_KEY, "0x4secret"),
     ]);
@@ -1139,7 +1143,7 @@ async fn a_sign_in_cloudflare_does_not_pass_for_this_page_is_refused_before_its_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sign_in_fails_closed_when_cloudflare_does_not_answer_within_five_seconds() {
+async fn a_sign_in_fails_closed_when_cloudflare_does_not_answer_within_its_timeout() {
     let siteverify = Siteverify::new().await;
     let h = checked(&siteverify).await;
     let mut phone = Browser::on(lan(), &h);
@@ -1149,7 +1153,7 @@ async fn a_sign_in_fails_closed_when_cloudflare_does_not_answer_within_five_seco
 
     let message = "The sign-in check could not reach Cloudflare, so try again in a moment.";
     assert_eq!(unanswered.error(), is((503, "network_unavailable", message)));
-    assert!(started.elapsed() >= Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(started.elapsed() >= Duration::from_millis(200), "{:?}", started.elapsed());
     assert_eq!(siteverify.asked().len(), 1);
 }
 

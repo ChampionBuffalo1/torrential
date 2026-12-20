@@ -13,8 +13,24 @@ filter = 'binary_id(torrential-search) & test(/^assemble::tests::a_thousand_shuf
 priority = 150
 
 [[profile.ci.overrides]]
-filter = 'binary_id(torrential-engine::engine) | (binary_id(torrential::e2e) & test(/^(swarm|golden|titles|update)::/))'
-priority = 100
+filter = 'binary_id(torrential::e2e) & test(/^update::/)'
+priority = 140
+
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential::e2e) & test(/^golden::/)'
+priority = 130
+
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential::e2e) & test(/^swarm::/)'
+priority = 120
+
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential-engine::engine)'
+priority = 110
+
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential::e2e)'
+priority = 90
 
 # These suites mostly wait on a timeout, a fake peer or a fake TV, so they run side by side before
 # the shorter unit tests fill the remaining slots. The search integration tests cover the catalog,
@@ -24,5 +40,5 @@ filter = '(binary_id(torrential-daemon) & test(/^daemon::tests::(cast|titles|pla
 priority = 75
 
 [[profile.ci.overrides]]
-filter = 'binary_id(torrential::e2e) | (binary_id(torrential-daemon) & test(/^daemon::tests::/))'
+filter = 'binary_id(torrential-daemon) & test(/^daemon::tests::/)'
 priority = 50

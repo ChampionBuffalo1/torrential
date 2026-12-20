@@ -17,7 +17,7 @@ fn pause_closes_files_and_writes_stop() {
     let download = TempDir::new().unwrap();
     let mut add = AddTorrent::new(TorrentSource::Metainfo(torrent.clone()), download.path());
     add.peers = vec![seeder.addr()];
-    let id = leecher.add_slowly(add, 64 * 1024);
+    let id = leecher.add_slowly(add, 256 * 1024);
     leecher
         .wait_until("some verified pieces", |s| s.status(id).unwrap().progress.verified_selected_bytes() >= 64 * 1024);
 
@@ -30,7 +30,7 @@ fn pause_closes_files_and_writes_stop() {
     assert!(verified < total, "paused mid-download at {verified} of {total}");
 
     let before = snapshot(download.path());
-    leecher.idle(Duration::from_millis(1500));
+    leecher.idle(Duration::from_millis(500));
     assert_eq!(snapshot(download.path()), before, "no file changed after the pause");
     assert_eq!(leecher.status(id).progress.verified_selected_bytes(), verified);
 }

@@ -42,6 +42,8 @@ pub struct Ctx {
     pub preferences: Arc<dyn Fn() -> Preferences + Send + Sync>,
     /// Where `http` serves downloads to players, and the web app.
     pub http_port: u16,
+    /// How long a connection may take to send a whole request.
+    pub request_wait: std::time::Duration,
     pub web: super::web::State,
     /// ffmpeg, and the tracks and thumbnails of the videos the engine has read.
     pub media: super::media::State,

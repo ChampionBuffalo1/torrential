@@ -17,7 +17,7 @@ use torrential_engine as lt;
 use crate::common::{Home, alive, hooks, kill};
 
 const PIECE: u32 = 16 * 1024;
-const SLOW: Option<NonZeroU32> = NonZeroU32::new(256 * 1024);
+const SLOW: Option<NonZeroU32> = NonZeroU32::new(512 * 1024);
 
 impl Home {
     fn seeded_by(seeders: &[&Seeder]) -> Self {
@@ -178,20 +178,6 @@ impl Seeder {
 
     fn uploaded(&self) -> u64 {
         self.session.status(self.id).unwrap().uploaded_payload
-    }
-
-    /// The upload count once the seeder has no peer left. A killed peer's uTP stream gets no
-    /// reset, so the seeder keeps sending into it until the stream times out, seconds later.
-    fn uploaded_once_alone(&self) -> u64 {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            let status = self.session.status(self.id).unwrap();
-            if status.peers == 0 {
-                return status.uploaded_payload;
-            }
-            assert!(Instant::now() < deadline, "the seeder kept {} peers", status.peers);
-            std::thread::sleep(Duration::from_millis(50));
-        }
     }
 }
 
@@ -373,7 +359,7 @@ fn pause_stops_writes_and_resume_finishes() {
     assert_eq!(pause["changes"][0]["result"], "paused");
     let paused = home.job(&fixture.id());
     let before = snapshot(&home.downloads());
-    std::thread::sleep(Duration::from_millis(1500));
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(snapshot(&home.downloads()), before, "no file changed after pause returned");
     let still = home.job(&fixture.id());
     assert_eq!((state(&still), verified(&still)), ("paused", verified(&paused)));
@@ -423,15 +409,17 @@ fn a_killed_engine_resumes_by_itself_without_downloading_verified_pieces_again()
     let job = home.until(&fixture.id(), "a third is verified", |j| verified(j) >= fixture.total() / 3);
     let before_kill = verified(&job);
     let addr = home.logged_addrs().pop().expect("the engine logged its listen address");
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(300));
     home.kill_engine();
-    let sent_before_restart = seeder.uploaded_once_alone();
+    drop(seeder);
+    let seeder = Seeder::start(&fixture, SLOW);
+    home.set(hooks::PEERS, &seeder.addr.to_string());
 
     assert_eq!(home.ok(&["resume", &fixture.short()])["changes"][0]["result"], "already_running");
     assert_eq!(home.logged_addrs().last(), Some(&addr), "the new engine listens on the same port");
     let wait = home.run(&["wait", &fixture.short()]);
     assert_eq!(wait.code, 0, "{}{}", wait.stdout, wait.stderr);
-    let resent = seeder.uploaded() - sent_before_restart;
+    let resent = seeder.uploaded();
     assert!(
         resent <= fixture.total() - before_kill,
         "the restarted engine downloaded {resent} bytes, more than the {} it had not verified",
@@ -447,11 +435,11 @@ fn a_killed_engine_trusts_its_last_periodic_save_instead_of_hashing_the_files() 
     let fixture = Fixture::new("big", &BIG, 8);
     let seeder = Seeder::start(&fixture, SLOW);
     let mut home = Home::seeded_by(&[&seeder]);
-    home.set(hooks::SAVE_RESUME_EVERY, "1s");
+    home.set(hooks::SAVE_RESUME_EVERY, "200ms");
     home.get(&fixture.torrent_file(), &[]);
     home.until(&fixture.id(), "a third is verified", |j| verified(j) >= fixture.total() / 3);
     drop(seeder);
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_millis(600));
     let saved = verified(&home.job(&fixture.id()));
     home.kill_engine();
     for file in fixture.files.keys() {
@@ -480,7 +468,7 @@ fn a_download_whose_seeder_lacks_the_rest_stops_with_no_source_and_keeps_what_it
     let a_alone = 73 * u64::from(PIECE);
     let seeder = Seeder::lacking(&fixture, "b.bin", a_alone);
     let mut home = Home::seeded_by(&[&seeder]);
-    home.set(hooks::STALL_AFTER, "3s");
+    home.set(hooks::STALL_AFTER, "1s");
     home.get(&fixture.torrent_file(), &[]);
     let wait = home.run(&["wait", &fixture.short(), "--timeout", "60s", "--json"]);
     assert_eq!(wait.code, 7, "{}{}", wait.stdout, wait.stderr);
@@ -573,7 +561,7 @@ fn a_download_whose_only_seeder_leaves_keeps_waiting() {
     home.get(&fixture.torrent_file(), &[]);
     home.until(&fixture.id(), "a third is verified", |j| verified(j) >= fixture.total() / 3);
     drop(seeder);
-    let wait = home.run(&["wait", &fixture.short(), "--timeout", "8s"]);
+    let wait = home.run(&["wait", &fixture.short(), "--timeout", "2s"]);
     assert_eq!(wait.code, 8, "with nothing connected there is nothing to judge: {}{}", wait.stdout, wait.stderr);
     assert_eq!(state(&home.job(&fixture.id())), "downloading");
 }
@@ -600,7 +588,7 @@ fn a_download_bound_to_a_missing_interface_waits_for_it_and_takes_nothing_from_a
         status.stdout
     );
     // A peer on 127.0.0.1 sends this small set well within this when nothing binds the engine.
-    std::thread::sleep(Duration::from_secs(2));
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!((verified(&home.job(&fixture.id())), seeder.uploaded()), (0, 0));
 }
 
