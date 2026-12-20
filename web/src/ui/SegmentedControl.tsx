@@ -34,7 +34,7 @@ export function SegmentedControl<T extends string>({
             type="button"
             aria-pressed={selected}
             onClick={() => onChange(option.value)}
-            className={`flex h-10 cursor-pointer items-center justify-center rounded-lg px-4 text-[0.9375rem] whitespace-nowrap ${
+            className={`relative hit-area flex h-10 cursor-pointer items-center justify-center rounded-lg px-4 text-[0.9375rem] whitespace-nowrap ${
               fill ? "min-w-0 flex-1" : "min-w-[5.5rem]"
             } ${
               selected
