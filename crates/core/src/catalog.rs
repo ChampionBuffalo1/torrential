@@ -60,6 +60,32 @@ pub enum Kind {
     Series,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum CatalogType {
+    All,
+    Movies,
+    Shows,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum CatalogSort {
+    Popular,
+    Featured,
+    New,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ShowStatus {
+    Continuing,
+    Ended,
+}
+
 impl Kind {
     /// `film` or `series`, as a person reads it.
     pub fn word(self) -> &'static str {
@@ -190,6 +216,69 @@ pub struct TitleDetails {
     pub art: Art,
     /// Empty for a film. Season 0 holds specials.
     pub seasons: Vec<Season>,
+    /// Unix seconds. `None` when the catalog does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub country_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ShowStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creators: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awards: Option<String>,
+}
+
+/// A title as a catalog lists it: enough for a card, with its genres.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogItem {
+    #[serde(flatten)]
+    pub card: TitleCard,
+    pub genres: Vec<String>,
+}
+
+/// One page of a browsed catalog.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CatalogPage {
+    pub items: Vec<CatalogItem>,
+    /// Opaque. `None` when there is no next page.
+    pub next_cursor: Option<String>,
+    /// The catalog is unavailable, so items come from cache.
+    pub offline: bool,
+    /// Served from a stale cache after a failed fetch.
+    pub stale: bool,
+    /// The scan cap was reached, so more titles may exist.
+    pub truncated: bool,
+}
+
+/// What Explore can filter by.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ExploreOptions {
+    pub online: bool,
+    /// Ordered genres accepted by browse.
+    pub genres: Vec<String>,
+    /// Current year descending to the oldest year the catalogs cover.
+    pub years: Vec<u16>,
+    pub current_year: u16,
+}
+
+/// The most popular films and series for Home.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HomeTrending {
+    pub movies: Vec<TitleCard>,
+    pub shows: Vec<TitleCard>,
+    pub offline: bool,
+    pub stale: bool,
 }
 
 /// A country whose code release names carry to tell same-named series apart, as `US` does in

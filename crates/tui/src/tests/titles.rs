@@ -60,6 +60,14 @@ fn details(card: TitleCard, synopsis: &str, runtime_min: u32, seasons: Vec<Seaso
         countries: Default::default(),
         art: Art::default(),
         seasons,
+        released: None,
+        languages: Vec::new(),
+        country_names: Vec::new(),
+        status: None,
+        directors: Vec::new(),
+        writers: Vec::new(),
+        creators: Vec::new(),
+        awards: None,
     }
 }
 

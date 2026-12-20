@@ -166,6 +166,14 @@ pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_j
             logo: pictures.logo.is_some(),
         },
         seasons: seasons(episodes.into_iter().map(|(info, _)| info)),
+        released: None,
+        languages: Vec::new(),
+        country_names: Vec::new(),
+        status: None,
+        directors: Vec::new(),
+        writers: Vec::new(),
+        creators: Vec::new(),
+        awards: None,
     };
     Ok(Some(Described { details, pictures }))
 }
