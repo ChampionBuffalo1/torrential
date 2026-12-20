@@ -11,9 +11,14 @@ function blank(value: ReactNode): boolean {
   return value === null || value === undefined || value === "" || value === false;
 }
 
+export function hasInfo(items: TitleInfoItem[]): boolean {
+  return items.some((item) => !blank(item.value));
+}
+
 export function TitleInfo({ items, columns }: { items: TitleInfoItem[]; columns: "fill" | "two" }) {
   const shown = items.filter((item) => !blank(item.value));
   if (shown.length === 0) return null;
+  const wideSpan = columns === "fill" ? "sm:col-span-2" : "col-span-2";
   return (
     <dl
       className={
@@ -23,7 +28,7 @@ export function TitleInfo({ items, columns }: { items: TitleInfoItem[]; columns:
       }
     >
       {shown.map((item) => (
-        <div key={item.label} className={`flex flex-col gap-1 ${item.wide ? "col-span-2" : ""}`}>
+        <div key={item.label} className={`flex flex-col gap-1 ${item.wide ? wideSpan : ""}`}>
           <dt className="text-[13px] text-pencil">{item.label}</dt>
           <dd className={`text-sm leading-[1.45] text-ink ${item.numeric ? "tabular-nums" : ""}`}>{item.value}</dd>
         </div>
