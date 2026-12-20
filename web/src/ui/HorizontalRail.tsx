@@ -121,7 +121,7 @@ export function HorizontalRail({
         aria-label={label}
         tabIndex={isTv() ? -1 : 0}
         onKeyDown={keys}
-        className="no-scrollbar -m-[3px] flex snap-x snap-proximity gap-4 overflow-x-auto rounded-xl px-[3px] py-[3px] scroll-px-[3px] focus-visible:outline-offset-4 max-sm:-mx-4 max-sm:my-0 max-sm:snap-mandatory max-sm:gap-3 max-sm:px-4 max-sm:py-0 max-sm:scroll-px-4 tv:mx-[-0.5rem] tv:my-[-0.4167rem] tv:snap-mandatory tv:gap-[1.1667rem] tv:px-[0.5rem] tv:py-[0.4167rem] tv:scroll-px-0"
+        className="no-scrollbar -m-[3px] flex snap-x snap-proximity gap-4 overflow-x-auto overflow-y-clip rounded-xl px-[3px] py-[3px] scroll-px-[3px] focus-visible:outline-offset-4 max-sm:-mx-4 max-sm:my-0 max-sm:snap-mandatory max-sm:gap-3 max-sm:px-4 max-sm:py-0 max-sm:scroll-px-4 tv:mx-[-0.5rem] tv:my-[-0.4167rem] tv:snap-mandatory tv:gap-[1.1667rem] tv:px-[0.5rem] tv:py-[0.4167rem] tv:scroll-px-0"
       >
         <ul role="list" className="contents">
           {children}

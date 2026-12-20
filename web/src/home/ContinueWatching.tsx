@@ -1,5 +1,6 @@
 import { EllipsisVerticalIcon } from "@heroicons/react/16/solid";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { artUrl, type Continue } from "../api";
 import { count, minutesLeft } from "../lib/format";
 import { fileName, readable } from "../lib/release";
@@ -22,14 +23,48 @@ export function continueProgress(item: Continue): number | null {
 
 function ContinueMenu({ name, onWatched, onRemove }: { name: string; onWatched: () => void; onRemove: () => void }) {
   const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+
+  const anchor = () => {
+    const button = trigger.current;
+    if (!button) return;
+    const rect = button.getBoundingClientRect();
+    const gutter = 16;
+    const width = menu.current?.offsetWidth ?? 176;
+    const height = menu.current?.offsetHeight ?? 0;
+    const left = Math.max(gutter, Math.min(rect.right - width, window.innerWidth - gutter - width));
+    const below = rect.bottom + 4;
+    const above = rect.top - 4 - height;
+    const top = height > 0 && below + height > window.innerHeight - gutter && above >= gutter ? above : below;
+    setPlace({ top, left });
+  };
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    anchor();
+    addEventListener("resize", anchor);
+    addEventListener("scroll", anchor, true);
+    return () => {
+      removeEventListener("resize", anchor);
+      removeEventListener("scroll", anchor, true);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
-    menu.current?.querySelector("button")?.focus();
+    menu.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
     const away = (event: PointerEvent) => {
-      if (!menu.current?.parentElement?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (trigger.current?.contains(target) || menu.current?.contains(target)) return;
+      setOpen(false);
     };
-    const key = (event: globalThis.KeyboardEvent) => event.key === "Escape" && setOpen(false);
+    const key = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus({ preventScroll: true });
+    };
     addEventListener("pointerdown", away);
     addEventListener("keydown", key);
     return () => {
@@ -37,6 +72,22 @@ function ContinueMenu({ name, onWatched, onRemove }: { name: string; onWatched: 
       removeEventListener("keydown", key);
     };
   }, [open]);
+
+  const toggle = () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const rect = trigger.current?.getBoundingClientRect();
+    if (rect) {
+      const gutter = 16;
+      const width = 176;
+      const left = Math.max(gutter, Math.min(rect.right - width, window.innerWidth - gutter - width));
+      setPlace({ top: rect.bottom + 4, left });
+    }
+    setOpen(true);
+  };
+
   const choose = (action: () => void) => () => {
     setOpen(false);
     action();
@@ -46,30 +97,35 @@ function ContinueMenu({ name, onWatched, onRemove }: { name: string; onWatched: 
   return (
     <div className="absolute right-0 -bottom-1.5 tv:hidden">
       <button
+        ref={trigger}
         type="button"
         aria-label={`More for ${name}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={toggle}
         className="relative hit-area grid size-8 cursor-pointer place-items-center rounded-lg text-pencil hover:bg-white/10 hover:text-ink aria-expanded:bg-white/10 aria-expanded:text-ink"
       >
         <EllipsisVerticalIcon aria-hidden="true" className="size-4" />
       </button>
-      {open && (
-        <div
-          ref={menu}
-          role="menu"
-          aria-label={name}
-          className="absolute top-full right-0 z-20 mt-1 flex w-44 animate-pop flex-col rounded-xl bg-neutral-900/95 p-1 inset-ring inset-ring-white/10 backdrop-blur-xl motion-reduce:animate-none"
-        >
-          <button type="button" role="menuitem" onClick={choose(onWatched)} className={item}>
-            Mark as watched
-          </button>
-          <button type="button" role="menuitem" onClick={choose(onRemove)} className={item}>
-            Remove
-          </button>
-        </div>
-      )}
+      {open &&
+        place &&
+        createPortal(
+          <div
+            ref={menu}
+            role="menu"
+            aria-label={name}
+            style={{ top: place.top, left: place.left }}
+            className="fixed z-30 flex w-44 animate-pop flex-col rounded-xl bg-neutral-900/95 p-1 inset-ring inset-ring-white/10 backdrop-blur-xl motion-reduce:animate-none"
+          >
+            <button type="button" role="menuitem" onClick={choose(onWatched)} className={item}>
+              Mark as watched
+            </button>
+            <button type="button" role="menuitem" onClick={choose(onRemove)} className={item}>
+              Remove
+            </button>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

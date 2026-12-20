@@ -38,7 +38,7 @@ function Intro() {
 
 function DiscoverDivider() {
   return (
-    <div aria-hidden="true" className="hidden items-center gap-3.5 sm:flex tv:hidden">
+    <div aria-hidden="true" className="hidden items-center gap-3.5 sm:flex sm:-mb-7 tv:hidden">
       <span className="text-xs font-bold tracking-[0.14em] text-pencil">DISCOVER</span>
       <span className="h-px flex-1 bg-rule" />
     </div>
