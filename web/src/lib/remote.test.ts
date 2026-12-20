@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type Box, nearest } from "./remote";
+import { activeOverlay, type Box, nearest } from "./remote";
 
 const box = (left: number, top: number, width: number, height: number): Box => ({
   left,
@@ -62,4 +62,14 @@ test("up from a full-width row reaches a small control at the right end of the l
   const everything = box(1200, 84, 144, 44);
   const row = box(0, 150, 1344, 90);
   expect(nearest(row, "up", [field, video, everything])).toBe(1);
+});
+
+test("a closed dialog does not capture remote keys as an overlay", () => {
+  const menu = { tagName: "DIV" };
+  const closed = { tagName: "DIALOG", open: false };
+  const open = { tagName: "DIALOG", open: true };
+  expect(activeOverlay([menu])).toBe(menu);
+  expect(activeOverlay([menu, closed])).toBe(menu);
+  expect(activeOverlay([menu, open])).toBe(open);
+  expect(activeOverlay([closed])).toBeNull();
 });
