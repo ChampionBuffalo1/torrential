@@ -125,7 +125,7 @@ export function AccountMenu() {
   const item =
     "cursor-pointer rounded-lg px-2.5 py-2 text-left text-sm hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-none pointer-coarse:py-3 tv:focus:bg-white/25";
   return (
-    <div ref={root} onKeyDown={keys} className="relative ml-2 shrink-0">
+    <div ref={root} onKeyDown={keys} className="relative shrink-0">
       <button
         ref={pill}
         type="button"
@@ -133,12 +133,12 @@ export function AccountMenu() {
         aria-expanded={open}
         aria-label={`Account: ${user.name}`}
         onClick={() => setOpen(!open)}
-        className="grid size-9 cursor-pointer place-items-center rounded-full hover:bg-white/5 aria-expanded:bg-white/8 pointer-coarse:size-11"
+        className="grid size-11 cursor-pointer place-items-center rounded-full hover:bg-white/5 aria-expanded:bg-white/8"
       >
         <span
           aria-hidden="true"
           style={{ backgroundColor: personColor(user.color) }}
-          className="grid size-7 place-items-center rounded-full text-xs font-semibold text-paper"
+          className="grid size-7 place-items-center rounded-full text-xs font-semibold text-paper sm:size-7.5 sm:text-[0.8125rem]"
         >
           {initial(user.name)}
         </span>

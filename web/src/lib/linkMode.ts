@@ -57,3 +57,11 @@ export function useLinkMode(): boolean {
 export function headerLine(incognito: boolean, linkMode: boolean): string {
   return incognito ? "border-incognito" : linkMode ? "border-action" : "border-transparent";
 }
+
+/** The header's bottom line in full: width and colour, with incognito ahead of link mode and offline. */
+export function headerBorder(incognito: boolean, linkMode: boolean, offline = false): string {
+  if (incognito) return "border-b-2 border-incognito";
+  if (linkMode) return "border-b-2 border-action";
+  if (offline) return "border-b-2 border-error";
+  return "border-b border-rule";
+}
