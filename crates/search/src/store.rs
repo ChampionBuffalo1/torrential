@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime};
 pub const TITLES: &str = "titles";
 /// The folder of pictures, and of the misses remembered for a day.
 pub const PICTURES: &str = "pictures";
+/// The folder of Cinemeta catalog source pages.
+pub const CATALOGS: &str = "catalogs";
 
 /// How long an item is used as kept, before it is fetched again.
 pub const FRESH_FOR: Duration = Duration::from_secs(24 * 60 * 60);
@@ -82,6 +84,18 @@ impl Store {
         }
     }
 
+    /// How long ago `name` was written, without reading its bytes.
+    pub async fn age(&self, name: &str) -> Option<Duration> {
+        match self {
+            Store::Disk(dir) => {
+                let path = dir.join(name);
+                let at = tokio::fs::metadata(&path).await.ok()?.modified().ok()?;
+                SystemTime::now().duration_since(at).ok()
+            }
+            Store::Memory(items) => lock(items).get(name).map(Kept::age),
+        }
+    }
+
     /// Marks `name` used now, so trimming keeps it longer.
     pub async fn touch(&self, name: &str) {
         match self {
@@ -107,13 +121,7 @@ impl Store {
                 let dir = dir.join(folder);
                 let _ = tokio::task::spawn_blocking(move || {
                     let mut items = Vec::new();
-                    for entry in std::fs::read_dir(&dir)? {
-                        let entry = entry?;
-                        let meta = entry.metadata()?;
-                        if meta.is_file() && !entry.file_name().to_string_lossy().ends_with(TMP) {
-                            items.push((meta.modified()?, meta.len(), entry.path()));
-                        }
-                    }
+                    collect_files(&dir, &mut items)?;
                     for path in oldest_over(items, budget) {
                         let _ = std::fs::remove_file(path);
                     }
@@ -132,6 +140,19 @@ impl Store {
             }
         }
     }
+}
+
+fn collect_files(dir: &std::path::Path, items: &mut Vec<(SystemTime, u64, PathBuf)>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            collect_files(&entry.path(), items)?;
+        } else if meta.is_file() && !entry.file_name().to_string_lossy().ends_with(TMP) {
+            items.push((meta.modified()?, meta.len(), entry.path()));
+        }
+    }
+    Ok(())
 }
 
 /// The items to remove, oldest first, so the rest take at most `budget` bytes.
@@ -184,5 +205,22 @@ mod tests {
         assert_eq!(trimmed(&Store::new(Some(dir.clone()))).await, expected, "on disk");
         assert_eq!(trimmed(&Store::new(None)).await, expected, "in memory");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn trimming_a_folder_reaches_files_in_nested_folders() {
+        for store in {
+            let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+            let dir = std::env::temp_dir().join(format!("torrential-store-nested-{}-{nanos}", std::process::id()));
+            [Store::new(Some(dir.clone())), Store::new(None)]
+        } {
+            for name in ["catalogs/movie/top/aa/0.json", "catalogs/movie/top/bb/0.json"] {
+                store.put(name, &[0; 10]).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            store.trim("catalogs", 10).await;
+            assert!(store.get("catalogs/movie/top/aa/0.json").await.is_none());
+            assert!(store.get("catalogs/movie/top/bb/0.json").await.is_some());
+        }
     }
 }

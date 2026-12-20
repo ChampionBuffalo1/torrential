@@ -6,7 +6,12 @@
 //! picture is fetched once. Picture addresses come only from Cinemeta's and IMDb's answers and
 //! never leave this module: callers name a picture by title ID and kind.
 
+mod browse;
 mod cinemeta;
+
+pub use self::browse::{
+    BrowseRequest, GENRES, OLDEST_YEAR, SERIES_OLDEST_YEAR, canonical_genre, current_year, genres, year_options,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -14,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use torrential_core::metrics::{self, TitleSearchOutcome, TitleSearchProvider, TitleSearchProviderOutcome};
 use torrential_core::title::normalized;
@@ -41,6 +47,8 @@ const REDIRECTS: usize = 5;
 /// media-amazon.com, and image.tmdb.org, where Cinemeta's episode pictures redirect. A host
 /// matches an entry that it is or ends with after a dot. Checked live on 2026-11-13.
 const PICTURE_HOSTS: &[&str] = &["metahub.space", "media-amazon.com", "image.tmdb.org"];
+/// The hosts the catalog listings may be fetched from, besides the mirror.
+const CATALOG_HOSTS: &[&str] = &["v3-cinemeta.strem.io", "cinemeta-catalogs.strem.io"];
 /// Titles remembered from searches. Past this many the memory starts over.
 const LISTED_MOST: usize = 4096;
 
@@ -143,45 +151,59 @@ pub struct Catalog {
     http: Http,
     /// Follows only redirects to an address a picture may come from.
     pictures: Http,
-    picture_from: PictureFrom,
+    picture_from: Allowed,
+    /// Follows only redirects to a catalog host, with public DNS only.
+    catalog_http: Http,
+    catalog_from: Allowed,
     cinemeta: Url,
     imdb: Url,
     online: bool,
-    store: Store,
-    /// The kind and poster address of each title recent searches listed.
-    listed: Mutex<HashMap<TitleId, (Kind, Option<Url>)>>,
+    store: Arc<Store>,
+    /// The kind and picture addresses of each title recent searches or listings named.
+    listed: Mutex<HashMap<TitleId, Remembered>>,
+    catalog_permits: Arc<Semaphore>,
+    catalog_cache: Arc<Mutex<browse::PageCache>>,
 }
 
-/// Where a picture may be fetched from. Each redirect is checked again.
 #[derive(Clone)]
-struct PictureFrom {
+struct Remembered {
+    kind: Kind,
+    poster: Option<Url>,
+    background: Option<Url>,
+}
+
+/// Where a picture or catalog listing may be fetched from. Each redirect is checked again.
+#[derive(Clone)]
+struct Allowed {
+    /// Exact host names allowed over HTTPS on port 443.
+    hosts: &'static [&'static str],
+    /// Domain suffixes whose hosts and subdomains are allowed over HTTPS on port 443.
+    domains: &'static [&'static str],
     /// The host of a Cinemeta mirror the person set in config.yaml.
     mirror: Option<String>,
     /// A plain HTTP loopback origin, for tests against a local server.
     plain: Option<Origin>,
 }
 
-impl PictureFrom {
-    /// An `https` address on port 443 with no user name, whose host is a name under
-    /// [`PICTURE_HOSTS`] or the mirror's, or an address on the plain origin.
+impl Allowed {
     fn allows(&self, url: &Url) -> bool {
         if self.plain.as_ref().is_some_and(|origin| url.origin() == *origin) {
             return true;
         }
+        if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+            return false;
+        }
         let Some(Host::Domain(host)) = url.host() else { return false };
-        let known = PICTURE_HOSTS
-            .iter()
-            .any(|known| host == *known || host.strip_suffix(known).is_some_and(|head| head.ends_with('.')));
-        let trusted = known || self.mirror.as_deref() == Some(host);
-        trusted
-            && url.scheme() == "https"
-            && url.port().is_none()
-            && url.username().is_empty()
-            && url.password().is_none()
+        let listed = self.hosts.contains(&host)
+            || self
+                .domains
+                .iter()
+                .any(|known| host == *known || host.strip_suffix(known).is_some_and(|head| head.ends_with('.')));
+        listed || self.mirror.as_deref() == Some(host)
     }
 
-    /// A client for pictures, which connects only to public addresses. A redirect to an address
-    /// a picture may not come from stops, and its answer then reads as a picture elsewhere.
+    /// A client that connects only to public addresses and follows only redirects to allowed
+    /// addresses. A redirect elsewhere stops before that address is connected to.
     fn client(&self) -> Result<Http, Error> {
         let from = self.clone();
         let policy = reqwest::redirect::Policy::custom(move |attempt| {
@@ -205,16 +227,21 @@ impl Catalog {
             Some(Host::Domain(host)) if config.endpoint.is_some() => Some(host.to_string()),
             _ => None,
         };
-        let picture_from = PictureFrom { mirror, plain: None };
+        let picture_from = Allowed { hosts: &[], domains: PICTURE_HOSTS, mirror: mirror.clone(), plain: None };
+        let catalog_from = Allowed { hosts: CATALOG_HOSTS, domains: &[], mirror, plain: None };
         Ok(Catalog {
             http: Http::named(BROWSER).map_err(no_client)?,
             pictures: picture_from.client()?,
             picture_from,
+            catalog_http: catalog_from.client()?,
+            catalog_from,
             cinemeta,
             imdb: endpoint(config.imdb_endpoint.as_deref().unwrap_or(imdb::BASE), "IMDb")?,
             online: config.online,
-            store: Store::new(config.cache_dir.clone()),
+            store: Arc::new(Store::new(config.cache_dir.clone())),
             listed: Mutex::default(),
+            catalog_permits: Arc::new(Semaphore::new(browse::CATALOG_CONCURRENCY)),
+            catalog_cache: Arc::new(Mutex::new(browse::PageCache::default())),
         })
     }
 
@@ -231,7 +258,9 @@ impl Catalog {
         let url =
             url.ok_or_else(|| Error::new(ErrorCode::Usage, format!("{origin} is not a loopback HTTP address")))?;
         self.picture_from.plain = Some(url.origin());
+        self.catalog_from.plain = Some(url.origin());
         self.pictures = self.picture_from.client()?;
+        self.catalog_http = self.catalog_from.client()?;
         Ok(self)
     }
 
@@ -396,10 +425,44 @@ impl Catalog {
             remembered.clear();
         }
         let cards = listed.into_iter().map(|Listed { card, poster }| {
-            remembered.insert(card.id.clone(), (card.kind, poster));
+            let entry = remembered.entry(card.id.clone()).or_insert(Remembered {
+                kind: card.kind,
+                poster: None,
+                background: None,
+            });
+            entry.kind = card.kind;
+            if poster.is_some() {
+                entry.poster = poster;
+            }
             card
         });
         cards.collect()
+    }
+
+    /// Remembers the kind, poster and background of rows a catalog listing returned, so picture
+    /// requests resolve without a details fetch.
+    fn remember_listings(&self, items: &[cinemeta::ListingItem]) {
+        if items.is_empty() {
+            return;
+        }
+        let mut remembered = lock(&self.listed);
+        if remembered.len() + items.len() > LISTED_MOST {
+            remembered.clear();
+        }
+        for item in items {
+            let entry = remembered.entry(item.card.id.clone()).or_insert(Remembered {
+                kind: item.card.kind,
+                poster: None,
+                background: None,
+            });
+            entry.kind = item.card.kind;
+            if let Some(poster) = item.poster.as_deref().and_then(|text| Url::parse(text.trim()).ok()) {
+                entry.poster = Some(poster);
+            }
+            if let Some(background) = item.background.as_deref().and_then(|text| Url::parse(text.trim()).ok()) {
+                entry.background = Some(background);
+            }
+        }
     }
 
     async fn described(&self, id: &TitleId) -> Result<Described, Error> {
@@ -410,7 +473,8 @@ impl Catalog {
         if !self.online {
             return kept.ok_or_else(|| turned_off(&format!("{id} is not kept on this machine")));
         }
-        let kind = kept.as_ref().map(|d| d.details.card.kind).or_else(|| self.listed(id).map(|(kind, _)| kind));
+        let kind =
+            kept.as_ref().map(|d| d.details.card.kind).or_else(|| self.listed(id).map(|remembered| remembered.kind));
         match self.fetch_described(id, kind).await {
             Ok(Some((body, described))) => {
                 self.keep_details(id, &body).await;
@@ -461,10 +525,15 @@ impl Catalog {
     /// Where Cinemeta says a picture is: a poster a search named, or else what the title's details
     /// name. A stale copy of the details names pictures well enough.
     pub async fn picture_address(&self, id: &TitleId, kind: ArtKind) -> Result<Option<Url>, Error> {
-        if kind == ArtKind::Poster
-            && let Some((_, Some(poster))) = self.listed(id)
-        {
-            return Ok(Some(poster));
+        if let Some(remembered) = self.listed(id) {
+            let known = match kind {
+                ArtKind::Poster => remembered.poster,
+                ArtKind::Background => remembered.background,
+                _ => None,
+            };
+            if known.is_some() {
+                return Ok(known);
+            }
         }
         let described = match self.kept(id).await {
             Some((_, described)) => described,
@@ -473,7 +542,7 @@ impl Catalog {
         Ok(described.pictures.address(kind).cloned())
     }
 
-    fn listed(&self, id: &TitleId) -> Option<(Kind, Option<Url>)> {
+    fn listed(&self, id: &TitleId) -> Option<Remembered> {
         lock(&self.listed).get(id).cloned()
     }
 }
@@ -606,7 +675,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_picture_host_whose_name_leads_to_this_machine_is_never_connected_to() {
-        let from = PictureFrom { mirror: Some("localhost".into()), plain: None };
+        let from = Allowed { hosts: &[], domains: PICTURE_HOSTS, mirror: Some("localhost".into()), plain: None };
         let url = Url::parse("https://localhost/poster.jpg").unwrap();
         assert!(from.allows(&url));
         let fetched = from.client().unwrap().get(&url, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await;

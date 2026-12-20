@@ -166,6 +166,10 @@ kept?: Array<Kept>, };
 
 export type Kind = "film" | "series";
 
+export type CatalogType = "all" | "movies" | "shows";
+
+export type CatalogSort = "popular" | "featured" | "new";
+
 export type Country = "US" | "UK" | "AU" | "CA" | "NZ" | "IE";
 
 export type TitleCard = { id: string, kind: Kind, name: string,
@@ -210,6 +214,46 @@ year: number | null,
  * IMDb's rating, 0 to 10, written with the one decimal IMDb shows.
  */
 rating: number | null, };
+
+export type CatalogItem = { genres: Array<string>, id: string, kind: Kind, name: string,
+/**
+ * A film's year, or the year a series began.
+ */
+year: number | null,
+/**
+ * IMDb's rating, 0 to 10, written with the one decimal IMDb shows.
+ */
+rating: number | null, };
+
+export type CatalogPage = { items: Array<CatalogItem>,
+/**
+ * Opaque. `None` when there is no next page.
+ */
+next_cursor: string | null,
+/**
+ * The catalog is unavailable, so items come from cache.
+ */
+offline: boolean,
+/**
+ * Served from a stale cache after a failed fetch.
+ */
+stale: boolean,
+/**
+ * The scan cap was reached, so more titles may exist.
+ */
+truncated: boolean, };
+
+export type ExploreOptions = { online: boolean,
+/**
+ * Ordered genres accepted by browse.
+ */
+genres: Array<string>,
+/**
+ * Current year descending to the oldest year the catalogs cover.
+ */
+years: Array<number>, current_year: number, };
+
+export type HomeTrending = { movies: Array<TitleCard>, shows: Array<TitleCard>, offline: boolean, stale: boolean, };
 
 export type Watched = { video: string, position: number, duration: number | null, finished: boolean, at: number, };
 

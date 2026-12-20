@@ -2,10 +2,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use torrential_core::catalog::Episode;
 use torrential_core::catalog::{Countries, Country};
+use torrential_core::metrics::{self, CatalogRow};
 use torrential_core::{Art, ArtKind, EpisodeInfo, Kind, Season, TitleCard, TitleDetails, TitleId};
 use url::Url;
 
@@ -67,8 +68,53 @@ impl Loose {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Listing {
     metas: Option<Vec<Value>>,
+    has_more: Option<bool>,
+}
+
+/// One rich row of a Cinemeta listing, kept internal to the search crate.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub(crate) struct ListingItem {
+    pub(crate) card: TitleCard,
+    #[serde(default)]
+    pub(crate) genres: Vec<String>,
+    #[serde(default)]
+    pub(crate) released: Option<i64>,
+    #[serde(default)]
+    pub(crate) runtime_min: Option<u32>,
+    #[serde(default)]
+    pub(crate) cast: Vec<String>,
+    #[serde(default)]
+    pub(crate) description: Option<String>,
+    #[serde(default)]
+    pub(crate) popularity: Option<f64>,
+    #[serde(default)]
+    pub(crate) poster: Option<String>,
+    #[serde(default)]
+    pub(crate) background: Option<String>,
+}
+
+/// A page this close to the 50-row source page size counts as full even when Cinemeta says
+/// `hasMore` is false. Cinemeta's flag is unreliable on 49-row pages followed by more rows.
+const NEAR_FULL_PAGE: usize = 40;
+
+/// One source page of a Cinemeta catalog, kept internal to the search crate.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub(crate) struct ListingPage {
+    #[serde(default)]
+    pub(crate) items: Vec<ListingItem>,
+    #[serde(default)]
+    pub(crate) has_more: bool,
+}
+
+impl ListingPage {
+    /// Whether more pages may follow. Pages cached before Cinemeta's `hasMore` was corrected still
+    /// carry false on a near-full page, so the row count keeps the stream going.
+    pub(crate) fn more_follows(&self) -> bool {
+        self.has_more || self.items.len() >= NEAR_FULL_PAGE
+    }
 }
 
 #[derive(Deserialize)]
@@ -82,10 +128,13 @@ struct Meta {
     year: Option<Loose>,
     imdb_rating: Option<Loose>,
     description: Option<String>,
-    genres: Option<Vec<String>>,
+    genres: Option<Value>,
+    genre: Option<Value>,
+    released: Option<String>,
     runtime: Option<Loose>,
-    cast: Option<Vec<String>>,
+    cast: Option<Value>,
     country: Option<String>,
+    popularity: Option<Loose>,
     poster: Option<String>,
     background: Option<String>,
     logo: Option<String>,
@@ -125,13 +174,69 @@ impl Meta {
             rating: self.imdb_rating.as_ref().and_then(|rating| rating_of(&rating.text())),
         })
     }
+
+    fn genres(&self) -> Vec<String> {
+        let genres = names(self.genres.clone());
+        if genres.is_empty() { names(self.genre.clone()) } else { genres }
+    }
+
+    fn released_at(&self) -> Option<i64> {
+        self.released.as_deref().and_then(dates::rfc3339)
+    }
+
+    fn runtime_min(&self) -> Option<u32> {
+        self.runtime.as_ref().and_then(|runtime| minutes(&runtime.text()))
+    }
+
+    fn popularity(&self) -> Option<f64> {
+        let value = self.popularity.as_ref()?.text().parse::<f64>().ok()?;
+        value.is_finite().then_some(value)
+    }
+
+    fn description(&self) -> Option<String> {
+        self.description.as_deref().map(unescaped).filter(|text| !text.is_empty())
+    }
+
+    fn listing_item(&self, kind: Kind) -> Option<ListingItem> {
+        Some(ListingItem {
+            card: self.card(kind)?,
+            genres: self.genres(),
+            released: self.released_at(),
+            runtime_min: self.runtime_min(),
+            cast: names(self.cast.clone()),
+            description: self.description(),
+            popularity: self.popularity(),
+            poster: self.poster.clone(),
+            background: self.background.clone(),
+        })
+    }
+}
+
+/// The rows and `hasMore` of a Cinemeta catalog page. A row without a title ID or a name is left out.
+pub(crate) fn page(body: &[u8], kind: Kind) -> Result<ListingPage, serde_json::Error> {
+    let listing: Listing = serde_json::from_slice(body)?;
+    let metas = listing.metas.unwrap_or_default();
+    let rows = metas.len();
+    let reported_more = listing.has_more.unwrap_or(rows >= 50);
+    let has_more = rows > 0 && (reported_more || rows >= NEAR_FULL_PAGE);
+    let mut items = Vec::new();
+    for meta in metas {
+        let item = Meta::deserialize(meta).ok().and_then(|meta| meta.listing_item(kind));
+        match item {
+            Some(item) => {
+                metrics::catalog_row(CatalogRow::Kept);
+                items.push(item);
+            }
+            None => metrics::catalog_row(CatalogRow::Dropped),
+        }
+    }
+    Ok(ListingPage { items, has_more })
 }
 
 /// The titles of a search answer in Cinemeta's order. A title without a title ID or a name is left out.
 pub fn listing(body: &[u8], kind: Kind) -> Result<Vec<Listed>, serde_json::Error> {
-    let listing: Listing = serde_json::from_slice(body)?;
-    let metas = listing.metas.unwrap_or_default().into_iter().filter_map(|meta| Meta::deserialize(meta).ok());
-    let listed = metas.filter_map(|meta| Some(Listed { card: meta.card(kind)?, poster: address(meta.poster) }));
+    let page = page(body, kind)?;
+    let listed = page.items.into_iter().map(|item| Listed { card: item.card, poster: address(item.poster) });
     Ok(listed.collect())
 }
 
@@ -139,26 +244,27 @@ pub fn listing(body: &[u8], kind: Kind) -> Result<Vec<Listed>, serde_json::Error
 /// Cinemeta's `{}` for a film asked for as a series, or a meta with no ID or no name for an unknown ID.
 pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_json::Error> {
     let meta = serde_json::from_slice::<Answer>(body)?.meta;
-    let Some(meta) = meta.and_then(|meta| Meta::deserialize(meta).ok()) else { return Ok(None) };
+    let Some(mut meta) = meta.and_then(|meta| Meta::deserialize(meta).ok()) else { return Ok(None) };
     let Some(kind) = meta.kind.as_deref().and_then(kind) else { return Ok(None) };
     let Some(card) = meta.card(kind).filter(|card| card.id == *id) else { return Ok(None) };
-    let videos = meta.videos.unwrap_or_default().into_iter().filter_map(|video| Video::deserialize(video).ok());
+    let videos = std::mem::take(&mut meta.videos).unwrap_or_default();
+    let videos = videos.into_iter().filter_map(|video| Video::deserialize(video).ok());
     let episodes: Vec<(EpisodeInfo, Option<Url>)> = match kind {
         Kind::Film => Vec::new(),
         Kind::Series => videos.filter_map(episode).collect(),
     };
     let pictures = Pictures {
-        poster: address(meta.poster),
-        background: address(meta.background),
-        logo: address(meta.logo),
+        poster: address(meta.poster.clone()),
+        background: address(meta.background.clone()),
+        logo: address(meta.logo.clone()),
         thumbnails: episodes.iter().filter_map(|(info, url)| Some((info.episode, url.clone()?))).collect(),
     };
     let details = TitleDetails {
         card,
-        synopsis: meta.description.as_deref().map(unescaped).filter(|text| !text.is_empty()),
-        genres: meta.genres.unwrap_or_default().iter().map(|genre| unescaped(genre)).collect(),
-        runtime_min: meta.runtime.and_then(|runtime| minutes(&runtime.text())),
-        cast: meta.cast.unwrap_or_default().iter().map(|name| unescaped(name)).collect(),
+        synopsis: meta.description(),
+        genres: meta.genres(),
+        runtime_min: meta.runtime_min(),
+        cast: names(meta.cast.clone()),
         countries: meta.country.as_deref().map(listed_in).unwrap_or_default(),
         art: Art {
             poster: pictures.poster.is_some(),
@@ -219,6 +325,22 @@ fn listed_in(text: &str) -> Countries {
 
 fn address(text: Option<String>) -> Option<Url> {
     Url::parse(text?.trim()).ok()
+}
+
+/// A list of names Cinemeta writes as an array or a single string.
+fn names(value: Option<Value>) -> Vec<String> {
+    let items: Vec<String> = match value {
+        Some(Value::String(text)) => vec![unescaped(&text)],
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|item| match item {
+                Value::String(text) => Some(unescaped(&text)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    items.into_iter().filter(|name| !name.is_empty()).collect()
 }
 
 /// The year a `releaseInfo` such as `1968` or `2008–2013` starts with.
@@ -337,6 +459,39 @@ mod tests {
         let seasons: Vec<Vec<String>> =
             described.details.seasons.iter().map(|s| s.episodes.iter().map(named).collect()).collect();
         assert_eq!(seasons, [vec!["1x1 A1", "1x2 A2"], vec!["2x1 B"], vec!["0x1 Special"]]);
+    }
+
+    #[test]
+    fn listing_pages_keep_rich_rows_and_has_more() {
+        let body = br#"{"metas":[
+            {"id":"tt0000001","type":"movie","name":"A &amp; B","releaseInfo":"2024","released":"2024-03-01T00:00:00.000Z",
+             "imdbRating":"7.8","genres":["Action","Sci-Fi"],"runtime":"167 min","cast":"Ada Lovelace",
+             "country":"United States, Canada","description":"Plot","popularity":3.5,"status":"Ended",
+             "poster":"https://images.metahub.space/poster/small/tt0000001/img",
+             "background":"https://images.metahub.space/background/medium/tt0000001/img"},
+            {"id":"not-a-title","type":"movie","name":"Bad"},
+            {"id":"tt0000002","type":"movie"}
+        ],"hasMore":false}"#;
+        let parsed = page(body, Kind::Film).unwrap();
+        assert!(!parsed.has_more);
+        assert_eq!(parsed.items.len(), 1);
+        let item = &parsed.items[0];
+        assert_eq!(item.card.name, "A & B");
+        assert_eq!(item.card.rating, Some(7.8));
+        assert_eq!(item.genres, ["Action", "Sci-Fi"]);
+        assert_eq!(item.released, Some(1_709_251_200));
+        assert_eq!(item.runtime_min, Some(167));
+        assert_eq!(item.cast, ["Ada Lovelace"]);
+        assert_eq!(item.description.as_deref(), Some("Plot"));
+        assert_eq!(item.popularity, Some(3.5));
+        assert!(item.poster.is_some() && item.background.is_some());
+
+        let no_flag = br#"{"metas":[]}"#;
+        assert!(!page(no_flag, Kind::Film).unwrap().has_more);
+        let many: Vec<String> =
+            (0..50).map(|n| format!(r#"{{"id":"tt{:07}","type":"movie","name":"Film {n}"}}"#, n + 1)).collect();
+        let fifty = format!(r#"{{"metas":[{}]}}"#, many.join(","));
+        assert!(page(fifty.as_bytes(), Kind::Film).unwrap().has_more);
     }
 
     #[test]
