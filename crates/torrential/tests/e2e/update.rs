@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use torrential_core::protocol::{Request, Response, WIRE_VERSION};
+use torrential_daemon::wire::{self, Access, Client};
 
 #[allow(dead_code)]
 #[path = "../../../daemon/src/env/hooks.rs"]
@@ -208,6 +210,7 @@ impl Install {
             (hooks::RELEASES, server.base.clone()),
             (hooks::VERSION, "0.1.0".to_string()),
             (hooks::NETWORK, "loopback".to_string()),
+            (hooks::ENGINE, "fake".to_string()),
         ];
         Install { dir, vars }
     }
@@ -268,7 +271,9 @@ impl Install {
 impl Drop for Install {
     fn drop(&mut self) {
         let _ = std::fs::set_permissions(self.dir.path().join("bin"), std::fs::Permissions::from_mode(0o755));
-        let _ = self.command(Path::new(env!("CARGO_BIN_EXE_torrential")), &["daemon", "stop"]).output();
+        if self.state().join("engine-token").exists() {
+            let _ = self.command(Path::new(env!("CARGO_BIN_EXE_torrential")), &["daemon", "stop"]).output();
+        }
     }
 }
 
@@ -419,7 +424,6 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 impl Install {
     fn agent_with_engine(server: &Server) -> Install {
         let mut install = Install::new(server);
-        install.set(hooks::ENGINE, "fake");
         install.set("CLAUDECODE", "1");
         install
     }
@@ -441,8 +445,12 @@ impl Install {
 
     /// The engine's process ID and version, or nothing while it restarts.
     fn running(&self) -> Option<(i64, String)> {
-        let doc: serde_json::Value = serde_json::from_str(&self.run(&["daemon", "status", "--json"]).stdout).ok()?;
-        Some((doc["pid"].as_i64()?, doc["version"].as_str()?.to_string()))
+        let access = Access::read(&self.state().join("engine-token")).ok().flatten()?;
+        let client = Client { version: env!("CARGO_PKG_VERSION"), wire: WIRE_VERSION };
+        match wire::ask(&access, client, &Request::Hello).ok()? {
+            Response::Hello { engine_version, pid, .. } => Some((i64::from(pid), engine_version)),
+            _ => None,
+        }
     }
 
     fn configure(&self, text: &str) {
@@ -519,12 +527,12 @@ fn a_release_whose_binary_says_another_version_is_neither_installed_nor_tried_ag
     assert_eq!(install.run(&["status", "--json"]).code, 0);
     let (pid, _) = install.engine();
     eventually("the engine refused the release", || install.checked()["refused"] == "0.1.1");
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_secs(1));
     let after = (install.running(), Install::downloads_of_the_release(&server));
     assert_eq!(install.run(&["engine", "stop"]).code, 0);
     assert_eq!(install.run(&["status", "--json"]).code, 0);
     let (next_pid, next_version) = install.engine();
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_secs(1));
 
     assert_eq!(after, (Some((pid, "0.1.0".into())), 1), "the engine kept running and fetched the release once");
     assert_ne!(next_pid, pid);
@@ -560,7 +568,11 @@ fn a_release_that_says_its_version_but_cannot_run_an_engine_is_never_installed_o
     std::fs::write(install.state().join("update.json"), checked.to_string()).unwrap();
     assert_eq!(install.run(&["status", "--json"]).code, 0);
     eventually("the next engine asks for the latest release", || server.asked().contains(&"/latest".to_string()));
-    std::thread::sleep(Duration::from_secs(3));
+    eventually("the next engine refused the release", || {
+        std::fs::read_to_string(install.state().join("engine.log"))
+            .unwrap_or_default()
+            .contains("does not start an engine")
+    });
 
     assert_eq!(version, "0.1.0");
     assert_ne!(install.engine().0, pid);
@@ -795,7 +807,7 @@ fn two_engines_that_share_one_executable_install_an_update_once() {
     }
 
     eventually("one engine downloads the release", || Install::downloads_of_the_release(&server) == 1);
-    std::thread::sleep(Duration::from_secs(2));
+    std::thread::sleep(Duration::from_secs(1));
     let while_downloading = Install::downloads_of_the_release(&server);
     answer.send(()).unwrap();
     let logs = || homes.each_ref().map(|home| std::fs::read_to_string(home.state().join("engine.log")).unwrap());
@@ -862,7 +874,7 @@ fn a_stop_asked_while_the_login_service_starts_an_update_stops_the_new_engine() 
         return;
     }
     let built = Built::new();
-    let server = Server::start("0.1.1", &built.slow("0.1.1", 3), None);
+    let server = Server::start("0.1.1", &built.slow("0.1.1", 1), None);
     let install = Install::agent_with_engine(&server);
     install.found("0.1.1");
     let mut service = install.supervise();
