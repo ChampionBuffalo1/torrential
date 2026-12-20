@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use torrential_core::catalog::Episode;
+use torrential_core::metrics::{self, PreviewOutcome};
 use torrential_core::{ArtKind, EpisodeInfo, Kind, TitleDetails, TitleId, VideoRef};
 
 use super::super::ctx::Ctx;
@@ -50,22 +51,40 @@ pub(super) fn unfurler(agent: Option<&str>) -> bool {
 pub(super) async fn page(ctx: &Ctx, request: &Request) -> Option<String> {
     // With lookups off, only titles someone opened are kept, so a card would show what was watched.
     if !ctx.titles.catalog.online() {
+        metrics::preview_request(PreviewOutcome::Offline);
         return None;
     }
     let video = if let Some(id) = request.path.strip_prefix("/title/") {
-        let id: TitleId = id.parse().ok()?;
+        let Ok(id) = id.parse::<TitleId>() else {
+            metrics::preview_request(PreviewOutcome::InvalidPath);
+            return None;
+        };
         VideoRef { title: id, episode: None }
     } else if let Some(video) = request.path.strip_prefix("/play/") {
-        let video: VideoRef = video.parse().ok()?;
+        let Ok(video) = video.parse::<VideoRef>() else {
+            metrics::preview_request(PreviewOutcome::InvalidPath);
+            return None;
+        };
         video
     } else {
+        metrics::preview_request(PreviewOutcome::InvalidPath);
         return None;
     };
-    let details = match ctx.titles.catalog.kept(&video.title).await {
-        Some(details) => details,
+    let (details, outcome) = match ctx.titles.catalog.kept(&video.title).await {
+        Some(details) => (details, PreviewOutcome::KeptFallback),
         None => {
-            let title = tokio::time::timeout(LOOKUP_WITHIN, ctx.titles.catalog.title(&video.title)).await;
-            title.ok()?.ok()?
+            let details = match tokio::time::timeout(LOOKUP_WITHIN, ctx.titles.catalog.title(&video.title)).await {
+                Ok(Ok(details)) => details,
+                Ok(Err(_)) => {
+                    metrics::preview_request(PreviewOutcome::LookupFailed);
+                    return None;
+                }
+                Err(_) => {
+                    metrics::preview_request(PreviewOutcome::LookupTimeout);
+                    return None;
+                }
+            };
+            (details, PreviewOutcome::Rendered)
         }
     };
     let episode = video.episode.filter(|_| details.card.kind == Kind::Series);
@@ -75,7 +94,9 @@ pub(super) async fn page(ctx: &Ctx, request: &Request) -> Option<String> {
     let (picture, wide) = picture(ctx.titles.catalog.as_ref(), &video.title, &details, episode, info).await;
     let origin = ctx.gate.addressing().exposure.public_addresses.first().map(|public| public.origin.clone());
     let site = ctx.branding.name.as_deref().unwrap_or(SITE);
-    Some(render(&details, episode, info, picture.as_deref(), wide, site, origin.as_deref(), &request.path))
+    let page = render(&details, episode, info, picture.as_deref(), wide, site, origin.as_deref(), &request.path);
+    metrics::preview_request(outcome);
+    Some(page)
 }
 
 /// The first picture there is, as an https address, and whether it is a wide one.

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc, oneshot};
+use torrential_core::metrics;
 use torrential_core::protocol::{Change, ChangeResult, GetOutcome, GetReply, MetadataSource};
 use torrential_core::time::now;
 use torrential_core::{
@@ -411,6 +412,7 @@ impl Owner {
                     }
                 },
                 _ = tick.tick() => {
+                    self.record_queues(commands.len(), events.len());
                     self.catch_up(&mut events);
                     self.tick();
                 }
@@ -420,6 +422,21 @@ impl Owner {
                 }
             }
         }
+    }
+
+    fn record_queues(&self, commands_pending: usize, events_pending: usize) {
+        let queued = self
+            .jobs
+            .values()
+            .filter(|job| {
+                job.record.intent == Intent::Running
+                    && matches!(job.observed, Observed::Absent | Observed::InEngine(Phase::Paused))
+                    && !self.draining.contains(&job.id())
+                    && !self.leaving(job.id())
+                    && !self.streamed.contains(&job.id())
+            })
+            .count();
+        metrics::owner_queues(commands_pending, events_pending, self.metadata_waiters.len(), queued);
     }
 
     /// Applies what the engine sent while the owner was busy, so it counts before a deadline is judged.
@@ -1591,6 +1608,7 @@ impl Owner {
             }
             EngineEvent::Failed { id, error } => {
                 if self.probes.remove(&id) {
+                    metrics::job_failure(error.code);
                     self.engine.send(id, move |e| e.remove(id));
                     self.draining.insert(id);
                     self.reply_metadata_waiters(id, Err(error));
@@ -1698,6 +1716,7 @@ impl Owner {
             stopping.unsaved = true;
         }
         let Some(job) = self.jobs.get_mut(&id) else { return };
+        metrics::job_failure(error.code);
         job.verify = None;
         job.forget_sources();
         let saving = matches!(job.record.intent, Intent::Failed { .. })

@@ -228,6 +228,9 @@ fn collect_process() -> bool {
     metrics::process_resident_memory(statm.resident_pages.saturating_mul(page));
     metrics::process_virtual_memory(statm.virtual_pages.saturating_mul(page));
     metrics::process_threads(stat.num_threads);
+    if let Ok(entries) = std::fs::read_dir("/proc/self/fd") {
+        metrics::process_open_fds(entries.flatten().count() as u64);
+    }
     true
 }
 
@@ -272,6 +275,7 @@ fn collect_children(state: &mut ChildCpu) -> bool {
     let resident_memory: u64 = children.iter().map(|&(_, _, resident)| resident).sum();
     metrics::ffmpeg_cpu_seconds(total_cpu);
     metrics::ffmpeg_resident_memory(resident_memory);
+    metrics::ffmpeg_processes(children.len());
     true
 }
 

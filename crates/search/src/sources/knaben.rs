@@ -2,18 +2,19 @@
 //! search: v1 without a request body returns the latest uploads instead.
 
 use serde::Deserialize;
+use torrential_core::metrics::{self, SourceRowOutcome};
 use torrential_core::{Category, Flag};
 use url::Url;
 
 use super::{Ctx, Failure, at};
 use crate::observation::{Identity, Observation, Peers, infohash, parse_magnet, percent, unescape_html, web_url};
 
-pub(super) async fn search(ctx: &Ctx<'_>, base: &Url) -> Result<Vec<Observation>, Failure> {
+pub(super) async fn search(ctx: &Ctx<'_>, base: &Url, source: &str) -> Result<Vec<Observation>, Failure> {
     let mut url = at(base, "v2/search");
     let xxx = if ctx.adult { "&xxx" } else { "" };
     url.set_query(Some(&format!("q={}&o=seeders&s=100{xxx}", percent(ctx.terms.text()))));
     let body = ctx.http.get(&url, 4 << 20, ctx.deadline).await?;
-    parse(&body).map_err(Failure::BadResponse)
+    parse(&body, source).map_err(Failure::BadResponse)
 }
 
 #[derive(Deserialize)]
@@ -40,12 +41,22 @@ struct Hit {
     tracker_id: Option<String>,
 }
 
-fn parse(body: &[u8]) -> Result<Vec<Observation>, String> {
+fn parse(body: &[u8], source: &str) -> Result<Vec<Observation>, String> {
     let feed: Feed = serde_json::from_slice(body).map_err(|e| format!("search JSON: {e}"))?;
-    Ok(feed.hits.into_iter().filter_map(observation).collect())
+    let mut kept = Vec::new();
+    for hit in feed.hits {
+        match observation(hit) {
+            Ok(obs) => {
+                metrics::source_row(source, SourceRowOutcome::Kept);
+                kept.push(obs);
+            }
+            Err(outcome) => metrics::source_row(source, outcome),
+        }
+    }
+    Ok(kept)
 }
 
-fn observation(hit: Hit) -> Option<Observation> {
+fn observation(hit: Hit) -> Result<Observation, SourceRowOutcome> {
     let magnet = hit.magnet_url.as_deref().and_then(parse_magnet);
     let hash = hit.hash.as_deref().and_then(infohash).or(magnet.as_ref().map(|m| m.hash));
     let torrent_url = hit.link.as_deref().and_then(web_url);
@@ -53,10 +64,19 @@ fn observation(hit: Hit) -> Option<Observation> {
     let identity = match (hash, torrent_url) {
         (Some(hash), torrent_url) => Identity::Hash { hash, torrent_url },
         (None, Some(torrent_url)) => Identity::Locator { torrent_url },
-        (None, None) => return None,
+        (None, None) if hit.magnet_url.is_some() && magnet.is_none() => {
+            return Err(SourceRowOutcome::DroppedBadMagnet);
+        }
+        (None, None) if hit.hash.is_some_and(|hash| !hash.trim().is_empty()) => {
+            return Err(SourceRowOutcome::DroppedBadRow);
+        }
+        (None, None) => return Err(SourceRowOutcome::DroppedMissingHash),
     };
     let (category, adult) = category(&hit.category_id);
-    let mut obs = Observation::new(identity, &unescape_html(hit.title.as_deref()?))?.flag(Flag::Adult, adult);
+    let title = hit.title.as_deref().ok_or(SourceRowOutcome::DroppedMissingName)?;
+    let mut obs = Observation::new(identity, &unescape_html(title))
+        .ok_or(SourceRowOutcome::DroppedMissingName)?
+        .flag(Flag::Adult, adult);
     let count = |n: Option<i64>| n.and_then(|n| u32::try_from(n).ok());
     // Knaben's own scrape is fresher than the count the origin index reported.
     obs.peers = match hit.live_seeders {
@@ -69,7 +89,7 @@ fn observation(hit: Hit) -> Option<Observation> {
     obs.trackers = magnet.map(|m| m.trackers).unwrap_or_default();
     obs.info_url = hit.details.as_deref().and_then(web_url);
     obs.origin = hit.tracker_id.map(|id| torrential_core::text::sanitize(&id)).filter(|id| !id.is_empty());
-    Some(obs)
+    Ok(obs)
 }
 
 /// Knaben IDs are `TTSSS000`: a top-level category times a million plus a subcategory.
@@ -101,7 +121,7 @@ mod tests {
 
     #[test]
     fn reads_hits_with_one_peer_count_pair() {
-        let all = parse(&fixture::read("knaben/v2-search-ubuntu.json")).unwrap();
+        let all = parse(&fixture::read("knaben/v2-search-ubuntu.json"), "knaben").unwrap();
         assert_eq!(all.len(), 100);
         let desktop = &all[0];
         assert_eq!(desktop.name(), "ubuntu-26.04-desktop-amd64.iso");

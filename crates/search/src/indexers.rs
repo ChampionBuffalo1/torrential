@@ -8,6 +8,7 @@ use quick_xml::{Reader, XmlVersion};
 use serde::Deserialize;
 use tokio::time::Instant;
 use torrential_core::indexer::{ApiKey, Check, IndexerCategory};
+use torrential_core::metrics::{self, IndexerOperation, IndexerOutcome};
 use torrential_core::{Error, ErrorCode, text};
 use url::Url;
 
@@ -54,6 +55,8 @@ pub struct Hosted {
 enum Problem {
     /// No answer, and why.
     Unreachable(String),
+    /// No answer in time.
+    Timeout,
     /// It asks for a key, or refused the one it was given.
     Key,
     /// It answered, but not as a Torznab indexer: what it said.
@@ -64,6 +67,7 @@ impl Problem {
     fn reason(&self, keyed: bool) -> String {
         match self {
             Self::Unreachable(why) => format!("cannot reach it: {why}"),
+            Self::Timeout => format!("no answer in {} seconds", WITHIN.as_secs()),
             Self::Key if keyed => "it refused the API key".into(),
             Self::Key => "it needs an API key".into(),
             Self::NotTorznab(what) => what.clone(),
@@ -73,7 +77,7 @@ impl Problem {
     fn error(self, url: &Url, keyed: bool) -> Error {
         let said = self.reason(keyed);
         match self {
-            Self::Unreachable(_) => Error::new(ErrorCode::FetchFailed, format!("{url}: {said}"))
+            Self::Unreachable(_) | Self::Timeout => Error::new(ErrorCode::FetchFailed, format!("{url}: {said}"))
                 .with_hint("check that the indexer runs, and that the engine's machine reaches this address"),
             Self::Key => Error::new(ErrorCode::Usage, format!("{url}: {said}"))
                 .with_hint("copy the API key from the settings of Jackett or Prowlarr, and pass it with --key"),
@@ -81,6 +85,15 @@ impl Problem {
                 Error::new(ErrorCode::Usage, format!("{url} does not answer as a Torznab indexer: {said}"))
                     .with_hint("pass an indexer's Torznab feed URL, or the address of Prowlarr or Jackett itself")
             }
+        }
+    }
+
+    fn outcome(&self) -> IndexerOutcome {
+        match self {
+            Self::Key => IndexerOutcome::Refused,
+            Self::Timeout => IndexerOutcome::Timeout,
+            Self::NotTorznab(_) => IndexerOutcome::Fails,
+            Self::Unreachable(_) => IndexerOutcome::Error,
         }
     }
 }
@@ -102,29 +115,47 @@ impl Probe {
     pub async fn find(&self, url: &Url, key: Option<&ApiKey>) -> Result<Found, Error> {
         let keyed = key.is_some();
         let first = match self.caps(url, key).await {
-            Ok(categories) => return Ok(Found::Endpoint { categories }),
+            Ok(categories) => {
+                metrics::indexer_probe(IndexerOperation::Find, IndexerOutcome::Ok);
+                return Ok(Found::Endpoint { categories });
+            }
             Err(problem @ Problem::NotTorznab(_)) => problem,
-            Err(problem) => return Err(problem.error(url, keyed)),
+            Err(problem) => {
+                metrics::indexer_probe(IndexerOperation::Find, problem.outcome());
+                return Err(problem.error(url, keyed));
+            }
         };
         for app in [App::Prowlarr, App::Jackett] {
             let indexers = match self.hosted(app, url, key).await {
                 Ok(Some(indexers)) => indexers,
                 Ok(None) => continue,
-                Err(problem) => return Err(problem.error(url, keyed)),
+                Err(problem) => {
+                    metrics::indexer_probe(IndexerOperation::Find, problem.outcome());
+                    return Err(problem.error(url, keyed));
+                }
             };
             if indexers.is_empty() {
                 let what = if app == App::Prowlarr { "enabled torrent indexers" } else { "configured indexers" };
+                metrics::indexer_probe(IndexerOperation::Find, IndexerOutcome::Fails);
                 return Err(Error::new(ErrorCode::Usage, format!("{} at {url} has no {what}", app.as_str()))
                     .with_hint(format!("add your tracker in {}, then run this again", app.as_str())));
             }
+            metrics::indexer_probe(IndexerOperation::Find, IndexerOutcome::Ok);
             return Ok(Found::Server { app, indexers });
         }
+        metrics::indexer_probe(IndexerOperation::Find, first.outcome());
         Err(first.error(url, keyed))
     }
 
     /// Whether the Torznab endpoint at `url` answers now, and with which categories.
     pub async fn check(&self, url: &Url, key: Option<&ApiKey>) -> Check {
-        match self.caps(url, key).await {
+        let result = self.caps(url, key).await;
+        let outcome = match &result {
+            Ok(_) => IndexerOutcome::Ok,
+            Err(problem) => problem.outcome(),
+        };
+        metrics::indexer_probe(IndexerOperation::Check, outcome);
+        match result {
             Ok(categories) => Check::Answers { categories },
             Err(problem) => Check::Fails { reason: problem.reason(key.is_some()) },
         }
@@ -173,7 +204,7 @@ impl Probe {
         self.http.fetch(url, CAP, Instant::now() + WITHIN, Retry::Never).await.map_err(|e| match e {
             FetchError::Status(401 | 403) => Problem::Key,
             FetchError::Status(status) => Problem::NotTorznab(format!("it answered HTTP {status}")),
-            FetchError::Timeout(_) => Problem::Unreachable(format!("no answer in {} seconds", WITHIN.as_secs())),
+            FetchError::Timeout(_) => Problem::Timeout,
             FetchError::Connect(why) | FetchError::Decode(why) => Problem::Unreachable(clean(&why)),
             FetchError::TooLarge(cap) => Problem::NotTorznab(format!("its answer is larger than {} MiB", cap >> 20)),
         })
