@@ -7,8 +7,9 @@ export type TitleState = { kind: "loading" } | { kind: "ready"; page: TitlePage 
 /** Pages read in this visit, so going back to one shows it at once while the engine is asked again. */
 const kept = new Map<string, TitlePage>();
 
-/** One title as the engine describes it, and a way to show a change to it at once. */
-export function useTitle(id: string): [TitleState, (page: TitlePage) => void] {
+/** One title as the engine describes it, a way to show a change to it at once, and a way to ask again. */
+export function useTitle(id: string): [TitleState, (page: TitlePage) => void, () => void] {
+  const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<TitleState>(() => {
     const page = kept.get(id);
     return page ? { kind: "ready", page } : { kind: "loading" };
@@ -21,12 +22,13 @@ export function useTitle(id: string): [TitleState, (page: TitlePage) => void] {
       setState({ kind: "ready", page });
     },
     (error) => setState((before) => (before.kind === "ready" ? before : { kind: "failed", error })),
-    [id],
+    [id, attempt],
   );
 
   const update = (page: TitlePage) => {
     kept.set(id, page);
     setState({ kind: "ready", page });
   };
-  return [state, update];
+  const retry = () => setAttempt((times) => times + 1);
+  return [state, update, retry];
 }

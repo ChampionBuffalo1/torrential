@@ -94,6 +94,21 @@ export function day(unixSeconds: number): string {
   return `${parts.day} ${parts.month} ${parts.year}`;
 }
 
+const LONG_DAY = new Intl.DateTimeFormat("en", { day: "numeric", month: "long", year: "numeric" });
+
+/** A calendar date written out: `1 March 2024`. */
+export function longDay(unixSeconds: number): string {
+  const parts = Object.fromEntries(LONG_DAY.formatToParts(unixSeconds * 1000).map((part) => [part.type, part.value]));
+  return `${parts.day} ${parts.month} ${parts.year}`;
+}
+
+const MONTH_YEAR = new Intl.DateTimeFormat("en", { month: "short", year: "numeric" });
+
+/** A month and its year: `Mar 2025`. */
+export function monthYear(unixSeconds: number): string {
+  return MONTH_YEAR.format(unixSeconds * 1000);
+}
+
 const DATE = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
 const DATED = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" });
 

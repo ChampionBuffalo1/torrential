@@ -39,6 +39,17 @@ function move(event: KeyboardEvent<HTMLOListElement>, onLeaveTop?: () => void): 
   cards[Math.min(cards.length - 1, to)]!.focus();
 }
 
+/** Columns for the wide pages; their phones always show three posters across. */
+const COLUMNS: Record<number, string> = {
+  2: "grid-cols-2 gap-x-4 gap-y-6",
+  3: "grid-cols-3 gap-x-3 gap-y-4 sm:gap-x-4 sm:gap-y-6",
+  4: "grid-cols-3 gap-x-3 gap-y-4 min-[30rem]:grid-cols-4 sm:gap-x-4 sm:gap-y-6",
+  5: "grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-5 sm:gap-x-4 sm:gap-y-6",
+  6: "grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-6 sm:gap-x-4 sm:gap-y-6",
+};
+
+const WIDE = "grid-cols-2 gap-x-4 gap-y-6 min-[30rem]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5";
+
 interface Props {
   titles: TitleCard[];
   label: string;
@@ -47,10 +58,14 @@ interface Props {
   /** Up from the first row. */
   onLeaveTop?: () => void;
   list?: Ref<HTMLOListElement>;
+  /** Where each card opens; its own title page by default. */
+  hrefFor?: (card: TitleCard) => string;
+  /** Columns from `sm` up; Three or more columns use three columns on a phone. Unset keeps the page's old grid. */
+  columns?: keyof typeof COLUMNS;
 }
 
 /** Titles as posters. Each opens its title page. */
-export function TitleGrid({ titles, label, stale = false, onLeaveTop, list }: Props) {
+export function TitleGrid({ titles, label, stale = false, onLeaveTop, list, hrefFor, columns }: Props) {
   return (
     <ol
       ref={list}
@@ -58,12 +73,12 @@ export function TitleGrid({ titles, label, stale = false, onLeaveTop, list }: Pr
       aria-label={label}
       aria-busy={stale}
       onKeyDown={(event) => move(event, onLeaveTop)}
-      className="grid grid-cols-2 gap-x-4 gap-y-6 aria-busy:opacity-50 min-[30rem]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5"
+      className={`grid aria-busy:opacity-50 ${columns === undefined ? WIDE : COLUMNS[columns]}`}
     >
       {titles.map((card) => (
         <li key={card.id}>
           <Link
-            href={titlePath(card.id)}
+            href={hrefFor ? hrefFor(card) : titlePath(card.id)}
             aria-label={[card.name, cardFacts(card)].filter(Boolean).join(", ")}
             className="group/card block rounded-lg tv:focus:outline-none"
           >

@@ -1,4 +1,4 @@
-import { StrictMode, useLayoutEffect } from "react";
+import { StrictMode, useEffect, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { ActivityPage } from "./admin/activity/ActivityPage";
 import { PeoplePage } from "./admin/PeoplePage";
@@ -8,6 +8,7 @@ import { Home } from "./home/Home";
 import "./index.css";
 import { loadAccount, useAccount, useUser } from "./lib/account";
 import { loadBrand } from "./lib/brand";
+import { loadCatalog } from "./lib/catalog";
 import { useRemote } from "./lib/remote";
 import { isTv } from "./lib/tv";
 import { Player, playerKey } from "./player/Player";
@@ -28,9 +29,14 @@ function App() {
   const route = useRoute();
   const { role } = useUser();
   useRemote(route);
+  useEffect(() => {
+    void loadCatalog();
+  }, []);
   switch (route.page) {
     case "home":
       return <Home query={route.query} />;
+    case "explore":
+      return null;
     case "title":
       return <TitlePage key={route.id} id={route.id} season={route.season} sources={route.sources} />;
     case "play":
