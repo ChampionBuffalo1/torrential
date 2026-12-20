@@ -6,7 +6,7 @@ import { Link, navigate, playPath, titlePath } from "../router";
 import { Meter } from "../ui/Meter";
 import { Select } from "../ui/Select";
 import { Blank, Picture } from "./Picture";
-import { episodeName, seasonName } from "./words";
+import { episodeName, finaleOf, seasonName, seasonSpan } from "./words";
 
 /** The regular seasons in order, then the specials. */
 export function seasonOrder(page: TitlePage): number[] {
@@ -36,11 +36,13 @@ export function SeasonPicker({
   );
 }
 
-function facts(episode: EpisodeInfo, watched: Watched | undefined, next: boolean): string {
+function facts(episode: EpisodeInfo, watched: Watched | undefined, next: boolean, finale: number | null): string {
   if (!episode.has_aired) return episode.aired === null ? "Not announced yet" : `Airs ${day(episode.aired)}`;
   const left =
     watched && !watched.finished && watched.duration ? minutesLeft(watched.position, watched.duration) : null;
-  return [day(episode.aired!), left, next ? "Up next" : null].filter(Boolean).join(" · ");
+  return [day(episode.aired!), left, next ? "Up next" : null, episode.episode === finale ? "Season finale" : null]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 const ROW =
@@ -51,11 +53,13 @@ function EpisodeRow({
   episode,
   watched,
   next,
+  finale,
 }: {
   id: string;
   episode: EpisodeInfo;
   watched: Watched | undefined;
   next: boolean;
+  finale: number | null;
 }) {
   const aired = episode.has_aired;
   const video = videoOf(id, episode);
@@ -82,7 +86,7 @@ function EpisodeRow({
           </p>
           {watched?.finished && <CheckIcon aria-label="Watched" className="h-lh w-4 shrink-0 fill-action" />}
         </div>
-        <p className="text-sm text-pencil tabular-nums">{facts(episode, watched, next)}</p>
+        <p className="text-sm text-pencil tabular-nums">{facts(episode, watched, next, finale)}</p>
       </div>
       {episode.overview && (
         <p className="line-clamp-2 text-base text-pretty text-soft max-sm:col-span-full sm:col-start-2 sm:text-sm">
@@ -136,19 +140,30 @@ export function Episodes({ page, season, onSeason, next }: Props) {
   const shown = page.seasons.find((s) => s.number === season) ?? page.seasons[0];
   const watched = new Map(page.watched.map((entry) => [entry.video, entry]));
   if (!shown) return null;
+  const finale = finaleOf(page, shown.number);
   return (
     <section aria-labelledby="episodes" className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-4">
-        <h2 id="episodes" className="text-lg font-medium text-ink">
-          Episodes
-        </h2>
+        <div className="flex flex-col gap-0.5">
+          <h2 id="episodes" className="text-lg font-medium text-ink">
+            Episodes
+          </h2>
+          <p className="text-[13px] leading-[normal] text-pencil tabular-nums">{seasonSpan(shown)}</p>
+        </div>
         <SeasonPicker page={page} season={shown.number} onSeason={onSeason} />
       </div>
       <ol role="list" aria-label={seasonName(shown.number)} className="-mx-2 flex flex-col gap-1">
         {shown.episodes.map((episode) => {
           const video = videoOf(page.id, episode);
           return (
-            <EpisodeRow key={video} id={page.id} episode={episode} watched={watched.get(video)} next={video === next} />
+            <EpisodeRow
+              key={video}
+              id={page.id}
+              episode={episode}
+              watched={watched.get(video)}
+              next={video === next}
+              finale={finale}
+            />
           );
         })}
       </ol>

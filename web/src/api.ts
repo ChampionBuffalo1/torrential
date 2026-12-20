@@ -524,6 +524,11 @@ export function titles(query: string, signal?: AbortSignal): Promise<TitleSearch
   return request<TitleSearch>(`/api/titles?${new URLSearchParams({ q: query })}`, { signal });
 }
 
+/** The series credited to a person as creator or director, without the series whose ID is `not`. */
+export function titlesBy(name: string, not: string, signal?: AbortSignal): Promise<TitleSearch> {
+  return request<TitleSearch>(`/api/titles/by?${new URLSearchParams({ name, not })}`, { signal });
+}
+
 export function title(id: string, signal?: AbortSignal): Promise<TitlePage> {
   return request<TitlePage>(`/api/title?${new URLSearchParams({ id })}`, { signal });
 }

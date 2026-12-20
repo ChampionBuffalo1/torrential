@@ -6,6 +6,7 @@ import {
   explore,
   exploreOptions,
   signInPath,
+  titlesBy,
   trending,
   watchTime,
 } from "./api";
@@ -81,6 +82,19 @@ test("options and trending hit their routes and answer with the engine's JSON", 
   expect(await exploreOptions()).toEqual(options);
   expect(await trending()).toEqual(home);
   expect(asked).toEqual(["/api/explore/options", "/api/home/trending"]);
+});
+
+test("titles by a creator asks /api/titles/by with the name and the title to leave out", async () => {
+  const found = { titles: [{ id: "tt3006802", kind: "series" as const, name: "Outlander", year: 2014, rating: 8.3 }] };
+  let asked = "";
+  globalThis.fetch = (async (input: string) => {
+    asked = input;
+    return new Response(JSON.stringify(found));
+  }) as unknown as typeof fetch;
+  expect(await titlesBy("Ronald D. Moore", "tt32140872")).toEqual(found);
+  const url = new URL(asked, "http://engine");
+  expect(url.pathname).toBe("/api/titles/by");
+  expect(Object.fromEntries(url.searchParams)).toEqual({ name: "Ronald D. Moore", not: "tt32140872" });
 });
 
 test("a refused explore request throws the engine's error and a network failure maps to unreachable", async () => {

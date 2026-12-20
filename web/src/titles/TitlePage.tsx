@@ -1,6 +1,6 @@
 import { BookmarkIcon, PlayIcon, StarIcon } from "@heroicons/react/16/solid";
 import { Fragment, type ReactNode, useEffect } from "react";
-import { artUrl, setSaved, type TitlePage as Title } from "../api";
+import { artUrl, setSaved, titlesBy, type TitlePage as Title } from "../api";
 import { DEFAULT_EXPLORE, GENRES, exploreKey } from "../explore/query";
 import { cachedExplore, firstExplorePage } from "../explore/useExplore";
 import { setTitle } from "../lib/brand";
@@ -26,7 +26,7 @@ import { Sources } from "./Sources";
 import { TitleInfo, type TitleInfoItem } from "./TitleInfo";
 import { TrailerCard } from "./TrailerCard";
 import { useTitle } from "./useTitle";
-import { episodeCode, findEpisode, placesLabel } from "./words";
+import { cadence, episodeCode, episodeTotal, findEpisode, placesLabel, statusNote } from "./words";
 
 /** What the page's Play button plays. */
 interface Primary {
@@ -205,6 +205,85 @@ function FilmRail({ page }: { page: Title }) {
   return <GenreRail key={`${page.id}:${genre}`} pageId={page.id} genre={genre} />;
 }
 
+function CreatorRail({ page, writer }: { page: Title; writer: string }) {
+  const { value, problem } = useAnswer((signal) => titlesBy(writer, page.id, signal), [writer, page.id]);
+  if (problem) return null;
+  const title = `More from ${writer}`;
+  const subtitle = `${page.writers.length > 1 ? "Co-creator" : "Creator"} of ${page.name}`;
+  if (value === null) return <RelatedRail title={title} subtitle={subtitle} cards={null} />;
+  return <RelatedRail title={title} subtitle={subtitle} cards={value.offline ? [] : value.titles} />;
+}
+
+function SeriesRail({ page }: { page: Title }) {
+  const linkMode = useLinkMode();
+  const catalog = useCatalog();
+  const { link } = useJobs();
+  const offline = link === "lost";
+  const enabled = !linkMode && !offline && catalog.online === true;
+  const writer = page.writers[0];
+  if (!enabled || !writer) return null;
+  return <CreatorRail key={`${page.id}:${writer}`} page={page} writer={writer} />;
+}
+
+function SeriesRow({
+  page,
+  shownSeason,
+  next,
+  onSeason,
+}: {
+  page: Title;
+  shownSeason: number | null;
+  next: string | null;
+  onSeason: (season: number) => void;
+}) {
+  const tv = isTv();
+  const status = page.status;
+  const note = status ? statusNote(page) : null;
+  const info: TitleInfoItem[] = [
+    { label: "Created by", value: page.writers.join(", "), wide: true },
+    {
+      label: "Status",
+      wide: true,
+      value: status ? (
+        <span className="flex items-center gap-2">
+          <span
+            aria-hidden="true"
+            className={`size-[7px] shrink-0 rounded-full ${status === "continuing" ? "bg-action" : "bg-pencil"}`}
+          />
+          {status === "continuing" ? "Continuing" : "Ended"} {note && <span className="text-pencil">· {note}</span>}
+        </span>
+      ) : null,
+    },
+    {
+      label: "Premiered",
+      value: page.released !== null ? <span className="tabular-nums">{day(page.released)}</span> : null,
+    },
+    { label: "Aired", value: cadence(page) ?? "" },
+    { label: "Episodes", value: <span className="tabular-nums">{episodeTotal(page)}</span> },
+    { label: placesLabel(page.country_names), value: page.country_names.join(", ") },
+  ];
+  return (
+    <div className="flex flex-wrap items-start gap-x-14 gap-y-12">
+      <div className="min-w-0 flex-[999_1_35rem]">
+        <Episodes page={page} season={shownSeason ?? 0} next={next} onSeason={onSeason} />
+      </div>
+      <aside
+        aria-label="About the series"
+        className="flex max-w-[22.5rem] min-w-0 flex-[1_1_20rem] flex-col gap-7 pt-[58px]"
+      >
+        {!tv && page.trailers.length > 0 && (
+          <TrailerCard id={page.id} name={page.name} trailers={page.trailers} size="small" />
+        )}
+        <section className="flex flex-col gap-4">
+          <h2 className="text-lg leading-[normal] font-medium text-ink">Details</h2>
+          <TitleInfo items={info} columns="two" />
+          {!tv && <OutsideLinks id={page.id} kind={page.kind} tmdb={page.tmdb_id} tvdb={page.tvdb_id} />}
+        </section>
+      </aside>
+    </div>
+  );
+}
+
 function FilmFacts({ page }: { page: Title }) {
   const tv = isTv();
   const countries = page.country_names;
@@ -255,6 +334,14 @@ function Details({
   const aired = shownEpisodes.find((episode) => episode.has_aired) ?? null;
   const listed = sources ?? (page.kind === "series" && !inShownSeason && aired ? videoOf(page.id, aired) : played);
   const listedEpisode = listed ? findEpisode(page, listed) : null;
+  const onSeason = (number: number) =>
+    navigate(
+      titlePath(page.id, {
+        season: number,
+        sources: sources && seasonOf(sources) === number ? sources : undefined,
+      }),
+      { replace: true },
+    );
 
   return (
     <main className="flex flex-col gap-12 pt-[min(24vh,--spacing(52))]">
@@ -295,21 +382,13 @@ function Details({
           </div>
         </>
       )}
-      {page.kind === "series" && shownSeason !== null && (
-        <Episodes
-          page={page}
-          season={shownSeason}
-          next={primary?.video ?? null}
-          onSeason={(number) =>
-            navigate(
-              titlePath(page.id, {
-                season: number,
-                sources: sources && seasonOf(sources) === number ? sources : undefined,
-              }),
-              { replace: true },
-            )
-          }
-        />
+      {page.kind === "series" && (
+        <>
+          <SeriesRow page={page} shownSeason={shownSeason} next={primary?.video ?? null} onSeason={onSeason} />
+          <div className="pt-2">
+            <SeriesRail page={page} />
+          </div>
+        </>
       )}
     </main>
   );
