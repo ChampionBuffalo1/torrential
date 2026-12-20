@@ -10,35 +10,35 @@ test-threads = 12
 # peers to wait on, so it starts at once.
 [[profile.ci.overrides]]
 filter = 'binary_id(torrential-search) & test(/^assemble::tests::a_thousand_shuffles_give_one_order$/)'
-priority = 127
-
-[[profile.ci.overrides]]
-filter = 'binary_id(torrential::e2e) & test(/^update::/)'
-priority = 120
-
-[[profile.ci.overrides]]
-filter = 'binary_id(torrential::e2e) & test(/^golden::/)'
-priority = 110
-
-[[profile.ci.overrides]]
-filter = 'binary_id(torrential::e2e) & test(/^swarm::/)'
 priority = 100
 
 [[profile.ci.overrides]]
-filter = 'binary_id(torrential-engine::engine)'
+filter = 'binary_id(torrential::e2e) & test(/^update::/)'
 priority = 90
 
 [[profile.ci.overrides]]
-filter = 'binary_id(torrential::e2e)'
+filter = 'binary_id(torrential::e2e) & test(/^golden::/)'
 priority = 80
+
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential::e2e) & test(/^swarm::/)'
+priority = 70
+
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential-engine::engine)'
+priority = 60
+
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential::e2e)'
+priority = 50
 
 # These suites mostly wait on a timeout, a fake peer or a fake TV, so they run side by side before
 # the shorter unit tests fill the remaining slots. The search integration tests cover the catalog,
 # its cache and the subtitle and search timeouts.
 [[profile.ci.overrides]]
 filter = '(binary_id(torrential-daemon) & test(/^daemon::tests::(cast|titles|plays|accounts)::/)) | binary_id(torrential-search::it)'
-priority = 70
+priority = 40
 
 [[profile.ci.overrides]]
 filter = 'binary_id(torrential-daemon) & test(/^daemon::tests::/)'
-priority = 50
+priority = 30
