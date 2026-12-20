@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 use torrential_core::catalog::VideoRef;
+use torrential_core::metrics::{self, SegmentsCacheEvent};
 use torrential_search::segments::{IntroDb, Segments, Span};
 
 use crate::log::log;
@@ -93,8 +94,14 @@ impl Cached {
 impl Store {
     async fn find(&self, video: &VideoRef) -> Option<Segments> {
         let kept = self.kept.lock().expect("no holder panics").get(video);
-        if let Some((_, segments)) = kept.filter(|(until, _)| Instant::now() < *until) {
-            return Some(segments);
+        if let Some((until, segments)) = kept {
+            if Instant::now() < until {
+                metrics::segments_cache_event(SegmentsCacheEvent::Hit);
+                return Some(segments);
+            }
+            metrics::segments_cache_event(SegmentsCacheEvent::Expired);
+        } else {
+            metrics::segments_cache_event(SegmentsCacheEvent::Miss);
         }
         let segments = self.port.find(video).await?;
         let keep = if segments.is_empty() { NOTHING_FOR } else { FOUND_FOR };

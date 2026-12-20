@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::time::Instant;
+use torrential_core::metrics::{self, TitleSearchOutcome, TitleSearchProvider, TitleSearchProviderOutcome};
 use torrential_core::title::normalized;
 use torrential_core::{ArtKind, Error, ErrorCode, Kind, TitleCard, TitleDetails, TitleId};
 use url::{Host, Origin, Url};
@@ -245,7 +246,9 @@ impl Catalog {
     /// in turn. When any title's name holds every word, only those are listed. Answers when IMDb
     /// or either of Cinemeta's listings does. Empty when turned off.
     pub async fn search(&self, words: &str) -> Result<Vec<TitleCard>, Error> {
+        let started = Instant::now();
         if !self.online || words.trim().is_empty() {
+            metrics::title_search_duration(TitleSearchOutcome::Empty, started.elapsed().as_secs_f64());
             return Ok(Vec::new());
         }
         let deadline = Instant::now() + LOOKUP_WITHIN;
@@ -254,29 +257,54 @@ impl Catalog {
             self.listing(Kind::Film, words, deadline),
             self.listing(Kind::Series, words, deadline)
         );
+        let failed_count = [suggested.is_err(), films.is_err(), series.is_err()].into_iter().filter(|f| *f).count();
         if let (Err(e), Err(_), Err(_)) = (&suggested, &films, &series) {
+            metrics::title_search_duration(TitleSearchOutcome::Failed, started.elapsed().as_secs_f64());
             return Err(failed("search IMDb or Cinemeta", e.clone()));
         }
         let listed = ranked(words, films.unwrap_or_default(), series.unwrap_or_default());
-        Ok(self.remember(holding(words, merged(suggested.unwrap_or_default(), listed))))
+        let cards = self.remember(holding(words, merged(suggested.unwrap_or_default(), listed)));
+        let outcome = if failed_count > 0 {
+            TitleSearchOutcome::Partial
+        } else if cards.is_empty() {
+            TitleSearchOutcome::Empty
+        } else {
+            TitleSearchOutcome::Ok
+        };
+        metrics::title_search_duration(outcome, started.elapsed().as_secs_f64());
+        Ok(cards)
     }
 
     /// The titles of `card`'s kind under its normalized name, `card` among them, in the order a
     /// search lists them, IMDb's first. Whoever plays `card` tells from this whether another title
     /// shares its name and which one is listed first. Empty when turned off.
     pub async fn namesakes(&self, card: &TitleCard) -> Result<Vec<TitleCard>, Error> {
+        let started = Instant::now();
         if !self.online {
+            metrics::title_search_duration(TitleSearchOutcome::Empty, started.elapsed().as_secs_f64());
             return Ok(Vec::new());
         }
         let deadline = Instant::now() + LOOKUP_WITHIN;
         let (suggested, listed) =
             tokio::join!(self.suggested(&card.name, deadline), self.listing(card.kind, &card.name, deadline));
+        let partial = suggested.is_err() || listed.is_err();
         if let (Err(e), Err(_)) = (&suggested, &listed) {
+            metrics::title_search_duration(TitleSearchOutcome::Failed, started.elapsed().as_secs_f64());
             return Err(failed("search IMDb or Cinemeta", e.clone()));
         }
         let name = normalized(&card.name);
         let titles = self.remember(merged(suggested.unwrap_or_default(), listed.unwrap_or_default()));
-        Ok(titles.into_iter().filter(|other| other.kind == card.kind && normalized(&other.name) == name).collect())
+        let cards: Vec<TitleCard> =
+            titles.into_iter().filter(|other| other.kind == card.kind && normalized(&other.name) == name).collect();
+        let outcome = if partial {
+            TitleSearchOutcome::Partial
+        } else if cards.is_empty() {
+            TitleSearchOutcome::Empty
+        } else {
+            TitleSearchOutcome::Ok
+        };
+        metrics::title_search_duration(outcome, started.elapsed().as_secs_f64());
+        Ok(cards)
     }
 
     /// From disk while fresh, a film for 30 days and a series for 1 day. A stale copy answers
@@ -335,7 +363,9 @@ impl Catalog {
 
     /// IMDb's films and series for `words`, in its order.
     async fn suggested(&self, words: &str, deadline: Instant) -> Result<Vec<Listed>, FetchError> {
-        Ok(imdb::listed(imdb::suggestions(&self.http, &self.imdb, &asked(words), deadline).await?))
+        let result = imdb::suggestions(&self.http, &self.imdb, &asked(words), deadline).await.map(imdb::listed);
+        metrics::title_search_provider(TitleSearchProvider::Imdb, provider_outcome(&result));
+        result
     }
 
     /// Cinemeta's titles of `kind` for `words`.
@@ -343,9 +373,19 @@ impl Catalog {
         let words = asked(words);
         let query = utf8_percent_encode(&words, NON_ALPHANUMERIC);
         let path = format!("catalog/{}/top/search={query}.json", cinemeta::segment(kind));
-        let url = self.cinemeta.join(&path).map_err(|e| FetchError::Connect(e.to_string()))?;
-        let body = self.http.get(&url, LARGEST_LISTING, deadline).await?;
-        cinemeta::listing(&body, kind).map_err(|e| FetchError::Decode(e.to_string()))
+        let result = match self.cinemeta.join(&path) {
+            Ok(url) => match self.http.get(&url, LARGEST_LISTING, deadline).await {
+                Ok(body) => cinemeta::listing(&body, kind).map_err(|e| FetchError::Decode(e.to_string())),
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(FetchError::Connect(e.to_string())),
+        };
+        let provider = match kind {
+            Kind::Film => TitleSearchProvider::CinemetaMovie,
+            Kind::Series => TitleSearchProvider::CinemetaSeries,
+        };
+        metrics::title_search_provider(provider, provider_outcome(&result));
+        result
     }
 
     /// The cards of `listed`, remembering each title's kind and poster address so its details and
@@ -435,6 +475,17 @@ impl Catalog {
 
     fn listed(&self, id: &TitleId) -> Option<(Kind, Option<Url>)> {
         lock(&self.listed).get(id).cloned()
+    }
+}
+
+fn provider_outcome(result: &Result<Vec<Listed>, FetchError>) -> TitleSearchProviderOutcome {
+    match result {
+        Ok(listed) if listed.is_empty() => TitleSearchProviderOutcome::Empty,
+        Ok(_) => TitleSearchProviderOutcome::Ok,
+        Err(FetchError::Timeout(_)) => TitleSearchProviderOutcome::Timeout,
+        Err(FetchError::Status(_) | FetchError::TooLarge(_)) => TitleSearchProviderOutcome::Http,
+        Err(FetchError::Connect(_)) => TitleSearchProviderOutcome::Connect,
+        Err(FetchError::Decode(_)) => TitleSearchProviderOutcome::Decode,
     }
 }
 

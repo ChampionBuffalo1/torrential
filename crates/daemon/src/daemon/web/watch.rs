@@ -7,7 +7,7 @@ use std::process::Stdio;
 use std::time::Instant;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use torrential_core::metrics::{self, SubtitleOperation, SubtitleOutcome};
+use torrential_core::metrics::{self, SubtitleConversionOutcome, SubtitleConversionSource};
 use torrential_core::protocol::Event;
 use torrential_core::{Error, TorrentId};
 
@@ -39,6 +39,7 @@ pub async fn events(conn: &mut Connection<'_>, request: &Request, sees: Option<(
         None => Some(event),
     };
     conn.begin("text/event-stream", request).await?;
+    let _client = SseClient::open();
     let mut event = snapshot;
     loop {
         if let Some(event) = shown(event) {
@@ -51,6 +52,21 @@ pub async fn events(conn: &mut Connection<'_>, request: &Request, sees: Option<(
             },
             gone = conn.gone() => return Err(gone),
         };
+    }
+}
+
+struct SseClient;
+
+impl SseClient {
+    fn open() -> Self {
+        metrics::sse_clients(1);
+        Self
+    }
+}
+
+impl Drop for SseClient {
+    fn drop(&mut self) {
+        metrics::sse_clients(-1);
     }
 }
 
@@ -140,7 +156,7 @@ async fn subtitle_conversion(ctx: &Ctx, request: &Request) -> Result<Conversion,
 /// Runs a conversion and sends what it writes as it writes it. The program stops when the browser
 /// stops reading: it is killed once this returns.
 struct ConversionMetric {
-    operation: SubtitleOperation,
+    operation: SubtitleConversionSource,
     started: Instant,
     finished: bool,
 }
@@ -151,7 +167,7 @@ impl ConversionMetric {
             return;
         }
         self.finished = true;
-        let outcome = if ok { SubtitleOutcome::Ok } else { SubtitleOutcome::Failed };
+        let outcome = if ok { SubtitleConversionOutcome::Ok } else { SubtitleConversionOutcome::Failed };
         metrics::subtitle_conversion(self.operation, outcome, self.started.elapsed().as_secs_f64());
     }
 }
@@ -236,6 +252,7 @@ async fn pipe(
         (false, false) => {
             metric.finish(false);
             let error = Error::internal(format!("ffmpeg cannot convert this file: {complaint}"));
+            super::record_api_error(request, error.code);
             conn.json("502 Bad Gateway", &super::ErrorBody { error: &error }, request).await
         }
     }

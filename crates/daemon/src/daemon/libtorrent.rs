@@ -535,6 +535,7 @@ impl Libtorrent {
     fn watch_interface(&mut self) {
         let Some(bound) = &mut self.bound else { return };
         let up = interface_up(bound.name.as_str());
+        metrics::engine_interface_up(up);
         if bound.up == Some(up) {
             return;
         }
@@ -547,7 +548,10 @@ impl Libtorrent {
 
     fn watch_dht(&mut self) {
         let nodes = match self.session.dht_nodes() {
-            Ok(nodes) => nodes,
+            Ok(nodes) => {
+                metrics::dht_nodes(nodes);
+                nodes
+            }
             Err(e) => return log(&format!("cannot count the DHT nodes: {e}")),
         };
         if !self.dht_watch.restart(nodes, Instant::now()) {
@@ -555,6 +559,7 @@ impl Libtorrent {
         }
         match self.session.restart_dht() {
             Ok(()) => {
+                metrics::dht_restart();
                 log("the DHT has no nodes, so it starts over from its bootstrap nodes");
                 self.dht_bootstrapped = false;
             }

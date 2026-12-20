@@ -416,6 +416,9 @@ impl Search {
                             partial: AtomicBool::new(false),
                         };
                         let rows = timeout_at(deadline, source.search(&ctx)).await.unwrap_or(Err(Failure::Timeout));
+                        if ctx.partial.load(Ordering::Relaxed) {
+                            metrics::search_partial(&source.meta.name);
+                        }
                         let answer = match rows.and_then(|rows| vet(&terms, rows)) {
                             Ok(rows) => Answer::Fresh(Arc::new(rows)),
                             Err(failure) => Answer::Failed(failure),

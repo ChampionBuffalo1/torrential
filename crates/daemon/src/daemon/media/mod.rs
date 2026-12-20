@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
-use torrential_core::metrics::{self, MediaProbeOutcome, MediaProbeSource, SubtitleOperation};
+use torrential_core::metrics::{self, MediaProbeOutcome, MediaProbeSource, SubtitleConversionSource};
 use torrential_core::{Error, ErrorCode, TorrentId};
 
 use super::ctx::Ctx;
@@ -49,7 +49,7 @@ pub struct Conversion {
     pub args: Vec<String>,
     pub input: Option<Vec<u8>>,
     pub grant: Option<CastGrant>,
-    pub operation: SubtitleOperation,
+    pub operation: SubtitleConversionSource,
 }
 
 /// ffmpeg, and what the engine remembers of the videos it has read.
@@ -262,7 +262,7 @@ pub async fn subtitles(ctx: &Ctx, id: TorrentId, index: u32, stream: Option<u32>
             args: ffmpeg::subtitle_file(ffmpeg::subtitle_format(&name)),
             input: Some(text),
             grant: None,
-            operation: SubtitleOperation::File,
+            operation: SubtitleConversionSource::File,
         });
     };
     let media = probe(ctx, id, index).await?;
@@ -283,7 +283,7 @@ pub async fn subtitles(ctx: &Ctx, id: TorrentId, index: u32, stream: Option<u32>
         args: ffmpeg::embedded_subtitles(&url, stream, t, pacing),
         input: None,
         grant: Some(grant),
-        operation: SubtitleOperation::Embedded,
+        operation: SubtitleConversionSource::Embedded,
     })
 }
 

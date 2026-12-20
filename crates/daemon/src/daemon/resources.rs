@@ -228,6 +228,9 @@ fn collect_process() -> bool {
     metrics::process_resident_memory(statm.resident_pages.saturating_mul(page));
     metrics::process_virtual_memory(statm.virtual_pages.saturating_mul(page));
     metrics::process_threads(stat.num_threads);
+    if let Ok(entries) = std::fs::read_dir("/proc/self/fd") {
+        metrics::process_open_fds(entries.flatten().count() as u64);
+    }
     true
 }
 

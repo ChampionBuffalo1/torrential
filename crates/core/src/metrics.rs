@@ -1,7 +1,7 @@
 //! The full list of the engine's Prometheus metrics: names, kinds, help text, labels, fixed label
 //! values, histogram buckets, and the typed helpers that record them.
 
-use crate::error::SourceOutcome;
+use crate::error::{ErrorCode, SourceOutcome};
 
 pub const TITLE_PLAY_DURATION_SECONDS: &str = "torrential_title_play_duration_seconds";
 pub const TITLE_PLAY_TIME_TO_PLAYING_SECONDS: &str = "torrential_title_play_time_to_playing_seconds";
@@ -55,6 +55,32 @@ pub const CGROUP_MEMORY_LIMIT_BYTES: &str = "torrential_cgroup_memory_limit_byte
 pub const CGROUP_CPU_SECONDS_TOTAL: &str = "torrential_cgroup_cpu_seconds_total";
 pub const CGROUP_CPU_CORES: &str = "torrential_cgroup_cpu_cores";
 pub const RESOURCE_SAMPLER_UP: &str = "torrential_resource_sampler_up";
+// HTTP server, auth, state, and search metrics.
+pub const API_ERRORS_TOTAL: &str = "torrential_api_errors_total";
+pub const STATE_ERRORS_TOTAL: &str = "torrential_state_errors_total";
+pub const AUTH_EVENTS_TOTAL: &str = "torrential_auth_events_total";
+pub const HTTP_REFUSALS_TOTAL: &str = "torrential_http_refusals_total";
+pub const HTTP_CONNECTIONS: &str = "torrential_http_connections";
+pub const HTTP_ACCEPT_ERRORS_TOTAL: &str = "torrential_http_accept_errors_total";
+pub const PROCESS_OPEN_FDS: &str = "torrential_process_open_fds";
+pub const SSE_CLIENTS: &str = "torrential_sse_clients";
+pub const HLS_PLAYS: &str = "torrential_hls_plays";
+pub const SOURCE_ROWS_TOTAL: &str = "torrential_source_rows_total";
+pub const SEARCH_PARTIAL_TOTAL: &str = "torrential_search_partial_total";
+pub const LIVE_CHECK_QUEUE_DEPTH: &str = "torrential_live_check_queue_depth";
+pub const LIVE_CHECK_WAIT_SECONDS: &str = "torrential_live_check_wait_seconds";
+pub const DHT_NODES: &str = "torrential_dht_nodes";
+pub const DHT_RESTARTS_TOTAL: &str = "torrential_dht_restarts_total";
+pub const ENGINE_INTERFACE_UP: &str = "torrential_engine_interface_up";
+pub const TRACKER_SCRAPE_DURATION_SECONDS: &str = "torrential_tracker_scrape_duration_seconds";
+pub const LOCATOR_CACHE_TOTAL: &str = "torrential_locator_cache_total";
+pub const WEB_SEED_LOOKUP_TOTAL: &str = "torrential_web_seed_lookup_total";
+pub const SEGMENTS_FETCH_DURATION_SECONDS: &str = "torrential_segments_fetch_duration_seconds";
+pub const SEGMENTS_CACHE_TOTAL: &str = "torrential_segments_cache_total";
+pub const SUBTITLE_REQUESTS_TOTAL: &str = "torrential_subtitle_requests_total";
+pub const SUBTITLE_FETCH_DURATION_SECONDS: &str = "torrential_subtitle_fetch_duration_seconds";
+pub const TITLE_SEARCH_DURATION_SECONDS: &str = "torrential_title_search_duration_seconds";
+pub const TITLE_SEARCH_PROVIDER_TOTAL: &str = "torrential_title_search_provider_total";
 
 // Engine, downloads, storage, owner queues.
 pub const JOB_FAILURES_TOTAL: &str = "torrential_job_failures_total";
@@ -476,6 +502,182 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Gauge,
         help: "Whether a resource sampler scope read data, 1 or 0.",
         labels: &["scope"],
+        buckets: &[],
+    },
+    // HTTP server, auth, state, and search metrics.
+    Metric {
+        name: API_ERRORS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "API failures by route class and error code.",
+        labels: &["route_class", "code"],
+        buckets: &[],
+    },
+    Metric {
+        name: STATE_ERRORS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "State database and persistence failures by kind.",
+        labels: &["kind"],
+        buckets: &[],
+    },
+    Metric {
+        name: AUTH_EVENTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Sign-in, session, and Turnstile events.",
+        labels: &["event"],
+        buckets: &[],
+    },
+    Metric {
+        name: HTTP_REFUSALS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "HTTP requests refused before handling by reason.",
+        labels: &["reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: HTTP_CONNECTIONS,
+        kind: MetricKind::Gauge,
+        help: "Open HTTP connections being served.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: HTTP_ACCEPT_ERRORS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "HTTP accept loop failures by kind.",
+        labels: &["kind"],
+        buckets: &[],
+    },
+    Metric {
+        name: PROCESS_OPEN_FDS,
+        kind: MetricKind::Gauge,
+        help: "Open file descriptors held by the process.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: SSE_CLIENTS,
+        kind: MetricKind::Gauge,
+        help: "Open server-sent event clients.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: HLS_PLAYS,
+        kind: MetricKind::Gauge,
+        help: "HLS plays the engine streams now.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: SOURCE_ROWS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Rows parsed from source answers by outcome.",
+        labels: &["source", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: SEARCH_PARTIAL_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Searches that returned partial results.",
+        labels: &["source"],
+        buckets: &[],
+    },
+    Metric {
+        name: LIVE_CHECK_QUEUE_DEPTH,
+        kind: MetricKind::Gauge,
+        help: "Live swarm checks waiting in the queue by priority.",
+        labels: &["priority"],
+        buckets: &[],
+    },
+    Metric {
+        name: LIVE_CHECK_WAIT_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time live swarm checks waited in the queue, in seconds.",
+        labels: &["priority"],
+        buckets: STREAM_WAIT_BUCKETS,
+    },
+    Metric {
+        name: DHT_NODES,
+        kind: MetricKind::Gauge,
+        help: "Nodes in the DHT routing table.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: DHT_RESTARTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "DHT routing table restarts.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: ENGINE_INTERFACE_UP,
+        kind: MetricKind::Gauge,
+        help: "Whether the torrent engine's network interface is up, 1 or 0.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: TRACKER_SCRAPE_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Tracker scrape attempt durations in seconds.",
+        labels: &["protocol", "outcome"],
+        buckets: LIVE_BUCKETS,
+    },
+    Metric {
+        name: LOCATOR_CACHE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Locator resolution cache events.",
+        labels: &["event"],
+        buckets: &[],
+    },
+    Metric {
+        name: WEB_SEED_LOOKUP_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Web seed lookup outcomes.",
+        labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: SEGMENTS_FETCH_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "IntroDB segments lookup durations in seconds.",
+        labels: &["outcome"],
+        buckets: FETCH_BUCKETS,
+    },
+    Metric {
+        name: SEGMENTS_CACHE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Segments cache events.",
+        labels: &["event"],
+        buckets: &[],
+    },
+    Metric {
+        name: SUBTITLE_REQUESTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Online subtitle requests by operation and outcome.",
+        labels: &["operation", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: SUBTITLE_FETCH_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Online subtitle lookup and fetch durations in seconds.",
+        labels: &["operation", "outcome"],
+        buckets: FETCH_BUCKETS,
+    },
+    Metric {
+        name: TITLE_SEARCH_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Title catalog search durations in seconds.",
+        labels: &["outcome"],
+        buckets: SEARCH_BUCKETS,
+    },
+    Metric {
+        name: TITLE_SEARCH_PROVIDER_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Title catalog search provider outcomes.",
+        labels: &["provider", "outcome"],
         buckets: &[],
     },
     // Engine, downloads, storage, owner queues.
@@ -1209,9 +1411,16 @@ pub enum HttpRouteClass {
     Play,
     Subtitles,
     Ffmpeg,
+    TitleSearch,
+    Thumbnail,
+    Media,
+    Segments,
+    Admin,
+    Storage,
     Api,
     CastHello,
     Cast,
+    CastApi,
     Prowlarr,
     Web,
     Other,
@@ -1230,9 +1439,16 @@ impl HttpRouteClass {
             Self::Play => "play",
             Self::Subtitles => "subtitles",
             Self::Ffmpeg => "ffmpeg",
+            Self::TitleSearch => "title_search",
+            Self::Thumbnail => "thumbnail",
+            Self::Media => "media",
+            Self::Segments => "segments",
+            Self::Admin => "admin",
+            Self::Storage => "storage",
             Self::Api => "api",
             Self::CastHello => "cast_hello",
             Self::Cast => "cast",
+            Self::CastApi => "cast_api",
             Self::Prowlarr => "prowlarr",
             Self::Web => "web",
             Self::Other => "other",
@@ -1573,6 +1789,467 @@ pub fn cgroup_cpu_cores(cores: f64) {
 
 pub fn resource_sampler_up(scope: ResourceScope, up: bool) {
     metrics::gauge!(RESOURCE_SAMPLER_UP, "scope" => scope.as_str()).set(if up { 1.0 } else { 0.0 });
+}
+
+// HTTP server, auth, state, and search metrics.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StateErrorKind {
+    Corrupt,
+    DiskFull,
+    Busy,
+    Io,
+    WriteFailed,
+    MigrationFailed,
+}
+
+impl StateErrorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Corrupt => "corrupt",
+            Self::DiskFull => "disk_full",
+            Self::Busy => "busy",
+            Self::Io => "io",
+            Self::WriteFailed => "write_failed",
+            Self::MigrationFailed => "migration_failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AuthEvent {
+    LoginOk,
+    BadLogin,
+    TooManyTries,
+    UserWait,
+    Setup,
+    Logout,
+    PasswordChanged,
+    NotSignedIn,
+    SessionLookupError,
+    TurnstileFailed,
+    TurnstileUnreachable,
+}
+
+impl AuthEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LoginOk => "login_ok",
+            Self::BadLogin => "bad_login",
+            Self::TooManyTries => "too_many_tries",
+            Self::UserWait => "user_wait",
+            Self::Setup => "setup",
+            Self::Logout => "logout",
+            Self::PasswordChanged => "password_changed",
+            Self::NotSignedIn => "not_signed_in",
+            Self::SessionLookupError => "session_lookup_error",
+            Self::TurnstileFailed => "turnstile_failed",
+            Self::TurnstileUnreachable => "turnstile_unreachable",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HttpRefusalReason {
+    Forbidden,
+    Unauthorized,
+    Elsewhere,
+    CastEnded,
+    Moved,
+    TooManyRequests,
+    BodyTooLarge,
+    StrangerEvicted,
+    BadHead,
+}
+
+impl HttpRefusalReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Forbidden => "forbidden",
+            Self::Unauthorized => "unauthorized",
+            Self::Elsewhere => "elsewhere",
+            Self::CastEnded => "cast_ended",
+            Self::Moved => "moved",
+            Self::TooManyRequests => "too_many_requests",
+            Self::BodyTooLarge => "body_too_large",
+            Self::StrangerEvicted => "stranger_evicted",
+            Self::BadHead => "bad_head",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HttpAcceptErrorKind {
+    Accept,
+    SpawnLocalAddr,
+}
+
+impl HttpAcceptErrorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accept => "accept",
+            Self::SpawnLocalAddr => "spawn_local_addr",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SourceRowOutcome {
+    Kept,
+    DroppedMissingHash,
+    DroppedMissingName,
+    DroppedBadRow,
+    DroppedBadMagnet,
+}
+
+impl SourceRowOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::DroppedMissingHash => "dropped_missing_hash",
+            Self::DroppedMissingName => "dropped_missing_name",
+            Self::DroppedBadRow => "dropped_bad_row",
+            Self::DroppedBadMagnet => "dropped_bad_magnet",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LocatorCacheEvent {
+    Hit,
+    Miss,
+    SingleFlightJoin,
+    FailureHit,
+    PermitTimeout,
+    Evicted,
+    Expired,
+}
+
+impl LocatorCacheEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Miss => "miss",
+            Self::SingleFlightJoin => "single_flight_join",
+            Self::FailureHit => "failure_hit",
+            Self::PermitTimeout => "permit_timeout",
+            Self::Evicted => "evicted",
+            Self::Expired => "expired",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WebSeedLookupOutcome {
+    Ok,
+    Empty,
+    Failed,
+    Timeout,
+}
+
+impl WebSeedLookupOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Empty => "empty",
+            Self::Failed => "failed",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SegmentsFetchOutcome {
+    Ok,
+    Empty,
+    Timeout,
+    Decode,
+    Connect,
+    Http,
+}
+
+impl SegmentsFetchOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Empty => "empty",
+            Self::Timeout => "timeout",
+            Self::Decode => "decode",
+            Self::Connect => "connect",
+            Self::Http => "http",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SegmentsCacheEvent {
+    Hit,
+    Miss,
+    Expired,
+}
+
+impl SegmentsCacheEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Miss => "miss",
+            Self::Expired => "expired",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleOperation {
+    Find,
+    Fetch,
+    Vtt,
+}
+
+impl SubtitleOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Find => "find",
+            Self::Fetch => "fetch",
+            Self::Vtt => "vtt",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleOutcome {
+    Ok,
+    Empty,
+    NotFound,
+    Timeout,
+    Decode,
+    Http,
+    Connect,
+    CacheHit,
+}
+
+impl SubtitleOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Empty => "empty",
+            Self::NotFound => "not_found",
+            Self::Timeout => "timeout",
+            Self::Decode => "decode",
+            Self::Http => "http",
+            Self::Connect => "connect",
+            Self::CacheHit => "cache_hit",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleFetchOperation {
+    Find,
+    Fetch,
+}
+
+impl SubtitleFetchOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Find => "find",
+            Self::Fetch => "fetch",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleDurationOutcome {
+    Ok,
+    Failed,
+}
+
+impl SubtitleDurationOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleSearchOutcome {
+    Ok,
+    Empty,
+    Partial,
+    Failed,
+}
+
+impl TitleSearchOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Empty => "empty",
+            Self::Partial => "partial",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleSearchProvider {
+    Imdb,
+    CinemetaMovie,
+    CinemetaSeries,
+}
+
+impl TitleSearchProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Imdb => "imdb",
+            Self::CinemetaMovie => "cinemeta_movie",
+            Self::CinemetaSeries => "cinemeta_series",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleSearchProviderOutcome {
+    Ok,
+    Empty,
+    Timeout,
+    Http,
+    Connect,
+    Decode,
+}
+
+impl TitleSearchProviderOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Empty => "empty",
+            Self::Timeout => "timeout",
+            Self::Http => "http",
+            Self::Connect => "connect",
+            Self::Decode => "decode",
+        }
+    }
+}
+
+pub fn api_error(route: HttpRouteClass, code: ErrorCode) {
+    metrics::counter!(API_ERRORS_TOTAL, "route_class" => route.as_str(), "code" => code.as_str()).increment(1);
+}
+
+pub fn state_error(kind: StateErrorKind) {
+    metrics::counter!(STATE_ERRORS_TOTAL, "kind" => kind.as_str()).increment(1);
+}
+
+pub fn auth_event(event: AuthEvent) {
+    metrics::counter!(AUTH_EVENTS_TOTAL, "event" => event.as_str()).increment(1);
+}
+
+pub fn http_refusal(reason: HttpRefusalReason) {
+    metrics::counter!(HTTP_REFUSALS_TOTAL, "reason" => reason.as_str()).increment(1);
+}
+
+pub fn http_connection(delta: i64) {
+    metrics::gauge!(HTTP_CONNECTIONS).increment(delta as f64);
+}
+
+pub fn http_accept_error(kind: HttpAcceptErrorKind) {
+    metrics::counter!(HTTP_ACCEPT_ERRORS_TOTAL, "kind" => kind.as_str()).increment(1);
+}
+
+pub fn process_open_fds(count: u64) {
+    metrics::gauge!(PROCESS_OPEN_FDS).set(count as f64);
+}
+
+pub fn sse_clients(delta: i64) {
+    metrics::gauge!(SSE_CLIENTS).increment(delta as f64);
+}
+
+pub fn hls_plays(count: u64) {
+    metrics::gauge!(HLS_PLAYS).set(count as f64);
+}
+
+pub fn source_row(source: &str, outcome: SourceRowOutcome) {
+    let source = source.to_string();
+    metrics::counter!(SOURCE_ROWS_TOTAL, "source" => source, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn search_partial(source: &str) {
+    let source = source.to_string();
+    metrics::counter!(SEARCH_PARTIAL_TOTAL, "source" => source).increment(1);
+}
+
+pub fn live_check_queue_depth(priority: LivePriority, depth: usize) {
+    metrics::gauge!(LIVE_CHECK_QUEUE_DEPTH, "priority" => priority.as_str()).set(depth as f64);
+}
+
+pub fn live_check_wait(priority: LivePriority, secs: f64) {
+    metrics::histogram!(LIVE_CHECK_WAIT_SECONDS, "priority" => priority.as_str()).record(secs);
+}
+
+pub fn dht_nodes(nodes: u32) {
+    metrics::gauge!(DHT_NODES).set(f64::from(nodes));
+}
+
+pub fn dht_restart() {
+    metrics::counter!(DHT_RESTARTS_TOTAL).increment(1);
+}
+
+pub fn engine_interface_up(up: bool) {
+    metrics::gauge!(ENGINE_INTERFACE_UP).set(if up { 1.0 } else { 0.0 });
+}
+
+pub fn tracker_scrape_duration(protocol: TrackerProtocol, outcome: TrackerOutcome, secs: f64) {
+    metrics::histogram!(
+        TRACKER_SCRAPE_DURATION_SECONDS,
+        "protocol" => protocol.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .record(secs);
+}
+
+pub fn locator_cache_event(event: LocatorCacheEvent) {
+    metrics::counter!(LOCATOR_CACHE_TOTAL, "event" => event.as_str()).increment(1);
+}
+
+pub fn web_seed_lookup(outcome: WebSeedLookupOutcome) {
+    metrics::counter!(WEB_SEED_LOOKUP_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn segments_fetch(outcome: SegmentsFetchOutcome, secs: f64) {
+    metrics::histogram!(SEGMENTS_FETCH_DURATION_SECONDS, "outcome" => outcome.as_str()).record(secs);
+}
+
+pub fn segments_cache_event(event: SegmentsCacheEvent) {
+    metrics::counter!(SEGMENTS_CACHE_TOTAL, "event" => event.as_str()).increment(1);
+}
+
+pub fn subtitle_request(operation: SubtitleOperation, outcome: SubtitleOutcome) {
+    metrics::counter!(
+        SUBTITLE_REQUESTS_TOTAL,
+        "operation" => operation.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+}
+
+pub fn subtitle_fetch_duration(operation: SubtitleFetchOperation, outcome: SubtitleDurationOutcome, secs: f64) {
+    metrics::histogram!(
+        SUBTITLE_FETCH_DURATION_SECONDS,
+        "operation" => operation.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .record(secs);
+}
+
+pub fn title_search_duration(outcome: TitleSearchOutcome, secs: f64) {
+    metrics::histogram!(TITLE_SEARCH_DURATION_SECONDS, "outcome" => outcome.as_str()).record(secs);
+}
+
+pub fn title_search_provider(provider: TitleSearchProvider, outcome: TitleSearchProviderOutcome) {
+    metrics::counter!(
+        TITLE_SEARCH_PROVIDER_TOTAL,
+        "provider" => provider.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
 }
 
 // Engine, downloads, storage, owner queues.
@@ -2002,12 +2679,12 @@ impl ThumbnailOutcome {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SubtitleOperation {
+pub enum SubtitleConversionSource {
     Embedded,
     File,
 }
 
-impl SubtitleOperation {
+impl SubtitleConversionSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Embedded => "embedded",
@@ -2017,12 +2694,12 @@ impl SubtitleOperation {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SubtitleOutcome {
+pub enum SubtitleConversionOutcome {
     Ok,
     Failed,
 }
 
-impl SubtitleOutcome {
+impl SubtitleConversionOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
@@ -2172,10 +2849,10 @@ pub fn thumbnail_request(outcome: ThumbnailOutcome) {
     metrics::counter!(THUMBNAIL_REQUESTS_TOTAL, "outcome" => outcome.as_str()).increment(1);
 }
 
-pub fn subtitle_conversion(operation: SubtitleOperation, outcome: SubtitleOutcome, secs: f64) {
+pub fn subtitle_conversion(source: SubtitleConversionSource, outcome: SubtitleConversionOutcome, secs: f64) {
     metrics::histogram!(
         SUBTITLE_CONVERSION_DURATION_SECONDS,
-        "operation" => operation.as_str(),
+        "operation" => source.as_str(),
         "outcome" => outcome.as_str()
     )
     .record(secs);
