@@ -190,7 +190,6 @@ fn one_decimal(rating: f32) -> f64 {
     (f64::from(rating) * 10.0).round() / 10.0
 }
 
-/// Whether a series is still airing or has ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
