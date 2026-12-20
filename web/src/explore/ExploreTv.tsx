@@ -1,21 +1,11 @@
-import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { type CatalogItem, type CatalogSort, artUrl } from "../api";
 import { isBack } from "../lib/tv";
 import { Link, titlePath } from "../router";
 import { Blank, Picture } from "../titles/Picture";
 import { Header } from "../ui/Header";
 import { Skeleton } from "../ui/Skeleton";
-import {
-  DEFAULT_EXPLORE,
-  type ExploreFilter,
-  GENRES,
-  patchExplore,
-  sameYearRange,
-  type YearSpan,
-  yearRangeLabel,
-  yearSpanOf,
-  yearSpans,
-} from "./query";
+import { DEFAULT_EXPLORE, type ExploreFilter, GENRES, patchExplore } from "./query";
 import { useGenreRow } from "./useGenres";
 import type { ExploreState } from "./useExplore";
 import { emptyExplore, exploreHeading } from "./words";
@@ -36,21 +26,15 @@ const RATINGS: readonly { value: 6 | 7 | 8 | null; label: string }[] = [
 
 const PILL =
   "inline-flex h-[2.6667rem] shrink-0 cursor-pointer items-center rounded-[0.6667rem] px-[1.1667rem] text-[1rem] font-medium text-ink";
-const PILL_CELL =
-  "inline-flex h-[2.6667rem] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-[0.6667rem] px-[1.1667rem] text-[1rem] font-medium text-ink";
-const PILL_YEAR =
-  "inline-flex h-[2.6667rem] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-[0.6667rem] px-[0.3333rem] text-[1rem] font-medium text-ink";
 const PILL_ON = "bg-action/14 inset-ring-[2px] inset-ring-action";
 const PILL_OFF = "bg-raised inset-ring inset-ring-rule hover:bg-white/5";
-
-const spanKey = (span: YearSpan) => `${span.from}-${span.to}`;
 
 const CARD_ACTION =
   "inline-flex h-[2.6667rem] cursor-pointer items-center justify-center gap-[0.3333rem] rounded-[0.4167rem] px-[1rem] text-[0.9167rem] font-semibold";
 const RAISED_ACTION = `${CARD_ACTION} bg-raised text-ink inset-ring inset-ring-rule hover:bg-white/5`;
 const QUIET_ACTION = `${CARD_ACTION} text-soft hover:text-ink`;
 
-function ChevronIcon({ expanded = false }: { expanded?: boolean }) {
+function ChevronIcon() {
   return (
     <svg
       aria-hidden="true"
@@ -60,7 +44,7 @@ function ChevronIcon({ expanded = false }: { expanded?: boolean }) {
       strokeWidth={1.6}
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={`size-[0.9167rem] transition-transform motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`}
+      className="size-[0.9167rem]"
     >
       <path d="m6 9 6 6 6-6" />
     </svg>
@@ -255,16 +239,9 @@ function TvFilterDialog({
   onApply: (next: ExploreFilter) => void;
 }) {
   const [draft, setDraft] = useState(filter);
-  const [expandedSpan, setExpandedSpan] = useState<string | null>(null);
-  const spans = yearSpans(years);
-  const rows: YearSpan[][] = [];
-  for (let at = 0; at < spans.length; at += 4) rows.push(spans.slice(at, at + 4));
 
   useEffect(() => {
-    if (!open) return;
-    setDraft(filter);
-    const span = yearSpanOf(yearSpans(years), filter.year);
-    setExpandedSpan(span ? spanKey(span) : null);
+    if (open) setDraft(filter);
   }, [open]);
 
   const set = (change: Partial<ExploreFilter>) => setDraft((before) => patchExplore(before, change));
@@ -295,75 +272,27 @@ function TvFilterDialog({
         </section>
         <section className="flex flex-col gap-[0.5rem]">
           <span className="text-[0.9167rem] font-semibold text-soft">Year</span>
-          <div className="flex flex-col gap-[0.5rem]">
-            <div className="flex">
-              <button
-                type="button"
-                aria-pressed={draft.year === null}
-                onClick={() => set({ year: null })}
-                className={`${PILL} ${draft.year === null ? PILL_ON : PILL_OFF}`}
-              >
-                Any year
-              </button>
-            </div>
-            {rows.map((row) => {
-              const expandedInRow = row.find((span) => spanKey(span) === expandedSpan);
+          <div className="flex flex-wrap gap-[0.5rem]">
+            <button
+              type="button"
+              aria-pressed={draft.year === null}
+              onClick={() => set({ year: null })}
+              className={`${PILL} ${draft.year === null ? PILL_ON : PILL_OFF}`}
+            >
+              Any
+            </button>
+            {years.map((year) => {
+              const selected = draft.year === year;
               return (
-                <Fragment key={spanKey(row[0]!)}>
-                  <div className="grid grid-cols-4 gap-[0.5rem]">
-                    {row.map((span) => {
-                      const key = spanKey(span);
-                      const range = { from: span.from, to: span.to };
-                      const selected = sameYearRange(draft.year, range);
-                      const openSpan = expandedSpan === key;
-                      return (
-                        <div key={key} className="flex min-w-0 items-center gap-[0.25rem]">
-                          <button
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => set({ year: range })}
-                            className={`${PILL_CELL} ${selected ? PILL_ON : PILL_OFF}`}
-                          >
-                            {yearRangeLabel(range)}
-                          </button>
-                          <button
-                            type="button"
-                            aria-expanded={openSpan}
-                            aria-label={`${openSpan ? "Hide" : "Show"} years in ${yearRangeLabel(range)}`}
-                            onClick={() => setExpandedSpan(openSpan ? null : key)}
-                            className={`grid size-[2.6667rem] shrink-0 cursor-pointer place-items-center rounded-[0.6667rem] ${
-                              openSpan ? "bg-action/10 text-ink inset-ring-[2px] inset-ring-action" : PILL_OFF
-                            }`}
-                          >
-                            <ChevronIcon expanded={openSpan} />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {expandedInRow && (
-                    <div
-                      className="flex gap-[0.5rem]"
-                      role="group"
-                      aria-label={`${yearRangeLabel(expandedInRow)} years`}
-                    >
-                      {expandedInRow.years.map((year) => {
-                        const selected = sameYearRange(draft.year, { from: year, to: year });
-                        return (
-                          <button
-                            key={year}
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => set({ year: { from: year, to: year } })}
-                            className={`${PILL_YEAR} ${selected ? PILL_ON : PILL_OFF}`}
-                          >
-                            {year}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </Fragment>
+                <button
+                  key={year}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => set({ year })}
+                  className={`${PILL} ${selected ? PILL_ON : PILL_OFF}`}
+                >
+                  {year}
+                </button>
               );
             })}
           </div>

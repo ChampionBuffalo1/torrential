@@ -1,18 +1,8 @@
-import { Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { CatalogSort } from "../api";
 import { isBack } from "../lib/tv";
 import { SegmentedControl, type SegmentedOption } from "../ui/SegmentedControl";
-import {
-  DEFAULT_EXPLORE,
-  type ExploreFilter,
-  GENRES,
-  patchExplore,
-  sameYearRange,
-  type YearSpan,
-  yearRangeLabel,
-  yearSpanOf,
-  yearSpans,
-} from "./query";
+import { DEFAULT_EXPLORE, type ExploreFilter, GENRES, patchExplore } from "./query";
 
 const TYPE_OPTIONS: readonly SegmentedOption<ExploreFilter["type"]>[] = [
   { value: "all", label: "All" },
@@ -34,29 +24,8 @@ const RATINGS: readonly { value: 6 | 7 | 8 | null; label: string }[] = [
 ];
 
 const PILL = "relative hit-area h-10 shrink-0 cursor-pointer rounded-full px-[13px] text-sm text-ink";
-const PILL_CELL = "relative hit-area h-10 min-w-0 flex-1 cursor-pointer rounded-full px-[13px] text-sm text-ink";
-const PILL_YEAR = "relative hit-area h-10 min-w-0 flex-1 cursor-pointer rounded-full px-1 text-sm text-ink";
 const PILL_ON = "bg-action/14 inset-ring-[1.5px] inset-ring-action";
 const PILL_OFF = "bg-raised inset-ring inset-ring-rule hover:bg-white/5";
-
-const spanKey = (span: YearSpan) => `${span.from}-${span.to}`;
-
-function ChevronIcon({ expanded }: { expanded: boolean }) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.6}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={`size-4 transition-transform motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`}
-    >
-      <path d="m6 9 6 6 6-6" />
-    </svg>
-  );
-}
 
 function CloseIcon() {
   return (
@@ -102,7 +71,7 @@ export function FilterSheet({
   const opener = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const [draft, setDraft] = useState(filter);
-  const [expandedSpan, setExpandedSpan] = useState<string | null>(null);
+  const [expandedYears, setExpandedYears] = useState(false);
 
   useEffect(() => {
     const node = dialog.current;
@@ -114,8 +83,7 @@ export function FilterSheet({
     const active = document.activeElement;
     opener.current = active instanceof HTMLElement ? active : null;
     setDraft(filter);
-    const span = yearSpanOf(yearSpans(years), filter.year);
-    setExpandedSpan(span ? spanKey(span) : null);
+    setExpandedYears(filter.year !== null && !years.slice(0, 5).includes(filter.year));
     if (!node.open) node.showModal();
     closeButton.current?.focus();
     const root = document.documentElement;
@@ -142,9 +110,8 @@ export function FilterSheet({
   };
 
   const set = (change: Partial<ExploreFilter>) => setDraft((before) => patchExplore(before, change));
-  const spans = yearSpans(years);
-  const rows: YearSpan[][] = [];
-  for (let at = 0; at < spans.length; at += 2) rows.push(spans.slice(at, at + 2));
+  const recent = years.slice(0, 5);
+  const shownYears = expandedYears ? years : recent;
 
   return (
     <dialog
@@ -233,73 +200,34 @@ export function FilterSheet({
           </div>
         </Section>
         <Section label="Year">
-          <div className="flex flex-col gap-2">
-            <div className="flex">
-              <button
-                type="button"
-                aria-pressed={draft.year === null}
-                onClick={() => set({ year: null })}
-                className={`${PILL} ${draft.year === null ? PILL_ON : PILL_OFF}`}
-              >
-                Any
-              </button>
-            </div>
-            {rows.map((row) => {
-              const expandedInRow = row.find((span) => spanKey(span) === expandedSpan);
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              aria-pressed={draft.year === null}
+              onClick={() => set({ year: null })}
+              className={`${PILL} ${draft.year === null ? PILL_ON : PILL_OFF}`}
+            >
+              Any
+            </button>
+            {shownYears.map((year) => {
+              const selected = draft.year === year;
               return (
-                <Fragment key={spanKey(row[0]!)}>
-                  <div className="grid grid-cols-2 gap-2">
-                    {row.map((span) => {
-                      const key = spanKey(span);
-                      const range = { from: span.from, to: span.to };
-                      const selected = sameYearRange(draft.year, range);
-                      const openSpan = expandedSpan === key;
-                      return (
-                        <div key={key} className="flex min-w-0 items-center gap-1">
-                          <button
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => set({ year: range })}
-                            className={`${PILL_CELL} ${selected ? PILL_ON : PILL_OFF}`}
-                          >
-                            {yearRangeLabel(range)}
-                          </button>
-                          <button
-                            type="button"
-                            aria-expanded={openSpan}
-                            aria-label={`${openSpan ? "Hide" : "Show"} years in ${yearRangeLabel(range)}`}
-                            onClick={() => setExpandedSpan(openSpan ? null : key)}
-                            className={`grid size-10 shrink-0 cursor-pointer place-items-center rounded-full ${
-                              openSpan ? "bg-action/10 text-ink inset-ring-[1.5px] inset-ring-action" : PILL_OFF
-                            }`}
-                          >
-                            <ChevronIcon expanded={openSpan} />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {expandedInRow && (
-                    <div className="flex gap-2" role="group" aria-label={`${yearRangeLabel(expandedInRow)} years`}>
-                      {expandedInRow.years.map((year) => {
-                        const selected = sameYearRange(draft.year, { from: year, to: year });
-                        return (
-                          <button
-                            key={year}
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => set({ year: { from: year, to: year } })}
-                            className={`${PILL_YEAR} ${selected ? PILL_ON : PILL_OFF}`}
-                          >
-                            {year}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </Fragment>
+                <button
+                  key={year}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => set({ year })}
+                  className={`${PILL} ${selected ? PILL_ON : PILL_OFF}`}
+                >
+                  {year}
+                </button>
               );
             })}
+            {!expandedYears && years.length > 5 && (
+              <button type="button" onClick={() => setExpandedYears(true)} className={`${PILL} ${PILL_OFF}`}>
+                Earlier…
+              </button>
+            )}
           </div>
         </Section>
         <Section label="Minimum rating">

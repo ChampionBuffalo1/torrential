@@ -6,6 +6,12 @@ export interface FilterMenuOption<T extends string = string> {
   label: string;
 }
 
+export interface FilterMenuGroup<T extends string = string> {
+  /** The small muted heading above this group of choices. */
+  label: string;
+  options: readonly FilterMenuOption<T>[];
+}
+
 export interface FilterMenuProps<T extends string = string> {
   /** The visible label above the field, or inline before the value in the compact variant. */
   label: string;
@@ -17,10 +23,14 @@ export interface FilterMenuProps<T extends string = string> {
   /** A line at the top of the menu, such as `All Cinemeta genres`. */
   header?: string;
   options: readonly FilterMenuOption<T>[];
+  /** Labelled sections of choices shown below `options`, such as decade groups. */
+  groups?: readonly FilterMenuGroup<T>[];
   value: T;
   onChange: (value: T) => void;
   /** Number of columns in the menu's choice grid. */
-  columns?: 1 | 3;
+  columns?: 1 | 3 | 4;
+  /** Hide the radio circle, as in a compact grid picker. */
+  marker?: "radio" | "none";
   /** Width of the menu, such as `w-[32.5rem]`. */
   widthClass?: string;
   /** Which edge of the trigger the menu lines up with. */
@@ -33,7 +43,7 @@ export interface FilterMenuProps<T extends string = string> {
   triggerClassName?: string;
 }
 
-export function gridTarget(items: HTMLButtonElement[], at: number, key: string): HTMLButtonElement | undefined {
+function gridTarget(items: HTMLButtonElement[], at: number, key: string): HTMLButtonElement | undefined {
   const current = items[at];
   if (!current) return key === "ArrowUp" || key === "ArrowLeft" ? items[items.length - 1] : items[0];
   const from = current.getBoundingClientRect();
@@ -86,9 +96,11 @@ export function FilterMenu<T extends string>({
   menuLabel,
   header,
   options,
+  groups,
   value,
   onChange,
   columns = 1,
+  marker = "radio",
   widthClass,
   align = "start",
   variant = "field",
@@ -169,7 +181,12 @@ export function FilterMenu<T extends string>({
   };
 
   const wide = columns !== 1;
-  const grid = wide ? "grid grid-cols-3 gap-0.5" : "flex flex-col gap-0.5";
+  const grouped = Boolean(groups?.length);
+  const grid = wide
+    ? columns === 3
+      ? "grid grid-cols-3 gap-0.5"
+      : "grid grid-cols-4 gap-0.5"
+    : "flex flex-col gap-0.5";
   const fieldLook = active
     ? "bg-action/10 text-ink inset-ring-[1.5px] inset-ring-action"
     : "bg-field text-soft inset-ring inset-ring-rule";
@@ -177,7 +194,7 @@ export function FilterMenu<T extends string>({
     ? "flex h-11 cursor-pointer items-center gap-2 rounded-[0.625rem] bg-raised pr-3 pl-3.5 text-sm text-soft inset-ring inset-ring-rule hover:bg-white/5"
     : `flex h-12 cursor-pointer items-center justify-between gap-3 rounded-[0.6875rem] pr-3 pl-4 text-left text-[0.9375rem] focus-visible:-outline-offset-2 ${fieldLook}`;
 
-  const optionButton = (option: FilterMenuOption<T>) => {
+  const optionButton = (option: FilterMenuOption<T>, centered: boolean) => {
     const selected = option.value === value;
     return (
       <button
@@ -187,16 +204,20 @@ export function FilterMenu<T extends string>({
         aria-checked={selected}
         tabIndex={-1}
         onClick={() => choose(option.value)}
-        className={`flex h-11 min-w-0 cursor-pointer items-center gap-3 rounded-[0.5625rem] text-left text-[0.90625rem] text-ink focus-visible:bg-white/5 ${
+        className={`flex h-11 min-w-0 cursor-pointer items-center rounded-[0.5625rem] text-[0.90625rem] text-ink focus-visible:bg-white/5 ${
           wide ? "px-2.5" : "px-3"
-        } ${selected ? "bg-action/10" : "hover:bg-white/5"}`}
+        } ${centered ? "justify-center text-center" : `text-left ${marker === "radio" ? "gap-3" : ""}`} ${
+          selected ? "bg-action/10" : "hover:bg-white/5"
+        }`}
       >
-        <span
-          aria-hidden="true"
-          className={`size-[1.125rem] shrink-0 rounded-full border ${
-            selected ? "border-[0.28125rem] border-action" : "border-[0.09375rem] border-soft"
-          }`}
-        />
+        {marker === "radio" && (
+          <span
+            aria-hidden="true"
+            className={`size-[1.125rem] shrink-0 rounded-full border ${
+              selected ? "border-[0.28125rem] border-action" : "border-[0.09375rem] border-soft"
+            }`}
+          />
+        )}
         <span className="truncate">{option.label}</span>
       </button>
     );
@@ -260,8 +281,26 @@ export function FilterMenu<T extends string>({
               {header}
             </div>
           )}
-          <div className={`max-h-[22.5rem] overflow-y-auto overscroll-contain ${grid}`}>
-            {options.map((option) => optionButton(option))}
+          <div
+            className={`max-h-[22.5rem] overflow-y-auto overscroll-contain ${grouped ? "flex flex-col gap-2" : grid}`}
+          >
+            {grouped ? (
+              <>
+                {options.length > 0 && (
+                  <div className="flex flex-col gap-0.5">{options.map((option) => optionButton(option, false))}</div>
+                )}
+                {groups?.map((group) => (
+                  <div key={group.label} role="group" aria-label={group.label} className="flex flex-col gap-0.5">
+                    <div className="px-2.5 pt-1 pb-0.5 text-[0.75rem] font-semibold text-soft">{group.label}</div>
+                    <div className={grid}>
+                      {group.options.map((option) => optionButton(option, wide && marker === "none"))}
+                    </div>
+                  </div>
+                ))}
+              </>
+            ) : (
+              options.map((option) => optionButton(option, wide && marker === "none"))
+            )}
           </div>
         </div>
       )}

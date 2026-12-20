@@ -63,10 +63,7 @@ test("explore asks for the filter's non-default values and appends the cursor", 
     asked.push(input);
     return new Response(JSON.stringify(emptyPage));
   }) as unknown as typeof fetch;
-  await explore(
-    filter({ type: "movies", genre: "Sci-Fi", year: { from: 2024, to: 2024 }, rating: 7, sort: "featured" }),
-    "abc+/=",
-  );
+  await explore(filter({ type: "movies", genre: "Sci-Fi", year: 2024, rating: 7, sort: "featured" }), "abc+/=");
   await explore(DEFAULT_EXPLORE);
   expect(asked).toEqual([
     "/api/explore?type=movies&genre=Sci-Fi&year=2024&rating=7&sort=featured&cursor=abc%2B%2F%3D",

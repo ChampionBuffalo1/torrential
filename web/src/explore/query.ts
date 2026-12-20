@@ -1,17 +1,11 @@
 import type { CatalogItem, CatalogSort, CatalogType } from "../wire";
-import { genreChipLabel, ratingChipLabel } from "./words";
-
-/** An inclusive range of release years. A single year is a range of one. */
-export interface YearRange {
-  from: number;
-  to: number;
-}
+import { genreChipLabel, ratingChipLabel, yearChipLabel } from "./words";
 
 /** The filters the Explore page keeps in its address. */
 export interface ExploreFilter {
   type: CatalogType;
   genre: string | null;
-  year: YearRange | null;
+  year: number | null;
   rating: 6 | 7 | 8 | null;
   sort: CatalogSort;
 }
@@ -51,80 +45,9 @@ export const GENRES: readonly string[] = [
   "Western",
 ];
 
-export const FIRST_YEAR = 1920;
-
 const CANONICAL: ReadonlyMap<string, string> = new Map(GENRES.map((genre) => [genre.toLowerCase(), genre]));
+const FIRST_YEAR = 1920;
 const RATING_TEXT = /^[678]$/;
-const YEAR_TEXT = /^\d{4}$/;
-const YEAR_RANGE_TEXT = /^(\d{4})-(\d{4})$/;
-
-/** Reads `2013` or `2020-2024`, validated against the catalog's years. */
-export function parseYearRange(text: string | null, current = new Date().getFullYear()): YearRange | null {
-  if (text === null) return null;
-  let from: number;
-  let to: number;
-  if (YEAR_TEXT.test(text)) {
-    from = Number(text);
-    to = from;
-  } else {
-    const match = YEAR_RANGE_TEXT.exec(text);
-    if (!match) return null;
-    from = Number(match[1]);
-    to = Number(match[2]);
-  }
-  if (from < FIRST_YEAR || to > current || from > to) return null;
-  return { from, to };
-}
-
-/** The `year` query value for a range: `2013` for one year, `2020-2024` otherwise. */
-export function yearRangeParam(range: YearRange): string {
-  return range.from === range.to ? String(range.from) : `${range.from}-${range.to}`;
-}
-
-/** The visible label for a year range, such as `Any year`, `2013` or `2020–2024`. */
-export function yearRangeLabel(range: YearRange | null): string {
-  if (range === null) return "Any year";
-  return range.from === range.to ? String(range.from) : `${range.from}–${range.to}`;
-}
-
-export function sameYearRange(a: YearRange | null, b: YearRange | null): boolean {
-  if (a === null || b === null) return a === b;
-  return a.from === b.from && a.to === b.to;
-}
-
-export interface YearSpan {
-  from: number;
-  to: number;
-  /** Newest first. */
-  years: number[];
-}
-
-/** Five-year spans aligned to multiples of five, newest first, capped at the years offered. */
-export function yearSpans(years: readonly number[]): YearSpan[] {
-  const sorted = [...new Set(years)].sort((a, b) => b - a);
-  const spans: YearSpan[] = [];
-  for (const year of sorted) {
-    const block = Math.floor(year / 5) * 5;
-    const last = spans[spans.length - 1];
-    if (last && Math.floor(last.to / 5) * 5 === block) {
-      last.from = year;
-      last.years.push(year);
-    } else {
-      spans.push({ from: year, to: year, years: [year] });
-    }
-  }
-  return spans;
-}
-
-/** The span holding a selected range, for expanding it when a year menu opens. */
-export function yearSpanOf(spans: readonly YearSpan[], range: YearRange | null): YearSpan | null {
-  if (range === null) return null;
-  return (
-    spans.find((span) => range.to >= span.from && range.to <= span.to) ??
-    spans.find((span) => range.from >= span.from && range.from <= span.to) ??
-    null
-  );
-}
 
 /** The filter an Explore address names. Missing or unknown values fall back to the defaults. */
 export function parseExploreSearch(params: URLSearchParams): ExploreFilter {
@@ -133,10 +56,12 @@ export function parseExploreSearch(params: URLSearchParams): ExploreFilter {
   const year = params.get("year");
   const rating = params.get("rating");
   const sort = params.get("sort");
+  const current = new Date().getFullYear();
+  const parsedYear = year !== null && /^\d{4}$/.test(year) ? Number(year) : null;
   return {
     type: type === "movies" || type === "shows" ? type : "all",
     genre: genre === null ? null : (CANONICAL.get(genre.toLowerCase()) ?? null),
-    year: parseYearRange(year),
+    year: parsedYear !== null && parsedYear >= FIRST_YEAR && parsedYear <= current ? parsedYear : null,
     rating: rating !== null && RATING_TEXT.test(rating) ? (Number(rating) as 6 | 7 | 8) : null,
     sort: sort === "featured" || sort === "new" ? sort : "popular",
   };
@@ -147,7 +72,7 @@ export function exploreSearch(filter: ExploreFilter): string {
   const params = new URLSearchParams();
   if (filter.type !== DEFAULT_EXPLORE.type) params.set("type", filter.type);
   if (filter.genre !== null) params.set("genre", filter.genre);
-  if (filter.year !== null) params.set("year", yearRangeParam(filter.year));
+  if (filter.year !== null) params.set("year", String(filter.year));
   if (filter.rating !== null) params.set("rating", String(filter.rating));
   if (filter.sort !== DEFAULT_EXPLORE.sort) params.set("sort", filter.sort);
   return params.toString();
@@ -156,6 +81,24 @@ export function exploreSearch(filter: ExploreFilter): string {
 export function explorePath(filter: ExploreFilter): string {
   const search = exploreSearch(filter);
   return search ? `/explore?${search}` : "/explore";
+}
+
+export interface YearGroup {
+  label: string;
+  years: number[];
+}
+
+/** Years newest first, grouped into labelled decades such as `2020s`. */
+export function groupYearsByDecade(years: readonly number[]): YearGroup[] {
+  const sorted = [...new Set(years)].sort((a, b) => b - a);
+  const groups: YearGroup[] = [];
+  for (const year of sorted) {
+    const label = `${Math.floor(year / 10) * 10}s`;
+    const last = groups[groups.length - 1];
+    if (last?.label === label) last.years.push(year);
+    else groups.push({ label, years: [year] });
+  }
+  return groups;
 }
 
 /** `filter` with `change` applied. Clear a filter with `null`; a missing key leaves it as it was. */
@@ -170,13 +113,7 @@ export function patchExplore(filter: ExploreFilter, change: Partial<ExploreFilte
 }
 
 export function equalExplore(a: ExploreFilter, b: ExploreFilter): boolean {
-  return (
-    a.type === b.type &&
-    a.genre === b.genre &&
-    sameYearRange(a.year, b.year) &&
-    a.rating === b.rating &&
-    a.sort === b.sort
-  );
+  return a.type === b.type && a.genre === b.genre && a.year === b.year && a.rating === b.rating && a.sort === b.sort;
 }
 
 /** The five most common approved genres in these titles, breaking ties by the approved order. */
@@ -242,7 +179,7 @@ export function activeChips(filter: ExploreFilter): ActiveChip[] {
   if (filter.year !== null) {
     chips.push({
       key: "year",
-      label: yearRangeLabel(filter.year),
+      label: yearChipLabel(filter.year),
       remove: (current) => patchExplore(current, { year: null }),
     });
   }

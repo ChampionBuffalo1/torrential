@@ -1,4 +1,4 @@
-import { type ChipKey, type ExploreFilter, yearRangeLabel } from "./query";
+import type { ChipKey, ExploreFilter } from "./query";
 
 const SORT_NAMES: Record<ExploreFilter["sort"], string> = {
   popular: "Popular",
@@ -14,6 +14,10 @@ const TYPE_NAMES: Record<ExploreFilter["type"], string> = {
 
 export function genreChipLabel(genre: string): string {
   return genre;
+}
+
+export function yearChipLabel(year: number): string {
+  return String(year);
 }
 
 export function ratingChipLabel(rating: number): string {
@@ -45,7 +49,7 @@ export function exploreHeading(filter: ExploreFilter): string {
     const words = prefix ? `${prefix} ${type}` : type;
     lead = words[0]!.toUpperCase() + words.slice(1);
   }
-  const year = filter.year !== null ? ` from ${yearRangeLabel(filter.year)}` : "";
+  const year = filter.year !== null ? ` from ${filter.year}` : "";
   const rating = filter.rating !== null ? `${filter.year !== null ? "," : ""} rated ${filter.rating} and up` : "";
   return `${lead}${year}${rating}`;
 }
@@ -69,7 +73,7 @@ export function emptyHeading(filter: ExploreFilter): string {
         : filter.type === "movies"
           ? "films"
           : "shows";
-  const year = filter.year !== null ? `from ${yearRangeLabel(filter.year)}` : null;
+  const year = filter.year !== null ? `from ${filter.year}` : null;
   const rating = filter.rating !== null ? `rated ${filter.rating} and up` : null;
   return `No ${[noun, year, rating].filter(Boolean).join(" ")}`;
 }
@@ -88,7 +92,7 @@ export function emptyRemove(filter: ExploreFilter): { key: ChipKey; label: strin
     filter.rating !== null
       ? { key: "rating" as const, label: ratingChipLabel(filter.rating) }
       : filter.year !== null
-        ? { key: "year" as const, label: yearRangeLabel(filter.year) }
+        ? { key: "year" as const, label: yearChipLabel(filter.year) }
         : filter.genre !== null
           ? { key: "genre" as const, label: genreChipLabel(filter.genre) }
           : null;

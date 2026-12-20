@@ -41,11 +41,7 @@ test("an explore address parses to its filter and an unknown subpath is missing"
   expect(parseRoute("/explore")).toEqual({ page: "explore", filter: DEFAULT_EXPLORE });
   expect(parseRoute("/explore?type=shows&genre=sci-fi&year=2024&rating=7&sort=featured")).toEqual({
     page: "explore",
-    filter: { type: "shows", genre: "Sci-Fi", year: { from: 2024, to: 2024 }, rating: 7, sort: "featured" },
-  });
-  expect(parseRoute("/explore?year=2020-2024")).toEqual({
-    page: "explore",
-    filter: { ...DEFAULT_EXPLORE, year: { from: 2020, to: 2024 } },
+    filter: { type: "shows", genre: "Sci-Fi", year: 2024, rating: 7, sort: "featured" },
   });
   expect(parseRoute("/explore/movies")).toEqual({ page: "missing" });
 });
