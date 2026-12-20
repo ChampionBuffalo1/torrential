@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { useUser } from "../lib/account";
 import { useBrand } from "../lib/brand";
 import { useCatalog } from "../lib/catalog";
@@ -78,7 +78,7 @@ function useSearchKey() {
         return;
       event.preventDefault();
       setLinkMode(false);
-      navigate(homePath());
+      navigate(homePath("", { openSearch: isTv() }));
     };
     addEventListener("keydown", pressed);
     return () => removeEventListener("keydown", pressed);
@@ -105,9 +105,18 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
   const showExplore = catalog.online !== false;
   const item =
     "relative grid size-11 place-items-center rounded-[0.625rem] text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink tv:size-[2.6667rem] tv:rounded-[0.5833rem]";
+  const focusSearch = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!tv) return;
+    const field = document.querySelector<HTMLInputElement>("search input[name='q']");
+    if (!field) return;
+    event.preventDefault();
+    field.focus();
+    field.select();
+  };
   const search = (
     <Link
-      href={homePath()}
+      href={tv ? homePath("", { openSearch: true }) : homePath()}
+      onClick={focusSearch}
       aria-label="Search"
       title="Search (/)"
       aria-current={current === "search" ? "page" : undefined}

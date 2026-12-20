@@ -97,7 +97,7 @@ function SavedSkeleton() {
 }
 
 /** The first page: a search for films and shows, and under it what to watch next. */
-export function Home({ query }: { query: string }) {
+export function Home({ query, openSearch }: { query: string; openSearch: boolean }) {
   const linkMode = useLinkMode();
   const incognito = useIncognito();
   const catalog = useCatalog();
@@ -107,7 +107,7 @@ export function Home({ query }: { query: string }) {
   const input = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLOListElement>(null);
   const titlesState = useTitles(query);
-  const search = useSearchText(query, (words) => navigate(homePath(words), { replace: true }));
+  const search = useSearchText(query, (words) => navigate(homePath(words, { openSearch }), { replace: true }));
   const shelf = useShelf();
   const [focusedVideo, setFocusedVideo] = useState<string | null>(null);
   const trimmed = query.trim();
@@ -143,8 +143,14 @@ export function Home({ query }: { query: string }) {
     </p>
   );
   const focused = titles.find((item) => item.video === focusedVideo) ?? titles[0] ?? null;
-  const showTvHero = tv && !linkMode && !offline && !trimmed && focused !== null;
-  const showSearch = !linkMode && !(offline && !trimmed) && (!tv || Boolean(trimmed) || !returning);
+  const showTvHero = tv && !linkMode && !offline && !trimmed && !openSearch && focused !== null;
+  const showSearch = !linkMode && !(offline && !trimmed) && (!tv || Boolean(trimmed) || !returning || openSearch);
+
+  useEffect(() => {
+    if (!tv || !openSearch || !showSearch) return;
+    input.current?.focus();
+    input.current?.select();
+  }, [tv, openSearch, showSearch]);
 
   let gap = "gap-7 sm:gap-12";
   if (linkMode) gap = "gap-7 sm:gap-6";
