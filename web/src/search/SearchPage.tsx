@@ -113,7 +113,7 @@ export function SearchPage({ query, everything }: Props) {
   const busy = state.kind === "searching";
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-4xl flex-col px-page pb-16">
+    <div className="shell flex min-h-dvh flex-col pb-16">
       <Header current="search" />
       <main className="flex flex-col gap-3 pt-[min(3vh,--spacing(6))]">
         <SearchField

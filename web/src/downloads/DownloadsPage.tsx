@@ -245,7 +245,7 @@ export function DownloadsPage({ user }: { user: string | null }) {
   }, []);
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-4xl flex-col px-page pb-16">
+    <div className="shell flex min-h-dvh flex-col pb-16">
       <Header current="downloads" />
       <main className="flex flex-col gap-2 pt-[min(3vh,--spacing(6))]">
         <h1 className="text-lg font-medium text-ink">Downloads</h1>

@@ -33,7 +33,7 @@ function Icon({ children }: { children: ReactNode }) {
   );
 }
 
-/** The Torrential mark, shown in the brand tile when config.yaml names no icon of its own. */
+/** The Torrential mark, shown beside the name when config.yaml names no icon of its own. */
 function Mark() {
   return (
     <svg
@@ -44,7 +44,7 @@ function Mark() {
       strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
-      className="size-[1.125rem] tv:size-[0.75rem]"
+      className="size-6 shrink-0 tv:size-[0.75rem]"
     >
       <path d="M7 17 11 7" />
       <path d="M11 17 15 7" />
@@ -111,7 +111,7 @@ export function Header({
   const onExplore = current === "explore" || route.page === "explore";
   const showExplore = catalog.online !== false;
   const item =
-    "relative grid size-11 place-items-center rounded-[0.625rem] text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink tv:size-[2.6667rem] tv:rounded-[0.5833rem]";
+    "relative grid size-9 place-items-center rounded-lg text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink max-sm:size-11 max-sm:rounded-[0.625rem] pointer-coarse:size-11 pointer-coarse:rounded-[0.625rem] tv:size-[2.6667rem] tv:rounded-[0.5833rem]";
   const focusSearch = (event: MouseEvent<HTMLAnchorElement>) => {
     const field = document.querySelector<HTMLInputElement>("search input[name='q']");
     if (!field) return;
@@ -134,6 +134,20 @@ export function Header({
       </Icon>
     </Link>
   );
+  const explore = (
+    <Link
+      href={explorePath(DEFAULT_EXPLORE)}
+      aria-label="Explore"
+      title="Explore"
+      aria-current={onExplore ? "page" : undefined}
+      className={item}
+    >
+      <Icon>
+        <circle cx="8" cy="8" r="5.5" />
+        <path d="m10.5 5.5-1.5 3.5-3.5 1.5 1.5-3.5Z" />
+      </Icon>
+    </Link>
+  );
   const idle = !incognito && !linkMode && !offline;
   const inColumn = tv && embedded;
   return (
@@ -144,47 +158,31 @@ export function Header({
         className={
           inColumn
             ? "flex w-full flex-wrap items-center gap-x-8 gap-y-0"
-            : "mx-auto flex w-full max-w-[75rem] flex-wrap items-center gap-x-7 gap-y-2.5 px-6 py-3.5 tv:max-w-none tv:gap-x-8 tv:gap-y-0 tv:px-16 tv:pt-8 tv:pb-0 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:px-3 max-sm:pt-2.5 max-sm:pb-1.5"
+            : "mx-auto flex w-full max-w-[75rem] flex-wrap items-center gap-x-3 gap-y-2.5 px-6 py-3.5 tv:max-w-none tv:gap-x-8 tv:gap-y-0 tv:px-16 tv:pt-8 tv:pb-0 max-sm:gap-x-0 max-sm:gap-y-1 max-sm:px-1 max-sm:py-1.5"
         }
       >
         <Link
           href="/"
           aria-label={`${brand.name}, Home`}
-          className="flex shrink-0 items-center gap-2.5 rounded-lg text-[1.1875rem] leading-none font-bold tracking-[-0.01em] text-ink tv:gap-[0.5833rem] tv:text-[1.25rem] tv:leading-[1.2] tv:tracking-normal max-sm:p-[0.4375rem] pointer-coarse:min-h-11"
+          className="flex shrink-0 items-center gap-2 rounded-lg text-[1.1875rem] leading-none font-bold tracking-[-0.01em] text-ink tv:gap-[0.5833rem] tv:text-[1.25rem] tv:leading-[1.2] tv:tracking-normal max-sm:size-11 max-sm:justify-center pointer-coarse:min-h-11"
         >
-          <span
-            aria-hidden="true"
-            className="grid size-[1.875rem] shrink-0 place-items-center rounded-lg bg-raised text-action inset-ring inset-ring-rule tv:size-[1.25rem] tv:rounded-[0.3333rem]"
-          >
-            {icon ? (
-              <img
-                src={icon}
-                alt=""
-                onError={() => setIconFailed(true)}
-                className="size-6 rounded-sm object-contain tv:size-[0.75rem]"
-              />
-            ) : (
-              <Mark />
-            )}
-          </span>
+          {icon ? (
+            <img
+              src={icon}
+              alt=""
+              onError={() => setIconFailed(true)}
+              className="size-6 rounded-sm object-contain tv:size-[0.75rem]"
+            />
+          ) : (
+            <Mark />
+          )}
           {/* On a phone the mark alone stands for the name. */}
           <span className="max-sm:sr-only">{brand.name}</span>
         </Link>
-        {(showExplore || tv) && (
-          <nav
-            aria-label="Main"
-            className="flex items-center gap-0.5 max-sm:order-2 max-sm:basis-full tv:gap-[0.3333rem]"
-          >
-            {showExplore && (
-              <Link
-                href={explorePath(DEFAULT_EXPLORE)}
-                aria-current={onExplore ? "page" : undefined}
-                className="relative hit-area rounded-[0.5625rem] px-3.5 py-[0.5625rem] text-[0.9375rem] leading-[1.5] font-medium text-soft hover:text-ink aria-[current=page]:bg-raised aria-[current=page]:text-ink max-sm:leading-[normal] tv:rounded-[0.5833rem] tv:px-4 tv:py-2 tv:text-[1.0833rem] tv:leading-[normal]"
-              >
-                Explore
-              </Link>
-            )}
-            {tv && search}
+        {tv && (
+          <nav aria-label="Main" className="flex shrink-0 items-center gap-0.5 tv:gap-[0.3333rem]">
+            {showExplore && explore}
+            {search}
           </nav>
         )}
         {/* A line about the engine. On a phone it takes a row of its own under the navigation. */}
@@ -204,8 +202,8 @@ export function Header({
           )}
         </div>
         {!tv && (
-          <div className="flex shrink-0 items-center gap-0.5 max-sm:ml-auto">
-            {search}
+          <div className="flex shrink-0 items-center gap-0.5 max-sm:ml-auto max-sm:gap-0">
+            {showExplore && explore}
             {admin && (
               <Link
                 href="/downloads"

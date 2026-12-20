@@ -81,7 +81,7 @@ export function IncognitoButton() {
         aria-label={on ? "Turn off incognito" : "Turn on incognito"}
         title="Incognito"
         onClick={() => (on ? dialog.current?.showModal() : setIncognito(true))}
-        className={`grid size-11 cursor-pointer place-items-center rounded-[0.625rem] ${on ? "text-incognito" : "text-soft hover:bg-white/5 hover:text-ink"}`}
+        className={`grid size-9 cursor-pointer place-items-center rounded-lg max-sm:size-11 max-sm:rounded-[0.625rem] pointer-coarse:size-11 pointer-coarse:rounded-[0.625rem] ${on ? "text-incognito" : "text-soft hover:bg-white/5 hover:text-ink"}`}
       >
         <IncognitoIcon filled={on} className="size-[1.125rem]" />
       </button>
