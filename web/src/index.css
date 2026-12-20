@@ -140,8 +140,6 @@
   }
 }
 
-/* The shared page column: 16 px gutters on a phone, a centered column up to 1680 px of content with 24–64 px
-   gutters on desktop, and the full screen with 96 px gutters at 1920 on a TV. */
 @utility shell {
   margin-inline: auto;
   width: 100%;
