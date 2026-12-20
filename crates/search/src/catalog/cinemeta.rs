@@ -103,6 +103,10 @@ pub(crate) struct ListingItem {
     pub(crate) background: Option<String>,
 }
 
+/// A page this close to the 50-row source page size counts as full even when Cinemeta says
+/// `hasMore` is false. Cinemeta's flag is unreliable on 49-row pages followed by more rows.
+const NEAR_FULL_PAGE: usize = 40;
+
 /// One source page of a Cinemeta catalog, kept internal to the search crate.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct ListingPage {
@@ -110,6 +114,14 @@ pub(crate) struct ListingPage {
     pub(crate) items: Vec<ListingItem>,
     #[serde(default)]
     pub(crate) has_more: bool,
+}
+
+impl ListingPage {
+    /// Whether more pages may follow. Pages cached before Cinemeta's `hasMore` was corrected still
+    /// carry false on a near-full page, so the row count keeps the stream going.
+    pub(crate) fn more_follows(&self) -> bool {
+        self.has_more || self.items.len() >= NEAR_FULL_PAGE
+    }
 }
 
 #[derive(Deserialize)]
@@ -243,10 +255,6 @@ impl Meta {
         })
     }
 }
-
-/// A page this close to the 50-row source page size counts as full even when Cinemeta says
-/// `hasMore` is false. Cinemeta's flag is unreliable on 49-row pages followed by more rows.
-const NEAR_FULL_PAGE: usize = 40;
 
 /// The rows and `hasMore` of a Cinemeta catalog page. A row without a title ID or a name is left out.
 pub(crate) fn page(body: &[u8], kind: Kind) -> Result<ListingPage, serde_json::Error> {

@@ -134,6 +134,17 @@ fn scratch_dir(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("torrential-browse-{name}-{}-{nanos}", std::process::id()))
 }
 
+fn json_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            json_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "json") {
+            out.push(path);
+        }
+    }
+}
+
 fn age_files(dir: &Path, by: Duration) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -539,6 +550,59 @@ async fn full_page_with_false_has_more_keeps_streaming_until_an_empty_page() {
         "a full page with hasMore=false did not stop the stream"
     );
     assert!(asked.iter().any(|path| path.ends_with("skip=100.json")), "the empty page was reached to end the stream");
+}
+
+#[tokio::test]
+async fn cached_page_with_old_false_has_more_keeps_streaming_until_an_empty_page() {
+    let page = |kind: &str, count: usize, base: usize| {
+        let rows: Vec<String> = (0..count)
+            .map(|n| {
+                format!(
+                    r#"{{"id":"tt{:07}","type":"{kind}","name":"Title {n}","releaseInfo":"2024","imdbRating":"7.5","genres":["Drama"]}}"#,
+                    base + n
+                )
+            })
+            .collect();
+        format!(r#"{{"metas":[{}],"hasMore":false}}"#, rows.join(",")).into_bytes()
+    };
+    let server = Server::start(move |_, path| match path {
+        "/catalog/series/top.json" => Reply::ok(page("series", 49, 1_000_000)),
+        "/catalog/series/top/skip=50.json" => Reply::ok(page("series", 50, 1_001_000)),
+        "/catalog/series/top/skip=100.json" => Reply::ok(page("series", 0, 0)),
+        _ => Reply::status(404),
+    })
+    .await;
+    let dir = scratch_dir("old-has-more");
+    let req = request(CatalogType::Shows, CatalogSort::Popular);
+
+    let warm = server.catalog(true, Some(&dir)).browse(&req).await.unwrap();
+    assert_eq!(warm.items.len(), 24);
+    let mut cached = Vec::new();
+    json_files(&dir, &mut cached);
+    assert_eq!(cached.len(), 1);
+    let path = &cached[0];
+    let mut value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(value["has_more"], Value::from(true));
+    value["has_more"] = Value::from(false);
+    std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+
+    let catalog = server.catalog(true, Some(&dir));
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        let page = catalog.browse(&BrowseRequest { cursor: cursor.clone(), ..req.clone() }).await.unwrap();
+        seen.extend(ids(&page));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(cursor, None, "the stream ends on the empty page");
+    assert_eq!(seen.len(), 99, "the cached 49-row page kept streaming");
+    let asked = server.asked();
+    assert!(asked.iter().any(|path| path == "/catalog/series/top/skip=50.json"));
+    assert!(asked.iter().any(|path| path == "/catalog/series/top/skip=100.json"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
