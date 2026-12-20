@@ -139,7 +139,7 @@ export function Discovery() {
   const live = link === "live";
   const [state, setState] = useState<TrendingState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
-  const enabled = !linkMode && !offline && catalog.online !== false;
+  const enabled = !linkMode && !offline && catalog.online === true;
 
   useEffect(() => {
     if (!enabled) return;

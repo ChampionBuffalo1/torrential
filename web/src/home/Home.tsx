@@ -90,6 +90,7 @@ export function Home({ query }: { query: string }) {
   const ready = shelf.state.kind === "ready";
   const returning = ready && hasHistory;
   const firstRun = ready && !hasHistory && !trimmed;
+  const online = catalog.online === true;
   const lookupsOff = catalog.online === false;
   const failed = shelf.state.kind === "failed" && shelf.state.error.code !== ENGINE_UNREACHABLE && (
     <p className="max-w-[60ch] text-base text-pretty text-pencil sm:text-sm">
@@ -165,7 +166,7 @@ export function Home({ query }: { query: string }) {
                 {tv ? (
                   <>
                     {continueSection}
-                    {!lookupsOff && <Discovery />}
+                    {online && <Discovery />}
                     <SavedSection titles={saved} />
                     {lookupsOff && <LookupsOff />}
                   </>
@@ -173,8 +174,8 @@ export function Home({ query }: { query: string }) {
                   <>
                     {continueSection}
                     <SavedSection titles={saved} />
-                    {returning && !lookupsOff && !tv && <DiscoverDivider />}
-                    {!lookupsOff && <Discovery />}
+                    {returning && online && <DiscoverDivider />}
+                    {online && <Discovery />}
                     {lookupsOff && <LookupsOff />}
                   </>
                 )}
