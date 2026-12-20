@@ -5,6 +5,7 @@ use std::io;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use torrential_core::metrics::{self, AuthEvent};
 use torrential_core::time::now;
 use torrential_core::{Error, ErrorCode};
 
@@ -105,6 +106,8 @@ pub async fn stranger(conn: &mut Connection<'_>, request: &Request, expired: boo
         (_, path) if path.starts_with("/api/") => {
             let error = Error::new(ErrorCode::NotSignedIn, "this browser is not signed in to torrential")
                 .with_hint(format!("open {LOGIN} and sign in"));
+            metrics::auth_event(AuthEvent::NotSignedIn);
+            super::record_api_error(request, error.code);
             conn.json("401 Unauthorized", &ErrorBody { error: &error }, request).await
         }
         (Method::Get | Method::Head, LOGIN) => {
@@ -227,6 +230,7 @@ pub async fn login(conn: &mut Connection<'_>, request: &Request) -> io::Result<b
         Ok((session, token)) => signed_in(conn, request, &session, &token).await,
         Err(refused) => {
             let (code, error) = refusal(refused);
+            super::record_api_error(request, error.code);
             conn.json(code, &ErrorBody { error: &error }, request).await
         }
     }
@@ -248,6 +252,7 @@ async fn setup(conn: &mut Connection<'_>, request: &Request) -> io::Result<bool>
         Ok(user) => user,
         Err(error) => return failed(conn, request, &error).await,
     };
+    metrics::auth_event(AuthEvent::Setup);
     log(&format!("{username:?} set up torrential as its admin"));
     ctx.gate.set_up();
     match ctx.accounts.start(&user, remember, request.agent.as_deref(), conn.peer.ip(), now()) {
@@ -279,6 +284,7 @@ pub async fn logout(conn: &mut Connection<'_>, request: &Request, asker: &Asker)
     {
         return failed(conn, request, &error).await;
     }
+    metrics::auth_event(AuthEvent::Logout);
     let headers = format!("Cache-Control: no-store\r\n{}", cookie(conn, request, "", Some(0)));
     conn.send("200 OK", "application/json", &headers, b"{}", request).await
 }
@@ -294,12 +300,16 @@ pub async fn password(conn: &mut Connection<'_>, request: &Request, asker: &Aske
         Err(error) => return failed(conn, request, &error).await,
     };
     let (code, error) = match conn.ctx.accounts.change_password(session, &current, &new, conn.peer.ip(), now()).await {
-        Ok(()) => return conn.json("200 OK", &serde_json::json!({}), request).await,
+        Ok(()) => {
+            metrics::auth_event(AuthEvent::PasswordChanged);
+            return conn.json("200 OK", &serde_json::json!({}), request).await;
+        }
         Err(Refused::BadLogin) => {
             ("400 Bad Request", Error::new(ErrorCode::Usage, "That is not your current password, so try again."))
         }
         Err(refused) => refusal(refused),
     };
+    super::record_api_error(request, error.code);
     conn.json(code, &ErrorBody { error: &error }, request).await
 }
 
@@ -427,6 +437,7 @@ fn refusal(refused: Refused) -> (&'static str, Error) {
 }
 
 async fn failed(conn: &mut Connection<'_>, request: &Request, error: &Error) -> io::Result<bool> {
+    super::record_api_error(request, error.code);
     conn.json(status(error.code), &ErrorBody { error }, request).await
 }
 
