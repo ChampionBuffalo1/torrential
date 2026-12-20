@@ -17,10 +17,11 @@ use crate::playback::media::RUNTIME_BYTES;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use torrential_core::catalog::CatalogPage;
 use torrential_core::{
     ArtKind, Display, Error, Playback, Preferences, Screen, Target, TitleCard, TitleDetails, TitleId, VideoRef,
 };
-use torrential_search::catalog::Picture;
+use torrential_search::catalog::{BrowseRequest, Picture};
 use url::Url;
 
 use super::super::BoxFuture;
@@ -2033,6 +2034,10 @@ impl CatalogPort for Unanswered {
     fn picture_address<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Option<Url>, Error>> {
         self.0.picture_address(id, kind)
     }
+
+    fn browse<'a>(&'a self, _: &'a BrowseRequest) -> BoxFuture<'a, Result<CatalogPage, Error>> {
+        Box::pin(std::future::pending())
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2655,4 +2660,134 @@ async fn a_phone_and_a_tv_on_the_home_network_each_get_the_copy_for_their_screen
         (401, json!("not_signed_in")),
         "a TV that holds only a cast grant lists no sources"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explore_routes_validate_requests_and_answer_from_the_catalog() {
+    let h = Harness::new();
+    let (status, options) = get(&h, "/api/explore/options").await;
+    assert_eq!(status, 200, "{options}");
+    let current = torrential_search::catalog::current_year();
+    assert_eq!(options["online"], json!(true));
+    assert_eq!(options["current_year"], json!(current));
+    assert_eq!(
+        options["genres"],
+        json!(torrential_search::catalog::GENRES.iter().map(|genre| genre.to_string()).collect::<Vec<_>>())
+    );
+    let years = options["years"].as_array().unwrap();
+    assert_eq!(years.len(), usize::from(current - 1920 + 1));
+    assert_eq!(years[0], json!(current));
+    assert_eq!(years.last().unwrap(), &json!(1920));
+
+    let (status, page) = get(&h, "/api/explore").await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["offline"], json!(false));
+    assert_eq!(page["stale"], json!(false));
+    assert_eq!(page["truncated"], json!(false));
+    assert_eq!(page["next_cursor"], json!(null));
+    let ids: Vec<&str> = page["items"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["tt0063350", "tt9999901", "tt0100258"]);
+    assert_eq!(page["items"][0]["kind"], json!("film"));
+    assert_eq!(page["items"][0]["genres"], json!(["Horror", "Thriller"]));
+
+    let (status, shows) = get(&h, "/api/explore?type=shows&genre=drama&rating=7").await;
+    assert_eq!(status, 200, "{shows}");
+    assert_eq!(shows["items"].as_array().unwrap().len(), 1);
+    assert_eq!(shows["items"][0]["id"], json!("tt9999901"));
+
+    let (status, featured) = get(&h, "/api/explore?type=movies&sort=featured&rating=7").await;
+    assert_eq!(status, 200, "{featured}");
+    let ids: Vec<&str> =
+        featured["items"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["tt0063350"]);
+
+    let (status, new_shows) = get(&h, "/api/explore?type=shows&sort=new&year=2019").await;
+    assert_eq!(status, 200, "{new_shows}");
+    assert_eq!(new_shows["items"][0]["id"], json!("tt9999901"));
+    let (status, empty) = get(&h, "/api/explore?type=movies&sort=new&year=2019").await;
+    assert_eq!(status, 200);
+    assert!(empty["items"].as_array().unwrap().is_empty());
+
+    let (status, zero) = get(&h, "/api/explore?rating=0").await;
+    assert_eq!(status, 200);
+    assert_eq!(zero, page);
+
+    for query in [
+        "type=films",
+        "genre=Reality-TV",
+        "genre=Nope",
+        "year=1919",
+        "year=abc",
+        "rating=11",
+        "rating=NaN",
+        "rating=nope",
+        "sort=hot",
+    ] {
+        let (status, body) = get(&h, &format!("/api/explore?{query}")).await;
+        assert_eq!(status, 400, "{query}: {body}");
+        assert_eq!(body["error"]["code"], json!("usage"), "{query}: {body}");
+        assert!(body["error"]["hint"].is_string(), "{query}: {body}");
+    }
+    let long = format!("/api/explore?cursor={}", "a".repeat(4097));
+    let (status, body) = get(&h, &long).await;
+    assert_eq!((status, body["error"]["code"].clone()), (400, json!("usage")));
+    assert!(body["error"]["hint"].is_string());
+    let (status, body) = get(&h, "/api/explore?cursor=not-a-cursor").await;
+    assert_eq!((status, body["error"]["code"].clone()), (400, json!("usage")));
+    assert!(body["error"]["hint"].is_string());
+    assert_eq!(get(&h, "/api/explore?type=&limit=5").await.0, 200);
+
+    let (status, trending) = get(&h, "/api/home/trending").await;
+    assert_eq!(status, 200, "{trending}");
+    assert_eq!(trending["offline"], json!(false));
+    assert_eq!(trending["stale"], json!(false));
+    let movie_ids: Vec<&str> =
+        trending["movies"].as_array().unwrap().iter().map(|movie| movie["id"].as_str().unwrap()).collect();
+    assert_eq!(movie_ids, ["tt0063350", "tt0100258"]);
+    assert_eq!(trending["movies"][0].get("genres"), None);
+    let show_ids: Vec<&str> =
+        trending["shows"].as_array().unwrap().iter().map(|show| show["id"].as_str().unwrap()).collect();
+    assert_eq!(show_ids, ["tt9999901"]);
+
+    let (status, body) = post(&h, "/api/explore", json!({})).await;
+    assert_eq!((status, body["error"]["code"].clone()), (404, json!("not_found")));
+    let (status, _, body) =
+        exchange(Page::stranger(&h, Ipv4Addr::LOCALHOST).await, "GET", "/api/explore/options", &[], "").await;
+    assert_eq!(status, 401);
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"]["code"], json!("not_signed_in"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explore_and_trending_answer_offline_when_lookups_are_off_or_the_catalog_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let off = torrential_search::catalog::CatalogConfig {
+        online: false,
+        endpoint: None,
+        imdb_endpoint: None,
+        cache_dir: Some(dir.path().to_path_buf()),
+    };
+    let catalog = Arc::new(catalog_port::Live::new(&off).unwrap());
+    let h = Harness::with_titles(catalog);
+    let (status, options) = get(&h, "/api/explore/options").await;
+    assert_eq!((status, options["online"].clone()), (200, json!(false)));
+    let (status, page) = get(&h, "/api/explore").await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["offline"], json!(true));
+    assert_eq!(page["items"], json!([]));
+    assert_eq!(page["next_cursor"], json!(null));
+    let (status, trending) = get(&h, "/api/home/trending").await;
+    assert_eq!(status, 200, "{trending}");
+    assert_eq!(trending, json!({ "movies": [], "shows": [], "offline": true, "stale": false }));
+
+    let failing = torrential_search::catalog::CatalogConfig {
+        online: true,
+        endpoint: Some("http://127.0.0.1:9".into()),
+        imdb_endpoint: None,
+        cache_dir: None,
+    };
+    let failing = Arc::new(catalog_port::Live::new(&failing).unwrap());
+    let h = Harness::with_titles(failing);
+    let answer = get(&h, "/api/home/trending").await;
+    assert_eq!(error(&answer), (502, "fetch_failed", answer.1["error"]["message"].as_str().unwrap()));
+    assert!(answer.1["error"]["hint"].is_string(), "{}", answer.1);
 }

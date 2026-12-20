@@ -8,10 +8,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use torrential_core::metrics::{self, CacheKind, CacheOperation};
+
 /// The folder of each title's details, kept as Cinemeta answered them.
 pub const TITLES: &str = "titles";
 /// The folder of pictures, and of the misses remembered for a day.
 pub const PICTURES: &str = "pictures";
+/// The folder of Cinemeta catalog source pages.
+pub const CATALOGS: &str = "catalogs";
 
 /// How long an item is used as kept, before it is fetched again.
 pub const FRESH_FOR: Duration = Duration::from_secs(24 * 60 * 60);
@@ -47,8 +51,29 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let at = tokio::fs::metadata(&path).await.ok()?.modified().ok()?;
-                Some(Kept { bytes: Arc::new(tokio::fs::read(&path).await.ok()?), at })
+                let meta = match tokio::fs::metadata(&path).await {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        return None;
+                    }
+                };
+                let at = match meta.modified() {
+                    Ok(at) => at,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        return None;
+                    }
+                };
+                match tokio::fs::read(&path).await {
+                    Ok(bytes) => Some(Kept { bytes: Arc::new(bytes), at }),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        None
+                    }
+                }
             }
             Store::Memory(items) => lock(items).get(name).cloned(),
         }
@@ -61,7 +86,10 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let Some(folder) = path.parent() else { return false };
+                let Some(folder) = path.parent() else {
+                    fail(name, CacheOperation::Write);
+                    return false;
+                };
                 let n = NEXT.fetch_add(1, Ordering::Relaxed);
                 let tmp = dir.join(format!("{name}.{}.{n}{TMP}", std::process::id()));
                 let written = async {
@@ -71,6 +99,7 @@ impl Store {
                 };
                 let written = written.await.is_ok();
                 if !written {
+                    fail(name, CacheOperation::Write);
                     let _ = tokio::fs::remove_file(&tmp).await;
                 }
                 written
@@ -82,15 +111,43 @@ impl Store {
         }
     }
 
+    /// How long ago `name` was written, without reading its bytes.
+    pub async fn age(&self, name: &str) -> Option<Duration> {
+        match self {
+            Store::Disk(dir) => {
+                let path = dir.join(name);
+                let meta = match tokio::fs::metadata(&path).await {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        return None;
+                    }
+                };
+                match meta.modified() {
+                    Ok(at) => SystemTime::now().duration_since(at).ok(),
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        None
+                    }
+                }
+            }
+            Store::Memory(items) => lock(items).get(name).map(Kept::age),
+        }
+    }
+
     /// Marks `name` used now, so trimming keeps it longer.
     pub async fn touch(&self, name: &str) {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let _ = tokio::task::spawn_blocking(move || {
+                let result = tokio::task::spawn_blocking(move || {
                     std::fs::File::options().write(true).open(path)?.set_modified(SystemTime::now())
                 })
                 .await;
+                if !matches!(result, Ok(Ok(()))) {
+                    fail(name, CacheOperation::Touch);
+                }
             }
             Store::Memory(items) => {
                 if let Some(kept) = lock(items).get_mut(name) {
@@ -100,42 +157,82 @@ impl Store {
         }
     }
 
-    /// Removes the least recently used items in `folder` until the rest take at most `budget` bytes.
-    pub async fn trim(&self, folder: &str, budget: u64) {
+    /// Removes the least recently used items in `folder` until the rest take at most `budget` bytes,
+    /// and answers how many bytes remain.
+    pub async fn trim(&self, folder: &str, budget: u64) -> u64 {
         match self {
             Store::Disk(dir) => {
                 let dir = dir.join(folder);
-                let _ = tokio::task::spawn_blocking(move || {
+                let result = tokio::task::spawn_blocking(move || {
                     let mut items = Vec::new();
-                    for entry in std::fs::read_dir(&dir)? {
-                        let entry = entry?;
-                        let meta = entry.metadata()?;
-                        if meta.is_file() && !entry.file_name().to_string_lossy().ends_with(TMP) {
-                            items.push((meta.modified()?, meta.len(), entry.path()));
+                    match collect_files(&dir, &mut items) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return std::io::Result::Ok(0),
+                        Err(error) => return Err(error),
+                    }
+                    let (removed, remaining) = oldest_over(items, budget);
+                    for path in removed {
+                        if std::fs::remove_file(&path).is_err() {
+                            return Err(std::io::Error::other("cannot remove a cached file"));
                         }
                     }
-                    for path in oldest_over(items, budget) {
-                        let _ = std::fs::remove_file(path);
-                    }
-                    std::io::Result::Ok(())
+                    std::io::Result::Ok(remaining)
                 })
                 .await;
+                match result {
+                    Ok(Ok(remaining)) => remaining,
+                    _ => {
+                        fail(folder, CacheOperation::Trim);
+                        0
+                    }
+                }
             }
             Store::Memory(items) => {
                 let mut items = lock(items);
                 let prefix = format!("{folder}/");
                 let listed = items.iter().filter(|(name, _)| name.starts_with(&prefix));
                 let listed = listed.map(|(name, kept)| (kept.at, kept.bytes.len() as u64, name.clone())).collect();
-                for name in oldest_over(listed, budget) {
+                let (removed, remaining) = oldest_over(listed, budget);
+                for name in removed {
                     items.remove(&name);
                 }
+                remaining
             }
         }
     }
 }
 
-/// The items to remove, oldest first, so the rest take at most `budget` bytes.
-fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> Vec<T> {
+fn cache_kind(name: &str) -> Option<CacheKind> {
+    match name.split('/').next()? {
+        "catalogs" => Some(CacheKind::CatalogPages),
+        "titles" => Some(CacheKind::Titles),
+        "pictures" => Some(CacheKind::Pictures),
+        "files" => Some(CacheKind::ArchiveFiles),
+        _ => None,
+    }
+}
+
+fn fail(name: &str, operation: CacheOperation) {
+    if let Some(cache) = cache_kind(name) {
+        metrics::cache_io_failure(cache, operation);
+    }
+}
+
+fn collect_files(dir: &std::path::Path, items: &mut Vec<(SystemTime, u64, PathBuf)>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            collect_files(&entry.path(), items)?;
+        } else if meta.is_file() && !entry.file_name().to_string_lossy().ends_with(TMP) {
+            items.push((meta.modified()?, meta.len(), entry.path()));
+        }
+    }
+    Ok(())
+}
+
+/// The items to remove, oldest first, so the rest take at most `budget` bytes, and the bytes left.
+fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> (Vec<T>, u64) {
     let mut total: u64 = items.iter().map(|(_, size, _)| size).sum();
     items.sort_by_key(|(at, _, _)| *at);
     let mut removed = Vec::new();
@@ -146,7 +243,7 @@ fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> Vec<T> {
         total -= size;
         removed.push(item);
     }
-    removed
+    (removed, total)
 }
 
 fn lock(items: &Mutex<HashMap<String, Kept>>) -> std::sync::MutexGuard<'_, HashMap<String, Kept>> {
@@ -184,5 +281,22 @@ mod tests {
         assert_eq!(trimmed(&Store::new(Some(dir.clone()))).await, expected, "on disk");
         assert_eq!(trimmed(&Store::new(None)).await, expected, "in memory");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn trimming_a_folder_reaches_files_in_nested_folders() {
+        for store in {
+            let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+            let dir = std::env::temp_dir().join(format!("torrential-store-nested-{}-{nanos}", std::process::id()));
+            [Store::new(Some(dir.clone())), Store::new(None)]
+        } {
+            for name in ["catalogs/movie/top/aa/0.json", "catalogs/movie/top/bb/0.json"] {
+                store.put(name, &[0; 10]).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            store.trim("catalogs", 10).await;
+            assert!(store.get("catalogs/movie/top/aa/0.json").await.is_none());
+            assert!(store.get("catalogs/movie/top/bb/0.json").await.is_some());
+        }
     }
 }
