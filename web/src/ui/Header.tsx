@@ -164,7 +164,7 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
               <Link
                 href={explorePath(DEFAULT_EXPLORE)}
                 aria-current={onExplore ? "page" : undefined}
-                className="inline-flex items-center rounded-[0.5625rem] px-3.5 py-[0.5625rem] text-[0.9375rem] leading-[1.5] font-medium text-soft hover:text-ink aria-[current=page]:bg-raised aria-[current=page]:text-ink max-sm:leading-[normal] tv:rounded-[0.5833rem] tv:px-4 tv:py-2 tv:text-[1.0833rem] tv:leading-[normal] pointer-coarse:min-h-11"
+                className="relative hit-area rounded-[0.5625rem] px-3.5 py-[0.5625rem] text-[0.9375rem] leading-[1.5] font-medium text-soft hover:text-ink aria-[current=page]:bg-raised aria-[current=page]:text-ink max-sm:leading-[normal] tv:rounded-[0.5833rem] tv:px-4 tv:py-2 tv:text-[1.0833rem] tv:leading-[normal]"
               >
                 Explore
               </Link>
