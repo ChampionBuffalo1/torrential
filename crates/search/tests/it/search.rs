@@ -508,8 +508,8 @@ async fn progress_shows_each_answer_and_the_final_ranking_is_unchanged() {
     let late = |body: Vec<u8>, ms: u64| Reply { delay: Duration::from_millis(ms), ..ok(body) };
     let server = Server::start(vec![
         ("/knaben/", vec![ok(fixture("knaben/v2-search-ubuntu.json"))]),
-        ("/apibay/", vec![late(fixture("apibay/q.php-ubuntu.json"), 100)]),
-        ("/nyaa/", vec![Reply { delay: Duration::from_millis(200), ..status(404) }]),
+        ("/apibay/", vec![late(fixture("apibay/q.php-ubuntu.json"), 300)]),
+        ("/nyaa/", vec![Reply { delay: Duration::from_millis(600), ..status(404) }]),
     ])
     .await;
     let sources = ["knaben", "apibay", "nyaa"];
