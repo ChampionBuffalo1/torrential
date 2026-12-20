@@ -2708,6 +2708,20 @@ async fn explore_routes_validate_requests_and_answer_from_the_catalog() {
     assert_eq!(status, 200);
     assert!(empty["items"].as_array().unwrap().is_empty());
 
+    let (status, single) = get(&h, "/api/explore?year=1968").await;
+    assert_eq!(status, 200, "{single}");
+    assert_eq!(single["items"].as_array().unwrap().len(), 1);
+    assert_eq!(single["items"][0]["id"], json!("tt0063350"));
+    let (status, range) = get(&h, "/api/explore?year=1968-1968").await;
+    assert_eq!(status, 200, "{range}");
+    assert_eq!(range, single);
+    let (status, range) = get(&h, "/api/explore?year=2010-2024").await;
+    assert_eq!(status, 200, "{range}");
+    let ids: Vec<&str> = range["items"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["tt9999901"]);
+    assert_eq!(get(&h, "/api/explore?year=2013").await.0, 200);
+    assert_eq!(get(&h, "/api/explore?year=2020-2024").await.0, 200);
+
     let (status, zero) = get(&h, "/api/explore?rating=0").await;
     assert_eq!(status, 200);
     assert_eq!(zero, page);
@@ -2718,6 +2732,10 @@ async fn explore_routes_validate_requests_and_answer_from_the_catalog() {
         "genre=Nope",
         "year=1919",
         "year=abc",
+        "year=2024-2020",
+        "year=1800-1900",
+        "year=2020-",
+        "year=2020-2024-2025",
         "rating=11",
         "rating=NaN",
         "rating=nope",
