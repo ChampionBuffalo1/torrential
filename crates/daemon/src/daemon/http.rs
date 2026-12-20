@@ -1298,6 +1298,9 @@ fn classify_route(path: &str) -> HttpRouteClass {
                 "search" => HttpRouteClass::Search,
                 "play" => HttpRouteClass::Play,
                 "ffmpeg" => HttpRouteClass::Ffmpeg,
+                "explore" => HttpRouteClass::Explore,
+                "explore/options" => HttpRouteClass::ExploreOptions,
+                "home/trending" => HttpRouteClass::HomeTrending,
                 rest if rest == "title" || rest.starts_with("title/") => HttpRouteClass::Title,
                 rest if rest == "subtitles" || rest.starts_with("subtitles/") => HttpRouteClass::Subtitles,
                 _ => HttpRouteClass::Api,
@@ -1716,5 +1719,13 @@ mod tests {
             assert_eq!(read(header), expected, "{header:?}");
         }
         assert!(matches!(range(Some("bytes=-1"), 0), Err(Unsatisfiable)), "an empty file has no last byte");
+    }
+
+    #[test]
+    fn explore_and_trending_routes_have_their_own_metric_classes() {
+        assert_eq!(classify_route("/api/explore"), HttpRouteClass::Explore);
+        assert_eq!(classify_route("/api/explore/options"), HttpRouteClass::ExploreOptions);
+        assert_eq!(classify_route("/api/home/trending"), HttpRouteClass::HomeTrending);
+        assert_eq!(classify_route("/api/home"), HttpRouteClass::Api);
     }
 }

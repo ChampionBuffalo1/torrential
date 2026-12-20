@@ -6,7 +6,12 @@
 //! picture is fetched once. Picture addresses come only from Cinemeta's and IMDb's answers and
 //! never leave this module: callers name a picture by title ID and kind.
 
+mod browse;
 mod cinemeta;
+
+pub use self::browse::{
+    BrowseRequest, GENRES, OLDEST_YEAR, SERIES_OLDEST_YEAR, canonical_genre, current_year, genres, year_options,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -14,7 +19,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
+use torrential_core::metrics::{
+    self, CacheKind, CacheOperation, CatalogAsset, CinemetaCatalog, CinemetaEndpoint, CinemetaOutcome, TitleArtKind,
+    TitleArtOutcome, TitleDetailsCacheEvent,
+};
 use torrential_core::title::normalized;
 use torrential_core::{ArtKind, Error, ErrorCode, Kind, TitleCard, TitleDetails, TitleId};
 use url::{Host, Origin, Url};
@@ -40,6 +50,8 @@ const REDIRECTS: usize = 5;
 /// media-amazon.com, and image.tmdb.org, where Cinemeta's episode pictures redirect. A host
 /// matches an entry that it is or ends with after a dot. Checked live on 2026-11-13.
 const PICTURE_HOSTS: &[&str] = &["metahub.space", "media-amazon.com", "image.tmdb.org"];
+/// The hosts the catalog listings may be fetched from, besides the mirror.
+const CATALOG_HOSTS: &[&str] = &["v3-cinemeta.strem.io", "cinemeta-catalogs.strem.io"];
 /// Titles remembered from searches. Past this many the memory starts over.
 const LISTED_MOST: usize = 4096;
 
@@ -142,45 +154,59 @@ pub struct Catalog {
     http: Http,
     /// Follows only redirects to an address a picture may come from.
     pictures: Http,
-    picture_from: PictureFrom,
+    picture_from: Allowed,
+    /// Follows only redirects to a catalog host, with public DNS only.
+    catalog_http: Http,
+    catalog_from: Allowed,
     cinemeta: Url,
     imdb: Url,
     online: bool,
-    store: Store,
-    /// The kind and poster address of each title recent searches listed.
-    listed: Mutex<HashMap<TitleId, (Kind, Option<Url>)>>,
+    store: Arc<Store>,
+    /// The kind and picture addresses of each title recent searches or listings named.
+    listed: Mutex<HashMap<TitleId, Remembered>>,
+    catalog_permits: Arc<Semaphore>,
+    catalog_cache: Arc<Mutex<browse::PageCache>>,
 }
 
-/// Where a picture may be fetched from. Each redirect is checked again.
 #[derive(Clone)]
-struct PictureFrom {
+struct Remembered {
+    kind: Kind,
+    poster: Option<Url>,
+    background: Option<Url>,
+}
+
+/// Where a picture or catalog listing may be fetched from. Each redirect is checked again.
+#[derive(Clone)]
+struct Allowed {
+    /// Exact host names allowed over HTTPS on port 443.
+    hosts: &'static [&'static str],
+    /// Domain suffixes whose hosts and subdomains are allowed over HTTPS on port 443.
+    domains: &'static [&'static str],
     /// The host of a Cinemeta mirror the person set in config.yaml.
     mirror: Option<String>,
     /// A plain HTTP loopback origin, for tests against a local server.
     plain: Option<Origin>,
 }
 
-impl PictureFrom {
-    /// An `https` address on port 443 with no user name, whose host is a name under
-    /// [`PICTURE_HOSTS`] or the mirror's, or an address on the plain origin.
+impl Allowed {
     fn allows(&self, url: &Url) -> bool {
         if self.plain.as_ref().is_some_and(|origin| url.origin() == *origin) {
             return true;
         }
+        if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+            return false;
+        }
         let Some(Host::Domain(host)) = url.host() else { return false };
-        let known = PICTURE_HOSTS
-            .iter()
-            .any(|known| host == *known || host.strip_suffix(known).is_some_and(|head| head.ends_with('.')));
-        let trusted = known || self.mirror.as_deref() == Some(host);
-        trusted
-            && url.scheme() == "https"
-            && url.port().is_none()
-            && url.username().is_empty()
-            && url.password().is_none()
+        let listed = self.hosts.contains(&host)
+            || self
+                .domains
+                .iter()
+                .any(|known| host == *known || host.strip_suffix(known).is_some_and(|head| head.ends_with('.')));
+        listed || self.mirror.as_deref() == Some(host)
     }
 
-    /// A client for pictures, which connects only to public addresses. A redirect to an address
-    /// a picture may not come from stops, and its answer then reads as a picture elsewhere.
+    /// A client that connects only to public addresses and follows only redirects to allowed
+    /// addresses. A redirect elsewhere stops before that address is connected to.
     fn client(&self) -> Result<Http, Error> {
         let from = self.clone();
         let policy = reqwest::redirect::Policy::custom(move |attempt| {
@@ -204,16 +230,21 @@ impl Catalog {
             Some(Host::Domain(host)) if config.endpoint.is_some() => Some(host.to_string()),
             _ => None,
         };
-        let picture_from = PictureFrom { mirror, plain: None };
+        let picture_from = Allowed { hosts: &[], domains: PICTURE_HOSTS, mirror: mirror.clone(), plain: None };
+        let catalog_from = Allowed { hosts: CATALOG_HOSTS, domains: &[], mirror, plain: None };
         Ok(Catalog {
             http: Http::named(BROWSER).map_err(no_client)?,
             pictures: picture_from.client()?,
             picture_from,
+            catalog_http: catalog_from.client()?,
+            catalog_from,
             cinemeta,
             imdb: endpoint(config.imdb_endpoint.as_deref().unwrap_or(imdb::BASE), "IMDb")?,
             online: config.online,
-            store: Store::new(config.cache_dir.clone()),
+            store: Arc::new(Store::new(config.cache_dir.clone())),
             listed: Mutex::default(),
+            catalog_permits: Arc::new(Semaphore::new(browse::CATALOG_CONCURRENCY)),
+            catalog_cache: Arc::new(Mutex::new(browse::PageCache::default())),
         })
     }
 
@@ -230,7 +261,9 @@ impl Catalog {
         let url =
             url.ok_or_else(|| Error::new(ErrorCode::Usage, format!("{origin} is not a loopback HTTP address")))?;
         self.picture_from.plain = Some(url.origin());
+        self.catalog_from.plain = Some(url.origin());
         self.pictures = self.picture_from.client()?;
+        self.catalog_http = self.catalog_from.client()?;
         Ok(self)
     }
 
@@ -294,30 +327,43 @@ impl Catalog {
     /// address on a host the catalogs keep pictures on, at most 5 MiB, and only bytes that start
     /// like JPEG, PNG, or WebP.
     pub async fn art(&self, id: &TitleId, kind: ArtKind) -> Result<Picture, Error> {
+        let mut outcome = TitleArtOutcome::FetchFailed;
+        let result = self.art_picture(id, kind, &mut outcome).await;
+        metrics::title_art_request(art_kind(kind), outcome);
+        result
+    }
+
+    async fn art_picture(&self, id: &TitleId, kind: ArtKind, outcome: &mut TitleArtOutcome) -> Result<Picture, Error> {
         let name = picture_name(id, kind);
-        if let Some(kept) = self.store.get(&name).await
-            && let Some(format) = ImageFormat::of(&kept.bytes)
-        {
-            self.store.touch(&name).await;
-            return Ok(Picture { bytes: kept.bytes, format });
+        if let Some(kept) = self.store.get(&name).await {
+            if let Some(format) = ImageFormat::of(&kept.bytes) {
+                self.store.touch(&name).await;
+                *outcome = TitleArtOutcome::CacheHit;
+                return Ok(Picture { bytes: kept.bytes, format });
+            }
+            metrics::cache_io_failure(CacheKind::Pictures, CacheOperation::DecodeCorrupt);
         }
         let missed = format!("{name}.miss");
         if let Some(miss) = self.store.get(&missed).await
             && miss.age() < MISS_FOR
         {
+            *outcome = TitleArtOutcome::MissCached;
             return Err(Error::new(ErrorCode::NotFound, String::from_utf8_lossy(&miss.bytes)));
         }
         if !self.online {
+            *outcome = TitleArtOutcome::MissOffline;
             return Err(turned_off(&format!("the picture for {id} is not kept on this machine")));
         }
-        let lack = match self.picture_address(id, kind).await? {
-            None => Lack::Unnamed,
-            Some(url) if !self.picture_from.allows(&url) => Lack::Elsewhere,
-            Some(url) => match self.pictures.get(&url, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await {
+        let remembered = self.remembered_address(id, kind).is_some();
+        let lack = match self.picture_address(id, kind).await {
+            Ok(None) => Lack::Unnamed,
+            Ok(Some(url)) if !self.picture_from.allows(&url) => Lack::Elsewhere,
+            Ok(Some(url)) => match self.pictures.get(&url, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await {
                 Ok(bytes) => match ImageFormat::of(&bytes) {
                     Some(format) => {
                         self.store.put(&name, &bytes).await;
-                        self.store.trim(store::PICTURES, PICTURES_BUDGET).await;
+                        let _ = self.store.trim(store::PICTURES, PICTURES_BUDGET).await;
+                        *outcome = if remembered { TitleArtOutcome::Remembered } else { TitleArtOutcome::Fetched };
                         return Ok(Picture { bytes: Arc::new(bytes), format });
                     }
                     None => Lack::NotImage,
@@ -325,8 +371,26 @@ impl Catalog {
                 Err(FetchError::TooLarge(_)) => Lack::TooLarge,
                 Err(FetchError::Status(status)) if (300..400).contains(&status) => Lack::Elsewhere,
                 Err(FetchError::Status(status)) if (400..500).contains(&status) => Lack::Status(status),
-                Err(e) => return Err(failed(&format!("fetch a picture for {id}"), e)),
+                Err(e) => {
+                    *outcome = TitleArtOutcome::FetchFailed;
+                    return Err(failed(&format!("fetch a picture for {id}"), e));
+                }
             },
+            Err(error) => {
+                *outcome = if error.code == ErrorCode::Usage {
+                    TitleArtOutcome::MissNotConfigured
+                } else {
+                    TitleArtOutcome::FetchFailed
+                };
+                return Err(error);
+            }
+        };
+        *outcome = match &lack {
+            Lack::Unnamed => TitleArtOutcome::MissNoAddress,
+            Lack::Elsewhere => TitleArtOutcome::MissBadHost,
+            Lack::Status(_) => TitleArtOutcome::MissUpstreamStatus,
+            Lack::NotImage => TitleArtOutcome::MissNotImage,
+            Lack::TooLarge => TitleArtOutcome::MissTooLarge,
         };
         let error = lack.error(id, kind);
         self.store.put(&missed, error.message.as_bytes()).await;
@@ -340,12 +404,57 @@ impl Catalog {
 
     /// Cinemeta's titles of `kind` for `words`.
     async fn listing(&self, kind: Kind, words: &str, deadline: Instant) -> Result<Vec<Listed>, FetchError> {
+        let started = Instant::now();
         let words = asked(words);
         let query = utf8_percent_encode(&words, NON_ALPHANUMERIC);
         let path = format!("catalog/{}/top/search={query}.json", cinemeta::segment(kind));
-        let url = self.cinemeta.join(&path).map_err(|e| FetchError::Connect(e.to_string()))?;
-        let body = self.http.get(&url, LARGEST_LISTING, deadline).await?;
-        cinemeta::listing(&body, kind).map_err(|e| FetchError::Decode(e.to_string()))
+        let url = match self.cinemeta.join(&path) {
+            Ok(url) => url,
+            Err(error) => {
+                let error = FetchError::Connect(error.to_string());
+                metrics::cinemeta_request(
+                    CinemetaEndpoint::Search,
+                    CinemetaCatalog::None,
+                    fetch_outcome(&error),
+                    started.elapsed().as_secs_f64(),
+                );
+                return Err(error);
+            }
+        };
+        let body = match self.http.get(&url, LARGEST_LISTING, deadline).await {
+            Ok(body) => body,
+            Err(error) => {
+                metrics::cinemeta_request(
+                    CinemetaEndpoint::Search,
+                    CinemetaCatalog::None,
+                    fetch_outcome(&error),
+                    started.elapsed().as_secs_f64(),
+                );
+                return Err(error);
+            }
+        };
+        metrics::cinemeta_response_bytes(CinemetaEndpoint::Search, CinemetaCatalog::None, body.len());
+        match cinemeta::listing(&body, kind) {
+            Ok(listed) => {
+                metrics::cinemeta_request(
+                    CinemetaEndpoint::Search,
+                    CinemetaCatalog::None,
+                    CinemetaOutcome::Ok,
+                    started.elapsed().as_secs_f64(),
+                );
+                Ok(listed)
+            }
+            Err(error) => {
+                let error = FetchError::Decode(error.to_string());
+                metrics::cinemeta_request(
+                    CinemetaEndpoint::Search,
+                    CinemetaCatalog::None,
+                    CinemetaOutcome::ParseError,
+                    started.elapsed().as_secs_f64(),
+                );
+                Err(error)
+            }
+        }
     }
 
     /// The cards of `listed`, remembering each title's kind and poster address so its details and
@@ -356,43 +465,112 @@ impl Catalog {
             remembered.clear();
         }
         let cards = listed.into_iter().map(|Listed { card, poster }| {
-            remembered.insert(card.id.clone(), (card.kind, poster));
+            let entry = remembered.entry(card.id.clone()).or_insert(Remembered {
+                kind: card.kind,
+                poster: None,
+                background: None,
+            });
+            entry.kind = card.kind;
+            if poster.is_some() {
+                entry.poster = poster;
+            }
             card
         });
         cards.collect()
     }
 
+    /// Remembers the kind, poster and background of rows a catalog listing returned, so picture
+    /// requests resolve without a details fetch.
+    fn remember_listings(&self, items: &[cinemeta::ListingItem]) {
+        if items.is_empty() {
+            return;
+        }
+        let mut remembered = lock(&self.listed);
+        if remembered.len() + items.len() > LISTED_MOST {
+            remembered.clear();
+        }
+        for item in items {
+            let poster = cinemeta::metric_asset(item.poster.as_deref(), CatalogAsset::Poster);
+            let background = cinemeta::metric_asset(item.background.as_deref(), CatalogAsset::Background);
+            let entry = remembered.entry(item.card.id.clone()).or_insert(Remembered {
+                kind: item.card.kind,
+                poster: None,
+                background: None,
+            });
+            entry.kind = item.card.kind;
+            if let Some(poster) = poster {
+                entry.poster = Some(poster);
+            }
+            if let Some(background) = background {
+                entry.background = Some(background);
+            }
+        }
+    }
+
     async fn described(&self, id: &TitleId) -> Result<Described, Error> {
         let kept = match self.kept(id).await {
-            Some((age, described)) if age < fresh_for(described.details.card.kind) => return Ok(described),
-            kept => kept.map(|(_, described)| described),
+            Some((age, described)) if age < fresh_for(described.details.card.kind) => {
+                metrics::title_details_cache(TitleDetailsCacheEvent::FreshHit);
+                return Ok(described);
+            }
+            kept => kept,
         };
         if !self.online {
-            return kept.ok_or_else(|| turned_off(&format!("{id} is not kept on this machine")));
+            return match kept {
+                Some((_, described)) => {
+                    metrics::title_details_cache(TitleDetailsCacheEvent::OfflineHit);
+                    Ok(described)
+                }
+                None => {
+                    metrics::title_details_cache(TitleDetailsCacheEvent::OfflineMiss);
+                    Err(turned_off(&format!("{id} is not kept on this machine")))
+                }
+            };
         }
-        let kind = kept.as_ref().map(|d| d.details.card.kind).or_else(|| self.listed(id).map(|(kind, _)| kind));
+        let kept = kept.map(|(_, described)| described);
+        if kept.is_none() {
+            metrics::title_details_cache(TitleDetailsCacheEvent::Miss);
+        }
+        let kind =
+            kept.as_ref().map(|d| d.details.card.kind).or_else(|| self.listed(id).map(|remembered| remembered.kind));
         match self.fetch_described(id, kind).await {
             Ok(Some((body, described))) => {
                 self.keep_details(id, &body).await;
                 Ok(described)
             }
-            Ok(None) => {
-                kept.ok_or_else(|| Error::new(ErrorCode::NotFound, format!("Cinemeta has no film or series {id}")))
-            }
-            Err(e) => kept.ok_or_else(|| failed(&format!("look up {id} on Cinemeta"), e)),
+            Ok(None) => match kept {
+                Some(described) => {
+                    metrics::title_details_cache(TitleDetailsCacheEvent::StaleHit);
+                    Ok(described)
+                }
+                None => Err(Error::new(ErrorCode::NotFound, format!("Cinemeta has no film or series {id}"))),
+            },
+            Err(e) => match kept {
+                Some(described) => {
+                    metrics::title_details_cache(TitleDetailsCacheEvent::StaleHit);
+                    Ok(described)
+                }
+                None => Err(failed(&format!("look up {id} on Cinemeta"), e)),
+            },
         }
     }
 
     /// Keeps `id`'s details as Cinemeta answered them, and drops the oldest kept past the budget.
     async fn keep_details(&self, id: &TitleId, body: &[u8]) {
         self.store.put(&details_name(id), body).await;
-        self.store.trim(store::TITLES, DETAILS_BUDGET).await;
+        let _ = self.store.trim(store::TITLES, DETAILS_BUDGET).await;
     }
 
     /// The kept copy of a title's details and its age.
     async fn kept(&self, id: &TitleId) -> Option<(Duration, Described)> {
         let kept = self.store.get(&details_name(id)).await?;
-        Some((kept.age(), cinemeta::described(&kept.bytes, id).ok().flatten()?))
+        match cinemeta::described(&kept.bytes, id) {
+            Ok(Some(described)) => Some((kept.age(), described)),
+            _ => {
+                metrics::cache_io_failure(CacheKind::Titles, CacheOperation::DecodeCorrupt);
+                None
+            }
+        }
     }
 
     /// Asks Cinemeta for `id` as `kind`, or when the kind is not known as a series and then as a
@@ -405,14 +583,71 @@ impl Catalog {
         let kinds = kind.map_or_else(|| vec![Kind::Series, Kind::Film], |kind| vec![kind]);
         let deadline = Instant::now() + LOOKUP_WITHIN;
         for kind in kinds {
+            let started = Instant::now();
             let path = format!("meta/{}/{id}.json", cinemeta::segment(kind));
-            let url = self.cinemeta.join(&path).map_err(|e| FetchError::Connect(e.to_string()))?;
-            let body = match self.http.get(&url, LARGEST_DETAILS, deadline).await {
-                Err(FetchError::Status(404)) => continue,
-                body => body?,
+            let url = match self.cinemeta.join(&path) {
+                Ok(url) => url,
+                Err(error) => {
+                    let error = FetchError::Connect(error.to_string());
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        fetch_outcome(&error),
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Err(error);
+                }
             };
-            if let Some(described) = cinemeta::described(&body, id).map_err(|e| FetchError::Decode(e.to_string()))? {
-                return Ok(Some((body, described)));
+            let body = match self.http.get(&url, LARGEST_DETAILS, deadline).await {
+                Ok(body) => body,
+                Err(FetchError::Status(404)) => {
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        CinemetaOutcome::HttpError,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        fetch_outcome(&error),
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Err(error);
+                }
+            };
+            metrics::cinemeta_response_bytes(CinemetaEndpoint::Meta, CinemetaCatalog::None, body.len());
+            match cinemeta::described(&body, id) {
+                Ok(Some(described)) => {
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        CinemetaOutcome::Ok,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Ok(Some((body, described)));
+                }
+                Ok(None) => {
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        CinemetaOutcome::Ok,
+                        started.elapsed().as_secs_f64(),
+                    );
+                }
+                Err(error) => {
+                    let error = FetchError::Decode(error.to_string());
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        CinemetaOutcome::ParseError,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Err(error);
+                }
             }
         }
         Ok(None)
@@ -421,10 +656,8 @@ impl Catalog {
     /// Where Cinemeta says a picture is: a poster a search named, or else what the title's details
     /// name. A stale copy of the details names pictures well enough.
     pub async fn picture_address(&self, id: &TitleId, kind: ArtKind) -> Result<Option<Url>, Error> {
-        if kind == ArtKind::Poster
-            && let Some((_, Some(poster))) = self.listed(id)
-        {
-            return Ok(Some(poster));
+        if let Some(known) = self.remembered_address(id, kind) {
+            return Ok(Some(known));
         }
         let described = match self.kept(id).await {
             Some((_, described)) => described,
@@ -433,8 +666,41 @@ impl Catalog {
         Ok(described.pictures.address(kind).cloned())
     }
 
-    fn listed(&self, id: &TitleId) -> Option<(Kind, Option<Url>)> {
+    fn remembered_address(&self, id: &TitleId, kind: ArtKind) -> Option<Url> {
+        let remembered = self.listed(id)?;
+        match kind {
+            ArtKind::Poster => remembered.poster,
+            ArtKind::Background => remembered.background,
+            _ => None,
+        }
+    }
+
+    fn listed(&self, id: &TitleId) -> Option<Remembered> {
         lock(&self.listed).get(id).cloned()
+    }
+}
+
+fn art_kind(kind: ArtKind) -> TitleArtKind {
+    match kind {
+        ArtKind::Poster => TitleArtKind::Poster,
+        ArtKind::Background => TitleArtKind::Background,
+        ArtKind::Logo => TitleArtKind::Logo,
+        ArtKind::Thumbnail(_) => TitleArtKind::Thumbnail,
+    }
+}
+
+/// The metric outcome of a failed Cinemeta request.
+fn fetch_outcome(error: &FetchError) -> CinemetaOutcome {
+    match error {
+        FetchError::Timeout(_) => CinemetaOutcome::Timeout,
+        FetchError::Status(status) if (300..400).contains(status) => CinemetaOutcome::RedirectRefused,
+        FetchError::Status(_) => CinemetaOutcome::HttpError,
+        FetchError::TooLarge(_) => CinemetaOutcome::TooLarge,
+        FetchError::Decode(_) => CinemetaOutcome::ParseError,
+        FetchError::Connect(reason) if reason.to_ascii_lowercase().contains("redirect") => {
+            CinemetaOutcome::RedirectRefused
+        }
+        FetchError::Connect(_) => CinemetaOutcome::Network,
     }
 }
 
@@ -555,7 +821,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_picture_host_whose_name_leads_to_this_machine_is_never_connected_to() {
-        let from = PictureFrom { mirror: Some("localhost".into()), plain: None };
+        let from = Allowed { hosts: &[], domains: PICTURE_HOSTS, mirror: Some("localhost".into()), plain: None };
         let url = Url::parse("https://localhost/poster.jpg").unwrap();
         assert!(from.allows(&url));
         let fetched = from.client().unwrap().get(&url, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await;
