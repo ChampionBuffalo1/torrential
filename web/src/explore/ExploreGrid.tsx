@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { titlePath } from "../router";
 import { Skeleton } from "../ui/Skeleton";
 import { TitleGrid } from "../titles/TitleGrid";
@@ -91,6 +92,40 @@ function SkeletonGrid({ count }: { count: number }) {
   );
 }
 
+function FooterSkeletonCard() {
+  return (
+    <div className="flex flex-col gap-2">
+      <Skeleton className="aspect-[2/3] w-full" />
+      <Skeleton className="h-2.5 w-full" />
+      <Skeleton className="h-2.5 w-[60%]" />
+    </div>
+  );
+}
+
+function LoadingFooter() {
+  return (
+    <div aria-live="polite" className="flex flex-col gap-[18px]">
+      <div aria-hidden="true" className="hidden grid-cols-6 gap-4 sm:grid">
+        {Array.from({ length: 6 }, (_, at) => (
+          <FooterSkeletonCard key={at} />
+        ))}
+      </div>
+      <div aria-hidden="true" className="grid grid-cols-3 gap-4 sm:hidden">
+        {Array.from({ length: 3 }, (_, at) => (
+          <FooterSkeletonCard key={at} />
+        ))}
+      </div>
+      <div role="status" className="flex items-center justify-center gap-2.5 text-[14px] text-soft">
+        <span
+          aria-hidden="true"
+          className="size-[1.125rem] shrink-0 animate-spin rounded-full border-2 border-rule border-t-action motion-reduce:animate-[spin_3s_linear_infinite]"
+        />
+        Loading more as you scroll
+      </div>
+    </div>
+  );
+}
+
 function ErrorState({ onRetry }: { onRetry: () => void }) {
   return (
     <section className="flex flex-col items-center gap-3.5 rounded-2xl bg-raised px-4 py-10 text-center inset-ring inset-ring-rule sm:px-6 sm:py-14">
@@ -139,27 +174,72 @@ function EmptyState({ filter, onApply }: { filter: ExploreFilter; onApply: (next
   );
 }
 
+function MoreError({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-center gap-3 text-[14px] text-soft">
+      <span>More titles did not load.</span>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-[0.625rem] bg-raised px-3.5 font-medium text-ink inset-ring inset-ring-rule hover:bg-white/5"
+      >
+        <RefreshIcon />
+        Try again
+      </button>
+    </div>
+  );
+}
+
 export function ExploreGrid({
   filter,
   state,
+  loadMore,
   retry,
+  retryMore,
   onApply,
 }: {
   filter: ExploreFilter;
   state: ExploreState;
+  loadMore: () => void;
   retry: () => void;
+  retryMore: () => void;
   onApply: (next: ExploreFilter) => void;
 }) {
+  const sentinel = useRef<HTMLDivElement>(null);
+  const hasMore = state.status === "ready" && state.items.length > 0 && state.nextCursor !== null && !state.truncated;
+
+  useEffect(() => {
+    if (!hasMore || state.loadingMore || state.moreError) return;
+    const target = sentinel.current;
+    if (!target || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMore();
+      },
+      { rootMargin: "600px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, state.loadingMore, state.moreError, loadMore]);
+
   if (state.status === "loading") return <SkeletonGrid count={12} />;
   if (state.status === "failed") return <ErrorState onRetry={retry} />;
   if (state.items.length === 0) return <EmptyState filter={filter} onApply={onApply} />;
 
   return (
-    <TitleGrid
-      titles={state.items}
-      label={exploreHeading(filter)}
-      hrefFor={(card) => titlePath(card.id, { from: "explore" })}
-      columns={6}
-    />
+    <>
+      <TitleGrid
+        titles={state.items}
+        label={exploreHeading(filter)}
+        hrefFor={(card) => titlePath(card.id, { from: "explore" })}
+        columns={6}
+      />
+      {state.loadingMore && <LoadingFooter />}
+      {state.moreError && !state.loadingMore && <MoreError onRetry={retryMore} />}
+      {!state.loadingMore && !state.moreError && state.nextCursor === null && (
+        <p className="text-center text-[14px] text-soft">That’s everything for these filters.</p>
+      )}
+      {hasMore && <div ref={sentinel} aria-hidden="true" className="h-px" />}
+    </>
   );
 }

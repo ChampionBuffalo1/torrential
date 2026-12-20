@@ -54,7 +54,7 @@ export function ExplorePage({ filter }: { filter: ExploreFilter }) {
   const catalog = useCatalog();
   const years = catalog.options?.years.length ? catalog.options.years : fallbackYears();
   const enabled = catalog.online !== false;
-  const { state, retry: retryExplore } = useExplore(filter, { enabled });
+  const { state, loadMore, retry: retryExplore, retryMore } = useExplore(filter, { enabled });
   const lookupsOff = catalog.online === false || state.offline;
 
   const apply = (next: ExploreFilter) => {
@@ -76,7 +76,14 @@ export function ExplorePage({ filter }: { filter: ExploreFilter }) {
           <GenreBrowse filter={filter} onChange={change} />
           <ExploreFilters filter={filter} years={years} onChange={change} onApply={apply} onOpenFilters={() => {}} />
           <h2 className="hidden text-[19px] font-semibold text-ink sm:block">{exploreHeading(filter)}</h2>
-          <ExploreGrid filter={filter} state={state} retry={retry} onApply={apply} />
+          <ExploreGrid
+            filter={filter}
+            state={state}
+            loadMore={loadMore}
+            retry={retry}
+            retryMore={retryMore}
+            onApply={apply}
+          />
         </main>
       )}
     </div>
