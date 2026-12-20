@@ -99,8 +99,7 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
   const admin = useUser().role === "admin";
   const active = listed(jobs).filter(isActive).length;
   const offline = link === "lost";
-  const onExplore =
-    current === "explore" || route.page === "explore" || (route.page === "title" && route.entry === "explore");
+  const onExplore = current === "explore" || route.page === "explore";
   const showExplore = catalog.online !== false;
   const item =
     "relative grid size-11 place-items-center rounded-[0.625rem] text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink";

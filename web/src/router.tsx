@@ -9,8 +9,8 @@ export type Route =
   | { page: "home"; query: string }
   /** Browsing the catalog with the filters its address names. */
   | { page: "explore"; filter: ExploreFilter }
-  /** `season` is the season shown, `sources` the film or episode whose sources are listed, and `entry` the page that led here. */
-  | { page: "title"; id: string; season: number | null; sources: string | null; entry: "default" | "explore" }
+  /** `season` is the season shown, and `sources` the film or episode whose sources are listed. */
+  | { page: "title"; id: string; season: number | null; sources: string | null }
   /** A film or an episode, or a series for its next episode. `source` pins one release. */
   | { page: "play"; video: string; source: string | null }
   | { page: "torrents"; query: string; everything: boolean }
@@ -54,7 +54,6 @@ export function parseRoute(href: string): Route {
       id: parts[1]!,
       season: number(query.get("season")),
       sources: sources && VIDEO_REF.test(sources) ? sources : null,
-      entry: query.get("from") === "explore" ? "explore" : "default",
     };
   }
   if (parts[0] === "play" && parts.length === 2 && VIDEO_REF.test(parts[1]!)) {
@@ -94,11 +93,10 @@ export function homePath(query = ""): string {
   return withQuery("/", new URLSearchParams(query ? { q: query } : {}));
 }
 
-export function titlePath(id: string, options: { season?: number; sources?: string; from?: "explore" } = {}): string {
+export function titlePath(id: string, options: { season?: number; sources?: string } = {}): string {
   const params = new URLSearchParams();
   if (options.season !== undefined) params.set("season", String(options.season));
   if (options.sources) params.set("sources", options.sources);
-  if (options.from === "explore") params.set("from", "explore");
   return withQuery(`/title/${id}`, params);
 }
 
