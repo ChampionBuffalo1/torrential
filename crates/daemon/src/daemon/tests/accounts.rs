@@ -641,8 +641,8 @@ async fn every_answer_says_nosniff_and_the_app_page_runs_only_its_own_scripts() 
         page.header("content-security-policy"),
         Some(
             "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; \
-             connect-src 'self'; font-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; \
-             form-action 'self'; frame-ancestors 'none'"
+             connect-src 'self'; font-src 'self'; frame-src https://www.youtube-nocookie.com; worker-src 'self' blob:; \
+             object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
         )
     );
     let login = mac_again(port).get("/login").await;
