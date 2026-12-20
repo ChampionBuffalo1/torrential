@@ -35,7 +35,7 @@ function App() {
   }, []);
   switch (route.page) {
     case "home":
-      return <Home query={route.query} />;
+      return <Home query={route.query} openSearch={route.openSearch} />;
     case "explore":
       return <ExplorePage filter={route.filter} />;
     case "title":

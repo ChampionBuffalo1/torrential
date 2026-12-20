@@ -70,7 +70,7 @@ const COLUMNS: Record<Columns, string> = {
   3: "grid-cols-[repeat(3,108px)] gap-x-3 sm:grid-cols-3",
   4: "grid-cols-[repeat(3,108px)] gap-x-3 min-[30rem]:grid-cols-4",
   5: "grid-cols-[repeat(3,108px)] gap-x-3 sm:grid-cols-5",
-  6: "grid-cols-[repeat(3,108px)] gap-x-3 sm:grid-cols-6",
+  6: "grid-cols-[repeat(3,108px)] gap-x-3 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6",
 };
 
 const WIDE = "grid-cols-2 gap-x-4 gap-y-6 min-[30rem]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5";

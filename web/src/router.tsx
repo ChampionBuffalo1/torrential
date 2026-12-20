@@ -6,7 +6,7 @@ import { TITLE_ID, VIDEO_REF } from "./lib/video";
 
 export type Route =
   /** Continue watching and the library, or with a query, the films and shows named like it. */
-  | { page: "home"; query: string }
+  | { page: "home"; query: string; openSearch: boolean }
   /** Browsing the catalog with the filters its address names. */
   | { page: "explore"; filter: ExploreFilter }
   /** `season` is the season shown, and `sources` the film or episode whose sources are listed. */
@@ -43,7 +43,9 @@ export function parseRoute(href: string): Route {
   const url = new URL(href, "http://torrential.test");
   const parts = url.pathname.split("/").filter(Boolean).map(decoded);
   const query = url.searchParams;
-  if (parts.length === 0) return { page: "home", query: query.get("q") ?? "" };
+  if (parts.length === 0) {
+    return { page: "home", query: query.get("q") ?? "", openSearch: query.get("search") === "1" };
+  }
   if (parts[0] === "explore" && parts.length === 1) {
     return { page: "explore", filter: parseExploreSearch(query) };
   }
@@ -89,8 +91,11 @@ function withQuery(path: string, params: URLSearchParams): string {
   return text ? `${path}?${text}` : path;
 }
 
-export function homePath(query = ""): string {
-  return withQuery("/", new URLSearchParams(query ? { q: query } : {}));
+export function homePath(query = "", options: { openSearch?: boolean } = {}): string {
+  const params = new URLSearchParams();
+  if (query) params.set("q", query);
+  if (options.openSearch) params.set("search", "1");
+  return withQuery("/", params);
 }
 
 export function titlePath(id: string, options: { season?: number; sources?: string } = {}): string {
