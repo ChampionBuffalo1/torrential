@@ -10,7 +10,7 @@ const CINEMETA: &str = "https://v3-cinemeta.strem.io/";
 const IMDB: &str = "https://v3.sg.media-imdb.com/";
 
 /// Each recorded answer: where it is asked for, and its fixture under `tests/fixtures`.
-const ANSWERS: [(&str, &str, &str); 19] = [
+const ANSWERS: [(&str, &str, &str); 21] = [
     (
         CINEMETA,
         "catalog/movie/top/search=night%20of%20the%20living%20dead.json",
@@ -32,6 +32,8 @@ const ANSWERS: [(&str, &str, &str); 19] = [
     (CINEMETA, "meta/series/tt0903747.json", "cinemeta/meta-series-tt0903747.json"),
     // Cinemeta answers a series asked for as a film with another film's name.
     (CINEMETA, "meta/movie/tt0903747.json", "cinemeta/meta-movie-tt0903747.json"),
+    (CINEMETA, "meta/movie/tt32547691.json", "cinemeta/meta-movie-tt32547691.json"),
+    (CINEMETA, "meta/series/tt32140872.json", "cinemeta/meta-series-tt32140872.json"),
     (IMDB, "suggestion/x/sintel.json", "imdb/suggestion-sintel.json"),
     (IMDB, "suggestion/x/breaking%20bad.json", "imdb/suggestion-breaking-bad.json"),
     (IMDB, "suggestion/x/big%20buck%20bunny.json", "imdb/suggestion-big-buck-bunny.json"),

@@ -196,6 +196,8 @@ has_aired: boolean, overview: string | null, thumbnail: boolean, season: number,
 
 export type Season = { number: number, episodes: Array<EpisodeInfo>, };
 
+export type ShowStatus = "continuing" | "ended";
+
 export type TitleDetails = { synopsis: string | null, genres: Array<string>, runtime_min: number | null, cast: Array<string>,
 /**
  * The countries the title is from, of those whose codes release names carry. Empty when it
@@ -205,7 +207,11 @@ countries: Array<Country>, art: Art,
 /**
  * Empty for a film. Season 0 holds specials.
  */
-seasons: Array<Season>, id: string, kind: Kind, name: string,
+seasons: Array<Season>, directors: Array<string>, writers: Array<string>, released: number | null, awards: string | null, status: ShowStatus | null, country_names: Array<string>,
+/**
+ * YouTube video IDs, in Cinemeta's order.
+ */
+trailers: Array<string>, tmdb_id: number | null, tvdb_id: number | null, id: string, kind: Kind, name: string,
 /**
  * A film's year, or the year a series began.
  */
@@ -299,7 +305,11 @@ countries: Array<Country>, art: Art,
 /**
  * Empty for a film. Season 0 holds specials.
  */
-seasons: Array<Season>, id: string, kind: Kind, name: string,
+seasons: Array<Season>, directors: Array<string>, writers: Array<string>, released: number | null, awards: string | null, status: ShowStatus | null, country_names: Array<string>,
+/**
+ * YouTube video IDs, in Cinemeta's order.
+ */
+trailers: Array<string>, tmdb_id: number | null, tvdb_id: number | null, id: string, kind: Kind, name: string,
 /**
  * A film's year, or the year a series began.
  */

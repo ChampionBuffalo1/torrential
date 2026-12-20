@@ -119,6 +119,15 @@ fn night() -> TitleDetails {
         countries: [Country::Us].into(),
         art: Art { poster: true, background: true, logo: true },
         seasons: Vec::new(),
+        directors: Vec::new(),
+        writers: Vec::new(),
+        released: None,
+        awards: None,
+        status: None,
+        country_names: Vec::new(),
+        trailers: Vec::new(),
+        tmdb_id: None,
+        tvdb_id: None,
     }
 }
 
@@ -132,6 +141,15 @@ fn remake() -> TitleDetails {
         countries: [Country::Us].into(),
         art: Art::default(),
         seasons: Vec::new(),
+        directors: Vec::new(),
+        writers: Vec::new(),
+        released: None,
+        awards: None,
+        status: None,
+        country_names: Vec::new(),
+        trailers: Vec::new(),
+        tmdb_id: None,
+        tvdb_id: None,
     }
 }
 
@@ -174,6 +192,15 @@ fn harbor_lights() -> TitleDetails {
         countries: [Country::Ie].into(),
         art: Art { poster: true, background: false, logo: false },
         seasons,
+        directors: Vec::new(),
+        writers: Vec::new(),
+        released: None,
+        awards: None,
+        status: None,
+        country_names: Vec::new(),
+        trailers: Vec::new(),
+        tmdb_id: None,
+        tvdb_id: None,
     }
 }
 

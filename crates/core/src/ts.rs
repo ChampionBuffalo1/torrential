@@ -94,6 +94,7 @@ pub fn declarations(cfg: &Config) -> Vec<String> {
         Art::decl(cfg),
         EpisodeInfoWire::decl(cfg),
         Season::decl(cfg),
+        ShowStatus::decl(cfg),
         TitleDetails::decl(cfg),
         CatalogItem::decl(cfg),
         CatalogPage::decl(cfg),

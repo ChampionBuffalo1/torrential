@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use torrential_core::catalog::Episode;
-use torrential_core::catalog::{Countries, Country};
+use torrential_core::catalog::{Countries, Country, ShowStatus};
 use torrential_core::{ArtKind, ErrorCode, Kind, TitleCard, TitleId};
 use torrential_search::catalog::{Catalog, CatalogConfig, ImageFormat};
 
@@ -159,6 +159,8 @@ fn recorded(base: &str) -> Vec<(&'static str, Reply)> {
         ("/meta/series/tt1727587.json", answer(base, "cinemeta/meta-series-tt1727587.json")),
         ("/meta/series/tt0903747.json", answer(base, "cinemeta/meta-series-tt0903747.json")),
         ("/meta/movie/tt0903747.json", answer(base, "cinemeta/meta-movie-tt0903747.json")),
+        ("/meta/movie/tt32547691.json", answer(base, "cinemeta/meta-movie-tt32547691.json")),
+        ("/meta/series/tt32140872.json", answer(base, "cinemeta/meta-series-tt32140872.json")),
         ("/images/poster/small/", ok(fixture(POSTER))),
         ("/amazon/images/", ok(fixture(POSTER))),
     ]
@@ -340,6 +342,14 @@ async fn a_films_details_read_as_cinemeta_describes_it() {
     assert_eq!(film.synopsis.as_deref().map(|s| &s[..45]), Some("A ragtag group of Pennsylvanians barricade th"));
     assert_eq!((film.art.poster, film.art.background, film.art.logo), (true, true, true));
     assert_eq!(film.seasons, []);
+    assert_eq!(film.directors, ["George A. Romero"]);
+    assert_eq!(film.writers, ["John A. Russo", "George A. Romero"]);
+    assert_eq!(film.released, Some(-39_225_600));
+    assert_eq!(film.awards.as_deref(), Some("7 wins"));
+    assert_eq!(film.status, None);
+    assert_eq!(film.country_names, ["United States"]);
+    assert_eq!(film.trailers, ["DIuI6T48Sj0", "V5XwrRFP7Zw"]);
+    assert_eq!((film.tmdb_id, film.tvdb_id), (Some(10331), None));
     assert_eq!(
         server.asked(),
         ["/meta/series/tt0063350.json", "/meta/movie/tt0063350.json"],
@@ -353,6 +363,38 @@ async fn a_films_details_read_as_cinemeta_describes_it() {
     assert_eq!(short.countries, Countries::default(), "the Netherlands has no code in release names");
     assert_eq!(catalog.title(&id(NOTLD)).await.unwrap(), film, "kept");
     assert_eq!(server.asked().len(), 4, "a kept film is not asked for again");
+}
+
+#[tokio::test]
+async fn a_film_details_carry_its_credits_release_awards_and_ids() {
+    let server = Server::recorded().await;
+    let film = server.catalog(true, None).title(&id("tt32547691")).await.unwrap();
+    assert_eq!(film.directors, ["Anthony Maras"]);
+    assert_eq!(film.writers, ["David Haig", "Anthony Maras"]);
+    assert_eq!(film.released, Some(1_780_012_800));
+    assert_eq!(film.awards.as_deref(), Some("1 win"));
+    assert_eq!(film.status, None);
+    assert_eq!(film.country_names, ["United Kingdom", "France", "United States"]);
+    assert_eq!(
+        film.trailers,
+        ["jjdOSchcobk", "EBh1LGRwiis", "urSij5ZVhBc", "xcPgrKoXe_c", "_gQwG9Xi13g", "zdM4tdLQBg0"]
+    );
+    assert_eq!((film.tmdb_id, film.tvdb_id), (Some(1318413), None));
+}
+
+#[tokio::test]
+async fn a_series_details_carry_its_credits_status_country_trailer_and_ids() {
+    let server = Server::recorded().await;
+    let series = server.catalog(true, None).title(&id("tt32140872")).await.unwrap();
+    assert_eq!(series.cast, ["Rhys Ifans", "Anna Maxwell Martin", "Agnes O'Casey"]);
+    assert_eq!(series.directors, Vec::<String>::new());
+    assert_eq!(series.writers, ["Ronald D. Moore", "Ben Nedivi", "Matt Wolpert"]);
+    assert_eq!(series.released, Some(1_780_012_800));
+    assert_eq!(series.awards, None);
+    assert_eq!(series.status, Some(ShowStatus::Continuing));
+    assert_eq!(series.country_names, ["United States"]);
+    assert_eq!(series.trailers, ["V-yAMs307W4"]);
+    assert_eq!((series.tmdb_id, series.tvdb_id), (Some(252107), Some(449146)));
 }
 
 #[tokio::test]
