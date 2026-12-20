@@ -83,7 +83,7 @@ function SavedSkeleton() {
       <div className="flex min-h-8 items-center">
         <Skeleton className="h-5 w-24" />
       </div>
-      <div className="grid grid-cols-[repeat(3,108px)] gap-3 sm:grid-cols-6 sm:gap-x-4 sm:gap-y-6">
+      <div className="grid grid-cols-[repeat(3,108px)] gap-3 sm:grid-cols-4 sm:gap-x-4 sm:gap-y-6 lg:grid-cols-5 xl:grid-cols-6">
         {Array.from({ length: 6 }, (_, at) => (
           <div key={at} className="flex flex-col gap-2">
             <Skeleton className="aspect-2/3 w-full" />
