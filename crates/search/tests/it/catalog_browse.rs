@@ -704,7 +704,7 @@ async fn filtered_scans_fetch_pages_with_bounded_concurrency() {
                 .map(|n| format!(r#"{{"id":"tt{:07}","type":"{slug}","name":"Film {n}","releaseInfo":"2020","genres":["Action"]}}"#, 2_000_000 + n))
                 .collect();
             Reply::ok(format!(r#"{{"metas":[{}],"hasMore":true}}"#, rows.join(",")).into_bytes())
-                .delayed(Duration::from_millis(80))
+                .delayed(Duration::from_millis(40))
         })
         .await;
         let catalog = server.catalog(true, None);
@@ -822,7 +822,7 @@ async fn concurrent_identical_pages_share_one_upstream_fetch() {
     let server = Server::start(move |_, path| {
         if path == "/catalog/movie/top.json" {
             route_hits.fetch_add(1, Ordering::SeqCst);
-            Reply::ok(fixture("catalog-movie-top.json")).delayed(Duration::from_millis(150))
+            Reply::ok(fixture("catalog-movie-top.json")).delayed(Duration::from_millis(50))
         } else {
             Reply::status(404)
         }

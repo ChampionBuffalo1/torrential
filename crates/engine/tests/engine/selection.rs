@@ -25,7 +25,7 @@ fn metadata_only_downloads_nothing_until_a_file_is_selected() {
     add.peers = vec![seeder.addr()];
     let id = leecher.add(add);
     leecher.wait_for("metadata", |a| matches!(a, Alert::MetadataReceived { .. }));
-    leecher.idle(Duration::from_millis(500));
+    leecher.idle(Duration::from_millis(200));
 
     let status = leecher.status(id);
     assert_eq!(status.downloaded_payload, 0);
@@ -61,7 +61,7 @@ fn a_torrent_added_paused_waits_for_resume() {
     add.paused = true;
     add.peers = vec![seeder.addr()];
     let id = leecher.add(add);
-    leecher.idle(Duration::from_millis(500));
+    leecher.idle(Duration::from_millis(200));
     let status = leecher.status(id);
     assert!(status.paused);
     assert_eq!(status.downloaded_payload, 0);

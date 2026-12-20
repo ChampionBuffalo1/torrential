@@ -17,7 +17,7 @@ fn resume_data_restarts_a_dropped_session_without_a_full_recheck() {
     let mut first = Node::new(Config::loopback());
     let mut add = AddTorrent::new(TorrentSource::Metainfo(torrent.clone()), download.path());
     add.peers = vec![seeder.addr()];
-    let id = first.add_slowly(add, 64 * 1024);
+    let id = first.add_slowly(add, 256 * 1024);
     first
         .wait_until("some verified pieces", |s| s.status(id).unwrap().progress.verified_selected_bytes() >= 128 * 1024);
     let saved = first.status(id).progress.verified_selected_bytes();

@@ -4,7 +4,7 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use torrential_core::error::Details;
 use torrential_core::{Error, ErrorCode};
@@ -15,6 +15,9 @@ use torrential_daemon::env::{Agent, Env};
 use torrential_daemon::paths::Paths;
 
 const START_WITHIN: Duration = Duration::from_secs(10);
+/// How long a newly launched engine that found another one holding the state folder waits for
+/// that holder to answer before saying it cannot reach it.
+const HOLDER_WITHIN: Duration = Duration::from_secs(2);
 const MAX_LOG: u64 = 10 * 1024 * 1024;
 
 pub enum Blocked {
@@ -99,14 +102,25 @@ pub fn start(paths: &Paths, env: &Env) -> Result<Conn, Error> {
         Ok(pid) if status.success() => pid,
         _ => return Err(unavailable(format!("the engine launcher failed: {}", out.trim()))),
     };
+    let mut holder_since: Option<Instant> = None;
     let started = connect::poll(START_WITHIN, || {
         if let Some(conn) = connect::existing(paths, env)? {
             return Ok(Some(conn));
         }
-        if !torrential_daemon::process::alive(pid)
-            && let Some(recorded) = paths.recorded_startup_error()
-        {
+        let exited = !torrential_daemon::process::alive(pid);
+        if exited && let Some(recorded) = paths.recorded_startup_error() {
             return Err(recorded.unwrap_or_else(|_| unavailable("the engine failed to start".into())));
+        }
+        if exited
+            && let Some(holder) = OwnerLock::holder(&paths.lock()).filter(|holder| *holder != pid)
+            && holder_since.get_or_insert_with(Instant::now).elapsed() >= HOLDER_WITHIN
+        {
+            return Err(Error::new(
+                ErrorCode::DaemonUnavailable,
+                format!("another engine (pid {holder}) holds {} and does not answer", paths.state.display()),
+            )
+            .with_hint("stop it, then run the command again")
+            .with_next("torrential engine stop"));
         }
         Ok(None)
     })?;

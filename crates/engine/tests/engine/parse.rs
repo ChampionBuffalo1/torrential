@@ -162,7 +162,7 @@ fn every_interface_reports_its_address_and_scope() {
         ..Config::loopback()
     })
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(1);
     let mut addresses = Vec::new();
     while Instant::now() < deadline {
         let alerts = session.wait_alerts(Duration::from_millis(100)).expect("every alert converts");

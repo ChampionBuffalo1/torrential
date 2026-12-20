@@ -35,6 +35,10 @@ pub const SAVE_RESUME_EVERY: &str = "TORRENTIAL_TEST_SAVE_RESUME_EVERY";
 pub const STALL_AFTER: &str = "TORRENTIAL_TEST_STALL_AFTER";
 /// How long a title play waits for a file list and for its first bytes.
 pub const TITLE_WAIT: &str = "TORRENTIAL_TEST_TITLE_WAIT";
+/// How long a connection may take to send a whole HTTP request.
+pub const REQUEST_WAIT: &str = "TORRENTIAL_TEST_REQUEST_WAIT";
+/// How long a Turnstile check waits for Cloudflare.
+pub const TURNSTILE_WAIT: &str = "TORRENTIAL_TEST_TURNSTILE_WAIT";
 /// The port the engine serves the web app and players on.
 pub const HTTP_PORT: &str = "TORRENTIAL_TEST_HTTP_PORT";
 /// `name=url` pairs that replace the search sources' addresses.

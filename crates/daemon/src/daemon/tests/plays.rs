@@ -198,7 +198,7 @@ async fn a_play_no_one_streams_pauses_and_streaming_it_again_resumes_it_but_a_sa
     };
 
     let watching = stream(Player::connect(&h).await, path.clone());
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
     let downloading = ["night_of_the_living_dead", "film"].map(|name| (name.to_string(), "downloading"));
     assert_eq!(h.named_states().await, downloading, "someone streams the film");
 
@@ -443,7 +443,7 @@ async fn resume_all_starts_the_idle_clock_again_for_the_plays_it_resumes() {
     }
 
     assert!(matches!(h.ask(Request::Resume { refs: vec![], all: true }).await, Response::Changed { .. }));
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(h.states().await, ["downloading"]);
 }
 
@@ -831,7 +831,7 @@ async fn the_engine_answers_while_the_plays_folder_does_not() {
     let film = torrent(0x37, "film", &[("film.mp4", GIB)]);
     h.play_web(&film).await;
     let _stalled = h.disk.stall(h.plays(), h.dir.path().join("stall"));
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let status = tokio::time::timeout(Duration::from_millis(500), h.status()).await;
     assert_eq!(status.map(|jobs| jobs.len()), Ok(1), "status answers while the plays folder does not");
 }

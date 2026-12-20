@@ -14,7 +14,7 @@ fn a_wanted_range_is_written_before_most_of_the_file() {
     let fixture = Fixture::new("film", &[("film.mkv", 2 * MIB)], 61);
     let torrent = fixture.torrent(TorrentFormat::V1);
     let mut seeder =
-        Node::new(Config { upload: UploadPolicy::Capped(rate(256 * 1024).unwrap()), ..Config::loopback() });
+        Node::new(Config { upload: UploadPolicy::Capped(rate(1024 * 1024).unwrap()), ..Config::loopback() });
     seeder.seed(&torrent, fixture.save_path());
 
     let mut leecher = Node::new(Config::loopback());
@@ -44,7 +44,7 @@ fn the_written_pieces_of_a_file_are_counted_without_asking_for_any() {
     let fixture = Fixture::new("film", &files, 62);
     let torrent = fixture.torrent(TorrentFormat::V1);
     let mut seeder =
-        Node::new(Config { upload: UploadPolicy::Capped(rate(256 * 1024).unwrap()), ..Config::loopback() });
+        Node::new(Config { upload: UploadPolicy::Capped(rate(1024 * 1024).unwrap()), ..Config::loopback() });
     seeder.seed(&torrent, fixture.save_path());
 
     let mut leecher = Node::new(Config::loopback());

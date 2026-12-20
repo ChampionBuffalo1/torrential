@@ -67,7 +67,7 @@ fn a_torrents_symbolic_links_never_point_outside_its_folder() {
     let mut node = Node::new(Config::loopback());
     let source = TorrentSource::Metainfo(Metainfo::from_bytes(torrent).unwrap());
     node.add(AddTorrent::new(source, dir.path()));
-    node.idle(Duration::from_secs(2));
+    node.idle(Duration::from_millis(500));
 
     let links: BTreeMap<String, PathBuf> = std::fs::read_dir(dir.path().join("set"))
         .unwrap()

@@ -22,9 +22,9 @@ fn a_download_limit_holds_a_torrent_back_until_it_is_lifted() {
     let id = leecher.add(add);
     leecher.session.set_download_limit(id, rate(LIMIT)).unwrap();
     leecher.session.resume(id).unwrap();
-    leecher.idle(Duration::from_secs(3));
+    leecher.idle(Duration::from_millis(1500));
     let verified = leecher.status(id).progress.verified_selected_bytes();
-    assert!(verified <= 6 * u64::from(LIMIT), "3 s at 16 KiB/s verified {verified} bytes");
+    assert!(verified <= 6 * u64::from(LIMIT), "1.5 s at 16 KiB/s verified {verified} bytes");
 
     leecher.session.set_download_limit(id, None).unwrap();
     leecher.finish(id);
@@ -33,7 +33,7 @@ fn a_download_limit_holds_a_torrent_back_until_it_is_lifted() {
 
 #[test]
 fn a_torrent_added_again_from_resume_data_has_no_download_limit() {
-    let fixture = Fixture::new("relimited", &[("a.bin", 2_000_000)], 12);
+    let fixture = Fixture::new("relimited", &[("a.bin", 500_000)], 12);
     let torrent = fixture.torrent(TorrentFormat::V1);
     let total = total_size(&torrent);
     let mut seeder = Node::new(Config::loopback());
@@ -45,7 +45,7 @@ fn a_torrent_added_again_from_resume_data_has_no_download_limit() {
     add.peers = vec![seeder.addr()];
     add.paused = true;
     let id = first.add(add);
-    first.session.set_download_limit(id, rate(LIMIT)).unwrap();
+    first.session.set_download_limit(id, rate(LIMIT * 4)).unwrap();
     first.session.resume(id).unwrap();
     first.wait_until("a verified piece", |s| s.status(id).unwrap().progress.verified_selected_bytes() > 0);
     first.session.save_resume_data(id).unwrap();

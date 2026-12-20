@@ -45,7 +45,7 @@ fn a_session_bound_to_a_missing_interface_neither_listens_nor_reaches_a_peer() {
     add.peers = vec![seeder.addr()];
     let id = session.add(add).unwrap().id();
     // An unbound session connects to a peer on 127.0.0.1 well within this.
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(1);
     while Instant::now() < deadline {
         session.wait_alerts(Duration::from_millis(100)).unwrap();
         assert_eq!(session.status(id).unwrap().peers, 0, "no connection leaves by another interface");

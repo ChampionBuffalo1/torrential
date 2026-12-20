@@ -27,6 +27,8 @@ pub struct Turnstile {
     pub secret_key: String,
     /// Where a test checks them instead of Cloudflare.
     pub siteverify: Option<String>,
+    /// How long a test check may wait instead of the five seconds Cloudflare has.
+    pub siteverify_wait: Option<Duration>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -115,6 +117,7 @@ impl Env {
                 site_key: site_key.to_string(),
                 secret_key: secret_key.to_string(),
                 siteverify: self.test().and_then(|test| test.var(hooks::TURNSTILE_ENDPOINT)).map(str::to_string),
+                siteverify_wait: self.test().and_then(|test| test.duration(hooks::TURNSTILE_WAIT)),
             })),
         }
     }

@@ -46,6 +46,7 @@ pub struct Span {
 pub struct IntroDb {
     http: Http,
     base: Url,
+    within: Duration,
 }
 
 #[derive(Deserialize)]
@@ -78,8 +79,14 @@ impl Submitted {
 impl IntroDb {
     /// Fails with `usage` when `base` is not a URL.
     pub fn new(base: &str) -> Result<IntroDb, Error> {
+        Self::with_timeout(base, WITHIN)
+    }
+
+    /// For tests that need a short timeout instead of the player's eight seconds.
+    #[doc(hidden)]
+    pub fn with_timeout(base: &str, within: Duration) -> Result<IntroDb, Error> {
         let http = Http::named(BROWSER).map_err(|e| Error::internal(format!("cannot build the HTTP client: {e}")))?;
-        Ok(IntroDb { http, base: endpoint(base, "introdb")? })
+        Ok(IntroDb { http, base: endpoint(base, "introdb")?, within })
     }
 
     /// Fails with why, when IntroDB did not answer in time or sent something unreadable.
@@ -105,7 +112,7 @@ impl IntroDb {
                 }
             }
         }
-        let body = match self.http.get(&url, LARGEST_REPLY, Instant::now() + WITHIN).await {
+        let body = match self.http.get(&url, LARGEST_REPLY, Instant::now() + self.within).await {
             Ok(body) => body,
             Err(error) => {
                 let outcome = match &error {

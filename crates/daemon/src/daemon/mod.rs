@@ -238,6 +238,8 @@ pub struct Listen<'a> {
     pub telemetry: crate::config::Telemetry,
     pub turnstile: Option<crate::env::Turnstile>,
     pub turnstile_appearance: crate::config::Appearance,
+    /// How long a connection may take to send a whole request; tests shorten it.
+    pub request_wait: Option<Duration>,
     /// Where the internal Prometheus endpoint listens, or `None` when it is off.
     pub metrics: Option<std::net::SocketAddr>,
 }
@@ -272,6 +274,7 @@ pub fn start(
         .map_err(|e| Error::internal(format!("cannot listen for players and the web app: {e}")))?;
     let http_port =
         players.local_addr().map_err(|e| Error::internal(format!("cannot read the player port: {e}")))?.port();
+    let request_wait = listen.request_wait.unwrap_or(http::REQUEST_WAIT);
     Access { port: http_port, token: gate.local_token() }
         .write(listen.access)
         .map_err(|e| Error::new(ErrorCode::StateCorrupt, format!("cannot write {}: {e}", listen.access.display())))?;
@@ -306,6 +309,7 @@ pub fn start(
         version,
         preferences: ports.preferences,
         http_port,
+        request_wait,
         web: web::State::new(ports.subtitles, ports.segments),
         media: media::State::new(ports.ffmpeg),
         titles: titles::Titles::new(ports.catalog, shelf, watch_time, timing, ctx.clone()),
@@ -461,6 +465,7 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             telemetry: settings.telemetry,
             turnstile,
             turnstile_appearance: settings.turnstile.appearance,
+            request_wait: test.and_then(|test| test.duration(hooks::REQUEST_WAIT)),
             metrics: settings.metrics.listen,
         };
         let running = start(&tokio::runtime::Handle::current(), &db, ports, config, timing, version.clone(), listen)?;

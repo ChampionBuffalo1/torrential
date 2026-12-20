@@ -40,7 +40,7 @@ const STALL: Duration = Duration::from_secs(5 * 60);
 const RETRY: Duration = Duration::from_secs(2);
 /// How long a connection may take to send a whole request, counted from the end of the last
 /// answer. One that sends none in that time closes, so idle sockets cannot pile up.
-const REQUEST_WAIT: Duration = Duration::from_secs(10);
+pub(super) const REQUEST_WAIT: Duration = Duration::from_secs(10);
 /// Connections from one address of the home network that no request has shown a session's cookie
 /// or a cast grant on yet. A browser opens six at most to one site.
 const STRANGERS_PER_ADDRESS: usize = 16;
@@ -574,7 +574,7 @@ impl Connection<'_> {
 
     async fn serve(mut self) -> io::Result<()> {
         loop {
-            let by = tokio::time::Instant::now() + REQUEST_WAIT;
+            let by = tokio::time::Instant::now() + self.ctx.request_wait;
             let keep_alive = match self.read_head(by).await? {
                 None => return Ok(()),
                 Some(Head::Refused(status)) => {

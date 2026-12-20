@@ -44,8 +44,11 @@ fn status_starts_an_engine_that_outlives_the_call() {
     let lock =
         std::fs::read_to_string(home.state().join(if cfg!(windows) { "engine.pid" } else { "engine.lock" })).unwrap();
     assert_eq!(lock.trim(), pid.to_string());
-    let log = std::fs::read_to_string(home.state().join("engine.log")).unwrap();
-    assert!(log.contains(&format!("started, pid {pid}")), "{log}");
+    let log_path = home.state().join("engine.log");
+    let started = format!("started, pid {pid}");
+    eventually("the engine logged its start", Duration::from_secs(5), || {
+        std::fs::read_to_string(&log_path).is_ok_and(|log| log.contains(&started))
+    });
 }
 
 #[test]
@@ -99,7 +102,7 @@ fn a_command_waits_for_the_login_service_to_start_the_engine_it_replaces() {
     let (started, restarted) = std::sync::mpsc::channel();
     let systemd = std::thread::spawn(move || {
         let exited = old.wait().unwrap().code();
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(150));
         let mut next = next.spawn().unwrap();
         started.send(next.id() as i32).unwrap();
         next.wait().unwrap();
@@ -739,7 +742,7 @@ fn wait_follows_a_download_again_when_the_engine_comes_back() {
     let home = Home::new().with(hooks::ENGINE, "fake").with(hooks::FAKE_RATE, "1MiB");
     assert_eq!(home.run(&["get", &magnet(10 << 30), "--dir", &home.dl()]).code, 0);
     let (pid, _) = home.engine().unwrap();
-    let wait = home.start(&["wait", "9b5212", "--timeout", "8s", "--json"]);
+    let wait = home.start(&["wait", "9b5212", "--timeout", "3s", "--json"]);
 
     kill(pid);
     eventually("the killed engine is gone", Duration::from_secs(5), || !alive(pid));

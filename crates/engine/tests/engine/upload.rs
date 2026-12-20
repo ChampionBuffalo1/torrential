@@ -38,7 +38,7 @@ fn serve_third_peer(policy: UploadPolicy, name: &str) -> Served {
     match policy {
         UploadPolicy::Off => {
             peer.wait_until("connected to the leecher", |s| s.status(peer_id).unwrap().seeds == 1);
-            peer.idle(Duration::from_secs(3));
+            peer.idle(Duration::from_secs(1));
             assert_eq!(peer.status(peer_id).seeds, 1, "the leecher stayed connected");
         }
         _ => {

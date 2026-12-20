@@ -23,7 +23,7 @@ fn slices_fill_as_pieces_arrive_and_skipped_files_stay_unwanted() {
     let mut add = AddTorrent::new(TorrentSource::Metainfo(torrent.clone()), download.path());
     add.files = FileSelection::Only([FileIndex::new(0), FileIndex::new(2)].into());
     add.peers = vec![seeder.addr()];
-    let id = leecher.add_slowly(add, 192 * 1024);
+    let id = leecher.add_slowly(add, 512 * 1024);
     let slices = |leecher: &Node| leecher.session.piece_slices(id, 64).unwrap();
     let piece = |selected, verified| SelectedPieces { selected, verified };
 

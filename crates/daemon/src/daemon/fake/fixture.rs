@@ -289,12 +289,12 @@ pub fn search(now: i64) -> Search {
         });
     }
     let script = vec![
-        Source::answers("linuxtracker", 200),
-        Source::answers("archive.org", 450),
-        Source::fails("apibay", 600, SourceOutcome::Http { status: 503 }),
-        Source::answers("knaben", 800),
-        Source::answers("torrents-csv", 1_150),
-        Source::fails("nyaa", 1_500, SourceOutcome::Timeout),
+        Source::answers("linuxtracker", 20),
+        Source::answers("archive.org", 45),
+        Source::fails("apibay", 60, SourceOutcome::Http { status: 503 }),
+        Source::answers("knaben", 80),
+        Source::answers("torrents-csv", 115),
+        Source::fails("nyaa", 150, SourceOutcome::Timeout),
     ];
     Search::scripted(catalog, script, torrents)
 }

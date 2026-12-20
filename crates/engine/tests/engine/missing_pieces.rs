@@ -34,7 +34,7 @@ fn pieces_no_connected_peer_has_are_missing_without_a_source() {
     let stranded = MissingPieces { missing: 32, unavailable: 32 };
     assert_eq!(leecher.session.missing_pieces(id).unwrap(), stranded, "the only peer has none of c.bin");
 
-    let mut slow = Node::new(Config { upload: UploadPolicy::Capped(rate(128 * 1024).unwrap()), ..Config::loopback() });
+    let mut slow = Node::new(Config { upload: UploadPolicy::Capped(rate(1024 * 1024).unwrap()), ..Config::loopback() });
     slow.seed(&torrent, fixture.save_path());
     leecher.session.connect_peer(id, slow.addr()).unwrap();
     leecher.wait_until("a seeder with c.bin", |s| s.missing_pieces(id).unwrap().unavailable == 0);

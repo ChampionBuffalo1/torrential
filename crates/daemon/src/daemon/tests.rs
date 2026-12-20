@@ -109,6 +109,8 @@ struct Outside {
     branding: crate::config::Branding,
     /// Prowlarr's key, from the variable `prowlarr.api_key_env` names.
     prowlarr_key: Option<String>,
+    /// How long a connection may take to send a whole request; None uses the engine's ten seconds.
+    request_wait: Option<Duration>,
 }
 
 impl Default for Outside {
@@ -133,6 +135,7 @@ impl Default for Outside {
             turnstile_appearance: crate::config::Appearance::default(),
             branding: crate::config::Branding::default(),
             prowlarr_key: None,
+            request_wait: None,
         }
     }
 }
@@ -266,6 +269,7 @@ impl Harness {
             telemetry: Default::default(),
             turnstile: outside.turnstile.clone(),
             turnstile_appearance: outside.turnstile_appearance,
+            request_wait: outside.request_wait,
             metrics: None,
         };
         let running =

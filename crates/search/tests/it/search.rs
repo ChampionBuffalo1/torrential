@@ -225,11 +225,11 @@ async fn a_response_that_never_starts_is_retried_once() {
 
 #[tokio::test]
 async fn a_short_budget_waits_for_its_only_request() {
-    let slow = Reply { delay: Duration::from_millis(750), ..ok(fixture("apibay/q.php-ubuntu.json")) };
+    let slow = Reply { delay: Duration::from_millis(200), ..ok(fixture("apibay/q.php-ubuntu.json")) };
     let server = Server::start(vec![("/apibay/", vec![slow])]).await;
     let search = Search::new(&server.config(&["apibay"]), ResultCache::new()).unwrap();
     let mut q = query("ubuntu", &["apibay"]);
-    q.timeout_ms = 1200;
+    q.timeout_ms = 500;
 
     let result = search.search(&q).await.unwrap();
 
@@ -559,7 +559,7 @@ async fn a_title_searches_each_of_its_queries_and_reports_each_source_that_lists
     let bluray = row('a', "Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP", 40, 6_000_000_000);
     let dated = format!("[{bluray},{}]", row('b', "Night of the Living Dead (1990) 1080p BluRay", 90, 9_000_000_000));
     let yearless = format!("[{bluray},{}]", row('c', "Night.of.the.Living.Dead.720p.WEB.x264", 12, 2_000_000_000));
-    let late = |body: String| Reply { delay: Duration::from_millis(300), ..ok(body.into_bytes()) };
+    let late = |body: String| Reply { delay: Duration::from_millis(100), ..ok(body.into_bytes()) };
     let server = Server::start(vec![
         ("/apibay/q.php?q=night%20of%20the%20living%20dead%201968&", vec![ok(dated.into_bytes())]),
         ("/apibay/q.php?q=night%20of%20the%20living%20dead&", vec![late(yearless)]),
