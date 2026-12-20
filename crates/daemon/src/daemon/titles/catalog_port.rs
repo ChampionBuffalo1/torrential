@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use torrential_core::catalog::Country;
 use torrential_core::catalog::Episode;
-use torrential_core::catalog::{CatalogItem, CatalogPage, CatalogSort, CatalogType, YearRange};
+use torrential_core::catalog::{CatalogItem, CatalogPage, CatalogSort, CatalogType};
 use torrential_core::title::normalized;
 use torrential_core::{Art, ArtKind, EpisodeInfo, Error, ErrorCode, Kind, Season, TitleCard, TitleDetails, TitleId};
 use torrential_search::catalog::{BrowseRequest, Catalog, CatalogConfig, ImageFormat, Picture};
@@ -247,33 +247,36 @@ impl Fake {
             CatalogType::Shows => &[Kind::Series],
         };
         let current = torrential_search::catalog::current_year();
+        let wanted_year = match request.sort {
+            CatalogSort::New => Some(request.year.unwrap_or(current)),
+            _ => request.year,
+        };
         let min_rating = request.min_rating.filter(|rating| *rating > 0.0);
         let mut per_kind: Vec<Vec<CatalogItem>> = kinds
             .iter()
             .map(|&kind| {
-                let oldest = match kind {
-                    Kind::Film => torrential_search::catalog::OLDEST_YEAR,
-                    Kind::Series => torrential_search::catalog::SERIES_OLDEST_YEAR,
-                };
-                let wanted_years: Option<YearRange> = match (request.sort, request.year) {
-                    (CatalogSort::New, Some(range)) => {
-                        let from = range.from().max(oldest);
-                        let to = range.to().min(current);
-                        (from <= to).then(|| YearRange::new(from, to, oldest, current).expect("clamped"))
-                    }
-                    (CatalogSort::New, None) => Some(YearRange::new(current, current, oldest, current).expect("year")),
-                    (_, range) => range,
-                };
                 let mut items: Vec<CatalogItem> = self
                     .titles
                     .iter()
                     .filter(|title| title.card.kind == kind)
+                    .filter(|_| {
+                        if request.sort == CatalogSort::New
+                            && let Some(year) = request.year
+                        {
+                            let oldest = match kind {
+                                Kind::Film => torrential_search::catalog::OLDEST_YEAR,
+                                Kind::Series => torrential_search::catalog::SERIES_OLDEST_YEAR,
+                            };
+                            if !(oldest..=current).contains(&year) {
+                                return false;
+                            }
+                        }
+                        true
+                    })
                     .filter(|title| {
                         genre.is_none_or(|genre| title.genres.iter().any(|listed| listed.eq_ignore_ascii_case(genre)))
                     })
-                    .filter(|title| {
-                        wanted_years.is_none_or(|range| title.card.year.is_some_and(|year| range.contains(year)))
-                    })
+                    .filter(|title| wanted_year.is_none_or(|year| title.card.year == Some(year)))
                     .filter(|title| min_rating.is_none_or(|min| title.card.rating.is_some_and(|rating| rating >= min)))
                     .map(|title| CatalogItem { card: title.card.clone(), genres: title.genres.clone() })
                     .collect();

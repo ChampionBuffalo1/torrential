@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
-use torrential_core::catalog::{CatalogItem, CatalogPage, CatalogSort, CatalogType, YearRange};
+use torrential_core::catalog::{CatalogItem, CatalogPage, CatalogSort, CatalogType};
 use torrential_core::metrics::{self, CatalogBrowseOutcome, CatalogCacheEvent, CatalogFetchOutcome, CatalogStream};
 use torrential_core::{Error, ErrorCode, Kind, TitleId};
 use url::Url;
@@ -71,7 +71,7 @@ pub struct BrowseRequest {
     pub kind: CatalogType,
     pub sort: CatalogSort,
     pub genre: Option<String>,
-    pub year: Option<YearRange>,
+    pub year: Option<u16>,
     pub min_rating: Option<f32>,
     pub cursor: Option<String>,
 }
@@ -593,16 +593,14 @@ fn plan(request: &BrowseRequest) -> Result<Plan, Error> {
     };
     let current = current_year();
     let year = match request.year {
-        Some(range) => match YearRange::new(range.from(), range.to(), OLDEST_YEAR, current) {
-            Some(range) => Some(range),
-            None => {
-                return Err(Error::new(
-                    ErrorCode::Usage,
-                    format!("year range {}-{} is not within {OLDEST_YEAR} to {current}", range.from(), range.to()),
-                )
-                .with_hint(format!("use a year or range from {OLDEST_YEAR} to {current}")));
-            }
-        },
+        Some(year) if (OLDEST_YEAR..=current).contains(&year) => Some(year),
+        Some(year) => {
+            return Err(Error::new(
+                ErrorCode::Usage,
+                format!("year {year} is not a year from {OLDEST_YEAR} to {current}"),
+            )
+            .with_hint(format!("use a year from {OLDEST_YEAR} to {current}")));
+        }
         None => None,
     };
     let min_rating = match request.min_rating {
@@ -621,7 +619,7 @@ struct Plan {
     kinds: Vec<Kind>,
     sort: CatalogSort,
     genre: Option<String>,
-    year: Option<YearRange>,
+    year: Option<u16>,
     min_rating: Option<f32>,
     q: String,
 }
@@ -630,7 +628,7 @@ fn query_hash(
     kind: CatalogType,
     sort: CatalogSort,
     genre: Option<&str>,
-    year: Option<YearRange>,
+    year: Option<u16>,
     min_rating: Option<f32>,
 ) -> String {
     let kind = match kind {
@@ -644,11 +642,7 @@ fn query_hash(
         CatalogSort::New => "new",
     };
     let genre = genre.unwrap_or("-");
-    let year = match year {
-        Some(range) if range.from() == range.to() => range.from().to_string(),
-        Some(range) => format!("{}-{}", range.from(), range.to()),
-        None => "-".into(),
-    };
+    let year = year.map(|year| year.to_string()).unwrap_or_else(|| "-".into());
     let rating = min_rating.map(|rating| format!("{:08x}", rating.to_bits())).unwrap_or_else(|| "-".into());
     hex16(format!("{kind}|{sort}|{genre}|{year}|{rating}").as_bytes())
 }
@@ -660,29 +654,23 @@ fn year_range(kind: Kind, current: u16) -> (u16, u16) {
     }
 }
 
-/// The years a New stream walks, newest first, or `None` when it has none to walk.
-fn stream_years(kind: Kind, plan: &Plan, current: u16) -> Option<(u16, u16)> {
-    let (kind_min, kind_max) = year_range(kind, current);
-    match plan.year {
-        Some(range) => {
-            let from = range.from().max(kind_min);
-            let to = range.to().min(kind_max);
-            (from <= to).then_some((from, to))
-        }
-        None => Some((kind_min, kind_max)),
-    }
-}
-
 fn initial_streams(plan: &Plan) -> Vec<StreamCursor> {
     let current = current_year();
     plan.kinds
         .iter()
         .map(|&kind| {
             let source_year = match plan.sort {
-                CatalogSort::New => stream_years(kind, plan, current).map(|(_, to)| to),
+                CatalogSort::New => plan.year.or(Some(current)),
                 _ => None,
             };
-            let valid = plan.sort != CatalogSort::New || source_year.is_some();
+            let valid = match (plan.sort, source_year) {
+                (CatalogSort::New, Some(year)) => {
+                    let (min, max) = year_range(kind, current);
+                    (min..=max).contains(&year)
+                }
+                (CatalogSort::New, None) => false,
+                _ => true,
+            };
             StreamCursor {
                 kind,
                 year: if plan.sort == CatalogSort::New { source_year.filter(|_| valid) } else { None },
@@ -709,10 +697,10 @@ fn advance_stream(stream: &mut StreamCursor, has_more: bool, plan: &Plan) {
         return;
     }
     if plan.sort == CatalogSort::New
+        && plan.year.is_none()
         && let Some(year) = stream.year
     {
-        let current = current_year();
-        let min = stream_years(stream.kind, plan, current).map_or(year, |(from, _)| from);
+        let (min, _) = year_range(stream.kind, current_year());
         if year > min {
             stream.year = Some(year - 1);
             stream.skip = 0;
@@ -734,11 +722,13 @@ fn matches(plan: &Plan, kind: Kind, item: &ListingItem, source_year: Option<u16>
     {
         return false;
     }
-    let year_ok = match plan.sort {
-        CatalogSort::New => release_year(item) == source_year,
-        _ => plan.year.is_none_or(|range| release_year(item).is_some_and(|year| range.contains(year))),
+    let wanted_year = match plan.sort {
+        CatalogSort::New => source_year,
+        _ => plan.year,
     };
-    if !year_ok {
+    if let Some(year) = wanted_year
+        && release_year(item) != Some(year)
+    {
         return false;
     }
     if let Some(min) = plan.min_rating
@@ -808,19 +798,24 @@ fn decode_cursor(text: &str, plan: &Plan) -> Result<(Vec<StreamCursor>, u32), Er
             return Err(cursor_error());
         }
         if plan.sort == CatalogSort::New {
-            match (stream.year, stream_years(kind, plan, current)) {
-                (Some(year), Some((from, to))) => {
-                    if !(from..=to).contains(&year) {
+            let (min, max) = year_range(kind, current);
+            match (stream.year, plan.year) {
+                (Some(year), Some(wanted)) => {
+                    if year != wanted || !(min..=max).contains(&year) {
                         return Err(cursor_error());
                     }
                 }
-                (Some(_), None) => return Err(cursor_error()),
-                (None, Some(_)) => return Err(cursor_error()),
-                (None, None) => {
-                    if !stream.done {
+                (Some(year), None) => {
+                    if !(min..=max).contains(&year) {
                         return Err(cursor_error());
                     }
                 }
+                (None, Some(wanted)) => {
+                    if !stream.done || (min..=max).contains(&wanted) {
+                        return Err(cursor_error());
+                    }
+                }
+                (None, None) => return Err(cursor_error()),
             }
         }
     }

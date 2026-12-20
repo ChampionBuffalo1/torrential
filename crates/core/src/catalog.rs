@@ -78,45 +78,6 @@ pub enum CatalogSort {
     New,
 }
 
-/// An inclusive range of release years, such as 2020 to 2024. A single year is a range of one.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct YearRange {
-    from: u16,
-    to: u16,
-}
-
-impl YearRange {
-    /// A range from `from` to `to`, both included, within `oldest..=current`.
-    pub fn new(from: u16, to: u16, oldest: u16, current: u16) -> Option<Self> {
-        ((oldest..=current).contains(&from) && (oldest..=current).contains(&to) && from <= to)
-            .then_some(Self { from, to })
-    }
-
-    /// Reads `2013` or `2020-2024`, validated against `oldest..=current`.
-    pub fn parse(text: &str, oldest: u16, current: u16) -> Option<Self> {
-        let (from, to) = match text.split_once('-') {
-            Some((from, to)) => (from.parse().ok()?, to.parse().ok()?),
-            None => {
-                let year = text.parse().ok()?;
-                (year, year)
-            }
-        };
-        Self::new(from, to, oldest, current)
-    }
-
-    pub fn from(self) -> u16 {
-        self.from
-    }
-
-    pub fn to(self) -> u16 {
-        self.to
-    }
-
-    pub fn contains(self, year: u16) -> bool {
-        (self.from..=self.to).contains(&year)
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -523,18 +484,6 @@ mod tests {
             [Country::Us, Country::Ca].into()
         );
         assert!(serde_json::from_str::<Countries>(r#"["FR"]"#).is_err());
-    }
-
-    #[test]
-    fn a_year_range_reads_a_year_or_an_inclusive_span() {
-        assert_eq!(YearRange::parse("2013", 1920, 2026), YearRange::new(2013, 2013, 1920, 2026));
-        assert_eq!(YearRange::parse("2020-2024", 1920, 2026), YearRange::new(2020, 2024, 1920, 2026));
-        let range = YearRange::parse("2020-2024", 1920, 2026).unwrap();
-        assert_eq!((range.from(), range.to()), (2020, 2024));
-        assert!(range.contains(2020) && range.contains(2024) && !range.contains(2025));
-        for bad in ["2024-2020", "1800-1900", "abc", "2020-", "-2020", "2020-24-25", "2027"] {
-            assert_eq!(YearRange::parse(bad, 1920, 2026), None, "{bad}");
-        }
     }
 
     #[test]
