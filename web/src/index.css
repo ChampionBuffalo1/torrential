@@ -99,6 +99,12 @@
   --color-person-4: #7fa7c9;
 }
 
+/* The shared column's widest width and its desktop gutters. Static, since code reads them through var(). */
+@theme static {
+  --shell-max: 113rem;
+  --shell-gutter: clamp(1.5rem, 4vw, 4rem);
+}
+
 @layer base {
   html {
     background-color: var(--color-paper);
@@ -134,19 +140,19 @@
   }
 }
 
-/* The shared page column: 16 px gutters on a phone, a centered 1200 px column with 24 px gutters on desktop,
-   and the full screen with 96 px gutters at 1920 on a TV. */
+/* The shared page column: 16 px gutters on a phone, a centered column up to 1680 px of content with 24–64 px
+   gutters on desktop, and the full screen with 96 px gutters at 1920 on a TV. */
 @utility shell {
   margin-inline: auto;
   width: 100%;
-  max-width: 75rem;
+  max-width: var(--shell-max);
   padding-left: max(--spacing(4), env(safe-area-inset-left));
   padding-right: max(--spacing(4), env(safe-area-inset-right));
 
   @media (min-width: 40rem) {
     html:not([data-tv]) & {
-      padding-left: max(--spacing(6), env(safe-area-inset-left));
-      padding-right: max(--spacing(6), env(safe-area-inset-right));
+      padding-left: max(var(--shell-gutter), env(safe-area-inset-left));
+      padding-right: max(var(--shell-gutter), env(safe-area-inset-right));
     }
   }
 
