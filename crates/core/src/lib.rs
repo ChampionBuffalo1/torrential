@@ -25,8 +25,8 @@ pub mod words;
 
 pub use cast::{Cast, CastAction, CastRequest, CastState, Containers, Opens, Plays, Tv, TvList};
 pub use catalog::{
-    Art, ArtKind, CatalogItem, CatalogPage, CatalogSort, CatalogType, EpisodeInfo, ExploreOptions, HomeTrending, Kind,
-    Season, TitleCard, TitleDetails, TitleId, VideoRef,
+    Art, ArtKind, CatalogItem, CatalogPage, CatalogSort, CatalogType, EpisodeInfo, ExploreOptions, HomeRail,
+    HomeTrending, Kind, Season, TitleCard, TitleDetails, TitleId, VideoRef,
 };
 pub use error::{Error, ErrorCode, Skip, SourceOutcome, SourceReport, Tried};
 pub use filetype::Container;

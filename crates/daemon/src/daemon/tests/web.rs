@@ -2741,12 +2741,23 @@ async fn explore_routes_validate_requests_and_answer_from_the_catalog() {
     assert_eq!(status, 200, "{trending}");
     assert_eq!(trending["offline"], json!(false));
     assert_eq!(trending["stale"], json!(false));
+    let rails = trending["rails"].as_array().unwrap();
+    assert_eq!(rails.len(), 2, "{trending}");
+    assert_eq!((rails[0]["kind"].clone(), rails[1]["kind"].clone()), (json!("movies"), json!("shows")));
+    for rail in rails {
+        assert!(rail["title"].as_str().is_some_and(|title| !title.is_empty()), "{trending}");
+        assert!(rail["sort"].as_str().is_some(), "{trending}");
+        assert!(rail["genre"].is_null() || rail["genre"].is_string(), "{trending}");
+        let cards = rail["cards"].as_array().unwrap();
+        assert!(!cards.is_empty(), "{trending}");
+        assert_eq!(cards[0].get("genres"), None);
+    }
     let movie_ids: Vec<&str> =
-        trending["movies"].as_array().unwrap().iter().map(|movie| movie["id"].as_str().unwrap()).collect();
-    assert_eq!(movie_ids, ["tt0063350", "tt0100258"]);
-    assert_eq!(trending["movies"][0].get("genres"), None);
+        rails[0]["cards"].as_array().unwrap().iter().map(|movie| movie["id"].as_str().unwrap()).collect();
+    assert_eq!(movie_ids[0], "tt0063350");
+    assert!(movie_ids.iter().all(|id| ["tt0063350", "tt0100258"].contains(id)), "{movie_ids:?}");
     let show_ids: Vec<&str> =
-        trending["shows"].as_array().unwrap().iter().map(|show| show["id"].as_str().unwrap()).collect();
+        rails[1]["cards"].as_array().unwrap().iter().map(|show| show["id"].as_str().unwrap()).collect();
     assert_eq!(show_ids, ["tt9999901"]);
 
     let (status, body) = post(&h, "/api/explore", json!({})).await;
@@ -2777,7 +2788,7 @@ async fn explore_and_trending_answer_offline_when_lookups_are_off_or_the_catalog
     assert_eq!(page["next_cursor"], json!(null));
     let (status, trending) = get(&h, "/api/home/trending").await;
     assert_eq!(status, 200, "{trending}");
-    assert_eq!(trending, json!({ "movies": [], "shows": [], "offline": true, "stale": false }));
+    assert_eq!(trending, json!({ "rails": [], "offline": true, "stale": false }));
 
     let failing = torrential_search::catalog::CatalogConfig {
         online: true,

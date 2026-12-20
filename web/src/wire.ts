@@ -253,7 +253,17 @@ genres: Array<string>,
  */
 years: Array<number>, current_year: number, };
 
-export type HomeTrending = { movies: Array<TitleCard>, shows: Array<TitleCard>, offline: boolean, stale: boolean, };
+export type HomeRail = {
+/**
+ * Such as `Action movies` or `Top rated TV shows`.
+ */
+title: string, kind: CatalogType, sort: CatalogSort,
+/**
+ * The rail's genre filter, when it is for one genre.
+ */
+genre: string | null, cards: Array<TitleCard>, };
+
+export type HomeTrending = { rails: Array<HomeRail>, offline: boolean, stale: boolean, };
 
 export type Watched = { video: string, position: number, duration: number | null, finished: boolean, at: number, };
 
