@@ -78,14 +78,6 @@ pub enum CatalogSort {
     New,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub enum ShowStatus {
-    Continuing,
-    Ended,
-}
-
 impl Kind {
     /// `film` or `series`, as a person reads it.
     pub fn word(self) -> &'static str {
@@ -216,23 +208,6 @@ pub struct TitleDetails {
     pub art: Art,
     /// Empty for a film. Season 0 holds specials.
     pub seasons: Vec<Season>,
-    /// Unix seconds. `None` when the catalog does not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub released: Option<i64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub languages: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub country_names: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<ShowStatus>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub directors: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub writers: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub creators: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub awards: Option<String>,
 }
 
 /// A title as a catalog lists it: enough for a card, with its genres.

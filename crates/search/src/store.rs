@@ -167,20 +167,22 @@ impl Store {
                     let mut items = Vec::new();
                     match collect_files(&dir, &mut items) {
                         Ok(()) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return std::io::Result::Ok(0),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            return std::io::Result::Ok((0, false));
+                        }
                         Err(error) => return Err(error),
                     }
                     let (removed, remaining) = oldest_over(items, budget);
-                    for path in removed {
-                        if std::fs::remove_file(&path).is_err() {
-                            return Err(std::io::Error::other("cannot remove a cached file"));
-                        }
-                    }
-                    std::io::Result::Ok(remaining)
+                    std::io::Result::Ok(remove_trimmed(removed, remaining))
                 })
                 .await;
                 match result {
-                    Ok(Ok(remaining)) => remaining,
+                    Ok(Ok((remaining, failed))) => {
+                        if failed {
+                            fail(folder, CacheOperation::Trim);
+                        }
+                        remaining
+                    }
                     _ => {
                         fail(folder, CacheOperation::Trim);
                         0
@@ -193,7 +195,7 @@ impl Store {
                 let listed = items.iter().filter(|(name, _)| name.starts_with(&prefix));
                 let listed = listed.map(|(name, kept)| (kept.at, kept.bytes.len() as u64, name.clone())).collect();
                 let (removed, remaining) = oldest_over(listed, budget);
-                for name in removed {
+                for (name, _) in removed {
                     items.remove(&name);
                 }
                 remaining
@@ -231,8 +233,9 @@ fn collect_files(dir: &std::path::Path, items: &mut Vec<(SystemTime, u64, PathBu
     Ok(())
 }
 
-/// The items to remove, oldest first, so the rest take at most `budget` bytes, and the bytes left.
-fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> (Vec<T>, u64) {
+/// The items to remove, oldest first with their sizes, so the rest take at most `budget` bytes,
+/// and the bytes left.
+fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> (Vec<(T, u64)>, u64) {
     let mut total: u64 = items.iter().map(|(_, size, _)| size).sum();
     items.sort_by_key(|(at, _, _)| *at);
     let mut removed = Vec::new();
@@ -241,9 +244,26 @@ fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> (Vec<T>,
             break;
         }
         total -= size;
-        removed.push(item);
+        removed.push((item, size));
     }
     (removed, total)
+}
+
+/// Removes the trimmed files, counting the bytes of any that could not be removed. A file another
+/// trim removed first is already gone and counts as a success.
+fn remove_trimmed(removed: Vec<(PathBuf, u64)>, mut remaining: u64) -> (u64, bool) {
+    let mut failed = false;
+    for (path, size) in removed {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                failed = true;
+                remaining += size;
+            }
+        }
+    }
+    (remaining, failed)
 }
 
 fn lock(items: &Mutex<HashMap<String, Kept>>) -> std::sync::MutexGuard<'_, HashMap<String, Kept>> {
@@ -280,6 +300,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("torrential-store-{}-{nanos}", std::process::id()));
         assert_eq!(trimmed(&Store::new(Some(dir.clone()))).await, expected, "on disk");
         assert_eq!(trimmed(&Store::new(None)).await, expected, "in memory");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_file_removed_by_another_trim_is_skipped_and_a_failed_removal_keeps_its_bytes() {
+        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("torrential-store-remove-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let present = dir.join("present");
+        let missing = dir.join("missing");
+        let stuck = dir.join("stuck");
+        std::fs::write(&present, b"present").unwrap();
+        std::fs::create_dir(&stuck).unwrap();
+        let (remaining, failed) = remove_trimmed(vec![(missing, 10), (present, 7), (stuck, 5)], 3);
+        assert_eq!((remaining, failed), (8, true), "the missing file did not fail and the directory stayed counted");
+        assert!(!dir.join("present").exists(), "removal continued past the missing file");
         let _ = std::fs::remove_dir_all(dir);
     }
 
