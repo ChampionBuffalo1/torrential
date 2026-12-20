@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type Ref } from "react";
+import { memo, type KeyboardEvent, type Ref } from "react";
 import { artUrl, type TitleCard } from "../api";
 import { Link, titlePath } from "../router";
 import { Blank, Picture } from "./Picture";
@@ -17,6 +17,29 @@ function Poster({ card }: { card: TitleCard }) {
     </div>
   );
 }
+
+const Card = memo(function Card({ card, href }: { card: TitleCard; href: string }) {
+  return (
+    <li>
+      <Link
+        href={href}
+        aria-label={[card.name, cardFacts(card)].filter(Boolean).join(", ")}
+        className="group/card block rounded-lg tv:focus:outline-none"
+      >
+        {/* On a TV the card grows with its ring when it has focus, and the link keeps the place arrow keys measure. */}
+        <div className="flex flex-col gap-2 rounded-lg tv:transition-transform tv:group-focus/card:scale-105 tv:group-focus/card:outline-[0.1875rem] tv:group-focus/card:outline-offset-[0.1875rem] tv:group-focus/card:outline-ink motion-reduce:tv:transition-none">
+          <Poster card={card} />
+          <div className="flex min-w-0 flex-col px-0.5">
+            <p className="line-clamp-2 text-base font-medium text-pretty text-ink sm:text-sm" title={card.name}>
+              {card.name}
+            </p>
+            <p className="min-h-lh text-sm text-pencil tabular-nums">{cardFacts(card)}</p>
+          </div>
+        </div>
+      </Link>
+    </li>
+  );
+});
 
 /** Moves focus through the grid with the arrow keys, a row at a time up and down. */
 function move(event: KeyboardEvent<HTMLOListElement>, onLeaveTop?: () => void): void {
@@ -78,24 +101,7 @@ export function TitleGrid({ titles, label, stale = false, onLeaveTop, list, href
       className={`grid aria-busy:opacity-50 ${columns === undefined ? WIDE : COLUMNS[columns]}`}
     >
       {titles.map((card) => (
-        <li key={card.id}>
-          <Link
-            href={hrefFor ? hrefFor(card) : titlePath(card.id)}
-            aria-label={[card.name, cardFacts(card)].filter(Boolean).join(", ")}
-            className="group/card block rounded-lg tv:focus:outline-none"
-          >
-            {/* On a TV the card grows with its ring when it has focus, and the link keeps the place arrow keys measure. */}
-            <div className="flex flex-col gap-2 rounded-lg tv:transition-transform tv:group-focus/card:scale-105 tv:group-focus/card:outline-[0.1875rem] tv:group-focus/card:outline-offset-[0.1875rem] tv:group-focus/card:outline-ink motion-reduce:tv:transition-none">
-              <Poster card={card} />
-              <div className="flex min-w-0 flex-col px-0.5">
-                <p className="line-clamp-2 text-base font-medium text-pretty text-ink sm:text-sm" title={card.name}>
-                  {card.name}
-                </p>
-                <p className="min-h-lh text-sm text-pencil tabular-nums">{cardFacts(card)}</p>
-              </div>
-            </div>
-          </Link>
-        </li>
+        <Card key={card.id} card={card} href={hrefFor ? hrefFor(card) : titlePath(card.id)} />
       ))}
     </ol>
   );

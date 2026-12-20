@@ -661,11 +661,11 @@ export function explore(filter: ExploreFilter, cursor?: string | null, signal?: 
 }
 
 /** Whether title `id` of `kind` is among the first Popular page's titles. Fetches that page once per kind, on first ask. */
-export async function isTrending(id: string, kind: Kind): Promise<boolean> {
+export async function isTrending(id: string, kind: Kind, signal?: AbortSignal): Promise<boolean> {
   let page = popular.get(kind);
   if (!page) {
     const type = kind === "film" ? "movies" : "shows";
-    page = request<CatalogPage>(`/api/explore?type=${type}&sort=popular`)
+    page = request<CatalogPage>(`/api/explore?type=${type}&sort=popular`, { signal })
       .then((found) => new Set(found.items.map((item) => item.id)))
       .catch(() => {
         popular.delete(kind);
