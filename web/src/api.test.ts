@@ -5,7 +5,6 @@ import {
   EngineError,
   explore,
   exploreOptions,
-  isTrending,
   signInPath,
   trending,
   watchTime,
@@ -108,34 +107,4 @@ test("a refused explore request throws the engine's error and a network failure 
     offline = thrown;
   }
   expect(asApiError(offline)).toMatchObject({ code: ENGINE_UNREACHABLE });
-});
-
-test("trending membership reads the first popular page of each kind once, and retries after a failure", async () => {
-  const page = (ids: string[]) =>
-    new Response(
-      JSON.stringify({
-        ...emptyPage,
-        items: ids.map((id) => ({ id, kind: "film", name: id, year: null, rating: null, genres: [] })),
-      }),
-    );
-  const asked: string[] = [];
-  let fail = true;
-  globalThis.fetch = (async (input: string) => {
-    asked.push(input);
-    if (fail) {
-      fail = false;
-      throw new TypeError("no answer");
-    }
-    return input.includes("type=shows") ? page(["tt2"]) : page(["tt1"]);
-  }) as unknown as typeof fetch;
-  expect(await isTrending("tt1", "film")).toBe(false);
-  expect(await isTrending("tt1", "film")).toBe(true);
-  expect(await isTrending("tt2", "film")).toBe(false);
-  expect(await isTrending("tt2", "series")).toBe(true);
-  expect(await isTrending("tt3", "series")).toBe(false);
-  expect(asked).toEqual([
-    "/api/explore?type=movies&sort=popular",
-    "/api/explore?type=movies&sort=popular",
-    "/api/explore?type=shows&sort=popular",
-  ]);
 });

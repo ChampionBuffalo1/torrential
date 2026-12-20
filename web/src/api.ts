@@ -631,49 +631,11 @@ export function exploreOptions(signal?: AbortSignal): Promise<ExploreOptions> {
   return request<ExploreOptions>("/api/explore/options", { signal });
 }
 
-/** The first Popular page of each kind, kept so an Explore title can tell whether it is trending. */
-const popular = new Map<Kind, Promise<Set<string>>>();
-
 export function explore(filter: ExploreFilter, cursor?: string | null, signal?: AbortSignal): Promise<CatalogPage> {
   const params = new URLSearchParams(exploreSearch(filter));
   if (cursor) params.set("cursor", cursor);
   const query = params.toString();
-  const path = query ? `/api/explore?${query}` : "/api/explore";
-  const answer = request<CatalogPage>(path, { signal });
-  if (
-    !cursor &&
-    filter.sort === "popular" &&
-    filter.genre === null &&
-    filter.year === null &&
-    filter.rating === null &&
-    filter.type !== "all"
-  ) {
-    const kind: Kind = filter.type === "movies" ? "film" : "series";
-    if (!popular.has(kind)) {
-      const ids = answer.then((page) => new Set(page.items.map((item) => item.id)));
-      popular.set(kind, ids);
-      void ids.catch(() => {
-        if (popular.get(kind) === ids) popular.delete(kind);
-      });
-    }
-  }
-  return answer;
-}
-
-/** Whether title `id` of `kind` is among the first Popular page's titles. Fetches that page once per kind, on first ask. */
-export async function isTrending(id: string, kind: Kind, signal?: AbortSignal): Promise<boolean> {
-  let page = popular.get(kind);
-  if (!page) {
-    const type = kind === "film" ? "movies" : "shows";
-    page = request<CatalogPage>(`/api/explore?type=${type}&sort=popular`, { signal })
-      .then((found) => new Set(found.items.map((item) => item.id)))
-      .catch(() => {
-        popular.delete(kind);
-        return new Set<string>();
-      });
-    popular.set(kind, page);
-  }
-  return (await page).has(id);
+  return request<CatalogPage>(query ? `/api/explore?${query}` : "/api/explore", { signal });
 }
 
 export function clearHistory(): Promise<void> {

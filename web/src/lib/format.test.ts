@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import vectors from "../../../crates/core/tests/fixtures/format.json";
-import { age, bytes, clock, longDay, monthYear, percent, twelveHour, when } from "./format";
+import { age, bytes, clock, percent, twelveHour, when } from "./format";
 import { isFinished } from "./storage";
 
 test("sizes, ages, percents and clocks read as the shared vectors say", () => {
@@ -34,13 +34,4 @@ test("a time reads as today, yesterday, a day this year, or a day in another yea
   expect(when(at(2026, 11, 7, 23, 59), now)).toBe("Dec 7");
   expect(when(at(2026, 0, 2, 9, 0), now)).toBe("Jan 2");
   expect(when(at(2025, 11, 5, 9, 0), now)).toBe("Dec 5, 2025");
-});
-
-test("a long date and a month year read as the new title pages expect", () => {
-  const at = (...parts: [number, number, number, number?, number?]) =>
-    new Date(parts[0], parts[1], parts[2], parts[3] ?? 12, parts[4] ?? 0).getTime() / 1000;
-  expect(longDay(at(2024, 2, 1))).toBe("1 March 2024");
-  expect(longDay(at(2022, 1, 18))).toBe("18 February 2022");
-  expect(monthYear(at(2025, 2, 10))).toBe("Mar 2025");
-  expect(monthYear(at(1991, 9, 17))).toBe("Oct 1991");
 });

@@ -83,7 +83,7 @@ function SavedSkeleton() {
       <div className="flex min-h-8 items-center">
         <Skeleton className="h-5 w-24" />
       </div>
-      <div className="grid grid-cols-[repeat(3,108px)] gap-3 sm:grid-cols-4 sm:gap-x-4 sm:gap-y-6 lg:grid-cols-5 xl:grid-cols-6">
+      <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 sm:gap-x-4 sm:gap-y-6 lg:grid-cols-5 xl:grid-cols-6">
         {Array.from({ length: 6 }, (_, at) => (
           <div key={at} className="flex flex-col gap-2">
             <Skeleton className="aspect-2/3 w-full" />
@@ -135,7 +135,7 @@ export function Home({ query, openSearch }: { query: string; openSearch: boolean
   const ready = shelf.state.kind === "ready";
   const returning = ready && hasHistory;
   const firstRun = ready && !hasHistory && !trimmed;
-  const showDiscovery = catalog.online === true || catalog.status === "loading";
+  const showDiscovery = catalog.online !== false;
   const lookupsOff = catalog.online === false;
   const failed = shelf.state.kind === "failed" && shelf.state.error.code !== ENGINE_UNREACHABLE && (
     <p className="max-w-[60ch] text-base text-pretty text-pencil sm:text-sm">
@@ -147,10 +147,10 @@ export function Home({ query, openSearch }: { query: string; openSearch: boolean
   const showSearch = !linkMode && !(offline && !trimmed) && (!tv || Boolean(trimmed) || !returning || openSearch);
 
   useEffect(() => {
-    if (!tv || !openSearch || !showSearch) return;
+    if (!openSearch || !showSearch) return;
     input.current?.focus();
     input.current?.select();
-  }, [tv, openSearch, showSearch]);
+  }, [openSearch, showSearch]);
 
   let gap = "gap-7 sm:gap-12";
   if (linkMode) gap = "gap-7 sm:gap-6";
@@ -192,7 +192,7 @@ export function Home({ query, openSearch }: { query: string; openSearch: boolean
           </>
         ) : (
           <>
-            {showTvHero && focused && <TvHero item={focused} />}
+            {showTvHero && focused && <TvHero key={focused.title.id} item={focused} />}
             {firstRun && <Intro />}
             {showSearch && (
               <SearchField

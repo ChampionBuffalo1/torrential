@@ -78,7 +78,7 @@ function useSearchKey() {
         return;
       event.preventDefault();
       setLinkMode(false);
-      navigate(homePath("", { openSearch: isTv() }));
+      navigate(homePath("", { openSearch: true }));
     };
     addEventListener("keydown", pressed);
     return () => removeEventListener("keydown", pressed);
@@ -106,7 +106,6 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
   const item =
     "relative grid size-11 place-items-center rounded-[0.625rem] text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink tv:size-[2.6667rem] tv:rounded-[0.5833rem]";
   const focusSearch = (event: MouseEvent<HTMLAnchorElement>) => {
-    if (!tv) return;
     const field = document.querySelector<HTMLInputElement>("search input[name='q']");
     if (!field) return;
     event.preventDefault();
@@ -115,7 +114,7 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
   };
   const search = (
     <Link
-      href={tv ? homePath("", { openSearch: true }) : homePath()}
+      href={homePath("", { openSearch: true })}
       onClick={focusSearch}
       aria-label="Search"
       title="Search (/)"
