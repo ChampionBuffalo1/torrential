@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { artUrl, type CatalogItem, type CatalogType, explore } from "../api";
+import { afterPaint } from "../lib/idle";
 import { Link } from "../router";
 import { Picture } from "../titles/Picture";
 import { DEFAULT_EXPLORE, explorePath, type ExploreFilter, patchExplore, TOP_GENRES } from "./query";
@@ -7,6 +8,15 @@ import { warmExplore } from "./useExplore";
 
 /** Art of each genre's first title, by type and genre, remembered for this visit. */
 const artCache = new Map<string, CatalogItem | null>();
+
+interface ArtRequest {
+  controller: AbortController;
+  answer: Promise<CatalogItem | null>;
+  waiting: number;
+}
+
+/** Requests on their way, shared by every caller that asks for the same tile before it answers. */
+const artRequests = new Map<string, ArtRequest>();
 
 const artKey = (type: CatalogType, genre: string) => `${type}:${genre}`;
 
@@ -19,30 +29,65 @@ function cachedArt(type: CatalogType): Record<string, CatalogItem | null> {
   return found;
 }
 
+/** Asks for a genre tile's first title and stops the request when its last listener leaves. */
+function warmGenreArt(type: CatalogType, genre: string, found: (item: CatalogItem) => void): () => void {
+  const key = artKey(type, genre);
+  let request = artRequests.get(key);
+  if (!request) {
+    const controller = new AbortController();
+    const filter = patchExplore(DEFAULT_EXPLORE, { type, genre });
+    const answer = explore(filter, null, controller.signal).then(
+      (page) => {
+        const first = page.items[0] ?? null;
+        artCache.set(key, first);
+        warmExplore(filter, page);
+        return first;
+      },
+      () => null,
+    );
+    request = { controller, answer, waiting: 0 };
+    artRequests.set(key, request);
+    const current = request;
+    void answer.finally(() => {
+      if (artRequests.get(key) === current) artRequests.delete(key);
+    });
+  }
+  const asked = request;
+  asked.waiting += 1;
+  let active = true;
+  void asked.answer.then((first) => {
+    if (active && first !== null) found(first);
+  });
+  return () => {
+    active = false;
+    asked.waiting -= 1;
+    if (asked.waiting === 0) {
+      asked.controller.abort();
+      if (artRequests.get(key) === asked) artRequests.delete(key);
+    }
+  };
+}
+
 function useGenreArt(type: CatalogType): Record<string, CatalogItem | null> {
   const [art, setArt] = useState(() => cachedArt(type));
 
   useEffect(() => {
-    const stop = new AbortController();
     setArt(cachedArt(type));
-    for (const genre of TOP_GENRES) {
-      const key = artKey(type, genre);
-      if (artCache.has(key)) continue;
-      const tileFilter = patchExplore(DEFAULT_EXPLORE, { type, genre });
-      explore(tileFilter, null, stop.signal).then(
-        (page) => {
-          if (stop.signal.aborted) return;
-          const first = page.items[0] ?? null;
-          artCache.set(key, first);
-          warmExplore(tileFilter, page);
-          setArt((before) => ({ ...before, [genre]: first }));
-        },
-        () => {
-          // A failed tile keeps its raised fallback; coming back to this type asks again.
-        },
-      );
-    }
-    return () => stop.abort();
+    const stops: Array<() => void> = [];
+    const cancel = afterPaint(() => {
+      for (const genre of TOP_GENRES) {
+        if (artCache.has(artKey(type, genre))) continue;
+        stops.push(
+          warmGenreArt(type, genre, (first) => {
+            setArt((before) => (before[genre] === first ? before : { ...before, [genre]: first }));
+          }),
+        );
+      }
+    });
+    return () => {
+      cancel();
+      for (const stop of stops) stop();
+    };
   }, [type]);
 
   return art;
@@ -71,16 +116,8 @@ function GenreTile({
         active ? "inset-ring-2 inset-ring-action" : "inset-ring inset-ring-white/8 hover:inset-ring-white/20"
       }`}
     >
-      {art ? (
-        <Picture
-          src={artUrl(art.id, "background")}
-          alt=""
-          className="absolute inset-0 size-full object-cover"
-          fallback={<TileFallback />}
-        />
-      ) : (
-        <TileFallback />
-      )}
+      <TileFallback />
+      {art && <Picture src={artUrl(art.id, "background")} alt="" className="absolute inset-0 size-full object-cover" />}
       <span aria-hidden="true" className="absolute inset-0 bg-linear-to-r from-paper/92 from-0% to-paper/30 to-75%" />
       <span className="absolute bottom-3.5 left-4 text-[17px] font-semibold text-ink">{genre}</span>
     </Link>
