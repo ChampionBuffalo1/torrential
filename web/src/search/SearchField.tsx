@@ -1,4 +1,5 @@
 import { MagnifyingGlassIcon, XMarkIcon } from "@heroicons/react/16/solid";
+import { MagnifyingGlassIcon as MagnifyingGlassOutline } from "@heroicons/react/24/outline";
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { isTv } from "../lib/tv";
 import { navigate, watchPath } from "../router";
@@ -77,13 +78,25 @@ interface Props {
   status: ReactNode;
   /** At the right of the status line. */
   aside?: ReactNode;
+  /** The wide page's field, without the torrent search page's sticky bar. */
+  variant?: "page" | "home";
 }
 
 /**
  * The search field at the top of a page, which `/` focuses from anywhere on it. It takes focus by
  * itself only where a keyboard is at hand, since on a phone or a TV that opens the keyboard on screen.
  */
-export function SearchField({ input, search, label, placeholder, busy, onKeyDown, status, aside }: Props) {
+export function SearchField({
+  input,
+  search,
+  label,
+  placeholder,
+  busy,
+  onKeyDown,
+  status,
+  aside,
+  variant = "page",
+}: Props) {
   const { text, setText, commit } = search;
   useEffect(() => {
     const pressed = (event: globalThis.KeyboardEvent) => {
@@ -96,6 +109,62 @@ export function SearchField({ input, search, label, placeholder, busy, onKeyDown
     addEventListener("keydown", pressed);
     return () => removeEventListener("keydown", pressed);
   }, [input]);
+
+  if (variant === "home") {
+    const showStatus = Boolean(status) || search.torrent;
+    return (
+      <search className="relative flex flex-col gap-3">
+        <div className="relative flex items-center">
+          <input
+            ref={input}
+            type="search"
+            name="q"
+            aria-label={label}
+            placeholder={placeholder}
+            autoFocus={!isTv() && matchMedia("(pointer: fine)").matches}
+            autoComplete="off"
+            spellCheck={false}
+            enterKeyHint="search"
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={onKeyDown}
+            className="h-[3.375rem] w-full appearance-none rounded-[0.8125rem] bg-raised pr-12 pl-[2.875rem] text-[1.03125rem] text-ink caret-ink inset-ring-[1px] inset-ring-rule placeholder:text-pencil focus:inset-ring-[1.5px] focus:inset-ring-action focus:outline-none focus-visible:outline-none tv:focus:inset-ring-0 tv:focus:outline-[0.1875rem] tv:focus:outline-ink [&::-webkit-search-cancel-button]:hidden"
+          />
+          <div className="pointer-events-none absolute left-4 flex">
+            {busy ? (
+              <Spinner className="size-[1.125rem] text-soft" />
+            ) : (
+              <MagnifyingGlassOutline aria-hidden="true" className="size-[1.125rem] text-pencil" />
+            )}
+          </div>
+          <div className="absolute right-2 flex items-center">
+            {text ? (
+              <button
+                type="button"
+                aria-label="Clear the search"
+                onClick={() => (setText(""), commit(""), input.current?.focus())}
+                className="relative hit-area flex size-9 items-center justify-center rounded-lg hover:bg-white/10"
+              >
+                <XMarkIcon className="size-4 fill-pencil" />
+              </button>
+            ) : (
+              <kbd className="pointer-events-none mr-2 rounded-md px-[0.4375rem] py-0.5 font-sans text-xs font-medium text-pencil inset-ring inset-ring-rule tv:hidden">
+                /
+              </kbd>
+            )}
+          </div>
+        </div>
+        {showStatus && (
+          <div className="flex min-h-7 items-center justify-between gap-4">
+            <p aria-live="polite" className="truncate text-sm text-pencil tabular-nums">
+              {search.torrent ? "Press Enter to play this torrent" : status}
+            </p>
+            {aside}
+          </div>
+        )}
+      </search>
+    );
+  }
 
   return (
     <search className="sticky top-0 z-10 -mx-1 flex flex-col gap-2 bg-paper px-1 pt-3 pb-2">
