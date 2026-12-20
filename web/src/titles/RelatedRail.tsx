@@ -11,7 +11,6 @@ interface Props {
   cards: TitleCard[] | null;
 }
 
-/** A single-row rail of poster cards, shared by Home and the title pages. */
 export function RelatedRail({ title, subtitle, controls, cards }: Props) {
   if (cards !== null && cards.length === 0) return null;
   if (cards === null) return <RailSkeleton label={`Loading ${title}`} />;

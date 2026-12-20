@@ -6,7 +6,6 @@ import { Skeleton } from "../ui/Skeleton";
 import { Blank, Picture } from "./Picture";
 import { cardFacts } from "./words";
 
-/** The width of one poster card, shared by rails and their skeletons. */
 export const RAIL_ITEM = "w-[12.25rem] flex-none snap-start max-sm:w-28 tv:w-[8.9167rem]";
 
 export function PosterCard({ card }: { card: TitleCard }) {
@@ -35,7 +34,6 @@ export function PosterCard({ card }: { card: TitleCard }) {
   );
 }
 
-/** A link to the Explore filters that list the same titles as a rail. */
 export function SeeMore({ filter }: { filter: ExploreFilter }) {
   return (
     <Link
@@ -65,7 +63,6 @@ function RailSkeletonBody() {
   );
 }
 
-/** The skeleton of one rail, for a section loading on its own. */
 export function RailSkeleton({ label }: { label: string }) {
   return (
     <div role="status" aria-label={label} aria-busy="true">
@@ -74,7 +71,6 @@ export function RailSkeleton({ label }: { label: string }) {
   );
 }
 
-/** Home's discovery rails while trending loads. */
 export function DiscoverySkeleton() {
   return (
     <div

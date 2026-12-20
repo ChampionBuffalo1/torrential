@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { expect, test } from "bun:test";
 import vectors from "../../../crates/core/tests/fixtures/format.json";
 import { age, bytes, clock, day, dayMonth, percent, twelveHour, when } from "./format";
@@ -22,10 +23,23 @@ test("an hour reads on a 12-hour clock, with its minute when given", () => {
   expect([twelveHour(9, 5), twelveHour(23, 59)]).toEqual(["9:05 am", "11:59 pm"]);
 });
 
-test("calendar dates are written in UTC, whatever the machine's time zone", () => {
+test("calendar dates are written in UTC in a western time zone", () => {
   const at = Date.UTC(2026, 4, 29) / 1000;
   expect(day(at)).toBe("29 May 2026");
   expect(dayMonth(at)).toBe("29 May");
+  const source = new URL("./format.ts", import.meta.url).pathname;
+  const program = `import { day, dayMonth } from ${JSON.stringify(source)};
+const at = Date.UTC(2026, 4, 29) / 1000;
+console.log([day(at), dayMonth(at), new Date(at * 1000).getHours()].join("|"));`;
+  const result = spawnSync(process.execPath, ["-e", program], {
+    encoding: "utf8",
+    env: { ...process.env, TZ: "America/Los_Angeles" },
+  });
+  expect({ status: result.status, stdout: result.stdout.trim(), stderr: result.stderr }).toEqual({
+    status: 0,
+    stdout: "29 May 2026|29 May|17",
+    stderr: "",
+  });
 });
 
 test("a time reads as today, yesterday, a day this year, or a day in another year", () => {

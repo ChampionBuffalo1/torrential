@@ -4,10 +4,8 @@ import { artUrl, setSaved, titlesBy, type TitlePage as Title } from "../api";
 import { DEFAULT_EXPLORE, GENRES, exploreKey } from "../explore/query";
 import { cachedExplore, firstExplorePage } from "../explore/useExplore";
 import { setTitle } from "../lib/brand";
-import { useCatalog } from "../lib/catalog";
+import { useCatalogEnabled } from "../lib/catalog";
 import { count, day, list, minutes, minutesLeft, sentence } from "../lib/format";
-import { useJobs } from "../lib/jobs";
-import { useLinkMode } from "../lib/linkMode";
 import { isTv } from "../lib/tv";
 import { useAnswer } from "../lib/useLatest";
 import { videoOf } from "../lib/video";
@@ -182,24 +180,31 @@ function GenreRail({ pageId, genre }: { pageId: string; genre: string }) {
   const key = exploreKey(filter);
   const cached = cachedExplore(key);
   const { value, problem } = useAnswer((signal) => firstExplorePage(filter, signal), [key]);
-  if (problem) return null;
+  if (problem || value?.offline) return null;
   const title = `${genre} movies`;
   const controls = <SeeMore filter={filter} />;
-  if (!value && !cached) return <RelatedRail title={title} controls={controls} cards={null} />;
+  if (!value && !cached) {
+    return (
+      <div className="pt-2">
+        <RelatedRail title={title} controls={controls} cards={null} />
+      </div>
+    );
+  }
   const items = value ? value.items : (cached?.items ?? []);
   const cards = items
-    .filter((item) => item.id !== pageId && item.genres.includes(genre))
+    .filter((item) => item.id !== pageId)
     .slice(0, 10)
     .map(({ id, kind, name, year, rating }) => ({ id, kind, name, year, rating }));
-  return <RelatedRail title={title} controls={controls} cards={cards} />;
+  if (cards.length === 0) return null;
+  return (
+    <div className="pt-2">
+      <RelatedRail title={title} controls={controls} cards={cards} />
+    </div>
+  );
 }
 
 function FilmRail({ page }: { page: Title }) {
-  const linkMode = useLinkMode();
-  const catalog = useCatalog();
-  const { link } = useJobs();
-  const offline = link === "lost";
-  const enabled = !linkMode && !offline && catalog.online === true;
+  const enabled = useCatalogEnabled();
   const genre = filmRailGenre(page.genres);
   if (!enabled || genre === null) return null;
   return <GenreRail key={`${page.id}:${genre}`} pageId={page.id} genre={genre} />;
@@ -290,10 +295,7 @@ function FilmFacts({ page }: { page: Title }) {
   const info: TitleInfoItem[] = [
     { label: "Directed by", value: page.directors.join(", ") },
     { label: "Written by", value: page.writers.join(", ") },
-    {
-      label: "Released",
-      value: page.released !== null ? <span className="tabular-nums">{day(page.released)}</span> : null,
-    },
+    { label: "Released", value: page.released !== null ? day(page.released) : null, numeric: true },
     { label: "Awards", value: page.awards },
     { label: placesLabel(countries), value: countries.join(", "), wide: true },
   ];
@@ -377,9 +379,7 @@ function Details({
       {page.kind === "film" && (
         <>
           <FilmFacts page={page} />
-          <div className="pt-2">
-            <FilmRail page={page} />
-          </div>
+          <FilmRail page={page} />
         </>
       )}
       {page.kind === "series" && (

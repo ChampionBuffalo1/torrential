@@ -44,11 +44,11 @@ pub async fn search(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
 /// `GET /api/titles/by?name=&not=`: the series a credited creator made, other than `not`. With
 /// title lookups off in config.yaml it finds none, and says it is offline.
 pub async fn by_person(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
+    let name = required(request, "name")?;
+    let not: TitleId = required(request, "not")?.parse()?;
     if !ctx.titles.catalog.online() {
         return value(Found { titles: Vec::new(), offline: true });
     }
-    let name = required(request, "name")?;
-    let not: TitleId = required(request, "not")?.parse()?;
     value(Found { titles: ctx.titles.catalog.by_person(&name, &not).await?, offline: false })
 }
 

@@ -2430,6 +2430,14 @@ async fn with_title_lookups_off_title_search_says_so_and_torrent_search_still_wo
         (200, json!({ "titles": [], "offline": true }))
     );
     assert_eq!(
+        error(&get(&h, "/api/titles/by?name=Ronald%20D.%20Moore").await),
+        (400, "usage", "the request has no not parameter")
+    );
+    assert_eq!(
+        error(&get(&h, "/api/titles/by?not=tt32140872").await),
+        (400, "usage", "the request has no name parameter")
+    );
+    assert_eq!(
         error(&get(&h, "/api/title?id=tt0063350").await),
         (400, "usage", "title lookups are off in config.yaml, and tt0063350 is not kept on this machine")
     );
