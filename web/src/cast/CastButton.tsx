@@ -20,19 +20,19 @@ interface Props {
   onCast?: (cast: Cast) => void;
   /** Called as the list opens and closes, so a player keeps its controls up while it is open. */
   onOpen?: (open: boolean) => void;
-  /** A large button on a page, a round one in the player's controls, or a round one at the end of a list's row. */
+  /** A large button on a page or a round one in the player's controls. */
   look: Look;
   /** What a screen reader calls the button, where a page has one for each of several videos. */
   label?: string;
 }
 
-type Look = "page" | "player" | "row";
+type Look = "page" | "player";
 
-/** On a phone, the list from a page or a row rises from the bottom of the screen. */
+/** On a phone, the list from a page rises from the bottom of the screen. */
 const SHEET =
   "max-sm:fixed max-sm:inset-x-4 max-sm:top-auto max-sm:bottom-[max(1rem,env(safe-area-inset-bottom))] max-sm:w-auto";
 
-/** Tailwind's `max-sm`, where the list from a page or a row is a sheet. */
+/** Tailwind's `max-sm`, where the list from a page is a sheet. */
 const NARROW = "(width < 40rem)";
 
 function subscribeNarrow(changed: () => void): () => void {
@@ -44,7 +44,6 @@ function subscribeNarrow(changed: () => void): () => void {
 /** Where the list opens from each look of the button. */
 const PLACES: Record<Look, string> = {
   page: `top-full left-0 mt-2 ${SHEET}`,
-  row: `top-full right-0 mt-2 ${SHEET}`,
   // In the player on a phone, the list hangs from the whole bar of controls, as the button is too near the left edge for its width.
   player: "right-(--edge-right) bottom-full mb-2 sm:right-0",
 };
@@ -111,19 +110,6 @@ export function CastButton({ start, at, onCast, onOpen, look, label = "Play on T
         <ControlButton label={label} aria-haspopup="dialog" aria-expanded={open} onClick={toggle}>
           <TvIcon />
         </ControlButton>
-      )}
-      {look === "row" && (
-        <button
-          type="button"
-          aria-label={label}
-          title="Play on TV"
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          onClick={toggle}
-          className="flex size-10 shrink-0 items-center justify-center rounded-full text-pencil hover:bg-white/10 hover:text-ink aria-expanded:bg-white/10 aria-expanded:text-ink pointer-coarse:size-11"
-        >
-          <TvIcon aria-hidden="true" className="size-5 fill-current" />
-        </button>
       )}
       {picker && (sheet ? createPortal(picker, document.body) : picker)}
     </div>

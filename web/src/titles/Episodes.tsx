@@ -3,11 +3,10 @@ import { artUrl, type EpisodeInfo, type TitlePage, type Watched } from "../api";
 import { day, minutesLeft } from "../lib/format";
 import { videoOf } from "../lib/video";
 import { Link, navigate, playPath, titlePath } from "../router";
-import { buttonClass } from "../ui/Button";
 import { Meter } from "../ui/Meter";
 import { Select } from "../ui/Select";
 import { Blank, Picture } from "./Picture";
-import { episodeCode, episodeName, seasonName } from "./words";
+import { episodeName, seasonName } from "./words";
 
 /** The regular seasons in order, then the specials. */
 export function seasonOrder(page: TitlePage): number[] {
@@ -93,38 +92,28 @@ function EpisodeRow({
     </>
   );
   return (
-    <li className={aired ? "flex flex-col items-end gap-1 rounded-lg hover:bg-white/5 sm:relative sm:block" : ""}>
+    <li>
       {aired ? (
-        <>
-          <Link
-            href={playPath(video)}
-            aria-current={next ? "true" : undefined}
-            onClick={(event) => {
-              if (
-                event.defaultPrevented ||
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey
-              )
-                return;
-              // Replaces the title entry so Back from the player lands on this episode's sources.
-              navigate(titlePath(id, { season: episode.season, sources: video }), { replace: true });
-            }}
-            className={`${ROW} w-full sm:pr-20`}
-          >
-            {body}
-          </Link>
-          <Link
-            href={titlePath(id, { season: episode.season, sources: video })}
-            replace
-            aria-label={`Sources of ${episodeCode(episode)}`}
-            className={`${buttonClass({ variant: "quiet", size: "small" })} text-pencil sm:absolute sm:right-2 sm:bottom-2`}
-          >
-            Sources
-          </Link>
-        </>
+        <Link
+          href={playPath(video)}
+          aria-current={next ? "true" : undefined}
+          onClick={(event) => {
+            if (
+              event.defaultPrevented ||
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            // Replaces the title entry so Back from the player lands on this episode's sources.
+            navigate(titlePath(id, { season: episode.season, sources: video }), { replace: true });
+          }}
+          className={`${ROW} hover:bg-white/5`}
+        >
+          {body}
+        </Link>
       ) : (
         <div aria-disabled="true" title="This episode has not aired" className={`${ROW} opacity-50`}>
           {body}
