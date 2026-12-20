@@ -1,9 +1,7 @@
 import { PlayIcon } from "@heroicons/react/16/solid";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { artUrl } from "../api";
-import { useCatalog } from "../lib/catalog";
-import { useJobs } from "../lib/jobs";
-import { useLinkMode } from "../lib/linkMode";
+import { useCatalogEnabled } from "../lib/catalog";
 import { Picture } from "./Picture";
 
 interface Props {
@@ -16,17 +14,17 @@ interface Props {
 /** A film or series trailer: its still plays the first trailer in place after a press. */
 export function TrailerCard({ id, name, trailers, size }: Props) {
   const headingId = useId();
-  const linkMode = useLinkMode();
-  const catalog = useCatalog();
-  const { link } = useJobs();
-  const offline = link === "lost";
-  const playable = !linkMode && !offline && catalog.online === true;
+  const playable = useCatalogEnabled();
+  const frame = useRef<HTMLIFrameElement>(null);
   const [playing, setPlaying] = useState<string | null>(null);
   const first = trailers[0];
-  if (!first) return null;
   const large = size === "large";
   const current = `${id}:${first}`;
   const active = playing === current;
+  useEffect(() => {
+    if (active) frame.current?.focus();
+  }, [active]);
+  if (!first) return null;
 
   const still = (
     <>
@@ -34,7 +32,7 @@ export function TrailerCard({ id, name, trailers, size }: Props) {
         src={artUrl(id, "trailer")}
         alt=""
         className="absolute inset-0 size-full object-cover"
-        fallback={<div aria-hidden="true" className="absolute inset-0 bg-raised" />}
+        fallback={<span aria-hidden="true" className="absolute inset-0 block bg-raised" />}
       />
       <span aria-hidden="true" className="absolute inset-0 rounded-xl bg-paper/18 inset-ring inset-ring-white/10" />
       {playable && (
@@ -55,6 +53,7 @@ export function TrailerCard({ id, name, trailers, size }: Props) {
     <section aria-labelledby={headingId} className={`flex flex-col ${large ? "gap-3" : "gap-2.5"}`}>
       {active ? (
         <iframe
+          ref={frame}
           src={`https://www.youtube-nocookie.com/embed/${first}?autoplay=1&rel=0`}
           title={`${name} trailer`}
           allow="autoplay; encrypted-media; picture-in-picture; fullscreen"

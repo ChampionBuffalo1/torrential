@@ -9,7 +9,6 @@ interface Props {
   tvdb?: number | null;
 }
 
-/** Links to the title's pages on IMDb, TMDB and, for a series, TVDB. */
 export function OutsideLinks({ id, kind, tmdb = null, tvdb = null }: Props) {
   const links: Array<[string, string]> = [["IMDb", `https://www.imdb.com/title/${id}/`]];
   if (tmdb !== null) links.push(["TMDB", `https://www.themoviedb.org/${kind === "series" ? "tv" : "movie"}/${tmdb}`]);

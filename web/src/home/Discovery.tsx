@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { type ApiError, type HomeRail, type HomeTrending, trending } from "../api";
 import { DEFAULT_EXPLORE, type ExploreFilter } from "../explore/query";
-import { retryCatalog, useCatalog } from "../lib/catalog";
+import { catalogEnabled, retryCatalog, useCatalog } from "../lib/catalog";
 import { sentence } from "../lib/format";
 import { useJobs } from "../lib/jobs";
 import { useLinkMode } from "../lib/linkMode";
@@ -71,7 +71,7 @@ export function Discovery() {
   const live = link === "live";
   const [state, setState] = useState<TrendingState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
-  const enabled = !linkMode && !offline && catalog.online === true;
+  const enabled = catalogEnabled(linkMode, catalog.online, link);
 
   useEffect(() => {
     if (!enabled) return;

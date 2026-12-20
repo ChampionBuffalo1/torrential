@@ -30,6 +30,7 @@
 // Films and series, by IMDb ID. Where each person stopped and what they saved are theirs alone:
 //
 //   GET  /api/titles?q=                                    TitleSearch
+//   GET  /api/titles/by?name=&not=                         TitleSearch
 //   GET  /api/title?id=                                    TitlePage
 //   GET  /api/title/art?id=&kind=[&season=&episode=]       an image, see artUrl
 //   GET  /api/segments?video=                              Segments, from IntroDB, each null where it knows none
