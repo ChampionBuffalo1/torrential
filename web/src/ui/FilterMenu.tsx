@@ -119,7 +119,7 @@ export function FilterMenu<T extends string>({
     ? "bg-action/10 text-ink inset-ring-[1.5px] inset-ring-action"
     : "bg-field text-soft inset-ring inset-ring-rule";
   const triggerLook = compact
-    ? "flex h-11 cursor-pointer items-center gap-2 rounded-[0.625rem] bg-raised px-3.5 text-sm text-soft inset-ring inset-ring-rule hover:bg-white/5"
+    ? "flex h-11 cursor-pointer items-center gap-2 rounded-[0.625rem] bg-raised pr-3 pl-3.5 text-sm text-soft inset-ring inset-ring-rule hover:bg-white/5"
     : `flex h-12 cursor-pointer items-center justify-between gap-3 rounded-[0.6875rem] pr-3 pl-4 text-left text-[0.9375rem] focus-visible:-outline-offset-2 ${fieldLook}`;
 
   return (
@@ -171,7 +171,7 @@ export function FilterMenu<T extends string>({
           role="menu"
           aria-label={menuLabel ?? label}
           data-overlay=""
-          className={`absolute top-full z-30 flex animate-pop flex-col rounded-[0.875rem] bg-menu shadow-[0_24px_48px_-12px_rgba(0,0,0,0.7)] inset-ring inset-ring-rule motion-reduce:animate-none ${
+          className={`absolute top-full z-30 mt-[0.59375rem] flex animate-pop flex-col rounded-[0.875rem] bg-menu shadow-[0_24px_48px_-12px_rgba(0,0,0,0.7)] inset-ring inset-ring-rule motion-reduce:animate-none ${
             three ? "gap-1.5 p-2.5" : "gap-0.5 p-2"
           } ${align === "end" ? "right-0" : "left-0"} ${widthClass ?? (three ? "w-[32.5rem]" : "w-[14.375rem]")}`}
         >
@@ -195,9 +195,9 @@ export function FilterMenu<T extends string>({
                   aria-checked={selected}
                   tabIndex={-1}
                   onClick={() => choose(option.value)}
-                  className={`flex h-11 min-w-0 cursor-pointer items-center gap-3 rounded-[0.5625rem] px-2.5 text-left text-[0.90625rem] text-ink focus-visible:bg-white/5 ${
-                    selected ? "bg-action/10" : "hover:bg-white/5"
-                  }`}
+                  className={`flex h-11 min-w-0 cursor-pointer items-center gap-3 rounded-[0.5625rem] text-left text-[0.90625rem] text-ink focus-visible:bg-white/5 ${
+                    three ? "px-2.5" : "px-3"
+                  } ${selected ? "bg-action/10" : "hover:bg-white/5"}`}
                 >
                   <span
                     aria-hidden="true"

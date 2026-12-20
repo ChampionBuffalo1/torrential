@@ -157,6 +157,13 @@
   }
 }
 
+/* An element that spans the window from inside a centered column, such as the wide header.
+   `--frame-width` is the window's layout width without its scrollbar, so 100vw cannot spill past it. */
+@utility full-bleed {
+  width: var(--frame-width, 100vw);
+  margin-left: calc(50% - var(--frame-width, 100vw) / 2);
+}
+
 /* A row of cards that scrolls sideways without showing a scrollbar. */
 @utility no-scrollbar {
   scrollbar-width: none;

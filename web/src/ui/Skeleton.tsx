@@ -3,7 +3,7 @@ export function Skeleton({ className = "", pulse = true }: { className?: string;
   return (
     <div
       aria-hidden="true"
-      className={`rounded-lg bg-raised ${pulse ? "motion-safe:animate-pulse" : ""} ${className}`}
+      className={`rounded-[0.625rem] bg-raised ${pulse ? "motion-safe:animate-pulse" : ""} ${className}`}
     />
   );
 }

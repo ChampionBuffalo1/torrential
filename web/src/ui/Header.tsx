@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { useUser } from "../lib/account";
 import { useBrand } from "../lib/brand";
 import { useCatalog } from "../lib/catalog";
@@ -52,6 +52,22 @@ function Mark() {
   );
 }
 
+/** Keeps `--frame-width` at the window's layout width, so the full-bleed header spans it without overflowing. */
+function useFrameWidth() {
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const update = () => root.style.setProperty("--frame-width", `${root.clientWidth}px`);
+    update();
+    addEventListener("resize", update);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(root);
+    return () => {
+      removeEventListener("resize", update);
+      observer?.disconnect();
+    };
+  }, []);
+}
+
 /** `/` from a page without a search field goes to the one on home. A page with one focuses it itself. */
 function useSearchKey() {
   useEffect(() => {
@@ -71,6 +87,7 @@ function useSearchKey() {
 /** `current` is the page of the main navigation this one is, if any. */
 export function Header({ current }: { current: "search" | "downloads" | "admin" | "explore" | null }) {
   useSearchKey();
+  useFrameWidth();
   const { jobs, link } = useJobs();
   const brand = useBrand();
   const catalog = useCatalog();
@@ -88,7 +105,7 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
   const item =
     "relative grid size-11 place-items-center rounded-[0.625rem] text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink";
   return (
-    <header className={headerBorder(incognito, linkMode, offline)}>
+    <header className={`full-bleed ${headerBorder(incognito, linkMode, offline)}`}>
       <div className="mx-auto flex w-full max-w-[75rem] flex-wrap items-center gap-x-7 gap-y-2.5 px-6 py-3.5 tv:max-w-none tv:gap-x-10 tv:gap-y-4 tv:px-16 tv:py-8 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:px-3 max-sm:pt-2.5 max-sm:pb-1.5">
         <Link
           href="/"
@@ -135,7 +152,7 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
             <UpdateNotice link={link} />
           )}
         </div>
-        <nav aria-label="Header" className="flex shrink-0 items-center gap-0.5 max-sm:ml-auto">
+        <div className="flex shrink-0 items-center gap-0.5 max-sm:ml-auto">
           <Link
             href={homePath()}
             aria-label="Search"
@@ -184,7 +201,7 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
           <LinkModeButton />
           <IncognitoButton />
           <AccountMenu />
-        </nav>
+        </div>
       </div>
     </header>
   );
