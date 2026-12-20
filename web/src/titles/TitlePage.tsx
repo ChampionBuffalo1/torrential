@@ -1,8 +1,15 @@
 import { BookmarkIcon, PlayIcon, StarIcon } from "@heroicons/react/16/solid";
 import { Fragment, type ReactNode, useEffect } from "react";
 import { artUrl, setSaved, type TitlePage as Title } from "../api";
+import { DEFAULT_EXPLORE, GENRES, exploreKey } from "../explore/query";
+import { cachedExplore, firstExplorePage } from "../explore/useExplore";
 import { setTitle } from "../lib/brand";
-import { count, list, minutes, minutesLeft, sentence } from "../lib/format";
+import { useCatalog } from "../lib/catalog";
+import { count, day, list, minutes, minutesLeft, sentence } from "../lib/format";
+import { useJobs } from "../lib/jobs";
+import { useLinkMode } from "../lib/linkMode";
+import { isTv } from "../lib/tv";
+import { useAnswer } from "../lib/useLatest";
 import { videoOf } from "../lib/video";
 import { Link, navigate, playPath, titlePath } from "../router";
 import { CastButton } from "../cast/CastButton";
@@ -11,10 +18,15 @@ import { Header } from "../ui/Header";
 import { Spinner } from "../ui/Spinner";
 import { Episodes, seasonOrder } from "./Episodes";
 import { Logo } from "./Logo";
+import { OutsideLinks } from "./OutsideLinks";
 import { Picture } from "./Picture";
+import { SeeMore } from "./PosterCard";
+import { RelatedRail } from "./RelatedRail";
 import { Sources } from "./Sources";
+import { TitleInfo, type TitleInfoItem } from "./TitleInfo";
+import { TrailerCard } from "./TrailerCard";
 import { useTitle } from "./useTitle";
-import { episodeCode, findEpisode } from "./words";
+import { episodeCode, findEpisode, placesLabel } from "./words";
 
 /** What the page's Play button plays. */
 interface Primary {
@@ -160,6 +172,68 @@ export function TitlePage({ id, season, sources }: Props) {
   );
 }
 
+function filmRailGenre(genres: readonly string[]): string | null {
+  const approved = genres.filter((genre) => GENRES.includes(genre));
+  return approved.find((genre) => genre !== "Drama") ?? (approved.includes("Drama") ? "Drama" : null);
+}
+
+function GenreRail({ pageId, genre }: { pageId: string; genre: string }) {
+  const filter = { ...DEFAULT_EXPLORE, type: "movies" as const, genre };
+  const key = exploreKey(filter);
+  const cached = cachedExplore(key);
+  const { value, problem } = useAnswer((signal) => firstExplorePage(filter, signal), [key]);
+  if (problem) return null;
+  const title = `${genre} movies`;
+  const controls = <SeeMore filter={filter} />;
+  if (!value && !cached) return <RelatedRail title={title} controls={controls} cards={null} />;
+  const items = value ? value.items : (cached?.items ?? []);
+  const cards = items
+    .filter((item) => item.id !== pageId && item.genres.includes(genre))
+    .slice(0, 10)
+    .map(({ id, kind, name, year, rating }) => ({ id, kind, name, year, rating }));
+  return <RelatedRail title={title} controls={controls} cards={cards} />;
+}
+
+function FilmRail({ page }: { page: Title }) {
+  const linkMode = useLinkMode();
+  const catalog = useCatalog();
+  const { link } = useJobs();
+  const offline = link === "lost";
+  const enabled = !linkMode && !offline && catalog.online === true;
+  const genre = filmRailGenre(page.genres);
+  if (!enabled || genre === null) return null;
+  return <GenreRail key={`${page.id}:${genre}`} pageId={page.id} genre={genre} />;
+}
+
+function FilmFacts({ page }: { page: Title }) {
+  const tv = isTv();
+  const countries = page.country_names;
+  const info: TitleInfoItem[] = [
+    { label: "Directed by", value: page.directors.join(", ") },
+    { label: "Written by", value: page.writers.join(", ") },
+    {
+      label: "Released",
+      value: page.released !== null ? <span className="tabular-nums">{day(page.released)}</span> : null,
+    },
+    { label: "Awards", value: page.awards },
+    { label: placesLabel(countries), value: countries.join(", "), wide: true },
+  ];
+  return (
+    <div className="flex flex-wrap items-start gap-x-14 gap-y-10">
+      <section className="flex min-w-0 flex-[1_1_27.5rem] flex-col gap-5">
+        <h2 className="text-lg leading-[normal] font-semibold text-ink">Details</h2>
+        <TitleInfo items={info} columns="fill" />
+        {!tv && <OutsideLinks id={page.id} kind={page.kind} tmdb={page.tmdb_id} />}
+      </section>
+      {!tv && page.trailers.length > 0 && (
+        <div className="min-w-0 flex-[0_1_32.5rem]">
+          <TrailerCard id={page.id} name={page.name} trailers={page.trailers} size="large" />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Details({
   page,
   season,
@@ -212,6 +286,14 @@ function Details({
           kind={page.kind === "film" ? "film" : "episode"}
           open={sources !== null}
         />
+      )}
+      {page.kind === "film" && (
+        <>
+          <FilmFacts page={page} />
+          <div className="pt-2">
+            <FilmRail page={page} />
+          </div>
+        </>
       )}
       {page.kind === "series" && shownSeason !== null && (
         <Episodes

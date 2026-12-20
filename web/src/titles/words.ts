@@ -22,6 +22,11 @@ export function episodeName(episode: EpisodeInfo): string {
   return episode.name ?? `Episode ${episode.episode}`;
 }
 
+/** What the details block calls the countries: `Country` for one, `Countries` for more. */
+export function placesLabel(places: readonly string[]): string {
+  return places.length === 1 ? "Country" : "Countries";
+}
+
 export function seasonName(number: number): string {
   return number === 0 ? "Specials" : `Season ${number}`;
 }
