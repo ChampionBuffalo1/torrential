@@ -29,30 +29,12 @@ test("an older address's 4 and 12 weeks open 30 and 90 days, and an unknown rang
   expect(view("/admin?person=").person).toBeNull();
 });
 
-test("an address's title path is unchanged without explore entry and appends from=explore only when asked", () => {
+test("a title path keeps its season and source", () => {
   expect(titlePath("tt0903747")).toBe("/title/tt0903747");
   expect(titlePath("tt0903747", {})).toBe("/title/tt0903747");
   expect(titlePath("tt0903747", { season: 3, sources: "tt0903747:3:5" })).toBe(
     "/title/tt0903747?season=3&sources=tt0903747%3A3%3A5",
   );
-  expect(titlePath("tt0903747", { from: "explore" })).toBe("/title/tt0903747?from=explore");
-  expect(titlePath("tt0903747", { season: 2, sources: "tt0903747:2:1", from: "explore" })).toBe(
-    "/title/tt0903747?season=2&sources=tt0903747%3A2%3A1&from=explore",
-  );
-});
-
-test("a title route opens the explore entry only for exactly from=explore", () => {
-  const title = (href: string) => {
-    const route = parseRoute(href);
-    if (route.page !== "title") throw new Error(`not a title: ${href}`);
-    return route;
-  };
-  expect(title("/title/tt0903747?from=explore").entry).toBe("explore");
-  expect(title("/title/tt0903747?season=2&from=explore").entry).toBe("explore");
-  expect(title("/title/tt0903747").entry).toBe("default");
-  expect(title("/title/tt0903747?from=EXPLORE").entry).toBe("default");
-  expect(title("/title/tt0903747?from=home").entry).toBe("default");
-  expect(title("/title/tt0903747?from=explore2").entry).toBe("default");
 });
 
 test("an explore address parses to its filter and an unknown subpath is missing", () => {

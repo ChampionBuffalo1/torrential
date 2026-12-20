@@ -244,13 +244,17 @@ impl Meta {
     }
 }
 
+/// A page this close to the 50-row source page size counts as full even when Cinemeta says
+/// `hasMore` is false. Cinemeta's flag is unreliable on 49-row pages followed by more rows.
+const NEAR_FULL_PAGE: usize = 40;
+
 /// The rows and `hasMore` of a Cinemeta catalog page. A row without a title ID or a name is left out.
 pub(crate) fn page(body: &[u8], kind: Kind) -> Result<ListingPage, serde_json::Error> {
     let listing: Listing = serde_json::from_slice(body)?;
     let metas = listing.metas.unwrap_or_default();
     let kind_metric = metric_kind(kind);
     let row_count = metas.len();
-    let has_more = match listing.has_more {
+    let reported_more = match listing.has_more {
         Some(has_more) => has_more,
         None => {
             metrics::catalog_listing_anomaly(kind_metric, ListingAnomaly::HasMoreAbsent);
@@ -258,15 +262,16 @@ pub(crate) fn page(body: &[u8], kind: Kind) -> Result<ListingPage, serde_json::E
             row_count >= 50
         }
     };
-    if has_more && row_count == 0 {
+    if reported_more && row_count == 0 {
         metrics::catalog_listing_anomaly(kind_metric, ListingAnomaly::EmptyWithHasMore);
     }
-    if has_more && (1..50).contains(&row_count) {
+    if reported_more && (1..50).contains(&row_count) {
         metrics::catalog_listing_anomaly(kind_metric, ListingAnomaly::ShortHasMore);
     }
     if row_count > 50 {
         metrics::catalog_listing_anomaly(kind_metric, ListingAnomaly::Over50Rows);
     }
+    let has_more = row_count > 0 && (reported_more || row_count >= NEAR_FULL_PAGE);
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     for meta in metas {
