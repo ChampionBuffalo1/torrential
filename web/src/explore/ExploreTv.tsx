@@ -454,7 +454,7 @@ const TvCard = memo(function TvCard({
   return (
     <li className="w-[8.9167rem] shrink-0">
       <Link
-        href={titlePath(item.id, { from: "explore" })}
+        href={titlePath(item.id)}
         onFocus={() => onFocus(item.id, index)}
         className="group/card block rounded-[0.5833rem] tv:focus:outline-none"
       >

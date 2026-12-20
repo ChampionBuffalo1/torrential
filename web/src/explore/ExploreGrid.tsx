@@ -234,7 +234,7 @@ export function ExploreGrid({
       <TitleGrid
         titles={state.items}
         label={exploreHeading(filter)}
-        hrefFor={(card) => titlePath(card.id, { from: "explore" })}
+        hrefFor={(card) => titlePath(card.id)}
         columns={6}
       />
       {state.loadingMore && <LoadingFooter />}
