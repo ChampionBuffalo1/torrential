@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use torrential_core::catalog::{CatalogSort, CatalogType};
+use torrential_core::catalog::{CatalogSort, CatalogType, YearRange};
 use torrential_core::{ArtKind, ErrorCode, Kind, TitleId};
-use torrential_search::catalog::{BrowseRequest, Catalog, CatalogConfig, GENRES};
+use torrential_search::catalog::{BrowseRequest, Catalog, CatalogConfig, GENRES, OLDEST_YEAR, current_year};
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cinemeta").join(name)).unwrap()
@@ -127,6 +127,10 @@ impl Server {
 
 fn request(kind: CatalogType, sort: CatalogSort) -> BrowseRequest {
     BrowseRequest { kind, sort, genre: None, year: None, min_rating: None, cursor: None }
+}
+
+fn years(from: u16, to: u16) -> YearRange {
+    YearRange::new(from, to, OLDEST_YEAR, current_year()).unwrap()
 }
 
 fn scratch_dir(name: &str) -> PathBuf {
@@ -320,10 +324,31 @@ async fn featured_uses_native_genre_and_filters_rating_and_year_locally() {
     assert_eq!(server.asked(), ["/catalog/movie/imdbRating/genre=Action.json"]);
 
     req.min_rating = None;
-    req.year = Some(2020);
+    req.year = Some(years(2020, 2020));
     let page = catalog.browse(&req).await.unwrap();
     assert_eq!(ids(&page), ["tt10794054"], "year falls back to the card year when released is absent");
     assert_eq!(server.asked().len(), 1, "the same source page is reused");
+}
+
+#[tokio::test]
+async fn popular_keeps_only_titles_inside_the_year_range() {
+    let server = Server::start(|_, path| match path {
+        "/catalog/movie/top.json" => Reply::ok(fixture("catalog-movie-top.json")),
+        "/catalog/movie/top/skip=50.json" => Reply::ok(br#"{"metas":[],"hasMore":false}"#.to_vec()),
+        _ => Reply::status(404),
+    })
+    .await;
+    let catalog = server.catalog(true, None);
+    let req = BrowseRequest { year: Some(years(2023, 2025)), ..request(CatalogType::Movies, CatalogSort::Popular) };
+    let page = catalog.browse(&req).await.unwrap();
+    assert_eq!(ids(&page), ["tt10676052", "tt10545296", "tt1462764", "tt12300742", "tt5950044"]);
+    assert_eq!(page.next_cursor, None);
+    assert_eq!(server.asked().len(), 2);
+
+    let single = BrowseRequest { year: Some(years(2023, 2023)), ..req };
+    let page = catalog.browse(&single).await.unwrap();
+    assert_eq!(ids(&page), ["tt10545296", "tt1462764"]);
+    assert_eq!(server.asked().len(), 2, "the source pages are reused");
 }
 
 #[tokio::test]
@@ -338,7 +363,7 @@ async fn new_stream_filters_adjacent_years_locally_and_skips_years_a_kind_cannot
         kind: CatalogType::Movies,
         sort: CatalogSort::New,
         genre: Some("sci-fi".into()),
-        year: Some(2024),
+        year: Some(years(2024, 2024)),
         min_rating: Some(5.0),
         cursor: None,
     };
@@ -355,7 +380,7 @@ async fn new_stream_filters_adjacent_years_locally_and_skips_years_a_kind_cannot
     }
     assert_eq!(server.asked().len(), 1, "the year source page is shared by the local filter change");
 
-    let shows = BrowseRequest { kind: CatalogType::Shows, year: Some(1950), ..req };
+    let shows = BrowseRequest { kind: CatalogType::Shows, year: Some(years(1950, 1950)), ..req };
     let page = catalog.browse(&shows).await.unwrap();
     assert!(page.items.is_empty());
     assert_eq!(page.next_cursor, None);
@@ -391,7 +416,7 @@ async fn series_year_stream_out_of_range_is_done_without_a_request() {
         kind: CatalogType::Shows,
         sort: CatalogSort::New,
         genre: None,
-        year: Some(1950),
+        year: Some(years(1950, 1950)),
         min_rating: None,
         cursor: None,
     };
@@ -400,6 +425,43 @@ async fn series_year_stream_out_of_range_is_done_without_a_request() {
     assert_eq!(page.next_cursor, None);
     assert!(!page.offline && !page.stale && !page.truncated);
     assert_eq!(server.asked(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn new_stream_with_a_year_range_walks_from_to_down_to_from_and_then_ends() {
+    let current = current_year();
+    let to = current - 1;
+    let from = current - 3;
+    let page = |year: u16, number: usize| {
+        format!(
+            r#"{{"metas":[{{"id":"tt{:07}","type":"movie","name":"Film {year}","releaseInfo":"{year}","genres":["Drama"]}}],"hasMore":false}}"#,
+            number
+        )
+        .into_bytes()
+    };
+    let first = page(to, 1_000_000);
+    let middle = page(to - 1, 1_000_001);
+    let last = page(from, 1_000_002);
+    let server = Server::start(move |_, path| match path {
+        p if p == format!("/catalog/movie/year/genre={to}.json") => Reply::ok(first.clone()),
+        p if p == format!("/catalog/movie/year/genre={}.json", to - 1) => Reply::ok(middle.clone()),
+        p if p == format!("/catalog/movie/year/genre={from}.json") => Reply::ok(last.clone()),
+        _ => Reply::status(404),
+    })
+    .await;
+    let catalog = server.catalog(true, None);
+    let req = BrowseRequest { year: Some(years(from, to)), ..request(CatalogType::Movies, CatalogSort::New) };
+    let page = catalog.browse(&req).await.unwrap();
+    assert_eq!(ids(&page), ["tt1000000", "tt1000001", "tt1000002"]);
+    assert_eq!(page.next_cursor, None);
+    assert_eq!(
+        server.asked(),
+        [
+            format!("/catalog/movie/year/genre={to}.json"),
+            format!("/catalog/movie/year/genre={}.json", to - 1),
+            format!("/catalog/movie/year/genre={from}.json"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -524,7 +586,7 @@ async fn full_page_with_false_has_more_keeps_streaming_until_an_empty_page() {
                 kind,
                 sort,
                 genre: None,
-                year: (sort == CatalogSort::New).then_some(current),
+                year: (sort == CatalogSort::New).then(|| years(current, current)),
                 min_rating: None,
                 cursor: None,
             };
