@@ -306,6 +306,7 @@ impl Checks {
             && let Some(dropped) = state.queued.remove(position)
         {
             metrics::live_check_queue(LiveQueueEvent::Dropped, dropped.priority.metric());
+            record_queue_depth(&state.queued);
         }
         if let Some(abort) = state.active.remove(&torrent) {
             abort.abort();
@@ -331,6 +332,7 @@ impl Checks {
             if (priority, rank) < (waiting.priority, waiting.rank) {
                 waiting.priority = priority;
                 waiting.rank = rank;
+                record_queue_depth(&state.queued);
             }
             return;
         }
@@ -343,6 +345,7 @@ impl Checks {
         state.next_seq = state.next_seq.wrapping_add(1);
         state.queued.push_back(Waiting { id, trackers: trackers.to_vec(), priority, rank, at: Instant::now(), seq });
         metrics::live_check_queue(LiveQueueEvent::Queued, priority.metric());
+        record_queue_depth(&state.queued);
         pump(&self.shared, &mut *state);
     }
 
@@ -357,6 +360,7 @@ impl Checks {
         let _ = check.clone().now_or_never();
         let mut state = self.shared.lock();
         state.queued.retain(|waiting| waiting.id != id);
+        record_queue_depth(&state.queued);
         state.kept.insert(id, (Instant::now(), check));
         self.shared.landed.send_modify(|seen| *seen = seen.wrapping_add(1));
     }
@@ -383,6 +387,7 @@ impl Drop for Checks {
 fn pump(shared: &Arc<Pool>, state: &mut Schedule) {
     if state.stopped {
         state.queued.clear();
+        record_queue_depth(&state.queued);
         return;
     }
     let now = Instant::now();
@@ -405,6 +410,7 @@ fn pump(shared: &Arc<Pool>, state: &mut Schedule) {
         let Some(http) = shared.http.as_ref() else { break };
         let dht = shared.dht.read().unwrap_or_else(|e| e.into_inner()).clone();
         let id = waiting.id;
+        metrics::live_check_wait(waiting.priority.metric(), now.duration_since(waiting.at).as_secs_f64());
         let task = tokio::spawn(count(http.detached(), dht, id, waiting.trackers));
         let abort = task.abort_handle();
         let task_id = abort.id();
@@ -421,6 +427,14 @@ fn pump(shared: &Arc<Pool>, state: &mut Schedule) {
             }
             pump(&shared, &mut *state);
         });
+    }
+    record_queue_depth(&state.queued);
+}
+
+fn record_queue_depth(queued: &VecDeque<Waiting>) {
+    for priority in [CheckPriority::Play, CheckPriority::Prefetch, CheckPriority::Background] {
+        let depth = queued.iter().filter(|waiting| waiting.priority == priority).count();
+        metrics::live_check_queue_depth(priority.metric(), depth);
     }
 }
 
@@ -535,6 +549,7 @@ async fn scrape(http: &Http, tracker: &str, id: TorrentId, deadline: tokio::time
         "http" | "https" => TrackerProtocol::Http,
         _ => return None,
     };
+    let started = tokio::time::Instant::now();
     let answer = match protocol {
         TrackerProtocol::Udp => tokio::time::timeout_at(deadline, udp(&url, id.as_bytes())).await.ok().flatten(),
         TrackerProtocol::Http => match scrape_url(&url, id.as_bytes()) {
@@ -545,6 +560,7 @@ async fn scrape(http: &Http, tracker: &str, id: TorrentId, deadline: tokio::time
             None => None,
         },
     };
+    let elapsed = started.elapsed().as_secs_f64();
     let timed_out = tokio::time::Instant::now() >= deadline;
     let outcome = match answer {
         Some((seeders, _)) if seeders > 0 => TrackerOutcome::Positive,
@@ -554,6 +570,7 @@ async fn scrape(http: &Http, tracker: &str, id: TorrentId, deadline: tokio::time
         None => TrackerOutcome::Unreachable,
     };
     metrics::tracker_scrape(protocol, outcome);
+    metrics::tracker_scrape_duration(protocol, outcome, elapsed);
     answer
 }
 

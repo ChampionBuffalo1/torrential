@@ -4,6 +4,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use serde::Deserialize;
+use torrential_core::metrics::{self, AuthEvent};
 use torrential_core::{Error, ErrorCode};
 
 use super::super::gate::{hex, random};
@@ -49,11 +50,15 @@ impl Checker {
 
     /// Passes `token` only if Cloudflare says it came from the sign-in page served on `host`.
     pub(crate) async fn check(&self, token: &str, from: IpAddr, host: &str) -> Result<(), Error> {
-        let refused = || Error::new(ErrorCode::CaptchaFailed, "The sign-in check failed, so try again.");
+        let refused = || {
+            metrics::auth_event(AuthEvent::TurnstileFailed);
+            Error::new(ErrorCode::CaptchaFailed, "The sign-in check failed, so try again.")
+        };
         if token.is_empty() {
             return Err(refused());
         }
         let unreachable = |why: String| {
+            metrics::auth_event(AuthEvent::TurnstileUnreachable);
             log(&format!("cannot check a sign-in with Turnstile: {why}"));
             Error::new(
                 ErrorCode::NetworkUnavailable,

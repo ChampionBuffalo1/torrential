@@ -242,6 +242,7 @@ struct Rendering {
 
 impl Plays {
     pub fn new() -> Self {
+        metrics::hls_plays(0);
         Self(Arc::new(Mutex::new(Inner { live: HashMap::new(), pictures: Kept::new(PICTURES_KEPT), tidying: false })))
     }
 
@@ -385,6 +386,7 @@ impl Plays {
             _open: open,
         };
         inner.live.insert(key.clone(), play);
+        metrics::hls_plays(inner.live.len() as u64);
         Ok(())
     }
 }
@@ -399,6 +401,7 @@ impl Inner {
     fn drop_play(&mut self, key: &str) {
         if let Some(play) = self.live.remove(key) {
             self.pictures.put(key.to_string(), play.source.picture);
+            metrics::hls_plays(self.live.len() as u64);
         }
     }
 }

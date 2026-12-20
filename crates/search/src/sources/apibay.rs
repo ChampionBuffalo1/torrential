@@ -1,6 +1,7 @@
 //! The Pirate Bay's JSON backend. Every field is a string.
 
 use serde::Deserialize;
+use torrential_core::metrics::{self, SourceRowOutcome};
 use torrential_core::{Category, Flag};
 use url::Url;
 
@@ -18,11 +19,11 @@ const TRACKERS: [&str; 6] = [
     "udp://open.demonii.com:1337/announce",
 ];
 
-pub(super) async fn search(ctx: &Ctx<'_>, base: &Url) -> Result<Vec<Observation>, Failure> {
+pub(super) async fn search(ctx: &Ctx<'_>, base: &Url, source: &str) -> Result<Vec<Observation>, Failure> {
     let mut url = at(base, "q.php");
     url.set_query(Some(&format!("q={}&cat=0", percent(ctx.terms.text()))));
     let body = ctx.http.get(&url, 4 << 20, ctx.deadline).await?;
-    parse(&body).map_err(Failure::BadResponse)
+    parse(&body, source).map_err(Failure::BadResponse)
 }
 
 #[derive(Deserialize)]
@@ -47,7 +48,7 @@ struct Row {
     category: String,
 }
 
-fn parse(body: &[u8]) -> Result<Vec<Observation>, String> {
+fn parse(body: &[u8], source: &str) -> Result<Vec<Observation>, String> {
     let rows: Vec<Row> = serde_json::from_slice(body).map_err(|e| format!("q.php JSON: {e}"))?;
     // No matches come back as one row with ID 0 and an all-zero hash.
     if let [only] = rows.as_slice()
@@ -57,14 +58,29 @@ fn parse(body: &[u8]) -> Result<Vec<Observation>, String> {
         return Ok(Vec::new());
     }
     let trackers: Vec<String> = TRACKERS.iter().filter_map(|t| tracker(t)).collect();
-    Ok(rows.into_iter().filter_map(|row| observation(row, &trackers)).collect())
+    let mut kept = Vec::new();
+    for row in rows {
+        match observation(row, &trackers) {
+            Ok(obs) => {
+                metrics::source_row(source, SourceRowOutcome::Kept);
+                kept.push(obs);
+            }
+            Err(outcome) => metrics::source_row(source, outcome),
+        }
+    }
+    Ok(kept)
 }
 
-fn observation(row: Row, trackers: &[String]) -> Option<Observation> {
-    let hash = infohash(&row.info_hash)?;
+fn observation(row: Row, trackers: &[String]) -> Result<Observation, SourceRowOutcome> {
+    let hash = if row.info_hash.trim().is_empty() {
+        return Err(SourceRowOutcome::DroppedMissingHash);
+    } else {
+        infohash(&row.info_hash).ok_or(SourceRowOutcome::DroppedBadRow)?
+    };
     let code: u32 = row.category.trim().parse().unwrap_or(0);
     let trusted = matches!(row.status.as_str(), "vip" | "trusted");
-    let mut obs = Observation::new(Identity::Hash { hash, torrent_url: None }, &unescape_html(&row.name))?
+    let mut obs = Observation::new(Identity::Hash { hash, torrent_url: None }, &unescape_html(&row.name))
+        .ok_or(SourceRowOutcome::DroppedMissingName)?
         .flag(Flag::Trusted, trusted)
         .flag(Flag::Adult, (500..600).contains(&code));
     obs.peers = Peers::new(count(&row.seeders), count(&row.leechers));
@@ -83,7 +99,7 @@ fn observation(row: Row, trackers: &[String]) -> Option<Observation> {
     if row.id.bytes().all(|b| b.is_ascii_digit()) && !row.id.is_empty() {
         obs.info_url = Some(format!("https://thepiratebay.org/description.php?id={}", row.id));
     }
-    Some(obs)
+    Ok(obs)
 }
 
 #[cfg(test)]
@@ -93,7 +109,7 @@ mod tests {
 
     #[test]
     fn reads_string_typed_rows() {
-        let all = parse(&fixture::read("apibay/q.php-ubuntu.json")).unwrap();
+        let all = parse(&fixture::read("apibay/q.php-ubuntu.json"), "apibay").unwrap();
         assert_eq!(all.len(), 100);
         let lts = all.iter().find(|o| o.name() == "Ubuntu 22.04 LTS").unwrap();
         assert_eq!(
@@ -113,7 +129,7 @@ mod tests {
 
     #[test]
     fn the_no_results_row_is_an_empty_answer() {
-        let none = parse(&fixture::read("apibay/q.php-zzqqxxnotarealthing987.json")).unwrap();
+        let none = parse(&fixture::read("apibay/q.php-zzqqxxnotarealthing987.json"), "apibay").unwrap();
         assert_eq!(none, Vec::new());
     }
 }

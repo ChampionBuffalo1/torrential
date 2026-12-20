@@ -3,6 +3,7 @@
 //! link as a locator. Fetching it here could count as a grab.
 
 use sha1::{Digest, Sha1};
+use torrential_core::metrics::{self, SourceRowOutcome};
 use torrential_core::{Category, Flag};
 use url::{Url, form_urlencoded};
 
@@ -16,7 +17,12 @@ pub(crate) struct Torznab {
 }
 
 impl Torznab {
-    pub(super) async fn search(&self, ctx: &Ctx<'_>, endpoint: &Url) -> Result<Vec<Observation>, Failure> {
+    pub(super) async fn search(
+        &self,
+        ctx: &Ctx<'_>,
+        endpoint: &Url,
+        source: &str,
+    ) -> Result<Vec<Observation>, Failure> {
         let mut url = endpoint.clone();
         {
             let mut pairs = url.query_pairs_mut();
@@ -26,7 +32,7 @@ impl Torznab {
             }
         }
         let body = ctx.http.fetch(&url, 8 << 20, ctx.deadline, Retry::Never).await?;
-        parse(&body).map_err(Failure::BadResponse)
+        parse(&body, source).map_err(Failure::BadResponse)
     }
 
     /// The endpoint, and a digest of the key, since another key may see other indexers.
@@ -73,28 +79,43 @@ impl Torznab {
     }
 }
 
-fn parse(body: &[u8]) -> Result<Vec<Observation>, String> {
-    Ok(rss::items(body)?.into_iter().filter_map(observation).collect())
+fn parse(body: &[u8], source: &str) -> Result<Vec<Observation>, String> {
+    let mut kept = Vec::new();
+    for item in rss::items(body)? {
+        match observation(item) {
+            Ok(obs) => {
+                metrics::source_row(source, SourceRowOutcome::Kept);
+                kept.push(obs);
+            }
+            Err(outcome) => metrics::source_row(source, outcome),
+        }
+    }
+    Ok(kept)
 }
 
-fn observation(item: rss::Item) -> Option<Observation> {
-    let magnet = item
-        .attr("magneturl")
-        .into_iter()
-        .chain(item.enclosure.as_deref())
-        .chain(item.get("link"))
-        .find_map(parse_magnet);
+fn observation(item: rss::Item) -> Result<Observation, SourceRowOutcome> {
+    let raw_magnets: Vec<&str> =
+        item.attr("magneturl").into_iter().chain(item.enclosure.as_deref()).chain(item.get("link")).collect();
+    let magnet = raw_magnets.iter().find_map(|raw| parse_magnet(raw));
+    let had_magnet = raw_magnets.iter().any(|raw| raw.trim_start().starts_with("magnet:"));
     let torrent_url = item.enclosure.as_deref().into_iter().chain(item.get("link")).find_map(web_url);
-    let hash = item.attr("infohash").and_then(infohash).or(magnet.as_ref().map(|m| m.hash));
+    let raw_hash = item.attr("infohash");
+    let hash = raw_hash.and_then(infohash).or(magnet.as_ref().map(|m| m.hash));
     let identity = match (hash, torrent_url) {
         (Some(hash), torrent_url) => Identity::Hash { hash, torrent_url },
         (None, Some(torrent_url)) => Identity::Locator { torrent_url },
-        (None, None) => return None,
+        (None, None) if had_magnet && magnet.is_none() => return Err(SourceRowOutcome::DroppedBadMagnet),
+        (None, None) if raw_hash.is_some_and(|hash| !hash.trim().is_empty()) => {
+            return Err(SourceRowOutcome::DroppedBadRow);
+        }
+        (None, None) => return Err(SourceRowOutcome::DroppedMissingHash),
     };
     let ids: Vec<u32> =
         item.attrs("category").chain(item.all("category")).filter_map(|c| c.trim().parse().ok()).collect();
     let adult = ids.iter().any(|id| (6000..7000).contains(id));
-    let mut obs = Observation::new(identity, item.get("title")?)?.flag(Flag::Adult, adult);
+    let title = item.get("title").ok_or(SourceRowOutcome::DroppedMissingName)?;
+    let mut obs =
+        Observation::new(identity, title).ok_or(SourceRowOutcome::DroppedMissingName)?.flag(Flag::Adult, adult);
     let seeders = item.attr("seeders").and_then(count);
     // Torznab's `peers` counts seeders and leechers together.
     let leechers = item
@@ -107,7 +128,7 @@ fn observation(item: rss::Item) -> Option<Observation> {
     obs.category = ids.iter().find_map(|id| category(*id));
     obs.trackers = magnet.map(|m| m.trackers).unwrap_or_default();
     obs.info_url = item.get("comments").and_then(web_url);
-    Some(obs)
+    Ok(obs)
 }
 
 /// Newznab's standard categories. Indexer-specific IDs (100000 and up) are skipped.
@@ -131,7 +152,7 @@ mod tests {
 
     #[test]
     fn reads_hash_rows_and_locator_rows() {
-        let all = parse(&fixture::read("torznab/jackett-ubuntu.xml")).unwrap();
+        let all = parse(&fixture::read("torznab/jackett-ubuntu.xml"), "jackett").unwrap();
         assert_eq!(all.len(), 3);
 
         let hashed = &all[0];

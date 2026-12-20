@@ -14,6 +14,9 @@ use std::time::Duration;
 use tokio::time::Instant;
 use torrential_core::catalog::Episode;
 use torrential_core::cut::Cut;
+use torrential_core::metrics::{
+    self, SubtitleDurationOutcome, SubtitleFetchOperation, SubtitleOperation, SubtitleOutcome,
+};
 use torrential_core::title::Title;
 use torrential_core::{Error, ErrorCode};
 use url::Url;
@@ -159,30 +162,81 @@ impl Online {
     /// Subtitles for `video`. `None` when IMDb or every provider failed to answer, so asking
     /// again later can do better. Turned off, it answers at once that it found nothing.
     pub async fn find(&self, video: &Video) -> Option<Found> {
+        let started = Instant::now();
         if !self.online {
+            metrics::subtitle_request(SubtitleOperation::Find, SubtitleOutcome::Empty);
+            metrics::subtitle_fetch_duration(
+                SubtitleFetchOperation::Find,
+                SubtitleDurationOutcome::Ok,
+                started.elapsed().as_secs_f64(),
+            );
             return Some(Found::default());
         }
         let deadline = Instant::now() + FIND_WITHIN;
         let titles = &video.titles[..video.titles.len().min(TITLES_TRIED)];
-        let Some(matched) = imdb::find(&self.http, &self.imdb, titles, deadline).await.ok()? else {
-            return Some(Found::default());
+        let matched = match imdb::find(&self.http, &self.imdb, titles, deadline).await {
+            Ok(Some(matched)) => matched,
+            Ok(None) => {
+                metrics::subtitle_request(SubtitleOperation::Find, SubtitleOutcome::NotFound);
+                metrics::subtitle_fetch_duration(
+                    SubtitleFetchOperation::Find,
+                    SubtitleDurationOutcome::Ok,
+                    started.elapsed().as_secs_f64(),
+                );
+                return Some(Found::default());
+            }
+            Err(error) => {
+                metrics::subtitle_request(SubtitleOperation::Find, fetch_outcome(&error));
+                metrics::subtitle_fetch_duration(
+                    SubtitleFetchOperation::Find,
+                    SubtitleDurationOutcome::Failed,
+                    started.elapsed().as_secs_f64(),
+                );
+                return None;
+            }
         };
         let wanted =
             Wanted { imdb: &matched.id, episode: matched.title.episode, hash: video.hash, file_name: &video.file_name };
         let mut answered = false;
+        let mut failure = None;
         let mut subtitles = Vec::new();
         for provider in &self.providers {
-            if let Ok(found) = provider.search(&self.http, &wanted, deadline).await {
-                answered = true;
-                subtitles.extend(found);
+            match provider.search(&self.http, &wanted, deadline).await {
+                Ok(found) => {
+                    answered = true;
+                    subtitles.extend(found);
+                }
+                Err(error) => {
+                    if failure.is_none() {
+                        failure = Some(fetch_outcome(&error));
+                    }
+                }
             }
         }
+        if !answered {
+            metrics::subtitle_request(SubtitleOperation::Find, failure.unwrap_or(SubtitleOutcome::Empty));
+            metrics::subtitle_fetch_duration(
+                SubtitleFetchOperation::Find,
+                SubtitleDurationOutcome::Failed,
+                started.elapsed().as_secs_f64(),
+            );
+            return None;
+        }
         let cut = Cut::of(&video.file_name);
-        answered.then(|| Found { title: Some(matched.title), subtitles: best(subtitles, cut) })
+        let subtitles = best(subtitles, cut);
+        let outcome = if subtitles.is_empty() { SubtitleOutcome::Empty } else { SubtitleOutcome::Ok };
+        metrics::subtitle_request(SubtitleOperation::Find, outcome);
+        metrics::subtitle_fetch_duration(
+            SubtitleFetchOperation::Find,
+            SubtitleDurationOutcome::Ok,
+            started.elapsed().as_secs_f64(),
+        );
+        Some(Found { title: Some(matched.title), subtitles })
     }
 
     /// The bytes of a subtitle a provider listed.
     pub async fn fetch(&self, subtitle: &Subtitle) -> Result<Vec<u8>, Error> {
+        let started = Instant::now();
         let failed = |reason: String| {
             Error::new(
                 ErrorCode::FetchFailed,
@@ -191,9 +245,45 @@ impl Online {
             .with_hint("pick another subtitle, or try again in a moment")
         };
         let url = Url::parse(&subtitle.url).ok().filter(|url| matches!(url.scheme(), "https" | "http"));
-        let url = url.ok_or_else(|| failed("its address is not a web address".into()))?;
-        let fetched = self.http.get(&url, LARGEST_SUBTITLE, Instant::now() + FETCH_WITHIN).await;
-        fetched.map_err(|e| failed(crate::fetch_reason(e)))
+        let Some(url) = url else {
+            metrics::subtitle_request(SubtitleOperation::Fetch, SubtitleOutcome::Http);
+            metrics::subtitle_fetch_duration(
+                SubtitleFetchOperation::Fetch,
+                SubtitleDurationOutcome::Failed,
+                started.elapsed().as_secs_f64(),
+            );
+            return Err(failed("its address is not a web address".into()));
+        };
+        match self.http.get(&url, LARGEST_SUBTITLE, Instant::now() + FETCH_WITHIN).await {
+            Ok(bytes) => {
+                let outcome = if bytes.is_empty() { SubtitleOutcome::Empty } else { SubtitleOutcome::Ok };
+                metrics::subtitle_request(SubtitleOperation::Fetch, outcome);
+                metrics::subtitle_fetch_duration(
+                    SubtitleFetchOperation::Fetch,
+                    SubtitleDurationOutcome::Ok,
+                    started.elapsed().as_secs_f64(),
+                );
+                Ok(bytes)
+            }
+            Err(error) => {
+                metrics::subtitle_request(SubtitleOperation::Fetch, fetch_outcome(&error));
+                metrics::subtitle_fetch_duration(
+                    SubtitleFetchOperation::Fetch,
+                    SubtitleDurationOutcome::Failed,
+                    started.elapsed().as_secs_f64(),
+                );
+                Err(failed(crate::fetch_reason(error)))
+            }
+        }
+    }
+}
+
+fn fetch_outcome(error: &FetchError) -> SubtitleOutcome {
+    match error {
+        FetchError::Timeout(_) => SubtitleOutcome::Timeout,
+        FetchError::Status(_) | FetchError::TooLarge(_) => SubtitleOutcome::Http,
+        FetchError::Connect(_) => SubtitleOutcome::Connect,
+        FetchError::Decode(_) => SubtitleOutcome::Decode,
     }
 }
 
