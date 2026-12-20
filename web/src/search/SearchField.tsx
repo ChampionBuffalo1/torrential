@@ -85,7 +85,7 @@ interface Props {
 /**
  * The search field at the top of a page, which `/` focuses from anywhere on it. It takes focus by
  * itself only where a keyboard is at hand, since on a phone or a TV that opens the keyboard on screen.
- * The home field waits for `/` unless it already shows a query, so the resting page stays unringed.
+ * The home field waits for `/` or the Search link unless it already shows a query, so the resting page stays unringed.
  */
 export function SearchField({
   input,

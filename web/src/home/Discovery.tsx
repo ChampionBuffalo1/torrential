@@ -2,7 +2,7 @@ import { ChevronRightIcon } from "@heroicons/react/24/outline";
 import { useEffect, useState } from "react";
 import { type ApiError, artUrl, type HomeTrending, trending, type TitleCard } from "../api";
 import { DEFAULT_EXPLORE, explorePath } from "../explore/query";
-import { useCatalog } from "../lib/catalog";
+import { retryCatalog, useCatalog } from "../lib/catalog";
 import { sentence } from "../lib/format";
 import { useJobs } from "../lib/jobs";
 import { useLinkMode } from "../lib/linkMode";
@@ -25,14 +25,17 @@ export function discoveryView({
   linkMode,
   offline,
   catalogOnline,
+  catalogFailed,
   state,
 }: {
   linkMode: boolean;
   offline: boolean;
   catalogOnline: boolean | null;
+  catalogFailed: boolean;
   state: TrendingState;
 }): DiscoveryView {
   if (linkMode || offline || catalogOnline === false) return "hidden";
+  if (catalogFailed) return "failed";
   switch (state.kind) {
     case "failed":
       return "failed";
@@ -160,9 +163,19 @@ export function Discovery() {
     };
   }, [enabled, live, attempt]);
 
-  const view = discoveryView({ linkMode, offline, catalogOnline: catalog.online, state });
+  const catalogFailed = catalog.status === "failed";
+  const view = discoveryView({
+    linkMode,
+    offline,
+    catalogOnline: catalog.online,
+    catalogFailed,
+    state,
+  });
   if (view === "hidden") return null;
   if (view === "loading") return <DiscoverySkeleton />;
+  if (view === "failed" && catalogFailed) {
+    return <DiscoveryError error={catalog.error} onRetry={() => void retryCatalog()} />;
+  }
   if (view === "failed" && state.kind === "failed") {
     return <DiscoveryError error={state.error} onRetry={() => setAttempt((times) => times + 1)} />;
   }
