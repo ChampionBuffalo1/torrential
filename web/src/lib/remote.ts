@@ -109,6 +109,18 @@ function first(scope: Element): HTMLElement | null {
 }
 
 /**
+ * The last open overlay in document order. A closed `<dialog>` stays in the DOM with its
+ * `data-overlay` marker, so only dialogs that are open capture keys.
+ */
+export function activeOverlay<T extends { tagName: string; open?: boolean }>(overlays: readonly T[]): T | null {
+  for (let at = overlays.length - 1; at >= 0; at--) {
+    const overlay = overlays[at]!;
+    if (overlay.tagName.toLowerCase() !== "dialog" || overlay.open === true) return overlay;
+  }
+  return null;
+}
+
+/**
  * Where arrow keys move focus from `active`, or null when they do something else there: an open
  * panel or dialog keeps focus to itself, the player seeks with them until one of its controls has
  * focus, and menus and fields use their own.
@@ -116,8 +128,8 @@ function first(scope: Element): HTMLElement | null {
 function scope(active: HTMLElement | null, direction: Direction): Element | null {
   if (active?.closest("[role=menu]")) return null;
   if ((direction === "left" || direction === "right") && active?.matches(SIDEWAYS)) return null;
-  const overlays = document.querySelectorAll("[data-overlay]");
-  if (overlays.length) return overlays[overlays.length - 1]!;
+  const overlay = activeOverlay([...document.querySelectorAll("[data-overlay]")]);
+  if (overlay) return overlay;
   const player = document.querySelector("[data-player]");
   if (player) return active && player.contains(active) ? player : null;
   return document.body;
@@ -150,7 +162,7 @@ function pressed(event: KeyboardEvent, onBack: (() => void) | null): void {
     active.click();
   } else if (onBack && isBack(event)) {
     // An open list, such as Play on TV, closes itself on Back.
-    if (document.querySelector("[data-overlay]")) return;
+    if (activeOverlay([...document.querySelectorAll("[data-overlay]")])) return;
     // Escape in a search field with text clears it, and the field does that itself.
     if (event.key === "Escape" && active instanceof HTMLInputElement && active.value) return;
     event.preventDefault();

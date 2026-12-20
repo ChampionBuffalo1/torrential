@@ -37,13 +37,13 @@ export function filterCountWords(count: number): string {
 }
 
 /** The heading above the results, such as `Sci-Fi films from 2024, rated 7 and up`. */
-export function exploreHeading(filter: ExploreFilter): string {
+export function exploreHeading(filter: ExploreFilter, alwaysNameSort = false): string {
   const hasFilter = filter.genre !== null || filter.year !== null || filter.rating !== null;
-  const prefix = filter.sort !== "popular" || !hasFilter ? SORT_NAMES[filter.sort] : null;
+  const prefix = alwaysNameSort || filter.sort !== "popular" || !hasFilter ? SORT_NAMES[filter.sort] : null;
   const type = TYPE_NAMES[filter.type];
   let lead: string;
   if (filter.genre !== null) {
-    const genre = prefix ? filter.genre.toLowerCase() : filter.genre;
+    const genre = alwaysNameSort ? filter.genre : prefix ? filter.genre.toLowerCase() : filter.genre;
     lead = prefix ? `${prefix} ${genre} ${type}` : `${genre} ${type}`;
   } else {
     const words = prefix ? `${prefix} ${type}` : type;
@@ -114,6 +114,12 @@ export function emptyExplore(filter: ExploreFilter): ExploreEmptyCopy {
     remove: emptyRemove(filter),
     clear: "Clear all filters",
   };
+}
+
+/** The line under a list with no next page; a truncated or stale list may have more titles. */
+export function exploreEndLine(truncated: boolean, stale: boolean): string {
+  if (truncated || stale) return "Showing the first matches. Narrow the filters to see more.";
+  return "That’s everything for these filters.";
 }
 
 /** The Home artboard's incognito notice. */

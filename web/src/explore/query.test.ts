@@ -1,16 +1,30 @@
 import { expect, test } from "bun:test";
+import type { CatalogItem } from "../wire";
 import {
   activeChips,
+  clearExploreFilters,
   DEFAULT_EXPLORE,
   equalExplore,
   exploreKey,
   explorePath,
   exploreSearch,
   GENRES,
+  groupYearsByDecade,
   parseExploreSearch,
   patchExplore,
+  pickGenreArt,
   TOP_GENRES,
+  topGenres,
 } from "./query";
+
+const title = (id: string, genres: string[]): CatalogItem => ({
+  id,
+  kind: "film",
+  name: id,
+  year: 2024,
+  rating: 7,
+  genres,
+});
 
 const parse = (path: string) => parseExploreSearch(new URL(path, "http://torrential.test").searchParams);
 
@@ -41,6 +55,44 @@ test("the defaults name the bare explore page and the top genres keep their orde
   ]);
 });
 
+test("years group into labelled decades newest first", () => {
+  expect(groupYearsByDecade([2026, 2019, 2025, 2020, 1920, 2019])).toEqual([
+    { label: "2020s", years: [2026, 2025, 2020] },
+    { label: "2010s", years: [2019] },
+    { label: "1920s", years: [1920] },
+  ]);
+  expect(groupYearsByDecade([])).toEqual([]);
+});
+
+test("the top genres rank approved genres by count, break ties by approved order, and fall back when sparse", () => {
+  const items = [
+    title("a", ["Sci-Fi", "Sci-Fi", "Thriller", "Reality-TV"]),
+    title("b", ["Sci-Fi", "Action", "Reality-TV"]),
+    title("c", ["Action", "Drama", "Thriller"]),
+    title("d", ["Action", "Drama", "Crime"]),
+    title("e", ["Drama", "Crime", "Thriller"]),
+  ];
+  expect(topGenres(items)).toEqual(["Action", "Drama", "Thriller", "Crime", "Sci-Fi"]);
+  expect(topGenres([])).toEqual(["Action", "Comedy", "Drama", "Horror", "Sci-Fi"]);
+  expect(topGenres([title("f", ["Horror", "Talk-Show"])])).toEqual(["Horror", "Action", "Comedy", "Drama", "Sci-Fi"]);
+});
+
+test("each genre picks the first title not already used by an earlier tile", () => {
+  const shared = title("tt1", ["Action", "Sci-Fi"]);
+  const pages = new Map([
+    ["Action", [shared, title("tt2", ["Action"])]],
+    ["Sci-Fi", [shared, title("tt3", ["Sci-Fi"])]],
+    ["Drama", [shared]],
+    ["Horror", []],
+  ]);
+  const art = pickGenreArt(["Action", "Sci-Fi", "Drama", "Comedy", "Horror"], pages);
+  expect(Object.fromEntries(Object.entries(art).map(([genre, item]) => [genre, item.id]))).toEqual({
+    Action: "tt1",
+    "Sci-Fi": "tt3",
+  });
+  expect(pickGenreArt(["Action", "Drama"], pages)).toEqual({ Action: shared });
+});
+
 test("an explore path leaves out defaults and parses back to the same filter", () => {
   const filters = [
     DEFAULT_EXPLORE,
@@ -52,6 +104,24 @@ test("an explore path leaves out defaults and parses back to the same filter", (
   expect(explorePath(filters[2])).toBe("/explore?type=shows&genre=Drama&year=2023&sort=featured");
   expect(explorePath(filters[3])).toBe("/explore?rating=8&sort=new");
   for (const filter of filters) expect(parse(explorePath(filter))).toEqual(filter);
+});
+
+test("clearing filters keeps the chosen type and sort", () => {
+  const filter = {
+    ...DEFAULT_EXPLORE,
+    type: "shows" as const,
+    genre: "Drama",
+    year: 2023,
+    rating: 7 as const,
+    sort: "featured" as const,
+  };
+  expect(clearExploreFilters(filter)).toEqual({
+    type: "shows",
+    genre: null,
+    year: null,
+    rating: null,
+    sort: "featured",
+  });
 });
 
 test("malformed explore values fall back to their defaults and genre names are canonicalized", () => {

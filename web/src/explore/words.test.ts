@@ -5,6 +5,7 @@ import {
   emptyExplore,
   emptyHeading,
   emptySearchCopy,
+  exploreEndLine,
   exploreHeading,
   filterCount,
   filterCountWords,
@@ -88,6 +89,12 @@ test("the filter count and its words follow the genres, years and ratings set", 
     "both filters",
     "all three filters",
   ]);
+});
+
+test("the list end line says results are cut short when truncated or stale", () => {
+  expect(exploreEndLine(false, false)).toBe("That’s everything for these filters.");
+  expect(exploreEndLine(true, false)).toBe("Showing the first matches. Narrow the filters to see more.");
+  expect(exploreEndLine(false, true)).toBe("Showing the first matches. Narrow the filters to see more.");
 });
 
 test("incognito keeps the Home wording and the search empty copy matches the gallery", () => {
