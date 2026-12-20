@@ -241,11 +241,17 @@ impl Meta {
     }
 }
 
+/// A page this close to the 50-row source page size counts as full even when Cinemeta says
+/// `hasMore` is false. Cinemeta's flag is unreliable on 49-row pages followed by more rows.
+const NEAR_FULL_PAGE: usize = 40;
+
 /// The rows and `hasMore` of a Cinemeta catalog page. A row without a title ID or a name is left out.
 pub(crate) fn page(body: &[u8], kind: Kind) -> Result<ListingPage, serde_json::Error> {
     let listing: Listing = serde_json::from_slice(body)?;
     let metas = listing.metas.unwrap_or_default();
-    let has_more = listing.has_more.unwrap_or(metas.len() >= 50);
+    let rows = metas.len();
+    let reported_more = listing.has_more.unwrap_or(rows >= 50);
+    let has_more = rows > 0 && (reported_more || rows >= NEAR_FULL_PAGE);
     let mut items = Vec::new();
     for meta in metas {
         let item = Meta::deserialize(meta).ok().and_then(|meta| meta.listing_item(kind));

@@ -474,6 +474,74 @@ async fn type_all_interleaves_film_first_and_dedupes_ids_within_a_response() {
 }
 
 #[tokio::test]
+async fn full_page_with_false_has_more_keeps_streaming_until_an_empty_page() {
+    let current = torrential_search::catalog::current_year();
+    let page = move |kind: &str, count: usize, base: usize| {
+        let rows: Vec<String> = (0..count)
+            .map(|n| {
+                format!(
+                    r#"{{"id":"tt{:07}","type":"{kind}","name":"Title {n}","releaseInfo":"{current}","imdbRating":"7.5","genres":["Drama"]}}"#,
+                    base + n
+                )
+            })
+            .collect();
+        format!(r#"{{"metas":[{}],"hasMore":false}}"#, rows.join(",")).into_bytes()
+    };
+    let server = Server::start(move |_, path| {
+        let kind = if path.starts_with("/catalog/movie/") {
+            "movie"
+        } else if path.starts_with("/catalog/series/") {
+            "series"
+        } else {
+            return Reply::status(404);
+        };
+        let skip =
+            path.trim_end_matches(".json").rsplit_once("skip=").map_or(0, |(_, value)| value.parse::<u32>().unwrap());
+        match skip {
+            0 => Reply::ok(page(kind, 49, 1_000_000)),
+            50 => Reply::ok(page(kind, 50, 1_001_000)),
+            100 => Reply::ok(page(kind, 0, 0)),
+            _ => Reply::status(404),
+        }
+    })
+    .await;
+    let catalog = server.catalog(true, None);
+
+    for kind in [CatalogType::Movies, CatalogType::Shows] {
+        for sort in [CatalogSort::Popular, CatalogSort::Featured, CatalogSort::New] {
+            let req = BrowseRequest {
+                kind,
+                sort,
+                genre: None,
+                year: (sort == CatalogSort::New).then_some(current),
+                min_rating: None,
+                cursor: None,
+            };
+            let mut cursor = None;
+            let mut seen = Vec::new();
+            for _ in 0..10 {
+                let page = catalog.browse(&BrowseRequest { cursor: cursor.clone(), ..req.clone() }).await.unwrap();
+                seen.extend(ids(&page));
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(cursor, None, "{kind:?} {sort:?} ended on the empty page");
+            assert_eq!(seen.len(), 99, "{kind:?} {sort:?} kept the 49-row and 50-row pages");
+            let unique: std::collections::HashSet<&String> = seen.iter().collect();
+            assert_eq!(unique.len(), 99, "{kind:?} {sort:?} has unique titles");
+        }
+    }
+    let asked = server.asked();
+    assert!(
+        asked.iter().any(|path| path.ends_with("skip=50.json")),
+        "a full page with hasMore=false did not stop the stream"
+    );
+    assert!(asked.iter().any(|path| path.ends_with("skip=100.json")), "the empty page was reached to end the stream");
+}
+
+#[tokio::test]
 async fn scan_cap_yields_empty_pages_with_a_cursor_and_the_page_cap_truncates() {
     let server = Server::start(move |_, path| {
         if path.starts_with("/catalog/movie/top/genre=Western") {
