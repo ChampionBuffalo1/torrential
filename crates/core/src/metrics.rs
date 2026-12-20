@@ -21,6 +21,12 @@ pub const TRACKER_ZERO_SUPPRESSION_TOTAL: &str = "torrential_tracker_zero_suppre
 pub const DHT_PEERS: &str = "torrential_dht_peers";
 pub const TITLE_CACHE_TOTAL: &str = "torrential_title_cache_total";
 pub const TITLE_CACHE_REFRESH_DURATION_SECONDS: &str = "torrential_title_cache_refresh_duration_seconds";
+pub const CATALOG_REQUEST_DURATION_SECONDS: &str = "torrential_catalog_request_duration_seconds";
+pub const CATALOG_REQUESTS_TOTAL: &str = "torrential_catalog_requests_total";
+pub const CATALOG_CACHE_TOTAL: &str = "torrential_catalog_cache_total";
+pub const CATALOG_ROWS_TOTAL: &str = "torrential_catalog_rows_total";
+pub const CATALOG_BROWSE_DURATION_SECONDS: &str = "torrential_catalog_browse_duration_seconds";
+pub const CATALOG_BROWSE_TOTAL: &str = "torrential_catalog_browse_total";
 pub const DOWNLOAD_RATE_BYTES_PER_SECOND: &str = "torrential_download_rate_bytes_per_second";
 pub const UPLOAD_RATE_BYTES_PER_SECOND: &str = "torrential_upload_rate_bytes_per_second";
 pub const PEERS: &str = "torrential_peers";
@@ -214,6 +220,48 @@ pub const METRICS: &[Metric] = &[
         help: "Title source answer cache refresh durations in seconds.",
         labels: &[],
         buckets: REFRESH_BUCKETS,
+    },
+    Metric {
+        name: CATALOG_REQUEST_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Cinemeta catalog source page fetch durations in seconds.",
+        labels: &["stream", "outcome"],
+        buckets: FETCH_BUCKETS,
+    },
+    Metric {
+        name: CATALOG_REQUESTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Cinemeta catalog source page fetch outcomes.",
+        labels: &["stream", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: CATALOG_CACHE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Catalog source page cache events.",
+        labels: &["event"],
+        buckets: &[],
+    },
+    Metric {
+        name: CATALOG_ROWS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Cinemeta catalog rows kept or dropped as malformed.",
+        labels: &["result"],
+        buckets: &[],
+    },
+    Metric {
+        name: CATALOG_BROWSE_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Explore catalog browse durations in seconds.",
+        labels: &["result"],
+        buckets: SEARCH_BUCKETS,
+    },
+    Metric {
+        name: CATALOG_BROWSE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Explore catalog browse outcomes.",
+        labels: &["result"],
+        buckets: &[],
     },
     Metric {
         name: DOWNLOAD_RATE_BYTES_PER_SECOND,
@@ -953,6 +1001,109 @@ impl HlsRestartReason {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogStream {
+    Top,
+    Rating,
+    Year,
+}
+
+impl CatalogStream {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Rating => "imdbRating",
+            Self::Year => "year",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogFetchOutcome {
+    Ok,
+    Http,
+    Connect,
+    Timeout,
+    TooLarge,
+    Decode,
+}
+
+impl CatalogFetchOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Http => "http",
+            Self::Connect => "connect",
+            Self::Timeout => "timeout",
+            Self::TooLarge => "too_large",
+            Self::Decode => "decode",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogCacheEvent {
+    MemoryHit,
+    DiskHit,
+    SingleFlightJoin,
+    Write,
+    Trim,
+    StaleServe,
+    OfflineHit,
+    OfflineMiss,
+}
+
+impl CatalogCacheEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MemoryHit => "memory_hit",
+            Self::DiskHit => "disk_hit",
+            Self::SingleFlightJoin => "single_flight_join",
+            Self::Write => "write",
+            Self::Trim => "trim",
+            Self::StaleServe => "stale_serve",
+            Self::OfflineHit => "offline_hit",
+            Self::OfflineMiss => "offline_miss",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogRow {
+    Kept,
+    Dropped,
+}
+
+impl CatalogRow {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::Dropped => "dropped",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogBrowseOutcome {
+    Ok,
+    Offline,
+    Stale,
+    Invalid,
+    Failed,
+}
+
+impl CatalogBrowseOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Offline => "offline",
+            Self::Stale => "stale",
+            Self::Invalid => "invalid",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HttpMethod {
     Get,
     Head,
@@ -987,6 +1138,9 @@ pub enum HttpRouteClass {
     Play,
     Subtitles,
     Ffmpeg,
+    Explore,
+    ExploreOptions,
+    HomeTrending,
     Api,
     CastHello,
     Cast,
@@ -1008,6 +1162,9 @@ impl HttpRouteClass {
             Self::Play => "play",
             Self::Subtitles => "subtitles",
             Self::Ffmpeg => "ffmpeg",
+            Self::Explore => "explore",
+            Self::ExploreOptions => "explore_options",
+            Self::HomeTrending => "home_trending",
             Self::Api => "api",
             Self::CastHello => "cast_hello",
             Self::Cast => "cast",
@@ -1198,6 +1355,34 @@ pub fn tracker_zero_suppressed() {
 
 pub fn dht_peers(peers: u32) {
     metrics::histogram!(DHT_PEERS).record(f64::from(peers));
+}
+
+pub fn catalog_request(stream: CatalogStream, outcome: CatalogFetchOutcome, secs: f64) {
+    metrics::counter!(
+        CATALOG_REQUESTS_TOTAL,
+        "stream" => stream.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+    metrics::histogram!(
+        CATALOG_REQUEST_DURATION_SECONDS,
+        "stream" => stream.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .record(secs);
+}
+
+pub fn catalog_cache(event: CatalogCacheEvent) {
+    metrics::counter!(CATALOG_CACHE_TOTAL, "event" => event.as_str()).increment(1);
+}
+
+pub fn catalog_row(result: CatalogRow) {
+    metrics::counter!(CATALOG_ROWS_TOTAL, "result" => result.as_str()).increment(1);
+}
+
+pub fn catalog_browse(outcome: CatalogBrowseOutcome, secs: f64) {
+    metrics::counter!(CATALOG_BROWSE_TOTAL, "result" => outcome.as_str()).increment(1);
+    metrics::histogram!(CATALOG_BROWSE_DURATION_SECONDS, "result" => outcome.as_str()).record(secs);
 }
 
 pub fn title_cache_event(event: CacheEvent) {

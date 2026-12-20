@@ -2,10 +2,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use torrential_core::catalog::Episode;
-use torrential_core::catalog::{Countries, Country};
+use torrential_core::catalog::{Countries, Country, ShowStatus};
+use torrential_core::metrics::{self, CatalogRow};
 use torrential_core::{Art, ArtKind, EpisodeInfo, Kind, Season, TitleCard, TitleDetails, TitleId};
 use url::Url;
 
@@ -67,8 +68,45 @@ impl Loose {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Listing {
     metas: Option<Vec<Value>>,
+    has_more: Option<bool>,
+}
+
+/// One rich row of a Cinemeta listing, kept internal to the search crate.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub(crate) struct ListingItem {
+    pub(crate) card: TitleCard,
+    #[serde(default)]
+    pub(crate) genres: Vec<String>,
+    #[serde(default)]
+    pub(crate) released: Option<i64>,
+    #[serde(default)]
+    pub(crate) runtime_min: Option<u32>,
+    #[serde(default)]
+    pub(crate) cast: Vec<String>,
+    #[serde(default)]
+    pub(crate) country_names: Vec<String>,
+    #[serde(default)]
+    pub(crate) description: Option<String>,
+    #[serde(default)]
+    pub(crate) popularity: Option<f64>,
+    #[serde(default)]
+    pub(crate) status: Option<ShowStatus>,
+    #[serde(default)]
+    pub(crate) poster: Option<String>,
+    #[serde(default)]
+    pub(crate) background: Option<String>,
+}
+
+/// One source page of a Cinemeta catalog, kept internal to the search crate.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub(crate) struct ListingPage {
+    #[serde(default)]
+    pub(crate) items: Vec<ListingItem>,
+    #[serde(default)]
+    pub(crate) has_more: bool,
 }
 
 #[derive(Deserialize)]
@@ -82,10 +120,19 @@ struct Meta {
     year: Option<Loose>,
     imdb_rating: Option<Loose>,
     description: Option<String>,
-    genres: Option<Vec<String>>,
+    genres: Option<Value>,
+    genre: Option<Value>,
+    released: Option<String>,
     runtime: Option<Loose>,
-    cast: Option<Vec<String>>,
-    country: Option<String>,
+    cast: Option<Value>,
+    country: Option<Value>,
+    popularity: Option<Loose>,
+    status: Option<String>,
+    director: Option<Value>,
+    writer: Option<Value>,
+    creator: Option<Value>,
+    language: Option<Value>,
+    awards: Option<String>,
     poster: Option<String>,
     background: Option<String>,
     logo: Option<String>,
@@ -125,13 +172,98 @@ impl Meta {
             rating: self.imdb_rating.as_ref().and_then(|rating| rating_of(&rating.text())),
         })
     }
+
+    fn genres(&self) -> Vec<String> {
+        let genres = names(self.genres.clone());
+        if genres.is_empty() { names(self.genre.clone()) } else { genres }
+    }
+
+    fn released_at(&self) -> Option<i64> {
+        self.released.as_deref().and_then(dates::rfc3339)
+    }
+
+    fn country_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        match self.country.clone() {
+            Some(Value::String(text)) => out.extend(text.split(',').map(unescaped)),
+            Some(Value::Array(items)) => {
+                for item in items {
+                    if let Value::String(text) = item {
+                        out.extend(text.split(',').map(unescaped));
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.retain(|name| !name.is_empty());
+        out
+    }
+
+    fn languages(&self) -> Vec<String> {
+        names(self.language.clone())
+            .into_iter()
+            .flat_map(|entry| entry.split(',').map(unescaped).collect::<Vec<_>>())
+            .filter(|language| !language.is_empty())
+            .collect()
+    }
+
+    fn runtime_min(&self) -> Option<u32> {
+        self.runtime.as_ref().and_then(|runtime| minutes(&runtime.text()))
+    }
+
+    fn popularity(&self) -> Option<f64> {
+        let value = self.popularity.as_ref()?.text().parse::<f64>().ok()?;
+        value.is_finite().then_some(value)
+    }
+
+    fn awards(&self) -> Option<String> {
+        self.awards.as_deref().map(unescaped).filter(|awards| !awards.is_empty())
+    }
+
+    fn description(&self) -> Option<String> {
+        self.description.as_deref().map(unescaped).filter(|text| !text.is_empty())
+    }
+
+    fn listing_item(&self, kind: Kind) -> Option<ListingItem> {
+        Some(ListingItem {
+            card: self.card(kind)?,
+            genres: self.genres(),
+            released: self.released_at(),
+            runtime_min: self.runtime_min(),
+            cast: names(self.cast.clone()),
+            country_names: self.country_names(),
+            description: self.description(),
+            popularity: self.popularity(),
+            status: status_of(self.status.as_deref()),
+            poster: self.poster.clone(),
+            background: self.background.clone(),
+        })
+    }
+}
+
+/// The rows and `hasMore` of a Cinemeta catalog page. A row without a title ID or a name is left out.
+pub(crate) fn page(body: &[u8], kind: Kind) -> Result<ListingPage, serde_json::Error> {
+    let listing: Listing = serde_json::from_slice(body)?;
+    let metas = listing.metas.unwrap_or_default();
+    let has_more = listing.has_more.unwrap_or(metas.len() >= 50);
+    let mut items = Vec::new();
+    for meta in metas {
+        let item = Meta::deserialize(meta).ok().and_then(|meta| meta.listing_item(kind));
+        match item {
+            Some(item) => {
+                metrics::catalog_row(CatalogRow::Kept);
+                items.push(item);
+            }
+            None => metrics::catalog_row(CatalogRow::Dropped),
+        }
+    }
+    Ok(ListingPage { items, has_more })
 }
 
 /// The titles of a search answer in Cinemeta's order. A title without a title ID or a name is left out.
 pub fn listing(body: &[u8], kind: Kind) -> Result<Vec<Listed>, serde_json::Error> {
-    let listing: Listing = serde_json::from_slice(body)?;
-    let metas = listing.metas.unwrap_or_default().into_iter().filter_map(|meta| Meta::deserialize(meta).ok());
-    let listed = metas.filter_map(|meta| Some(Listed { card: meta.card(kind)?, poster: address(meta.poster) }));
+    let page = page(body, kind)?;
+    let listed = page.items.into_iter().map(|item| Listed { card: item.card, poster: address(item.poster) });
     Ok(listed.collect())
 }
 
@@ -139,41 +271,43 @@ pub fn listing(body: &[u8], kind: Kind) -> Result<Vec<Listed>, serde_json::Error
 /// Cinemeta's `{}` for a film asked for as a series, or a meta with no ID or no name for an unknown ID.
 pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_json::Error> {
     let meta = serde_json::from_slice::<Answer>(body)?.meta;
-    let Some(meta) = meta.and_then(|meta| Meta::deserialize(meta).ok()) else { return Ok(None) };
+    let Some(mut meta) = meta.and_then(|meta| Meta::deserialize(meta).ok()) else { return Ok(None) };
     let Some(kind) = meta.kind.as_deref().and_then(kind) else { return Ok(None) };
     let Some(card) = meta.card(kind).filter(|card| card.id == *id) else { return Ok(None) };
-    let videos = meta.videos.unwrap_or_default().into_iter().filter_map(|video| Video::deserialize(video).ok());
+    let videos = std::mem::take(&mut meta.videos).unwrap_or_default();
+    let videos = videos.into_iter().filter_map(|video| Video::deserialize(video).ok());
     let episodes: Vec<(EpisodeInfo, Option<Url>)> = match kind {
         Kind::Film => Vec::new(),
         Kind::Series => videos.filter_map(episode).collect(),
     };
     let pictures = Pictures {
-        poster: address(meta.poster),
-        background: address(meta.background),
-        logo: address(meta.logo),
+        poster: address(meta.poster.clone()),
+        background: address(meta.background.clone()),
+        logo: address(meta.logo.clone()),
         thumbnails: episodes.iter().filter_map(|(info, url)| Some((info.episode, url.clone()?))).collect(),
     };
+    let country_names = meta.country_names();
     let details = TitleDetails {
         card,
-        synopsis: meta.description.as_deref().map(unescaped).filter(|text| !text.is_empty()),
-        genres: meta.genres.unwrap_or_default().iter().map(|genre| unescaped(genre)).collect(),
-        runtime_min: meta.runtime.and_then(|runtime| minutes(&runtime.text())),
-        cast: meta.cast.unwrap_or_default().iter().map(|name| unescaped(name)).collect(),
-        countries: meta.country.as_deref().map(listed_in).unwrap_or_default(),
+        synopsis: meta.description(),
+        genres: meta.genres(),
+        runtime_min: meta.runtime_min(),
+        cast: names(meta.cast.clone()),
+        countries: listed_in(&country_names.join(", ")),
         art: Art {
             poster: pictures.poster.is_some(),
             background: pictures.background.is_some(),
             logo: pictures.logo.is_some(),
         },
         seasons: seasons(episodes.into_iter().map(|(info, _)| info)),
-        released: None,
-        languages: Vec::new(),
-        country_names: Vec::new(),
-        status: None,
-        directors: Vec::new(),
-        writers: Vec::new(),
-        creators: Vec::new(),
-        awards: None,
+        released: meta.released_at(),
+        languages: meta.languages(),
+        country_names,
+        status: status_of(meta.status.as_deref()),
+        directors: names(meta.director.clone()),
+        writers: names(meta.writer.clone()),
+        creators: names(meta.creator.clone()),
+        awards: meta.awards(),
     };
     Ok(Some(Described { details, pictures }))
 }
@@ -227,6 +361,30 @@ fn listed_in(text: &str) -> Countries {
 
 fn address(text: Option<String>) -> Option<Url> {
     Url::parse(text?.trim()).ok()
+}
+
+/// A list of names Cinemeta writes as an array or a single string.
+fn names(value: Option<Value>) -> Vec<String> {
+    let items: Vec<String> = match value {
+        Some(Value::String(text)) => vec![unescaped(&text)],
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|item| match item {
+                Value::String(text) => Some(unescaped(&text)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    items.into_iter().filter(|name| !name.is_empty()).collect()
+}
+
+fn status_of(text: Option<&str>) -> Option<ShowStatus> {
+    match text?.trim().to_ascii_lowercase().as_str() {
+        "continuing" => Some(ShowStatus::Continuing),
+        "ended" => Some(ShowStatus::Ended),
+        _ => None,
+    }
 }
 
 /// The year a `releaseInfo` such as `1968` or `2008–2013` starts with.
@@ -345,6 +503,65 @@ mod tests {
         let seasons: Vec<Vec<String>> =
             described.details.seasons.iter().map(|s| s.episodes.iter().map(named).collect()).collect();
         assert_eq!(seasons, [vec!["1x1 A1", "1x2 A2"], vec!["2x1 B"], vec!["0x1 Special"]]);
+    }
+
+    #[test]
+    fn listing_pages_keep_rich_rows_and_has_more() {
+        let body = br#"{"metas":[
+            {"id":"tt0000001","type":"movie","name":"A &amp; B","releaseInfo":"2024","released":"2024-03-01T00:00:00.000Z",
+             "imdbRating":"7.8","genres":["Action","Sci-Fi"],"runtime":"167 min","cast":"Ada Lovelace",
+             "country":"United States, Canada","description":"Plot","popularity":3.5,"status":"Ended",
+             "poster":"https://images.metahub.space/poster/small/tt0000001/img",
+             "background":"https://images.metahub.space/background/medium/tt0000001/img"},
+            {"id":"not-a-title","type":"movie","name":"Bad"},
+            {"id":"tt0000002","type":"movie"}
+        ],"hasMore":false}"#;
+        let parsed = page(body, Kind::Film).unwrap();
+        assert!(!parsed.has_more);
+        assert_eq!(parsed.items.len(), 1);
+        let item = &parsed.items[0];
+        assert_eq!(item.card.name, "A & B");
+        assert_eq!(item.card.rating, Some(7.8));
+        assert_eq!(item.genres, ["Action", "Sci-Fi"]);
+        assert_eq!(item.released, Some(1_709_251_200));
+        assert_eq!(item.runtime_min, Some(167));
+        assert_eq!(item.cast, ["Ada Lovelace"]);
+        assert_eq!(item.country_names, ["United States", "Canada"]);
+        assert_eq!(item.description.as_deref(), Some("Plot"));
+        assert_eq!(item.popularity, Some(3.5));
+        assert_eq!(item.status, Some(ShowStatus::Ended));
+        assert!(item.poster.is_some() && item.background.is_some());
+
+        let no_flag = br#"{"metas":[]}"#;
+        assert!(!page(no_flag, Kind::Film).unwrap().has_more);
+        let many: Vec<String> =
+            (0..50).map(|n| format!(r#"{{"id":"tt{:07}","type":"movie","name":"Film {n}"}}"#, n + 1)).collect();
+        let fifty = format!(r#"{{"metas":[{}]}}"#, many.join(","));
+        assert!(page(fifty.as_bytes(), Kind::Film).unwrap().has_more);
+    }
+
+    #[test]
+    fn described_fills_the_extra_fields_from_cinemeta_meta() {
+        let body = br#"{"meta":{"id":"tt0903747","type":"series","name":"Show",
+            "released":"2008-01-20T00:00:00.000Z","runtime":"49 min","country":"United States, Canada",
+            "genre":["Crime","Drama"],"director":"Vince Gilligan","writer":["A","B"],"creator":null,
+            "language":"English, Spanish","status":"Continuing","awards":"Won 16 Emmys."}}"#;
+        let details = described(body, &"tt0903747".parse().unwrap()).unwrap().unwrap().details;
+        assert_eq!(details.released, Some(1_200_787_200));
+        assert_eq!(details.runtime_min, Some(49));
+        assert_eq!(details.genres, ["Crime", "Drama"]);
+        assert_eq!(details.country_names, ["United States", "Canada"]);
+        assert_eq!(details.countries, Countries::from([Country::Us, Country::Ca]));
+        assert_eq!(details.directors, ["Vince Gilligan"]);
+        assert_eq!(details.writers, ["A", "B"]);
+        assert!(details.creators.is_empty());
+        assert_eq!(details.languages, ["English", "Spanish"]);
+        assert_eq!(details.status, Some(ShowStatus::Continuing));
+        assert_eq!(details.awards.as_deref(), Some("Won 16 Emmys."));
+
+        let unknown = br#"{"meta":{"id":"tt0903747","type":"series","name":"Show","status":"Other"}}"#;
+        let details = described(unknown, &"tt0903747".parse().unwrap()).unwrap().unwrap().details;
+        assert_eq!(details.status, None);
     }
 
     #[test]
