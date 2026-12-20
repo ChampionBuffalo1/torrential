@@ -14,11 +14,12 @@ use super::value;
 
 const TRENDING_MOST: usize = 6;
 const MAX_CURSOR_BYTES: usize = 4096;
-const DAY_SECONDS: i64 = 24 * 60 * 60;
+/// How long Home stays on one themed pair before rotating to the next.
+const ROTATION_SECONDS: i64 = 12 * 60 * 60;
 /// The fixed rails before the genre themes: Trending, Top rated, New.
 const FIXED_THEMES: usize = 3;
 
-/// A themed catalog query Home's rails rotate through once a day.
+/// A themed catalog query Home's rails rotate through.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Theme {
     Trending,
@@ -65,10 +66,10 @@ impl Theme {
     }
 }
 
-/// The theme Home shows on the UTC day that contains `now`.
-fn daily_theme(now: i64) -> Theme {
-    let day = now.div_euclid(DAY_SECONDS).rem_euclid(Theme::COUNT as i64) as usize;
-    Theme::at(day)
+/// The theme Home shows in the twelve-hour slot that contains `now`.
+fn rotating_theme(now: i64) -> Theme {
+    let slot = now.div_euclid(ROTATION_SECONDS).rem_euclid(Theme::COUNT as i64) as usize;
+    Theme::at(slot)
 }
 
 /// `GET /api/explore`: one page of the selected Cinemeta catalog, filtered locally.
@@ -162,9 +163,9 @@ pub(super) fn options(ctx: &Ctx) -> Result<Value, Error> {
     })
 }
 
-/// `GET /api/home/trending`: the day's themed rails for Home, one for films and one for series.
+/// `GET /api/home/trending`: the current themed rails for Home, one for films and one for series.
 pub(super) async fn trending(ctx: &Ctx) -> Result<Value, Error> {
-    let theme = daily_theme(torrential_core::time::now());
+    let theme = rotating_theme(torrential_core::time::now());
     let (movies, shows) =
         tokio::join!(load_rail(ctx, CatalogType::Movies, theme), load_rail(ctx, CatalogType::Shows, theme));
     let (movies, shows) = match (movies, shows) {
@@ -218,15 +219,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn home_rotates_its_themed_rails_each_utc_day_and_repeats_after_each_theme() {
-        let day = |number: i64| daily_theme(number * DAY_SECONDS);
+    fn home_rotates_its_themed_rails_every_twelve_hours_and_repeats_after_each_theme() {
+        assert_eq!(ROTATION_SECONDS, 12 * 60 * 60);
+        let slot = |number: i64| rotating_theme(number * ROTATION_SECONDS);
         assert_eq!(
-            (day(0), daily_theme(DAY_SECONDS - 1), day(1), day(2), day(3)),
+            (slot(0), rotating_theme(ROTATION_SECONDS - 1), slot(1), slot(2), slot(3)),
             (Theme::Trending, Theme::Trending, Theme::TopRated, Theme::New, Theme::Genre("Action"))
         );
         let last = i64::try_from(Theme::COUNT).unwrap() - 1;
-        assert_eq!(day(last), Theme::Genre("Western"));
-        assert_eq!(day(last + 1), Theme::Trending);
+        assert_eq!(slot(last), Theme::Genre("Western"));
+        assert_eq!(slot(last + 1), Theme::Trending);
         let genres: Vec<&str> = (FIXED_THEMES..Theme::COUNT)
             .map(|index| match Theme::at(index) {
                 Theme::Genre(genre) => genre,

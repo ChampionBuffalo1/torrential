@@ -259,7 +259,7 @@ pub struct HomeRail {
     pub cards: Vec<TitleCard>,
 }
 
-/// The themed rails for Home, rotating by the day.
+/// The themed rails for Home, rotating on a schedule.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct HomeTrending {
