@@ -39,8 +39,10 @@ function move(event: KeyboardEvent<HTMLOListElement>, onLeaveTop?: () => void): 
   cards[Math.min(cards.length - 1, to)]!.focus();
 }
 
+type Columns = 2 | 3 | 4 | 5 | 6;
+
 /** Columns for the wide pages; their phones always show three posters across. */
-const COLUMNS: Record<number, string> = {
+const COLUMNS: Record<Columns, string> = {
   2: "grid-cols-2 gap-x-4 gap-y-6",
   3: "grid-cols-3 gap-x-3 gap-y-4 sm:gap-x-4 sm:gap-y-6",
   4: "grid-cols-3 gap-x-3 gap-y-4 min-[30rem]:grid-cols-4 sm:gap-x-4 sm:gap-y-6",
@@ -60,8 +62,8 @@ interface Props {
   list?: Ref<HTMLOListElement>;
   /** Where each card opens; its own title page by default. */
   hrefFor?: (card: TitleCard) => string;
-  /** Columns from `sm` up; Three or more columns use three columns on a phone. Unset keeps the page's old grid. */
-  columns?: keyof typeof COLUMNS;
+  /** Columns from `sm` up; three or more use three columns on a phone. Unset keeps the page's old grid. */
+  columns?: Columns;
 }
 
 /** Titles as posters. Each opens its title page. */
