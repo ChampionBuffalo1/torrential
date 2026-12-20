@@ -71,8 +71,8 @@ export function seasonSpan(season: Pick<Season, "episodes">): string {
   if (dates.length === 0) return head;
   const first = Math.min(...dates);
   const last = Math.max(...dates);
-  if (episodes.length === 1 || utcDay(first) === utcDay(last)) return `${head} · ${day(first)}`;
   if (dates.length < episodes.length) return `${head} · from ${day(first)}`;
+  if (episodes.length === 1 || utcDay(first) === utcDay(last)) return `${head} · ${day(first)}`;
   const start = utcYear(first) === utcYear(last) ? dayMonth(first) : day(first);
   return `${head} · ${start} to ${day(last)}`;
 }
@@ -120,11 +120,12 @@ export function cadence(page: Pick<TitlePage, "seasons">): string | null {
   return null;
 }
 
-/** `8 · about 1h`: the counted episodes and the series' running time. */
-export function episodeTotal(page: Pick<TitlePage, "seasons" | "runtime_min">): string {
+/** `8 · about 1h`: the counted episodes and the series' running time, or null without episodes. */
+export function episodeTotal(page: Pick<TitlePage, "seasons" | "runtime_min">): string | null {
   const total = page.seasons
     .filter((season) => season.number > 0)
     .reduce((sum, season) => sum + season.episodes.length, 0);
+  if (total === 0) return null;
   return page.runtime_min ? `${total} · about ${minutes(page.runtime_min)}` : String(total);
 }
 

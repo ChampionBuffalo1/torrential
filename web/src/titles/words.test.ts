@@ -86,6 +86,11 @@ test("the season subtitle covers one episode, one date, undated episodes and the
     episodes: [episode(1, 1, at(5, 29), 0), episode(1, 2, at(6, 5), 0), episode(1, 3, null, 0)],
   };
   expect(seasonSpan(undated)).toBe("3 episodes · from 29 May 2026");
+  const sameDateUndated = {
+    number: 1,
+    episodes: [episode(1, 1, at(5, 29), 0), episode(1, 2, at(5, 29), 0), episode(1, 3, null, 0)],
+  };
+  expect(seasonSpan(sameDateUndated)).toBe("3 episodes · from 29 May 2026");
   const none = { number: 1, episodes: [episode(1, 1, null, 0), episode(1, 2, null, 0)] };
   expect(seasonSpan(none)).toBe("2 episodes");
   const acrossYears = {
@@ -110,6 +115,7 @@ test("the episode total counts regular episodes and adds the runtime when there 
   };
   expect(episodeTotal(base)).toBe("2 · about 45m");
   expect(episodeTotal({ ...base, runtime_min: null })).toBe("2");
+  expect(episodeTotal({ ...base, seasons: [seasonOf(0, [at(1, 1)], now), seasonOf(1, [], now)] })).toBeNull();
 });
 
 test("specials are never a finale and do not make a regular season done", () => {

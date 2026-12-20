@@ -205,20 +205,8 @@ function CreatorRail({ page, writer }: { page: Title; writer: string }) {
   if (problem) return null;
   const title = `More from ${writer}`;
   const subtitle = `${page.writers.length > 1 ? "Co-creator" : "Creator"} of ${page.name}`;
-  if (value === null) {
-    return (
-      <div className="pt-2">
-        <RelatedRail title={title} subtitle={subtitle} cards={null} />
-      </div>
-    );
-  }
-  const cards = value.offline ? [] : value.titles;
-  if (cards.length === 0) return null;
-  return (
-    <div className="pt-2">
-      <RelatedRail title={title} subtitle={subtitle} cards={cards} />
-    </div>
-  );
+  const cards = value === null ? null : value.offline ? [] : value.titles;
+  return <RelatedRail title={title} subtitle={subtitle} cards={cards} className="pt-2" />;
 }
 
 function SeriesRail({ page }: { page: Title }) {
@@ -266,6 +254,8 @@ function SeriesRow({
     { label: "Episodes", value: episodeTotal(page), numeric: true },
     { label: placesLabel(page.country_names), value: page.country_names.join(", ") },
   ];
+  const showDetails = !tv || hasInfo(info);
+  const showTrailer = !tv && page.trailers.length > 0;
   return (
     <div className="flex flex-wrap items-start gap-x-14 gap-y-12">
       {shownSeason !== null && (
@@ -273,19 +263,21 @@ function SeriesRow({
           <Episodes page={page} season={shownSeason} next={next} onSeason={onSeason} />
         </div>
       )}
-      <aside
-        aria-label="About the series"
-        className="flex max-w-[22.5rem] min-w-0 flex-[1_1_20rem] flex-col gap-7 pt-[58px]"
-      >
-        {!tv && page.trailers.length > 0 && (
-          <TrailerCard id={page.id} name={page.name} trailers={page.trailers} size="small" />
-        )}
-        <section className="flex flex-col gap-4">
-          <h2 className="text-lg leading-[normal] font-medium text-ink">Details</h2>
-          <TitleInfo items={info} columns="two" />
-          {!tv && <OutsideLinks id={page.id} kind={page.kind} tmdb={page.tmdb_id} tvdb={page.tvdb_id} />}
-        </section>
-      </aside>
+      {(showDetails || showTrailer) && (
+        <aside
+          aria-label="About the series"
+          className="flex max-w-[22.5rem] min-w-0 flex-[1_1_20rem] flex-col gap-7 min-[64rem]:pt-[58px]"
+        >
+          {showTrailer && <TrailerCard id={page.id} name={page.name} trailers={page.trailers} size="small" />}
+          {showDetails && (
+            <section className="flex flex-col gap-4">
+              <h2 className="text-lg leading-[normal] font-medium text-ink">Details</h2>
+              <TitleInfo items={info} columns="two" />
+              {!tv && <OutsideLinks id={page.id} kind={page.kind} tmdb={page.tmdb_id} tvdb={page.tvdb_id} />}
+            </section>
+          )}
+        </aside>
+      )}
     </div>
   );
 }
