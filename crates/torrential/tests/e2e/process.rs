@@ -44,8 +44,11 @@ fn status_starts_an_engine_that_outlives_the_call() {
     let lock =
         std::fs::read_to_string(home.state().join(if cfg!(windows) { "engine.pid" } else { "engine.lock" })).unwrap();
     assert_eq!(lock.trim(), pid.to_string());
-    let log = std::fs::read_to_string(home.state().join("engine.log")).unwrap();
-    assert!(log.contains(&format!("started, pid {pid}")), "{log}");
+    let log_path = home.state().join("engine.log");
+    let started = format!("started, pid {pid}");
+    eventually("the engine logged its start", Duration::from_secs(5), || {
+        std::fs::read_to_string(&log_path).is_ok_and(|log| log.contains(&started))
+    });
 }
 
 #[test]
