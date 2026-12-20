@@ -211,7 +211,10 @@ export function ExploreGrid({
   useEffect(() => {
     if (!hasMore || state.loadingMore || state.moreError) return;
     const target = sentinel.current;
-    if (!target || typeof IntersectionObserver === "undefined") return;
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    if (rect.top <= innerHeight + 600 && rect.bottom >= -600) loadMore();
+    if (typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) loadMore();
@@ -220,7 +223,7 @@ export function ExploreGrid({
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [hasMore, state.loadingMore, state.moreError, loadMore]);
+  }, [hasMore, state.loadingMore, state.moreError, state.items.length, loadMore]);
 
   if (state.status === "loading") return <SkeletonGrid count={12} />;
   if (state.status === "failed") return <ErrorState onRetry={retry} />;
