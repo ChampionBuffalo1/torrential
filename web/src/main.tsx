@@ -1,4 +1,4 @@
-import { StrictMode, useLayoutEffect } from "react";
+import { StrictMode, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { ActivityPage } from "./admin/activity/ActivityPage";
 import { PeoplePage } from "./admin/PeoplePage";
@@ -8,6 +8,8 @@ import { Home } from "./home/Home";
 import "./index.css";
 import { loadAccount, useAccount, useUser } from "./lib/account";
 import { loadBrand } from "./lib/brand";
+import { loadCatalog, retryCatalog, useCatalog } from "./lib/catalog";
+import { useJobs } from "./lib/jobs";
 import { useRemote } from "./lib/remote";
 import { isTv } from "./lib/tv";
 import { Player, playerKey } from "./player/Player";
@@ -27,10 +29,23 @@ function Away() {
 function App() {
   const route = useRoute();
   const { role } = useUser();
+  const catalog = useCatalog();
+  const { link } = useJobs();
+  const previousLink = useRef(link);
   useRemote(route);
+  useEffect(() => {
+    void loadCatalog();
+  }, []);
+  useEffect(() => {
+    const came = previousLink.current !== "live" && link === "live";
+    previousLink.current = link;
+    if (came && catalog.status === "failed") void retryCatalog();
+  }, [link, catalog.status]);
   switch (route.page) {
     case "home":
-      return <Home query={route.query} />;
+      return <Home query={route.query} openSearch={route.openSearch} />;
+    case "explore":
+      return null;
     case "title":
       return <TitlePage key={route.id} id={route.id} season={route.season} sources={route.sources} />;
     case "play":

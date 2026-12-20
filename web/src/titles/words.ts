@@ -2,9 +2,15 @@ import type { Check, EpisodeInfo, Skip, TitleCard, TitlePage } from "../api";
 import { sentence } from "../lib/format";
 import { episodeOf } from "../lib/video";
 
-/** A film's year, or a series' first year and that it is one. */
+/** A film or series card's facts: year, that it is a series, and its IMDb rating when it has one. */
 export function cardFacts(card: TitleCard): string {
-  return [card.year, card.kind === "series" ? "Series" : null].filter(Boolean).join(" · ");
+  return [
+    card.year,
+    card.kind === "series" ? "Series" : null,
+    card.rating !== null ? `★ ${card.rating.toFixed(1)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** `S3 E5`. */

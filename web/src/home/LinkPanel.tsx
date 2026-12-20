@@ -1,4 +1,5 @@
 import { ClipboardDocumentIcon, PlayIcon, XMarkIcon } from "@heroicons/react/16/solid";
+import { LinkIcon } from "@heroicons/react/24/outline";
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { asApiError, download } from "../api";
 import { useUser } from "../lib/account";
@@ -9,10 +10,9 @@ import { readable } from "../lib/release";
 import { isTv } from "../lib/tv";
 import { choosePath, navigate, watchPath } from "../router";
 import { Button } from "../ui/Button";
-import { MagnetIcon } from "../ui/MagnetIcon";
 
 const FIELD_BUTTON =
-  "relative hit-area flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-soft hover:bg-white/10 hover:text-ink";
+  "relative hit-area flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-action hover:bg-action/12 hover:text-ink";
 
 interface Card {
   title: string;
@@ -98,40 +98,58 @@ export function LinkPanel() {
 
   return (
     <>
-      <search className="flex flex-col gap-2 pt-3 pb-2">
-        <div className="grid grid-cols-[--spacing(11)_1fr_auto] items-center">
-          <input
-            ref={input}
-            type="text"
-            aria-label="Magnet link, infohash, or .torrent URL"
-            placeholder="Paste a magnet link, an infohash, or a .torrent URL"
-            autoFocus={!isTv() && matchMedia("(pointer: fine)").matches}
-            autoComplete="off"
-            spellCheck={false}
-            enterKeyHint="go"
-            value={text}
-            onChange={(event) => write(event.target.value)}
-            onKeyDown={keyDown}
-            className="col-span-full row-start-1 h-12 w-full rounded-xl bg-raised pr-24 pl-11 text-base text-ellipsis text-ink inset-ring inset-ring-white/10 outline-2 -outline-offset-1 outline-action/70 placeholder:text-pencil tv:focus:outline-[0.1875rem] tv:focus:outline-ink"
-          />
-          <div className="pointer-events-none col-start-1 row-start-1 flex justify-center">
-            <MagnetIcon className="size-4 text-action" />
-          </div>
-          <div className="col-start-3 row-start-1 flex items-center pr-2">
-            {!empty ? (
-              <button type="button" onClick={() => (write(""), input.current?.focus())} className={FIELD_BUTTON}>
-                <XMarkIcon className="size-4 fill-current" />
-                Clear
+      <div className="flex flex-col gap-1.5">
+        <h1 className="text-[1.625rem] leading-[1.5] font-[650] text-ink">Play from a link</h1>
+        <p className="text-[0.9375rem] leading-[1.5] text-soft">
+          Paste a magnet link, an infohash or a .torrent URL. Discovery is hidden in link mode.
+        </p>
+      </div>
+
+      <search className="relative flex items-center">
+        <input
+          ref={input}
+          type="text"
+          aria-label="Magnet link, infohash, or .torrent URL"
+          placeholder="magnet:?xt=urn:btih:…"
+          autoFocus={!isTv() && matchMedia("(pointer: fine)").matches}
+          autoComplete="off"
+          spellCheck={false}
+          enterKeyHint="go"
+          value={text}
+          onChange={(event) => write(event.target.value)}
+          onKeyDown={keyDown}
+          className="h-14 w-full rounded-[0.8125rem] bg-raised pr-24 pl-[2.875rem] text-base text-ellipsis text-ink inset-ring-[1.5px] inset-ring-action placeholder:text-pencil focus:outline-none focus-visible:outline-none tv:focus:inset-ring-0 tv:focus:outline-[0.1875rem] tv:focus:outline-ink"
+        />
+        <div className="pointer-events-none absolute left-4 flex text-action">
+          <LinkIcon aria-hidden="true" className="size-[1.125rem]" />
+        </div>
+        <div className="absolute right-2 flex items-center">
+          {!empty ? (
+            <button type="button" onClick={() => (write(""), input.current?.focus())} className={FIELD_BUTTON}>
+              <XMarkIcon className="size-4 fill-current" />
+              Clear
+            </button>
+          ) : (
+            canPaste && (
+              <button type="button" onClick={paste} className={FIELD_BUTTON}>
+                <ClipboardDocumentIcon className="size-4 fill-current" />
+                Paste
               </button>
-            ) : (
-              canPaste && (
-                <button type="button" onClick={paste} className={FIELD_BUTTON}>
-                  <ClipboardDocumentIcon className="size-4 fill-current" />
-                  Paste
-                </button>
-              )
-            )}
-          </div>
+            )
+          )}
+        </div>
+      </search>
+
+      <div className="flex flex-col gap-2">
+        <div>
+          <button
+            type="button"
+            onClick={play}
+            className="inline-flex h-11 items-center justify-center gap-2 rounded-[0.625rem] bg-ink px-[1.125rem] text-[0.9375rem] font-semibold text-paper hover:bg-white"
+          >
+            <PlayIcon className="size-4 fill-current" />
+            Play link
+          </button>
         </div>
         <div className="flex min-h-7 items-center justify-between gap-4 px-0.5">
           <p
@@ -144,12 +162,12 @@ export function LinkPanel() {
             Back to searching titles
           </Button>
         </div>
-      </search>
+      </div>
 
       {shown && ref && (
         <section
           aria-labelledby="torrent-name"
-          className="flex flex-col gap-3.5 rounded-xl bg-raised p-5 inset-ring inset-ring-white/10"
+          className="flex flex-col gap-3.5 rounded-xl bg-raised p-5 inset-ring inset-ring-rule"
         >
           <div className="flex flex-col gap-1">
             <h2 id="torrent-name" className="truncate text-base font-medium text-ink">
@@ -157,12 +175,8 @@ export function LinkPanel() {
             </h2>
             <p className="text-sm text-pencil tabular-nums">{shown.facts}</p>
           </div>
-          {/* On a phone the three do not fit on one row: Play takes a row of its own, the other two share the next. */}
+          {/* On a phone the two share a row or stack, and the admins' Download only shares the next. */}
           <div className="grid grid-cols-2 gap-2 sm:flex">
-            <Button variant="primary" size="large" onClick={play} className="col-span-2">
-              <PlayIcon className="size-3.5 fill-current" />
-              Play
-            </Button>
             <Button size="large" onClick={() => navigate(choosePath(ref))} className={admin ? "" : "col-span-2"}>
               Choose a file
             </Button>

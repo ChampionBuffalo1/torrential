@@ -227,7 +227,7 @@ function backFrom(route: Route): (() => void) | null {
     case "watch":
       return null;
     case "home":
-      return route.query ? () => navigate(homePath(), { replace: true }) : null;
+      return route.query || route.openSearch ? () => navigate(homePath(), { replace: true }) : null;
     default:
       return () => goBack("/");
   }

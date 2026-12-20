@@ -3,7 +3,13 @@ import { setIncognito, useIncognito } from "../lib/incognito";
 import { isBack } from "../lib/tv";
 import { Button } from "./Button";
 
-function IncognitoIcon({ filled }: { filled: boolean }) {
+export function IncognitoIcon({
+  filled = false,
+  className = "size-5.5 shrink-0",
+}: {
+  filled?: boolean;
+  className?: string;
+}) {
   return (
     <svg
       aria-hidden="true"
@@ -13,7 +19,7 @@ function IncognitoIcon({ filled }: { filled: boolean }) {
       strokeWidth={1.6}
       strokeLinecap="round"
       strokeLinejoin="round"
-      className="size-5.5 shrink-0"
+      className={className}
     >
       <path d="M3 11h18" />
       <path
@@ -75,9 +81,9 @@ export function IncognitoButton() {
         aria-label={on ? "Turn off incognito" : "Turn on incognito"}
         title="Incognito"
         onClick={() => (on ? dialog.current?.showModal() : setIncognito(true))}
-        className={`grid size-9 cursor-pointer place-items-center rounded-lg pointer-coarse:size-11 ${on ? "bg-incognito/16 text-incognito" : "text-soft hover:bg-white/5 hover:text-ink"}`}
+        className={`grid size-11 cursor-pointer place-items-center rounded-[0.625rem] ${on ? "text-incognito" : "text-soft hover:bg-white/5 hover:text-ink"}`}
       >
-        <IncognitoIcon filled={on} />
+        <IncognitoIcon filled={on} className="size-[1.125rem]" />
       </button>
       <LeaveDialog dialog={dialog} />
     </>

@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { setIncognito } from "./incognito";
-import { headerLine, setLinkMode } from "./linkMode";
+import { headerBorder, headerLine, setLinkMode } from "./linkMode";
 import { positions, savePosition } from "./storage";
 
 const kept = new Map<string, string>();
@@ -28,6 +28,15 @@ test("with link mode and incognito both on, nothing is kept and the line is purp
   expect(headerLine(true, true)).toBe("border-incognito");
   expect(headerLine(false, true)).toBe("border-action");
   expect(headerLine(false, false)).toBe("border-transparent");
+});
+
+test("the header's bottom line is a one pixel rule at rest, two pixels when active, and incognito wins", () => {
+  expect(headerBorder(false, false)).toBe("border-b border-rule");
+  expect(headerBorder(false, true)).toBe("border-b-2 border-action");
+  expect(headerBorder(true, true)).toBe("border-b-2 border-incognito");
+  expect(headerBorder(false, false, true)).toBe("border-b-2 border-error");
+  expect(headerBorder(true, false, true)).toBe("border-b-2 border-incognito");
+  expect(headerBorder(false, true, true)).toBe("border-b-2 border-action");
 });
 
 test("once incognito is off, only the plays made with it off are kept", () => {

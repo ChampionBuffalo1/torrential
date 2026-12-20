@@ -1,11 +1,14 @@
 import { type ComponentProps, type MouseEvent, useSyncExternalStore } from "react";
 import { isRange } from "./admin/activity/ranges";
 import type { Range } from "./api";
+import { type ExploreFilter, parseExploreSearch } from "./explore/query";
 import { TITLE_ID, VIDEO_REF } from "./lib/video";
 
 export type Route =
   /** Continue watching and the library, or with a query, the films and shows named like it. */
-  | { page: "home"; query: string }
+  | { page: "home"; query: string; openSearch: boolean }
+  /** Browsing the catalog with the filters its address names. */
+  | { page: "explore"; filter: ExploreFilter }
   /** `season` is the season shown, and `sources` the film or episode whose sources are listed. */
   | { page: "title"; id: string; season: number | null; sources: string | null }
   /** A film or an episode, or a series for its next episode. `source` pins one release. */
@@ -36,11 +39,16 @@ function number(text: string | null): number | null {
   return text === null || !/^\d+$/.test(text) ? null : Number(text);
 }
 
-function parse(href: string): Route {
-  const url = new URL(href, location.origin);
+export function parseRoute(href: string): Route {
+  const url = new URL(href, "http://torrential.test");
   const parts = url.pathname.split("/").filter(Boolean).map(decoded);
   const query = url.searchParams;
-  if (parts.length === 0) return { page: "home", query: query.get("q") ?? "" };
+  if (parts.length === 0) {
+    return { page: "home", query: query.get("q") ?? "", openSearch: query.get("search") === "1" };
+  }
+  if (parts[0] === "explore" && parts.length === 1) {
+    return { page: "explore", filter: parseExploreSearch(query) };
+  }
   if (parts[0] === "title" && parts.length === 2 && TITLE_ID.test(parts[1]!)) {
     const sources = query.get("sources");
     return {
@@ -83,8 +91,11 @@ function withQuery(path: string, params: URLSearchParams): string {
   return text ? `${path}?${text}` : path;
 }
 
-export function homePath(query = ""): string {
-  return withQuery("/", new URLSearchParams(query ? { q: query } : {}));
+export function homePath(query = "", options: { openSearch?: boolean } = {}): string {
+  const params = new URLSearchParams();
+  if (query) params.set("q", query);
+  if (options.openSearch) params.set("search", "1");
+  return withQuery("/", params);
 }
 
 export function titlePath(id: string, options: { season?: number; sources?: string } = {}): string {
@@ -152,7 +163,7 @@ function subscribe(onChange: () => void): () => void {
 let cached: { href: string; route: Route } | null = null;
 
 function current(): Route {
-  if (cached?.href !== location.href) cached = { href: location.href, route: parse(location.href) };
+  if (cached?.href !== location.href) cached = { href: location.href, route: parseRoute(location.href) };
   return cached.route;
 }
 

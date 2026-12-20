@@ -88,6 +88,10 @@ import type {
   CastAction,
   CastStart,
   CastState,
+  CatalogItem,
+  CatalogPage,
+  CatalogSort,
+  CatalogType,
   Category,
   Change,
   Chapter,
@@ -102,12 +106,14 @@ import type {
   EndSession,
   ErrorCode,
   Event,
+  ExploreOptions,
   FfmpegMessage,
   FilePieces,
   FilesReply,
   Flag,
   Forget,
   Home,
+  HomeTrending,
   Job,
   Kind,
   MediaInfo,
@@ -166,6 +172,8 @@ import type {
   WatchTime,
 } from "./wire";
 import { THUMBNAIL_EVERY } from "./wire";
+import type { ExploreFilter } from "./explore/query";
+import { exploreSearch } from "./explore/query";
 import { incognitoSession } from "./lib/incognito";
 import { isLinkMode } from "./lib/linkMode";
 
@@ -175,6 +183,10 @@ export type {
   CastAction,
   CastStart,
   CastState,
+  CatalogItem,
+  CatalogPage,
+  CatalogSort,
+  CatalogType,
   Category,
   Change,
   Chapter,
@@ -185,11 +197,13 @@ export type {
   Country,
   EpisodeInfo,
   ErrorCode,
+  ExploreOptions,
   FfmpegMessage,
   FilePieces,
   FilesReply,
   Flag,
   Home,
+  HomeTrending,
   Job,
   Kind,
   MediaInfo,
@@ -605,6 +619,21 @@ export function setSaved(title: string, saved: boolean): Promise<boolean> {
 
 export function home(signal?: AbortSignal): Promise<Home> {
   return request<Home>("/api/home", { signal });
+}
+
+export function trending(signal?: AbortSignal): Promise<HomeTrending> {
+  return request<HomeTrending>("/api/home/trending", { signal });
+}
+
+export function exploreOptions(signal?: AbortSignal): Promise<ExploreOptions> {
+  return request<ExploreOptions>("/api/explore/options", { signal });
+}
+
+export function explore(filter: ExploreFilter, cursor?: string | null, signal?: AbortSignal): Promise<CatalogPage> {
+  const params = new URLSearchParams(exploreSearch(filter));
+  if (cursor) params.set("cursor", cursor);
+  const query = params.toString();
+  return request<CatalogPage>(query ? `/api/explore?${query}` : "/api/explore", { signal });
 }
 
 export function clearHistory(): Promise<void> {

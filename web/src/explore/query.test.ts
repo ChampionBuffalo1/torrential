@@ -1,0 +1,115 @@
+import { expect, test } from "bun:test";
+import {
+  activeChips,
+  DEFAULT_EXPLORE,
+  equalExplore,
+  exploreKey,
+  explorePath,
+  exploreSearch,
+  GENRES,
+  parseExploreSearch,
+  patchExplore,
+  TOP_GENRES,
+} from "./query";
+
+const parse = (path: string) => parseExploreSearch(new URL(path, "http://torrential.test").searchParams);
+
+test("the defaults name the bare explore page and the top genres keep their order", () => {
+  expect(explorePath(DEFAULT_EXPLORE)).toBe("/explore");
+  expect(exploreSearch(DEFAULT_EXPLORE)).toBe("");
+  expect(TOP_GENRES).toEqual(["Action", "Comedy", "Drama", "Horror", "Sci-Fi"]);
+  expect(GENRES).toEqual([
+    "Action",
+    "Adventure",
+    "Animation",
+    "Biography",
+    "Comedy",
+    "Crime",
+    "Documentary",
+    "Drama",
+    "Family",
+    "Fantasy",
+    "History",
+    "Horror",
+    "Mystery",
+    "Romance",
+    "Sci-Fi",
+    "Sport",
+    "Thriller",
+    "War",
+    "Western",
+  ]);
+});
+
+test("an explore path leaves out defaults and parses back to the same filter", () => {
+  const filters = [
+    DEFAULT_EXPLORE,
+    { type: "movies", genre: "Sci-Fi", year: 2024, rating: 7, sort: "popular" },
+    { type: "shows", genre: "Drama", year: 2023, rating: null, sort: "featured" },
+    { type: "all", genre: null, year: null, rating: 8, sort: "new" },
+  ] as const;
+  expect(explorePath(filters[1])).toBe("/explore?type=movies&genre=Sci-Fi&year=2024&rating=7");
+  expect(explorePath(filters[2])).toBe("/explore?type=shows&genre=Drama&year=2023&sort=featured");
+  expect(explorePath(filters[3])).toBe("/explore?rating=8&sort=new");
+  for (const filter of filters) expect(parse(explorePath(filter))).toEqual(filter);
+});
+
+test("malformed explore values fall back to their defaults and genre names are canonicalized", () => {
+  expect(parse("/explore?type=films&genre=Reality-TV&year=2024.5&rating=9&sort=top")).toEqual(DEFAULT_EXPLORE);
+  expect(parse("/explore?genre=sci-fi&type=movies&sort=featured&rating=6")).toEqual({
+    type: "movies",
+    genre: "Sci-Fi",
+    year: null,
+    rating: 6,
+    sort: "featured",
+  });
+  const current = new Date().getFullYear();
+  expect(parse(`/explore?year=${current}`).year).toBe(current);
+  expect(parse("/explore?year=1919").year).toBeNull();
+  expect(parse(`/explore?year=${current + 1}`).year).toBeNull();
+  expect(parse("/explore?rating=5").rating).toBeNull();
+  expect(parse("/explore?rating=0").rating).toBeNull();
+  expect(parse("/explore?rating=7.0").rating).toBeNull();
+  expect(parse("/explore?rating=07").rating).toBeNull();
+  expect(parse("/explore?type=all&sort=popular")).toEqual(DEFAULT_EXPLORE);
+});
+
+test("patching clears a filter with null, keeps unspecified fields and does not change the original", () => {
+  const base = { type: "movies", genre: "Sci-Fi", year: 2024, rating: 7, sort: "featured" } as const;
+  const next = patchExplore(base, { genre: null, rating: 8 });
+  expect(next).toEqual({ type: "movies", genre: null, year: 2024, rating: 8, sort: "featured" });
+  expect(base.genre).toBe("Sci-Fi");
+  expect(patchExplore(base, {})).toEqual(base);
+  expect(patchExplore(base, { type: "shows", sort: "new" })).toEqual({
+    type: "shows",
+    genre: "Sci-Fi",
+    year: 2024,
+    rating: 7,
+    sort: "new",
+  });
+});
+
+test("two filters are equal only when every field matches, and share a cache key", () => {
+  const one = { type: "shows", genre: "Drama", year: 2023, rating: null, sort: "featured" } as const;
+  expect(equalExplore(one, { ...one })).toBe(true);
+  expect(equalExplore(one, { ...one, year: 2022 })).toBe(false);
+  expect(exploreKey(one)).toBe(exploreKey({ ...one }));
+  expect(exploreKey(one)).not.toBe(exploreKey(DEFAULT_EXPLORE));
+  expect(exploreKey(DEFAULT_EXPLORE)).toBe("");
+});
+
+test("active chips list genre, year and rating in order and each removes only itself", () => {
+  const filter = { type: "movies", genre: "Sci-Fi", year: 2024, rating: 7, sort: "popular" } as const;
+  const chips = activeChips(filter);
+  expect(chips.map((chip) => [chip.key, chip.label])).toEqual([
+    ["genre", "Sci-Fi"],
+    ["year", "2024"],
+    ["rating", "Rated 7+"],
+  ]);
+  expect(chips.map((chip) => chip.remove(filter))).toEqual([
+    { ...filter, genre: null },
+    { ...filter, year: null },
+    { ...filter, rating: null },
+  ]);
+  expect(activeChips(DEFAULT_EXPLORE)).toEqual([]);
+});

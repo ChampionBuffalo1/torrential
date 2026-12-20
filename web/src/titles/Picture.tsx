@@ -19,6 +19,8 @@ interface Props {
   fallback?: ReactNode;
   /** Hears the picture once it has loaded, before it shows. */
   onLoad?: (image: HTMLImageElement) => void;
+  /** Above-the-fold art that should load at once, ahead of the rest. */
+  priority?: boolean;
 }
 
 /**
@@ -26,7 +28,7 @@ interface Props {
  * already has shows at once. The box around it holds its size, so nothing moves when it arrives
  * or when it turns out to be missing.
  */
-export function Picture({ src, alt, className = "", style, fallback = null, onLoad }: Props) {
+export function Picture({ src, alt, className = "", style, fallback = null, onLoad, priority = false }: Props) {
   const [, changed] = useReducer((n: number) => n + 1, 0);
   const [faded, setFaded] = useState<string | null>(null);
   const asked = useRef(0);
@@ -53,7 +55,8 @@ export function Picture({ src, alt, className = "", style, fallback = null, onLo
       ref={attach}
       src={src}
       alt={alt}
-      loading="lazy"
+      loading={priority ? "eager" : "lazy"}
+      fetchPriority={priority ? "high" : undefined}
       decoding="async"
       style={style}
       onLoad={(event) => {

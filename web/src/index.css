@@ -33,6 +33,11 @@
   /* Marks a kind apart from the others, such as a download, in orchid so it never reads as incognito: 6.5:1 on raised. */
   --color-accent: #d582ce;
 
+  /* The surfaces of fields and controls, desktop popovers, and the phone filter sheet. */
+  --color-field: #26231e;
+  --color-menu: #221f1a;
+  --color-sheet: #1b1814;
+
   --animate-appear: appear 160ms ease-out;
   --animate-page: page 140ms ease-out;
   --animate-bezel: bezel 500ms ease-out forwards;
@@ -126,6 +131,45 @@
 
   ::selection {
     background-color: color-mix(in oklab, var(--color-action) 35%, transparent);
+  }
+}
+
+/* The shared page column: 16 px gutters on a phone, a centered 1200 px column with 24 px gutters on desktop,
+   and the full screen with 96 px gutters at 1920 on a TV. */
+@utility shell {
+  margin-inline: auto;
+  width: 100%;
+  max-width: 75rem;
+  padding-left: max(--spacing(4), env(safe-area-inset-left));
+  padding-right: max(--spacing(4), env(safe-area-inset-right));
+
+  @media (min-width: 40rem) {
+    html:not([data-tv]) & {
+      padding-left: max(--spacing(6), env(safe-area-inset-left));
+      padding-right: max(--spacing(6), env(safe-area-inset-right));
+    }
+  }
+
+  @variant tv {
+    max-width: none;
+    padding-left: max(--spacing(16), env(safe-area-inset-left));
+    padding-right: max(--spacing(16), env(safe-area-inset-right));
+  }
+}
+
+/* An element that spans the window from inside a centered column, such as the wide header.
+   `--frame-width` is the window's layout width without its scrollbar, so 100vw cannot spill past it. */
+@utility full-bleed {
+  width: var(--frame-width, 100vw);
+  margin-left: calc(50% - var(--frame-width, 100vw) / 2);
+}
+
+/* A row of cards that scrolls sideways without showing a scrollbar. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
   }
 }
 
