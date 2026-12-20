@@ -91,8 +91,11 @@ export function HorizontalRail({
 
   return (
     <section aria-labelledby={headingId} className={`flex flex-col ${gapClass} tv:gap-[0.8333rem] ${className}`}>
-      <div className="flex min-h-8 flex-wrap items-center justify-between gap-4">
-        <h2 id={headingId} className="text-lg font-semibold tracking-[-0.005em] text-ink tv:text-[1.1667rem]">
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-4 tv:min-h-[1.3333rem]">
+        <h2
+          id={headingId}
+          className="text-lg font-semibold tracking-[-0.005em] text-ink tv:text-[1.1667rem] tv:leading-[normal]"
+        >
           {title}
           {count && <span className="ml-2 text-sm font-normal text-pencil tv:hidden">{count}</span>}
         </h2>
