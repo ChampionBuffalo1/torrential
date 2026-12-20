@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use torrential_core::catalog::Country;
 use torrential_core::catalog::Episode;
+use torrential_core::catalog::{CatalogItem, CatalogPage, CatalogSort, CatalogType};
 use torrential_core::title::normalized;
 use torrential_core::{Art, ArtKind, EpisodeInfo, Error, ErrorCode, Kind, Season, TitleCard, TitleDetails, TitleId};
-use torrential_search::catalog::{Catalog, CatalogConfig, ImageFormat, Picture};
+use torrential_search::catalog::{BrowseRequest, Catalog, CatalogConfig, ImageFormat, Picture};
 use url::Url;
 
 use super::super::BoxFuture;
@@ -25,6 +26,7 @@ pub trait CatalogPort: Send + Sync {
     fn namesakes<'a>(&'a self, card: &'a TitleCard) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>>;
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>>;
     fn picture_address<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Option<Url>, Error>>;
+    fn browse<'a>(&'a self, request: &'a BrowseRequest) -> BoxFuture<'a, Result<CatalogPage, Error>>;
 }
 
 pub struct Live(Catalog);
@@ -62,6 +64,10 @@ impl CatalogPort for Live {
 
     fn picture_address<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Option<Url>, Error>> {
         Box::pin(self.0.picture_address(id, kind))
+    }
+
+    fn browse<'a>(&'a self, request: &'a BrowseRequest) -> BoxFuture<'a, Result<CatalogPage, Error>> {
+        Box::pin(self.0.browse(request))
     }
 }
 
@@ -222,6 +228,95 @@ impl Fake {
             .find(|t| t.card.id == *id)
             .ok_or_else(|| Error::new(ErrorCode::NotFound, format!("Cinemeta has no film or series {id}")))
     }
+
+    fn browsed(&self, request: &BrowseRequest) -> Result<CatalogPage, Error> {
+        if request.cursor.is_some() {
+            return Err(Error::new(ErrorCode::Usage, "the cursor is not one this engine gave for these filters")
+                .with_hint("start over without a cursor"));
+        }
+        let genre = match &request.genre {
+            Some(raw) => Some(torrential_search::catalog::canonical_genre(raw).ok_or_else(|| {
+                Error::new(ErrorCode::Usage, format!("{raw} is not an approved genre"))
+                    .with_hint(format!("use one of: {}", torrential_search::catalog::GENRES.join(", ")))
+            })?),
+            None => None,
+        };
+        let kinds: &[Kind] = match request.kind {
+            CatalogType::All => &[Kind::Film, Kind::Series],
+            CatalogType::Movies => &[Kind::Film],
+            CatalogType::Shows => &[Kind::Series],
+        };
+        let current = torrential_search::catalog::current_year();
+        let wanted_year = match request.sort {
+            CatalogSort::New => Some(request.year.unwrap_or(current)),
+            _ => request.year,
+        };
+        let min_rating = request.min_rating.filter(|rating| *rating > 0.0);
+        let mut per_kind: Vec<Vec<CatalogItem>> = kinds
+            .iter()
+            .map(|&kind| {
+                let mut items: Vec<CatalogItem> = self
+                    .titles
+                    .iter()
+                    .filter(|title| title.card.kind == kind)
+                    .filter(|_| {
+                        if request.sort == CatalogSort::New
+                            && let Some(year) = request.year
+                        {
+                            let oldest = match kind {
+                                Kind::Film => torrential_search::catalog::OLDEST_YEAR,
+                                Kind::Series => torrential_search::catalog::SERIES_OLDEST_YEAR,
+                            };
+                            if !(oldest..=current).contains(&year) {
+                                return false;
+                            }
+                        }
+                        true
+                    })
+                    .filter(|title| {
+                        genre.is_none_or(|genre| title.genres.iter().any(|listed| listed.eq_ignore_ascii_case(genre)))
+                    })
+                    .filter(|title| wanted_year.is_none_or(|year| title.card.year == Some(year)))
+                    .filter(|title| min_rating.is_none_or(|min| title.card.rating.is_some_and(|rating| rating >= min)))
+                    .map(|title| CatalogItem { card: title.card.clone(), genres: title.genres.clone() })
+                    .collect();
+                match request.sort {
+                    CatalogSort::Featured => items.sort_by(|a, b| {
+                        b.card
+                            .rating
+                            .partial_cmp(&a.card.rating)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| a.card.id.cmp(&b.card.id))
+                    }),
+                    CatalogSort::New => {
+                        items.sort_by(|a, b| b.card.year.cmp(&a.card.year).then_with(|| a.card.id.cmp(&b.card.id)))
+                    }
+                    CatalogSort::Popular => {}
+                }
+                items
+            })
+            .collect();
+        let items = if per_kind.len() == 1 {
+            per_kind.pop().unwrap_or_default()
+        } else {
+            let mut iterators: Vec<_> = per_kind.into_iter().map(Vec::into_iter).collect();
+            let mut interleaved = Vec::new();
+            loop {
+                let mut any = false;
+                for iterator in &mut iterators {
+                    if let Some(item) = iterator.next() {
+                        interleaved.push(item);
+                        any = true;
+                    }
+                }
+                if !any {
+                    break;
+                }
+            }
+            interleaved
+        };
+        Ok(CatalogPage { items, next_cursor: None, offline: false, stale: false, truncated: false })
+    }
 }
 
 impl CatalogPort for Fake {
@@ -277,6 +372,11 @@ impl CatalogPort for Fake {
             })
         });
         Box::pin(async move { found })
+    }
+
+    fn browse<'a>(&'a self, request: &'a BrowseRequest) -> BoxFuture<'a, Result<CatalogPage, Error>> {
+        let page = self.browsed(request);
+        Box::pin(async move { page })
     }
 }
 

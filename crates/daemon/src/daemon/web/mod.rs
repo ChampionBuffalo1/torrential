@@ -9,6 +9,7 @@ pub mod accounts;
 mod activity;
 pub mod assets;
 mod cast;
+mod explore;
 mod online;
 pub mod play;
 mod preview;
@@ -166,6 +167,9 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Post, "watched/forget") => titles::forget(ctx, body(request)?, &person(ctx, asker)?).await,
         (Method::Post, "library") => titles::library(ctx, body(request)?, person(ctx, asker)?).await,
         (Method::Get, "home") => titles::home(ctx, &person(ctx, asker)?).await,
+        (Method::Get, "home/trending") => explore::trending(ctx).await,
+        (Method::Get, "explore") => explore::browse(ctx, request).await,
+        (Method::Get, "explore/options") => explore::options(ctx),
         (Method::Post, "history/clear") => {
             ctx.titles.shelf.clear(&person(ctx, asker)?)?;
             Ok(serde_json::json!({}))
