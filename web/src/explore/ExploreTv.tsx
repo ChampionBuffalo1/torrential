@@ -549,8 +549,8 @@ export function ExploreTv({
   if (lookupsOff) {
     return (
       <div className="min-h-dvh bg-paper text-soft">
-        <Header current="explore" />
-        <div className="shell pt-[1.3333rem] pb-[2rem]">
+        <div className="flex flex-col gap-[1.3333rem] px-16 pt-8 pb-8">
+          <Header current="explore" embedded />
           <main>
             <TvStateCard
               icon={<CloudOffIcon />}
@@ -565,8 +565,8 @@ export function ExploreTv({
 
   return (
     <div className="min-h-dvh bg-paper text-soft">
-      <Header current="explore" />
-      <div className="shell pt-[1.3333rem] pb-[2rem]">
+      <div className="flex flex-col gap-[1.3333rem] px-16 pt-8 pb-8">
+        <Header current="explore" embedded />
         <main className="flex flex-col gap-[1.3333rem]">
           <div className="mt-[0.3333rem] flex flex-wrap items-center gap-[0.6667rem]">
             {(
@@ -630,7 +630,7 @@ export function ExploreTv({
             </button>
           </div>
 
-          <h2 className="text-[1.25rem] leading-[36px] font-semibold text-ink">{exploreHeading(filter)}</h2>
+          <h2 className="text-[1.25rem] leading-[36px] font-semibold text-ink">{exploreHeading(filter, true)}</h2>
 
           {state.status === "loading" ? (
             <TvSkeleton count={14} />

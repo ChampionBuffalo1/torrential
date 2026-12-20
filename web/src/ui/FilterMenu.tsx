@@ -204,7 +204,7 @@ export function FilterMenu<T extends string>({
         aria-checked={selected}
         tabIndex={-1}
         onClick={() => choose(option.value)}
-        className={`flex h-11 min-w-0 cursor-pointer items-center rounded-[0.5625rem] text-[0.90625rem] text-ink focus-visible:bg-white/5 ${
+        className={`flex ${columns === 3 ? "h-10" : "h-11"} min-w-0 cursor-pointer items-center rounded-[0.5625rem] text-[0.90625rem] text-ink focus-visible:bg-white/5 ${
           wide ? "px-2.5" : "px-3"
         } ${centered ? "justify-center text-center" : `text-left ${marker === "radio" ? "gap-3" : ""}`} ${
           selected ? "bg-action/10" : "hover:bg-white/5"

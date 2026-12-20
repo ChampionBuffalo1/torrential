@@ -86,7 +86,14 @@ function useSearchKey() {
 }
 
 /** `current` is the page of the main navigation this one is, if any. */
-export function Header({ current }: { current: "search" | "downloads" | "admin" | "explore" | null }) {
+export function Header({
+  current,
+  embedded = false,
+}: {
+  current: "search" | "downloads" | "admin" | "explore" | null;
+  /** A TV page that lays the header out in its own padded column supplies the padding around it. */
+  embedded?: boolean;
+}) {
   useSearchKey();
   useFrameWidth();
   const { jobs, link } = useJobs();
@@ -120,9 +127,18 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
     </Link>
   );
   const idle = !incognito && !linkMode && !offline;
+  const inColumn = tv && embedded;
   return (
-    <header className={`full-bleed ${tv && idle ? "" : headerBorder(incognito, linkMode, offline)}`}>
-      <div className="mx-auto flex w-full max-w-[75rem] flex-wrap items-center gap-x-7 gap-y-2.5 px-6 py-3.5 tv:max-w-none tv:gap-x-8 tv:gap-y-0 tv:px-16 tv:pt-8 tv:pb-0 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:px-3 max-sm:pt-2.5 max-sm:pb-1.5">
+    <header
+      className={`${inColumn ? "" : "full-bleed"} ${inColumn || (tv && idle) ? "" : headerBorder(incognito, linkMode, offline)}`}
+    >
+      <div
+        className={
+          inColumn
+            ? "flex w-full flex-wrap items-center gap-x-8 gap-y-0"
+            : "mx-auto flex w-full max-w-[75rem] flex-wrap items-center gap-x-7 gap-y-2.5 px-6 py-3.5 tv:max-w-none tv:gap-x-8 tv:gap-y-0 tv:px-16 tv:pt-8 tv:pb-0 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:px-3 max-sm:pt-2.5 max-sm:pb-1.5"
+        }
+      >
         <Link
           href="/"
           aria-label={`${brand.name}, Home`}
@@ -147,7 +163,10 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
           <span className="max-sm:sr-only">{brand.name}</span>
         </Link>
         {(showExplore || tv) && (
-          <nav aria-label="Main" className="flex gap-0.5 max-sm:order-2 max-sm:basis-full tv:gap-[0.3333rem]">
+          <nav
+            aria-label="Main"
+            className="flex items-center gap-0.5 max-sm:order-2 max-sm:basis-full tv:gap-[0.3333rem]"
+          >
             {showExplore && (
               <Link
                 href={explorePath(DEFAULT_EXPLORE)}
