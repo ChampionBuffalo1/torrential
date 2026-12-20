@@ -3,7 +3,7 @@
 <p align="center">Find films and shows, and watch them on your computer, phone, or TV while they download.</p>
 
 <p align="center">
-  <img src="docs/home.webp" alt="The web app's home page on a Mac, with two titles to continue watching and four saved titles" width="560">
+  <img src="docs/home.webp" alt="The web app's home page on a computer, with Continue watching, Saved, and the Discover section" width="560">
   <img src="docs/home-phone.webp" alt="The same home page on a phone" width="226">
 </p>
 
@@ -12,18 +12,18 @@
 On macOS and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nexxeln/torrential/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ChampionBuffalo1/torrential/main/install.sh | sh
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/nexxeln/torrential/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/ChampionBuffalo1/torrential/main/install.ps1 | iex
 ```
 
 The script puts one file at `~/.local/bin/torrential`, or `%LOCALAPPDATA%\Programs\torrential` on Windows. torrential runs on macOS 14 or later on Apple silicon, on 64-bit Linux, and on 64-bit Windows 10 or later.
 
-The engine starts at login and keeps running, so your phone and TV can always reach it. It resumes downloads after a restart and installs updates when nothing is playing. To stop it starting at login, run `torrential engine uninstall`.
+The engine starts at login and keeps running, so your phone and TV can always reach it. It resumes downloads after a restart and installs updates when nothing is playing. Run `torrential update` to install one by hand. To stop it starting at login, run `torrential engine uninstall`.
 
 <details>
 <summary>Build from source</summary>
@@ -31,7 +31,7 @@ The engine starts at login and keeps running, so your phone and TV can always re
 You need Rust, and Nix with flakes turned on.
 
 ```sh
-git clone --recursive https://github.com/nexxeln/torrential
+git clone --recursive https://github.com/ChampionBuffalo1/torrential
 cd torrential
 nix develop -c cargo install --path crates/torrential
 ```
@@ -43,7 +43,7 @@ nix develop -c cargo install --path crates/torrential
 On a Linux server, NAS, or seedbox, install with `--server`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nexxeln/torrential/main/install.sh | sh -s -- --server
+curl -fsSL https://raw.githubusercontent.com/ChampionBuffalo1/torrential/main/install.sh | sh -s -- --server
 ```
 
 The engine then starts when the machine boots, with no one logged in, and listens on the network. Make your own account, the admin, with `torrential users add <name> --admin`, then sign in from any browser. Anyone without an account gets only the sign-in page. `torrential server uninstall` turns this off.
@@ -53,7 +53,7 @@ Or run it in Docker, for amd64 and arm64. It needs the host's network to find TV
 ```sh
 mkdir -p ~/torrential
 docker run -d --name torrential --network host --restart unless-stopped \
-  --user "$(id -u):$(id -g)" -v ~/torrential:/data ghcr.io/nexxeln/torrential
+  --user "$(id -u):$(id -g)" -v ~/torrential:/data ghcr.io/championbuffalo1/torrential
 docker exec -it torrential torrential users add <name> --admin
 ```
 
@@ -77,31 +77,37 @@ Open to the internet, the sign-in page can also have [Cloudflare Turnstile](http
 torrential web
 ```
 
-Search by name. Each film or show is one card, not a list of torrents. Press Play. torrential picks the torrent that suits your language and the screen you watch on, and moves to the next one if it does not start. While you watch, the film gets the bandwidth before other downloads.
+Search for a film or show and press Play. A title page has its synopsis, cast, episodes by season, Sources, Save and Play on TV. torrential picks a source for your screen and language, moves to the next if it does not start, and gives the playing title bandwidth first. Plays go in a folder capped at 20 GiB, with the oldest removed first; removing a download deletes its files (`torrential rm --delete` moves them to the Trash instead).
 
-What you play goes to a folder that only torrential uses, capped at 20 GiB. When it fills, torrential deletes the plays you watched longest ago, but never the film you watched last or a title you saved. Removing a download in the web app deletes its files. `torrential rm --delete` moves them to the Trash instead, or the Recycle Bin on Windows.
+When an episode nears its end, Up next plays the next one; `E` lists the episodes and `S` skips recaps, intros and credits. Set `plays.prefetch_next` to fetch the next episode's start early. Subtitles come from the torrent, the video, or OpenSubtitles, and Audio in the settings switches tracks while keeping your place. `?` lists every player shortcut. torrential converts MKV and surround sound with ffmpeg when needed.
 
-When an episode nears its end, an Up next card shows the next one, and the end screen plays it after a countdown. The Episodes button (`E`) lists the show's episodes by season. Set `plays.prefetch_next` and torrential fetches the start of the next episode while you watch, so it starts at once.
+The magnet button (`L`) turns on link mode for magnet links, infohashes and `.torrent` URLs. The glasses button turns on incognito: Continue watching and history are hidden, no titles are remembered, and its downloads are deleted when you turn it off. Title and episode links show preview cards in chat apps when `public_address` is set.
 
-During a recap, an intro or the credits, a Skip button (`S`) jumps past it, and skipping credits that run to the end ends the video. In the player's settings, Skip intros and credits changes it to skip by itself, with an Undo, or turns it off. The times come from [IntroDB](https://introdb.app), which gets the title's IMDb ID and the episode number, and nothing about you. They are only for films and episodes you play by title.
+## Explore and discover
 
-torrential converts MKV files and surround sound for the browser with [ffmpeg](https://ffmpeg.org), and fetches ffmpeg the first time a file needs it.
+<p align="center">
+  <img src="docs/explore.webp" alt="The Explore page on a computer, with genre tiles, filters, and a grid of popular films and shows" width="560">
+</p>
+
+The compass icon in the header opens Explore. Filter and sort films and shows, and more titles load as you scroll. Explore works with a touch screen and a TV remote.
+
+Home's Discover section rotates its rails between Trending, Top rated, New and genres every 12 hours. See more opens Explore with the same filters. `catalog.online: false` hides Explore and the discovery rails, while torrent search still works.
 
 ## Sign in on a phone or a TV
 
-Everyone signs in with an account of their own. The first time you open the web app on the computer that runs torrential, it shows **Set up torrential** and asks you to make the admin account. On a server with no browser, or in Docker, make it with `torrential users add <name> --admin` instead.
+Everyone signs in with an account of their own. The first time you open the web app on the computer that runs torrential, it shows **Set up torrential** and asks you to make the admin account. On a server with no browser, or in Docker, make the admin from the terminal as shown under [Run it on a server](#run-it-on-a-server).
 
-The admin adds everyone else with **Add person** on the People page, `/admin/people`, and gives each of them a username and a temporary password. They sign in with those, then choose their own password.
+The admin adds everyone else with **Add person** on the People page, `/admin/people`, and gives each of them a username and a temporary password. They sign in with those, then choose their own password. Anyone can change their own password, clear their watch history, or sign out from the account menu.
 
-On a phone or a TV, open your computer's address in the browser, such as `http://mac-mini.local:47919`, and sign in. **Keep me signed in on this device** is ticked, so a TV asks only once. The web app works with a touch screen and with a TV remote. Anyone without an account sees the sign-in page and nothing else.
+On a phone or a TV, open the computer's address in the browser and sign in. **Keep me signed in on this device** is ticked, so a TV asks only once. The web app works with a touch screen and with a TV remote. Anyone without an account sees the sign-in page and nothing else.
 
 ## Admins and viewers
 
 Each account is an admin or a viewer. A viewer can search, play, play on a TV, play a magnet link without keeping it, and use incognito. An admin can also download to keep, pause and remove downloads, see the storage, and manage people. Each person's Continue watching and saved titles are their own, and no one else's Home shows them. The admin's Activity page does list which titles each person started, how far they got, which they finished, and which they saved.
 
-The admin page, `/admin`, is the Activity page. For everyone or for one person, over the last 7 days up to the last year, it shows how many hours each person watched and how that changed over time, what was watched, and what each person did last: plays, saves, downloads and sign-ins. It also shows what is downloading, what fills the storage, and each open session with its IP and browser. The admin can sign out one session, or all of a person's.
+The admin page, `/admin`, is the Activity page. For everyone or for one person, over the last 7, 30 or 90 days, or a year, it shows how many hours each person watched and how that changed over time, what was watched, and what each person did last: plays, saves, downloads and sign-ins. It also shows what is downloading, what fills the storage, and each open session with its IP and browser. The admin can sign out one session, or all of a person's.
 
-The engine counts watch time itself, and it never leaves the machine. The `telemetry` settings turn it off or change how long it is kept.
+The engine counts watch time itself, and it never leaves the machine. The `telemetry` settings turn it off, change how long it is kept, or set whether incognito hours count.
 
 The same accounts are in the terminal, on the machine that runs torrential:
 
@@ -128,9 +134,9 @@ torrential tv seek 1:02:30       # or pause, resume, volume, and stop
 
 ## In your terminal
 
-Run `torrential` to open the terminal UI on what you were watching and the titles you saved. Press `/` to find a film or a show, and `d` to see your downloads.
+Run `torrential` to open the terminal UI on what you were watching and the titles you saved. Press `/` to find a film or a show, `d` to see your downloads, and `P` to play in the player set by `player` in the config file.
 
-Playback is in the web app only, and `torrential play` says so and stops. Watch with `torrential web`, or on a TV with `torrential tv play`.
+The `torrential play` command itself does not open a player; it points to the web app and stops. Watch with `torrential web`, in the terminal UI, or on a TV with `torrential tv play`.
 
 Or run the commands yourself:
 
@@ -155,7 +161,7 @@ torrential indexers add http://localhost:9696 --key <api key>   # adds every tra
 torrential indexers                                             # whether each answers, and what it carries
 ```
 
-Search, titles and Play then use those trackers too, also when the engine runs on a server. Jackett's address works the same way, and so does any Torznab feed. The key is kept in `config.yaml`, which only you can read.
+Search, titles and Play then use those trackers too, also when the engine runs on a server. Jackett's address works the same way, and so does any Torznab feed. The indexer's API key is kept in `config.yaml`, which only you can read. Prowlarr can also push its trackers: set `prowlarr.api_key_env` to a variable holding a key of at least 16 characters, then add torrential in Prowlarr's Apps as a Radarr app at `http://<host>:47919/prowlarr/radarr` and a Sonarr app at `http://<host>:47919/prowlarr/sonarr` with that key.
 
 ## With your agent
 
@@ -165,9 +171,13 @@ torrential skill install
 
 The skill teaches Claude Code, Codex, Gemini CLI, Cursor, and other agents to use torrential. Then ask in plain words, such as "play Night of the Living Dead on the TV" or "download Big Buck Bunny".
 
+## Metrics
+
+The engine serves Prometheus metrics on an internal listener at `http://127.0.0.1:47920/metrics`, apart from the web app and with no sign-in. Set `metrics.listen` to another loopback or private address, `0.0.0.0` or `::` for all interfaces, or `off` to turn it off.
+
 ## Settings
 
-`torrential setup` shows the screen and language torrential found on your computer and lets you change them. Set everything else in one YAML file:
+`torrential setup` shows the screen and language torrential found on your computer and lets you change the screen, size limit, playback formats and updates. Set everything else in one YAML file:
 
 | System | Where the file is |
 |---|---|
@@ -196,15 +206,15 @@ updates: notify
 
 | Name | Example | Description |
 |---|---|---|
-| `downloads.dir` | `~/Downloads/torrents` | Where `torrential download` saves finished files. Default: a `torrential` folder in Downloads. |
+| `downloads.dir` | `~/Downloads/torrents` | Where `torrential get` saves finished files. Default: a `torrential` folder in Downloads. |
 | `plays.max` | `50GiB` | How much space plays may take up. When it's full, the plays watched longest ago are removed first. `none` keeps every play. Default: `20GiB`. |
-| `plays.prefetch_next` | `90%` | Starts downloading a show's next episode once this much of the current one has played, from `1%` to `99%`. Only its first seconds and its end come, so the next episode starts at once; the rest downloads as it plays. `off` waits until the next episode is played. Default: `off`. |
+| `plays.prefetch_next` | `90%` | Starts downloading a show's next episode once this much of the current one has played, from `1%` to `99%`. Only its first seconds and its end come, so the next episode starts at once; the rest downloads as it plays. `off` waits until the next episode is played, apart from a season pack you already hold. Default: `off`. |
 | `plays.up_next_before` | `90s` | How long before an episode ends the Up next card shows, or from the credits when they start earlier. Default: `60s`. |
 | `plays.idle_after` | `2m` | How long a play keeps downloading after no one is streaming it. It pauses then, and resumes when someone plays it again. Default: `10m`. |
 | `preferences.screen` | `tv-4k` | The resolution search aims for: `phone` (720p), `laptop` (1080p), `tv` (1080p) or `tv-4k` (2160p). Default: this machine's largest display. |
 | `preferences.playback` | `hevc-hdr` | The video formats your player handles: `hevc-hdr`, `hevc` or `h264`. Use `h264` for a player that can't play HEVC. Default: HEVC, plus HDR if the display supports it. |
 | `preferences.max_size` | `8GB` | Leaves out sources larger than this. Default: `none`, no limit. |
-| `player` | `mpv` | The player `torrential play` opens: `iina`, `mpv`, `vlc`, or an absolute path to a program, which gets the video's URL as its last argument. Default: the first one installed. |
+| `player` | `mpv` | The player the terminal UI plays in: `iina`, `mpv`, `vlc`, or an absolute path to a program, which gets the video's URL as its last argument. Default: the first one installed. |
 | `ffmpeg.fetch` | `false` | `false` stops the engine from downloading ffmpeg when none is installed and a file needs converting. Default: `true`. |
 | `sources.disabled` | `[nyaa, apibay]` | Sources that are never searched. Built-in names: `archive.org`, `knaben`, `apibay`, `nyaa`. A Torznab indexer's or a Prowlarr tracker's name works too. Default: none. |
 | `sources.live_checks` | `5` | How many top results get their seed count checked live, with their trackers and the DHT. `0` ranks by the indexers' counts alone. Default: `5`. |
@@ -213,7 +223,8 @@ updates: notify
 | `sources.torznab[].url` | `http://localhost:9696/1/api` | The indexer's Torznab address, from Prowlarr, Jackett or any Torznab feed. `torrential indexers add` fills this in. |
 | `sources.torznab[].api_key` | `0123abcd…` | The indexer's API key, stored in this file. |
 | `sources.torznab[].api_key_env` | `PROWLARR_KEY` | The name of an environment variable that holds the API key, to keep the key out of this file. Use either this or `api_key`, not both. |
-| `catalog.online` | `false` | `false` keeps title lookups and their pictures off the network. Titles already looked up are still shown. Default: `true`. |
+| `sources.torznab[].privacy` | `private` | Whether the indexer is a `public` or `private` tracker, or `unknown`. Prowlarr sync fills this in from Prowlarr. Default: `unknown`. |
+| `catalog.online` | `false` | `false` keeps title lookups and their pictures off the network, and hides Explore and the discovery rails. Titles already looked up are still shown. Default: `true`. |
 | `catalog.endpoint` | `https://v3-cinemeta.strem.io/` | Where film and series details are fetched from: Cinemeta, or a mirror that answers the same way. Default: `https://v3-cinemeta.strem.io/`. |
 | `subtitles.online` | `false` | `false` stops the web player from looking for subtitles online. Default: `true`. |
 | `segments` | `none` | Where the web player gets the times of recaps, intros and credits: `introdb`, or `none` to ask nothing, which turns skipping off. Default: `introdb`. |
@@ -228,6 +239,7 @@ updates: notify
 | `trusted_proxies` | `[172.17.0.1, 10.0.0.0/8]` | IP addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` header is trusted. Loopback is always trusted. Default: none. |
 | `prowlarr.api_key_env` | `PROWLARR_SYNC_KEY` | Turns on Prowlarr's sync: Prowlarr adds torrential as a Radarr app at `/prowlarr/radarr` and a Sonarr app at `/prowlarr/sonarr`, and pushes its trackers to it. Names an environment variable that holds the key Prowlarr sends, at least 16 characters (make one with `openssl rand -hex 16`). The key itself can't be written in this file. Default: off. |
 | `turnstile.appearance` | `interaction-only` | When the sign-in page shows the Turnstile box: `always`, `execute` (only while it checks) or `interaction-only` (only when Cloudflare asks for a click). Default: `always`. |
+| `metrics.listen` | `127.0.0.1:47920` | Where the internal Prometheus endpoint listens for `GET /metrics`: a local or private address, `0.0.0.0`/`::`, or `off`. Literal public IP addresses are refused. Default: `127.0.0.1:47920`. |
 | `updates` | `notify` | `auto` installs new versions and switches to them when nothing is playing. `notify` only tells you a new version is out. `off` never checks. Default: `auto`. |
 | `branding.name` | `Cinema` | The name in the header and the browser tab. Default: `torrential`. |
 | `branding.favicon` | `~/icon.png` | The browser tab's icon: a URL, an absolute path, or a path starting with `~/`. A path is a file on the engine's machine. Default: the torrential icon. |
