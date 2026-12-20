@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use torrential_core::metrics::{self, DiskKind};
 use torrential_core::{Machine, Player, Preferences, Profile};
 
 use crate::disk::{Disk, reserve};
@@ -71,5 +72,8 @@ impl Detector {
 }
 
 fn room(disk: &dyn Disk, downloads: &std::path::Path) -> Option<u64> {
-    disk.space(downloads).ok().map(|space| space.free.saturating_sub(reserve(space.total)))
+    disk.space(downloads).ok().map(|space| {
+        metrics::disk_available(DiskKind::Downloads, space.free);
+        space.free.saturating_sub(reserve(space.total))
+    })
 }

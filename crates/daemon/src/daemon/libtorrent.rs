@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
-use torrential_core::metrics;
+use torrential_core::metrics::{self, EngineErrorKind};
 use torrential_core::{Error, ErrorCode, InfoHash, PieceMap, Slice, TorrentId};
 use torrential_engine as lt;
 
@@ -313,6 +313,7 @@ impl Libtorrent {
         match (alert, id) {
             (A::MetadataReceived { .. }, Some(id)) => self.metadata(id),
             (A::MetadataFailed { error, .. }, Some(id)) => {
+                metrics::engine_error(EngineErrorKind::MetadataFailed);
                 log(&format!("{} sent metadata that failed its hash check: {error}", short(id)));
             }
             (A::TorrentFinished { .. }, Some(id)) => self.report_if_finished(id),
@@ -332,6 +333,7 @@ impl Libtorrent {
                 self.events.push(EngineEvent::ResumeData { id, data: data.into_bytes(), verified, piece_map, files });
             }
             (A::ResumeDataFailed { error, .. }, Some(id)) => {
+                metrics::engine_error(EngineErrorKind::ResumeDataFailed);
                 let error = Error::new(ErrorCode::StorageError, format!("could not save the resume data: {error}"))
                     .with_hint(format!("torrential resume {}", short(id)))
                     .with_next(format!("torrential resume {}", short(id)));
@@ -339,11 +341,23 @@ impl Libtorrent {
             }
             (A::TorrentError { file, error, .. }, Some(id)) => {
                 let error = storage_error(id, file.as_deref(), &error);
+                let kind = if error.code == ErrorCode::DiskFull {
+                    EngineErrorKind::DiskFull
+                } else {
+                    EngineErrorKind::TorrentError
+                };
+                metrics::engine_error(kind);
                 self.fail(id, error);
             }
             (A::FileError { file, operation, error, .. }, Some(id)) => {
                 log(&format!("{} {operation} failed on {}: {error}", short(id), file.display()));
                 let error = storage_error(id, Some(&file), &error);
+                let kind = if error.code == ErrorCode::DiskFull {
+                    EngineErrorKind::DiskFull
+                } else {
+                    EngineErrorKind::StorageError
+                };
+                metrics::engine_error(kind);
                 self.fail(id, error);
             }
             (A::FilePrioritiesApplied { .. }, Some(id)) => {
@@ -558,8 +572,8 @@ impl Libtorrent {
     }
 }
 
-impl EnginePort for Libtorrent {
-    fn add(&mut self, torrent: AddTorrent) -> Result<(), Error> {
+impl Libtorrent {
+    fn add_torrent(&mut self, torrent: AddTorrent) -> Result<(), Error> {
         let AddTorrent { id, source, save_path, wanted, resume_data, paused } = torrent;
         let fallback = match source {
             AddSource::Magnet(uri) => lt::TorrentSource::Magnet(lt::Magnet::parse(&uri).map_err(engine_error)?),
@@ -594,6 +608,12 @@ impl EnginePort for Libtorrent {
         }
         self.torrents.insert(id, Torrent { files, wanted, ..Torrent::default() });
         Ok(())
+    }
+}
+
+impl EnginePort for Libtorrent {
+    fn add(&mut self, torrent: AddTorrent) -> Result<(), Error> {
+        self.add_torrent(torrent).inspect_err(|_| metrics::engine_error(EngineErrorKind::AddFailed))
     }
 
     fn select(&mut self, id: TorrentId, wanted: &[bool]) -> Result<(), Error> {
@@ -732,7 +752,10 @@ impl Engine for Libtorrent {
         let wait = if self.events.is_empty() { max_wait } else { Duration::ZERO };
         match self.session.wait_alerts(wait) {
             Ok(alerts) => alerts.into_iter().for_each(|alert| self.alert(alert)),
-            Err(e) => log(&format!("cannot read libtorrent alerts: {e}")),
+            Err(e) => {
+                metrics::engine_error(EngineErrorKind::PollFailed);
+                log(&format!("cannot read libtorrent alerts: {e}"));
+            }
         }
         self.dht_lookups.resolve(Instant::now());
         if self.stats_at.elapsed() >= STATS_EVERY {

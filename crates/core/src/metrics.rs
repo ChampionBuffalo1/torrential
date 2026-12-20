@@ -56,6 +56,37 @@ pub const CGROUP_CPU_SECONDS_TOTAL: &str = "torrential_cgroup_cpu_seconds_total"
 pub const CGROUP_CPU_CORES: &str = "torrential_cgroup_cpu_cores";
 pub const RESOURCE_SAMPLER_UP: &str = "torrential_resource_sampler_up";
 
+// Engine, downloads, storage, owner queues.
+pub const JOB_FAILURES_TOTAL: &str = "torrential_job_failures_total";
+pub const ENGINE_ERRORS_TOTAL: &str = "torrential_engine_errors_total";
+pub const DISK_AVAILABLE_BYTES: &str = "torrential_disk_available_bytes";
+pub const PLAYS_USED_BYTES: &str = "torrential_plays_used_bytes";
+pub const PLAYS_MAX_BYTES: &str = "torrential_plays_max_bytes";
+pub const PLAYS_EVICTIONS_TOTAL: &str = "torrential_plays_evictions_total";
+pub const DELETIONS_TOTAL: &str = "torrential_deletions_total";
+pub const OWNER_COMMANDS_PENDING: &str = "torrential_owner_commands_pending";
+pub const OWNER_EVENTS_PENDING: &str = "torrential_owner_events_pending";
+pub const METADATA_WAITERS: &str = "torrential_metadata_waiters";
+pub const DOWNLOADS_QUEUED: &str = "torrential_downloads_queued";
+pub const DISK_REACH_UNREACHABLE: &str = "torrential_disk_reach_unreachable";
+pub const DISK_REACH_EVENTS_TOTAL: &str = "torrential_disk_reach_events_total";
+pub const WATCH_TIME_FLUSH_TOTAL: &str = "torrential_watch_time_flush_total";
+pub const PREFETCH_TOTAL: &str = "torrential_prefetch_total";
+pub const UPDATE_EVENTS_TOTAL: &str = "torrential_update_events_total";
+pub const INDEXER_PROBE_TOTAL: &str = "torrential_indexer_probe_total";
+
+// Media, streaming, player reports and cast.
+pub const HLS_PLAY_OPEN_TOTAL: &str = "torrential_hls_play_open_total";
+pub const HLS_PLAY_FAILURES_TOTAL: &str = "torrential_hls_play_failures_total";
+pub const MEDIA_PROBE_DURATION_SECONDS: &str = "torrential_media_probe_duration_seconds";
+pub const HLS_PICTURE_TOTAL: &str = "torrential_hls_picture_total";
+pub const THUMBNAIL_REQUESTS_TOTAL: &str = "torrential_thumbnail_requests_total";
+pub const SUBTITLE_CONVERSION_DURATION_SECONDS: &str = "torrential_subtitle_conversion_duration_seconds";
+pub const PLAYER_PROBLEMS_TOTAL: &str = "torrential_player_problems_total";
+pub const CAST_OPERATIONS_TOTAL: &str = "torrential_cast_operations_total";
+pub const PREVIEW_REQUESTS_TOTAL: &str = "torrential_preview_requests_total";
+pub const FFMPEG_PROCESSES: &str = "torrential_ffmpeg_processes";
+
 const PLAY_BUCKETS: &[f64] =
     &[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 15.0, 30.0, 60.0, 120.0, 180.0, 300.0, 600.0, 1800.0];
 const FETCH_BUCKETS: &[f64] = &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 20.0, 30.0, 60.0];
@@ -445,6 +476,197 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Gauge,
         help: "Whether a resource sampler scope read data, 1 or 0.",
         labels: &["scope"],
+        buckets: &[],
+    },
+    // Engine, downloads, storage, owner queues.
+    Metric {
+        name: JOB_FAILURES_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Download failures by error code.",
+        labels: &["code"],
+        buckets: &[],
+    },
+    Metric {
+        name: ENGINE_ERRORS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Torrent engine errors by kind.",
+        labels: &["kind"],
+        buckets: &[],
+    },
+    Metric {
+        name: DISK_AVAILABLE_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Free bytes on a disk torrential uses.",
+        labels: &["disk"],
+        buckets: &[],
+    },
+    Metric {
+        name: PLAYS_USED_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Bytes the plays folder holds.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: PLAYS_MAX_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Configured maximum bytes in the plays folder.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: PLAYS_EVICTIONS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Plays evicted from the plays folder or kept instead, by reason.",
+        labels: &["reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: DELETIONS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Deletion attempts by outcome.",
+        labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: OWNER_COMMANDS_PENDING,
+        kind: MetricKind::Gauge,
+        help: "Commands waiting for the owner loop.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: OWNER_EVENTS_PENDING,
+        kind: MetricKind::Gauge,
+        help: "Engine events waiting for the owner loop.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: METADATA_WAITERS,
+        kind: MetricKind::Gauge,
+        help: "Callers waiting for a download's file list.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: DOWNLOADS_QUEUED,
+        kind: MetricKind::Gauge,
+        help: "Running downloads waiting for an engine slot.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: DISK_REACH_UNREACHABLE,
+        kind: MetricKind::Gauge,
+        help: "Folders failing to answer disk looks.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: DISK_REACH_EVENTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Folders starting to wait or answering again.",
+        labels: &["event"],
+        buckets: &[],
+    },
+    Metric {
+        name: WATCH_TIME_FLUSH_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Watch time flush and clean outcomes.",
+        labels: &["operation", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: PREFETCH_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Next episode prefetch outcomes.",
+        labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: UPDATE_EVENTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Update check, install and switch events.",
+        labels: &["event"],
+        buckets: &[],
+    },
+    Metric {
+        name: INDEXER_PROBE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Indexer probe and Prowlarr privacy lookup outcomes.",
+        labels: &["operation", "outcome"],
+        buckets: &[],
+    },
+    // Media, streaming, player reports and cast.
+    Metric {
+        name: HLS_PLAY_OPEN_TOTAL,
+        kind: MetricKind::Counter,
+        help: "HLS play open outcomes.",
+        labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: HLS_PLAY_FAILURES_TOTAL,
+        kind: MetricKind::Counter,
+        help: "HLS playback failures by reason.",
+        labels: &["reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: MEDIA_PROBE_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Media probe durations in seconds.",
+        labels: &["source", "outcome"],
+        buckets: FETCH_BUCKETS,
+    },
+    Metric {
+        name: HLS_PICTURE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "HLS picture choices by picture and reason.",
+        labels: &["picture", "reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: THUMBNAIL_REQUESTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Thumbnail request outcomes.",
+        labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: SUBTITLE_CONVERSION_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Subtitle conversion durations in seconds.",
+        labels: &["operation", "outcome"],
+        buckets: FETCH_BUCKETS,
+    },
+    Metric {
+        name: PLAYER_PROBLEMS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Player stream problems by severity and category.",
+        labels: &["severity", "category"],
+        buckets: &[],
+    },
+    Metric {
+        name: CAST_OPERATIONS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Cast operations by operation and outcome.",
+        labels: &["operation", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: PREVIEW_REQUESTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Link preview request outcomes.",
+        labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: FFMPEG_PROCESSES,
+        kind: MetricKind::Gauge,
+        help: "Live ffmpeg and ffprobe children.",
+        labels: &[],
         buckets: &[],
     },
 ];
@@ -1351,4 +1573,636 @@ pub fn cgroup_cpu_cores(cores: f64) {
 
 pub fn resource_sampler_up(scope: ResourceScope, up: bool) {
     metrics::gauge!(RESOURCE_SAMPLER_UP, "scope" => scope.as_str()).set(if up { 1.0 } else { 0.0 });
+}
+
+// Engine, downloads, storage, owner queues.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiskKind {
+    Downloads,
+    Plays,
+}
+
+impl DiskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Downloads => "downloads",
+            Self::Plays => "plays",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EngineErrorKind {
+    MetadataFailed,
+    ResumeDataFailed,
+    TorrentError,
+    PollFailed,
+    StorageError,
+    DiskFull,
+    AddFailed,
+}
+
+impl EngineErrorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MetadataFailed => "metadata_failed",
+            Self::ResumeDataFailed => "resume_data_failed",
+            Self::TorrentError => "torrent_error",
+            Self::PollFailed => "poll_failed",
+            Self::StorageError => "storage_error",
+            Self::DiskFull => "disk_full",
+            Self::AddFailed => "add_failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlaysEvictionReason {
+    MaxQuota,
+    Save,
+    Streamed,
+    ByHand,
+}
+
+impl PlaysEvictionReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MaxQuota => "max_quota",
+            Self::Save => "save",
+            Self::Streamed => "streamed",
+            Self::ByHand => "by_hand",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeletionOutcome {
+    Done,
+    Refused,
+    Retrying,
+}
+
+impl DeletionOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Refused => "refused",
+            Self::Retrying => "retrying",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiskReachEvent {
+    Waiting,
+    Recovered,
+}
+
+impl DiskReachEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Recovered => "recovered",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WatchTimeOperation {
+    Flush,
+    Clean,
+}
+
+impl WatchTimeOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Flush => "flush",
+            Self::Clean => "clean",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WatchTimeOutcome {
+    Ok,
+    Failed,
+}
+
+impl WatchTimeOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PrefetchOutcome {
+    Ready,
+    Failed,
+    Cancelled,
+    Skipped,
+}
+
+impl PrefetchOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UpdateEvent {
+    CheckOk,
+    CheckFailed,
+    Available,
+    InstallStarted,
+    Installed,
+    RefusedChecksum,
+    RefusedTrial,
+    InstallFailed,
+    SwitchWaiting,
+    Switched,
+}
+
+impl UpdateEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CheckOk => "check_ok",
+            Self::CheckFailed => "check_failed",
+            Self::Available => "available",
+            Self::InstallStarted => "install_started",
+            Self::Installed => "installed",
+            Self::RefusedChecksum => "refused_checksum",
+            Self::RefusedTrial => "refused_trial",
+            Self::InstallFailed => "install_failed",
+            Self::SwitchWaiting => "switch_waiting",
+            Self::Switched => "switched",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IndexerOperation {
+    Check,
+    Find,
+    PrivacyLookup,
+}
+
+impl IndexerOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Find => "find",
+            Self::PrivacyLookup => "privacy_lookup",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IndexerOutcome {
+    Ok,
+    Fails,
+    Refused,
+    Timeout,
+    Error,
+}
+
+impl IndexerOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Fails => "fails",
+            Self::Refused => "refused",
+            Self::Timeout => "timeout",
+            Self::Error => "error",
+        }
+    }
+}
+
+pub fn job_failure(code: crate::error::ErrorCode) {
+    metrics::counter!(JOB_FAILURES_TOTAL, "code" => code.as_str()).increment(1);
+}
+
+pub fn engine_error(kind: EngineErrorKind) {
+    metrics::counter!(ENGINE_ERRORS_TOTAL, "kind" => kind.as_str()).increment(1);
+}
+
+pub fn disk_available(disk: DiskKind, bytes: u64) {
+    metrics::gauge!(DISK_AVAILABLE_BYTES, "disk" => disk.as_str()).set(bytes as f64);
+}
+
+pub fn plays_space(used_bytes: u64, max_bytes: u64) {
+    metrics::gauge!(PLAYS_USED_BYTES).set(used_bytes as f64);
+    metrics::gauge!(PLAYS_MAX_BYTES).set(max_bytes as f64);
+}
+
+pub fn plays_eviction(reason: PlaysEvictionReason) {
+    metrics::counter!(PLAYS_EVICTIONS_TOTAL, "reason" => reason.as_str()).increment(1);
+}
+
+pub fn deletion(outcome: DeletionOutcome) {
+    metrics::counter!(DELETIONS_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn owner_queues(commands_pending: usize, events_pending: usize, metadata_waiters: usize, downloads_queued: usize) {
+    metrics::gauge!(OWNER_COMMANDS_PENDING).set(commands_pending as f64);
+    metrics::gauge!(OWNER_EVENTS_PENDING).set(events_pending as f64);
+    metrics::gauge!(METADATA_WAITERS).set(metadata_waiters as f64);
+    metrics::gauge!(DOWNLOADS_QUEUED).set(downloads_queued as f64);
+}
+
+pub fn disk_reach_unreachable(folders: usize) {
+    metrics::gauge!(DISK_REACH_UNREACHABLE).set(folders as f64);
+}
+
+pub fn disk_reach_event(event: DiskReachEvent) {
+    metrics::counter!(DISK_REACH_EVENTS_TOTAL, "event" => event.as_str()).increment(1);
+}
+
+pub fn watch_time_flush(operation: WatchTimeOperation, outcome: WatchTimeOutcome) {
+    metrics::counter!(
+        WATCH_TIME_FLUSH_TOTAL,
+        "operation" => operation.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+}
+
+pub fn prefetch(outcome: PrefetchOutcome) {
+    metrics::counter!(PREFETCH_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn update_event(event: UpdateEvent) {
+    metrics::counter!(UPDATE_EVENTS_TOTAL, "event" => event.as_str()).increment(1);
+}
+
+pub fn indexer_probe(operation: IndexerOperation, outcome: IndexerOutcome) {
+    metrics::counter!(
+        INDEXER_PROBE_TOTAL,
+        "operation" => operation.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+}
+
+// Media, streaming, player reports and cast.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HlsPlayOpenOutcome {
+    Ok,
+    ProbeFailed,
+    NoVideo,
+    NoDuration,
+    InvalidDuration,
+    TooLong,
+    KeyframeError,
+    CapacityBusy,
+    Ended,
+    Other,
+}
+
+impl HlsPlayOpenOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::ProbeFailed => "probe_failed",
+            Self::NoVideo => "no_video",
+            Self::NoDuration => "no_duration",
+            Self::InvalidDuration => "invalid_duration",
+            Self::TooLong => "too_long",
+            Self::KeyframeError => "keyframe_error",
+            Self::CapacityBusy => "capacity_busy",
+            Self::Ended => "ended",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HlsPlayFailureReason {
+    InitFailed,
+    SegmentFailed,
+    FfmpegStartFailed,
+    FfmpegFailed,
+    SplitterBroken,
+}
+
+impl HlsPlayFailureReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InitFailed => "init_failed",
+            Self::SegmentFailed => "segment_failed",
+            Self::FfmpegStartFailed => "ffmpeg_start_failed",
+            Self::FfmpegFailed => "ffmpeg_failed",
+            Self::SplitterBroken => "splitter_broken",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MediaProbeSource {
+    Cache,
+    Ffprobe,
+    NoFfprobe,
+}
+
+impl MediaProbeSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cache => "cache",
+            Self::Ffprobe => "ffprobe",
+            Self::NoFfprobe => "no_ffprobe",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MediaProbeOutcome {
+    Ok,
+    Failed,
+}
+
+impl MediaProbeOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HlsPicture {
+    Copy,
+    H264,
+}
+
+impl HlsPicture {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::H264 => "h264",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HlsPictureReason {
+    BrowserH264,
+    IdleH264,
+    KeyframesIndex,
+    GapWide,
+    NoIndex,
+    KeyframeTimeout,
+}
+
+impl HlsPictureReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BrowserH264 => "browser_h264",
+            Self::IdleH264 => "idle_h264",
+            Self::KeyframesIndex => "keyframes_index",
+            Self::GapWide => "gap_wide",
+            Self::NoIndex => "no_index",
+            Self::KeyframeTimeout => "keyframe_timeout",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThumbnailOutcome {
+    CacheHit,
+    Ok,
+    NotReady,
+    NotDownloaded,
+    QueueTimeout,
+    FfmpegTimeout,
+    FfmpegFailed,
+}
+
+impl ThumbnailOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CacheHit => "cache_hit",
+            Self::Ok => "ok",
+            Self::NotReady => "not_ready",
+            Self::NotDownloaded => "not_downloaded",
+            Self::QueueTimeout => "queue_timeout",
+            Self::FfmpegTimeout => "ffmpeg_timeout",
+            Self::FfmpegFailed => "ffmpeg_failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleOperation {
+    Embedded,
+    File,
+}
+
+impl SubtitleOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Embedded => "embedded",
+            Self::File => "file",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleOutcome {
+    Ok,
+    Failed,
+}
+
+impl SubtitleOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayerProblemSeverity {
+    Fatal,
+    Retried,
+    Unknown,
+}
+
+impl PlayerProblemSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fatal => "fatal",
+            Self::Retried => "retried",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayerProblemCategory {
+    Network,
+    Media,
+    Manifest,
+    Key,
+    Segment,
+    Other,
+}
+
+impl PlayerProblemCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Media => "media",
+            Self::Manifest => "manifest",
+            Self::Key => "key",
+            Self::Segment => "segment",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CastOperation {
+    Search,
+    Start,
+    Play,
+    Poll,
+    Control,
+    Seek,
+    Send,
+}
+
+impl CastOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Search => "search",
+            Self::Start => "start",
+            Self::Play => "play",
+            Self::Poll => "poll",
+            Self::Control => "control",
+            Self::Seek => "seek",
+            Self::Send => "send",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CastOutcome {
+    Ok,
+    Empty,
+    Timeout,
+    Refused,
+    Lost,
+    Error,
+}
+
+impl CastOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Empty => "empty",
+            Self::Timeout => "timeout",
+            Self::Refused => "refused",
+            Self::Lost => "lost",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PreviewOutcome {
+    Rendered,
+    KeptFallback,
+    LookupTimeout,
+    LookupFailed,
+    Offline,
+    InvalidPath,
+}
+
+impl PreviewOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rendered => "rendered",
+            Self::KeptFallback => "kept_fallback",
+            Self::LookupTimeout => "lookup_timeout",
+            Self::LookupFailed => "lookup_failed",
+            Self::Offline => "offline",
+            Self::InvalidPath => "invalid_path",
+        }
+    }
+}
+
+pub fn hls_play_open(outcome: HlsPlayOpenOutcome) {
+    metrics::counter!(HLS_PLAY_OPEN_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn hls_play_failure(reason: HlsPlayFailureReason) {
+    metrics::counter!(HLS_PLAY_FAILURES_TOTAL, "reason" => reason.as_str()).increment(1);
+}
+
+pub fn media_probe(source: MediaProbeSource, outcome: MediaProbeOutcome, secs: f64) {
+    metrics::histogram!(
+        MEDIA_PROBE_DURATION_SECONDS,
+        "source" => source.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .record(secs);
+}
+
+pub fn hls_picture(picture: HlsPicture, reason: HlsPictureReason) {
+    metrics::counter!(
+        HLS_PICTURE_TOTAL,
+        "picture" => picture.as_str(),
+        "reason" => reason.as_str()
+    )
+    .increment(1);
+}
+
+pub fn thumbnail_request(outcome: ThumbnailOutcome) {
+    metrics::counter!(THUMBNAIL_REQUESTS_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn subtitle_conversion(operation: SubtitleOperation, outcome: SubtitleOutcome, secs: f64) {
+    metrics::histogram!(
+        SUBTITLE_CONVERSION_DURATION_SECONDS,
+        "operation" => operation.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .record(secs);
+}
+
+pub fn player_problem(severity: PlayerProblemSeverity, category: PlayerProblemCategory) {
+    metrics::counter!(
+        PLAYER_PROBLEMS_TOTAL,
+        "severity" => severity.as_str(),
+        "category" => category.as_str()
+    )
+    .increment(1);
+}
+
+pub fn cast_operation(operation: CastOperation, outcome: CastOutcome) {
+    metrics::counter!(
+        CAST_OPERATIONS_TOTAL,
+        "operation" => operation.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+}
+
+pub fn preview_request(outcome: PreviewOutcome) {
+    metrics::counter!(PREVIEW_REQUESTS_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn ffmpeg_processes(count: usize) {
+    metrics::gauge!(FFMPEG_PROCESSES).set(count as f64);
 }

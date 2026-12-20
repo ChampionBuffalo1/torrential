@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::task::AbortHandle;
+use torrential_core::metrics::{self, PrefetchOutcome};
 use torrential_core::title::{Span, title_name};
 use torrential_core::watching::{FINISHED_SHARE, FINISHED_WITHIN, Watched, following};
 use torrential_core::{Player, Plays, TorrentId, VideoRef};
@@ -138,6 +139,7 @@ impl Prefetch {
         let Some(seed) = state.seeds.get(&key).cloned() else { return };
         // With search prefetch off, only a pack can hold the next episode.
         if !self.search && matches!(seed.span, Span::Film | Span::Episode(_)) {
+            metrics::prefetch(PrefetchOutcome::Skipped);
             return;
         }
         if !state.fired.insert(key) {
@@ -149,6 +151,7 @@ impl Prefetch {
         let running = Running { next: None, stage: Stage::Looking, task: Some(task) };
         if let Some(old) = state.running.insert(user, running).and_then(|old| old.task) {
             old.abort();
+            metrics::prefetch(PrefetchOutcome::Cancelled);
         }
     }
 
@@ -161,6 +164,7 @@ impl Prefetch {
             && let Some(task) = running.task.take()
         {
             task.abort();
+            metrics::prefetch(PrefetchOutcome::Cancelled);
         }
     }
 
@@ -261,6 +265,7 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
     let prefetch = &ctx.titles.prefetch;
     let fail = |why: String| {
         log(&why);
+        metrics::prefetch(PrefetchOutcome::Failed);
         prefetch.note(&user, |running| running.stage = Stage::Failed);
     };
     if ctx.playing.open().is_err() {
@@ -271,8 +276,12 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
         Ok(details) => details,
         Err(error) => return fail(format!("cannot tell which episode follows {from}: {error}")),
     };
-    let Some(next) = following(&details, episode, torrential_core::time::now()) else { return };
+    let Some(next) = following(&details, episode, torrential_core::time::now()) else {
+        metrics::prefetch(PrefetchOutcome::Skipped);
+        return;
+    };
     if !prefetch.search && !seed.span.covers(Some(next)) {
+        metrics::prefetch(PrefetchOutcome::Skipped);
         return;
     }
     let video = VideoRef { title: from.title.clone(), episode: Some(next) };
@@ -308,6 +317,7 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
     while Instant::now() < deadline {
         if here(&ctx, id, file, head, size).await {
             prefetch.note(&user, |running| running.stage = Stage::Ready);
+            metrics::prefetch(PrefetchOutcome::Ready);
             log(&format!("the start of {name} is here"));
             while Instant::now() < deadline {
                 if ctx.owner.ask(|reply| Command::Prefetched { id, reply }).await.unwrap_or(true) {

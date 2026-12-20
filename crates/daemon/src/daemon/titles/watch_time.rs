@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, TransactionBehavior, params};
+use torrential_core::metrics::{self, WatchTimeOperation, WatchTimeOutcome};
 use torrential_core::watching::SAVE_EVERY;
 use torrential_core::{Error, TorrentId, VideoRef};
 
@@ -106,6 +107,10 @@ impl WatchTime {
 
     /// Writes the seconds counted since the last flush, in one transaction.
     pub fn flush(&self) -> Result<(), Error> {
+        record_watch_time(WatchTimeOperation::Flush, self.write_unsaved())
+    }
+
+    fn write_unsaved(&self) -> Result<(), Error> {
         let seconds = {
             let mut unsaved = self.unsaved();
             let now = (self.clock)();
@@ -128,6 +133,10 @@ impl WatchTime {
     }
 
     fn clean(&self) -> Result<(), Error> {
+        record_watch_time(WatchTimeOperation::Clean, self.clean_old())
+    }
+
+    fn clean_old(&self) -> Result<(), Error> {
         let Some(keep) = self.telemetry.keep else { return Ok(()) };
         let before = ((self.clock)() - keep.as_secs_f64()) as i64;
         self.conn()
@@ -198,6 +207,12 @@ impl WatchTime {
             )
             .map_err(|e| sql_error(&self.path, e))
     }
+}
+
+fn record_watch_time(operation: WatchTimeOperation, result: Result<(), Error>) -> Result<(), Error> {
+    let outcome = if result.is_ok() { WatchTimeOutcome::Ok } else { WatchTimeOutcome::Failed };
+    metrics::watch_time_flush(operation, outcome);
+    result
 }
 
 /// One person's seconds of one video in one UTC hour.

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use torrential_core::metrics::{self, DiskReachEvent};
 use torrential_core::{Error, ErrorCode};
 
 use crate::disk::Disk;
@@ -80,7 +81,14 @@ impl Reach {
     pub fn new(disk: Arc<dyn Disk>, reached: Vec<PathBuf>) -> Self {
         let (answered, answers) = mpsc::channel();
         let looked = reached.into_iter().map(|folder| (folder, Answers::Yes)).collect();
+        metrics::disk_reach_unreachable(0);
         Self { disk, folders: RefCell::new(Folders { looked, looks: 0 }), answered, answers }
+    }
+
+    fn record_waiting(&self) {
+        let waiting =
+            self.folders.borrow().looked.values().filter(|answers| matches!(answers, Answers::Waiting(_))).count();
+        metrics::disk_reach_unreachable(waiting);
     }
 
     /// Whether `dir` answers now.
@@ -111,6 +119,8 @@ impl Reach {
             Err(RecvTimeoutError::Timeout) => {
                 let waiting_for = Answers::Waiting(Looking { look, since, said: false });
                 self.folders.borrow_mut().looked.insert(folder, waiting_for);
+                metrics::disk_reach_event(DiskReachEvent::Waiting);
+                self.record_waiting();
                 Err(waiting(dir))
             }
             Err(RecvTimeoutError::Disconnected) => {
@@ -170,6 +180,8 @@ impl Reach {
         };
         let first = Answers::Waiting(Looking { look, since: Instant::now(), said: false });
         self.folders.borrow_mut().looked.insert(dir.to_path_buf(), first);
+        metrics::disk_reach_event(DiskReachEvent::Waiting);
+        self.record_waiting();
         None
     }
 
@@ -196,12 +208,16 @@ impl Reach {
 
     /// Notes that `look` came back from `folder`. Answers whether the folder was waiting for it.
     fn arrived(&self, (folder, look): Answer) -> bool {
-        let mut folders = self.folders.borrow_mut();
-        let Some(answers) = folders.looked.get_mut(&folder) else { return false };
-        if !matches!(answers, Answers::Waiting(looking) if looking.look == look) {
-            return false;
+        {
+            let mut folders = self.folders.borrow_mut();
+            let Some(answers) = folders.looked.get_mut(&folder) else { return false };
+            if !matches!(answers, Answers::Waiting(looking) if looking.look == look) {
+                return false;
+            }
+            *answers = Answers::Yes;
         }
-        *answers = Answers::Yes;
+        metrics::disk_reach_event(DiskReachEvent::Recovered);
+        self.record_waiting();
         true
     }
 }
