@@ -21,6 +21,7 @@ use std::time::Duration;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
+use torrential_core::metrics::{self, CinemetaCatalog, CinemetaEndpoint, CinemetaOutcome};
 use torrential_core::title::normalized;
 use torrential_core::{ArtKind, Error, ErrorCode, Kind, TitleCard, TitleDetails, TitleId};
 use url::{Host, Origin, Url};
@@ -346,7 +347,7 @@ impl Catalog {
                 Ok(bytes) => match ImageFormat::of(&bytes) {
                     Some(format) => {
                         self.store.put(&name, &bytes).await;
-                        self.store.trim(store::PICTURES, PICTURES_BUDGET).await;
+                        let _ = self.store.trim(store::PICTURES, PICTURES_BUDGET).await;
                         return Ok(Picture { bytes: Arc::new(bytes), format });
                     }
                     None => Lack::NotImage,
@@ -369,12 +370,57 @@ impl Catalog {
 
     /// Cinemeta's titles of `kind` for `words`.
     async fn listing(&self, kind: Kind, words: &str, deadline: Instant) -> Result<Vec<Listed>, FetchError> {
+        let started = Instant::now();
         let words = asked(words);
         let query = utf8_percent_encode(&words, NON_ALPHANUMERIC);
         let path = format!("catalog/{}/top/search={query}.json", cinemeta::segment(kind));
-        let url = self.cinemeta.join(&path).map_err(|e| FetchError::Connect(e.to_string()))?;
-        let body = self.http.get(&url, LARGEST_LISTING, deadline).await?;
-        cinemeta::listing(&body, kind).map_err(|e| FetchError::Decode(e.to_string()))
+        let url = match self.cinemeta.join(&path) {
+            Ok(url) => url,
+            Err(error) => {
+                let error = FetchError::Connect(error.to_string());
+                metrics::cinemeta_request(
+                    CinemetaEndpoint::Search,
+                    CinemetaCatalog::None,
+                    fetch_outcome(&error),
+                    started.elapsed().as_secs_f64(),
+                );
+                return Err(error);
+            }
+        };
+        let body = match self.http.get(&url, LARGEST_LISTING, deadline).await {
+            Ok(body) => body,
+            Err(error) => {
+                metrics::cinemeta_request(
+                    CinemetaEndpoint::Search,
+                    CinemetaCatalog::None,
+                    fetch_outcome(&error),
+                    started.elapsed().as_secs_f64(),
+                );
+                return Err(error);
+            }
+        };
+        metrics::cinemeta_response_bytes(CinemetaEndpoint::Search, CinemetaCatalog::None, body.len());
+        match cinemeta::listing(&body, kind) {
+            Ok(listed) => {
+                metrics::cinemeta_request(
+                    CinemetaEndpoint::Search,
+                    CinemetaCatalog::None,
+                    CinemetaOutcome::Ok,
+                    started.elapsed().as_secs_f64(),
+                );
+                Ok(listed)
+            }
+            Err(error) => {
+                let error = FetchError::Decode(error.to_string());
+                metrics::cinemeta_request(
+                    CinemetaEndpoint::Search,
+                    CinemetaCatalog::None,
+                    CinemetaOutcome::ParseError,
+                    started.elapsed().as_secs_f64(),
+                );
+                Err(error)
+            }
+        }
     }
 
     /// The cards of `listed`, remembering each title's kind and poster address so its details and
@@ -450,7 +496,7 @@ impl Catalog {
     /// Keeps `id`'s details as Cinemeta answered them, and drops the oldest kept past the budget.
     async fn keep_details(&self, id: &TitleId, body: &[u8]) {
         self.store.put(&details_name(id), body).await;
-        self.store.trim(store::TITLES, DETAILS_BUDGET).await;
+        let _ = self.store.trim(store::TITLES, DETAILS_BUDGET).await;
     }
 
     /// The kept copy of a title's details and its age.
@@ -469,14 +515,71 @@ impl Catalog {
         let kinds = kind.map_or_else(|| vec![Kind::Series, Kind::Film], |kind| vec![kind]);
         let deadline = Instant::now() + LOOKUP_WITHIN;
         for kind in kinds {
+            let started = Instant::now();
             let path = format!("meta/{}/{id}.json", cinemeta::segment(kind));
-            let url = self.cinemeta.join(&path).map_err(|e| FetchError::Connect(e.to_string()))?;
-            let body = match self.http.get(&url, LARGEST_DETAILS, deadline).await {
-                Err(FetchError::Status(404)) => continue,
-                body => body?,
+            let url = match self.cinemeta.join(&path) {
+                Ok(url) => url,
+                Err(error) => {
+                    let error = FetchError::Connect(error.to_string());
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        fetch_outcome(&error),
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Err(error);
+                }
             };
-            if let Some(described) = cinemeta::described(&body, id).map_err(|e| FetchError::Decode(e.to_string()))? {
-                return Ok(Some((body, described)));
+            let body = match self.http.get(&url, LARGEST_DETAILS, deadline).await {
+                Ok(body) => body,
+                Err(FetchError::Status(404)) => {
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        CinemetaOutcome::HttpError,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        fetch_outcome(&error),
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Err(error);
+                }
+            };
+            metrics::cinemeta_response_bytes(CinemetaEndpoint::Meta, CinemetaCatalog::None, body.len());
+            match cinemeta::described(&body, id) {
+                Ok(Some(described)) => {
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        CinemetaOutcome::Ok,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Ok(Some((body, described)));
+                }
+                Ok(None) => {
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        CinemetaOutcome::Ok,
+                        started.elapsed().as_secs_f64(),
+                    );
+                }
+                Err(error) => {
+                    let error = FetchError::Decode(error.to_string());
+                    metrics::cinemeta_request(
+                        CinemetaEndpoint::Meta,
+                        CinemetaCatalog::None,
+                        CinemetaOutcome::ParseError,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Err(error);
+                }
             }
         }
         Ok(None)
@@ -504,6 +607,21 @@ impl Catalog {
 
     fn listed(&self, id: &TitleId) -> Option<Remembered> {
         lock(&self.listed).get(id).cloned()
+    }
+}
+
+/// The metric outcome of a failed Cinemeta request.
+fn fetch_outcome(error: &FetchError) -> CinemetaOutcome {
+    match error {
+        FetchError::Timeout(_) => CinemetaOutcome::Timeout,
+        FetchError::Status(status) if (300..400).contains(status) => CinemetaOutcome::RedirectRefused,
+        FetchError::Status(_) => CinemetaOutcome::HttpError,
+        FetchError::TooLarge(_) => CinemetaOutcome::TooLarge,
+        FetchError::Decode(_) => CinemetaOutcome::ParseError,
+        FetchError::Connect(reason) if reason.to_ascii_lowercase().contains("redirect") => {
+            CinemetaOutcome::RedirectRefused
+        }
+        FetchError::Connect(_) => CinemetaOutcome::Network,
     }
 }
 

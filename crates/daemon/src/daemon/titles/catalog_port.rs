@@ -1,10 +1,12 @@
 //! Films and series: their details, pictures, and what to search for to find one.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use torrential_core::catalog::Country;
 use torrential_core::catalog::Episode;
 use torrential_core::catalog::{CatalogItem, CatalogPage, CatalogSort, CatalogType};
+use torrential_core::metrics::{self, CatalogBrowseOutcome, CatalogBrowseSort, CatalogValidation};
 use torrential_core::title::normalized;
 use torrential_core::{Art, ArtKind, EpisodeInfo, Error, ErrorCode, Kind, Season, TitleCard, TitleDetails, TitleId};
 use torrential_search::catalog::{BrowseRequest, Catalog, CatalogConfig, ImageFormat, Picture};
@@ -230,15 +232,22 @@ impl Fake {
     }
 
     fn browsed(&self, request: &BrowseRequest) -> Result<CatalogPage, Error> {
+        let started = Instant::now();
         if request.cursor.is_some() {
+            metrics::catalog_validation_error(CatalogValidation::CursorFormat);
             return Err(Error::new(ErrorCode::Usage, "the cursor is not one this engine gave for these filters")
                 .with_hint("start over without a cursor"));
         }
         let genre = match &request.genre {
-            Some(raw) => Some(torrential_search::catalog::canonical_genre(raw).ok_or_else(|| {
-                Error::new(ErrorCode::Usage, format!("{raw} is not an approved genre"))
-                    .with_hint(format!("use one of: {}", torrential_search::catalog::GENRES.join(", ")))
-            })?),
+            Some(raw) => Some(
+                torrential_search::catalog::canonical_genre(raw)
+                    .ok_or_else(|| {
+                        metrics::catalog_validation_error(CatalogValidation::Filter);
+                        Error::new(ErrorCode::Usage, format!("{raw} is not an approved genre"))
+                            .with_hint(format!("use one of: {}", torrential_search::catalog::GENRES.join(", ")))
+                    })?
+                    .to_string(),
+            ),
             None => None,
         };
         let kinds: &[Kind] = match request.kind {
@@ -274,7 +283,9 @@ impl Fake {
                         true
                     })
                     .filter(|title| {
-                        genre.is_none_or(|genre| title.genres.iter().any(|listed| listed.eq_ignore_ascii_case(genre)))
+                        genre
+                            .as_deref()
+                            .is_none_or(|genre| title.genres.iter().any(|listed| listed.eq_ignore_ascii_case(genre)))
                     })
                     .filter(|title| wanted_year.is_none_or(|year| title.card.year == Some(year)))
                     .filter(|title| min_rating.is_none_or(|min| title.card.rating.is_some_and(|rating| rating >= min)))
@@ -315,6 +326,13 @@ impl Fake {
             }
             interleaved
         };
+        let sort = match request.sort {
+            CatalogSort::Popular => CatalogBrowseSort::Popular,
+            CatalogSort::Featured => CatalogBrowseSort::Featured,
+            CatalogSort::New => CatalogBrowseSort::New,
+        };
+        metrics::catalog_browse(sort, CatalogBrowseOutcome::Ok, started.elapsed().as_secs_f64());
+        metrics::catalog_browse_stats(sort, 0, items.len());
         Ok(CatalogPage { items, next_cursor: None, offline: false, stale: false, truncated: false })
     }
 }

@@ -114,29 +114,36 @@ impl Store {
         }
     }
 
-    /// Removes the least recently used items in `folder` until the rest take at most `budget` bytes.
-    pub async fn trim(&self, folder: &str, budget: u64) {
+    /// Removes the least recently used items in `folder` until the rest take at most `budget` bytes,
+    /// and answers how many bytes remain.
+    pub async fn trim(&self, folder: &str, budget: u64) -> u64 {
         match self {
             Store::Disk(dir) => {
                 let dir = dir.join(folder);
-                let _ = tokio::task::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     let mut items = Vec::new();
                     collect_files(&dir, &mut items)?;
-                    for path in oldest_over(items, budget) {
+                    let (removed, remaining) = oldest_over(items, budget);
+                    for path in removed {
                         let _ = std::fs::remove_file(path);
                     }
-                    std::io::Result::Ok(())
+                    std::io::Result::Ok(remaining)
                 })
-                .await;
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or(0)
             }
             Store::Memory(items) => {
                 let mut items = lock(items);
                 let prefix = format!("{folder}/");
                 let listed = items.iter().filter(|(name, _)| name.starts_with(&prefix));
                 let listed = listed.map(|(name, kept)| (kept.at, kept.bytes.len() as u64, name.clone())).collect();
-                for name in oldest_over(listed, budget) {
+                let (removed, remaining) = oldest_over(listed, budget);
+                for name in removed {
                     items.remove(&name);
                 }
+                remaining
             }
         }
     }
@@ -155,8 +162,8 @@ fn collect_files(dir: &std::path::Path, items: &mut Vec<(SystemTime, u64, PathBu
     Ok(())
 }
 
-/// The items to remove, oldest first, so the rest take at most `budget` bytes.
-fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> Vec<T> {
+/// The items to remove, oldest first, so the rest take at most `budget` bytes, and the bytes left.
+fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> (Vec<T>, u64) {
     let mut total: u64 = items.iter().map(|(_, size, _)| size).sum();
     items.sort_by_key(|(at, _, _)| *at);
     let mut removed = Vec::new();
@@ -167,7 +174,7 @@ fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> Vec<T> {
         total -= size;
         removed.push(item);
     }
-    removed
+    (removed, total)
 }
 
 fn lock(items: &Mutex<HashMap<String, Kept>>) -> std::sync::MutexGuard<'_, HashMap<String, Kept>> {

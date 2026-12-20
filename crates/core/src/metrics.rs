@@ -21,12 +21,18 @@ pub const TRACKER_ZERO_SUPPRESSION_TOTAL: &str = "torrential_tracker_zero_suppre
 pub const DHT_PEERS: &str = "torrential_dht_peers";
 pub const TITLE_CACHE_TOTAL: &str = "torrential_title_cache_total";
 pub const TITLE_CACHE_REFRESH_DURATION_SECONDS: &str = "torrential_title_cache_refresh_duration_seconds";
-pub const CATALOG_REQUEST_DURATION_SECONDS: &str = "torrential_catalog_request_duration_seconds";
-pub const CATALOG_REQUESTS_TOTAL: &str = "torrential_catalog_requests_total";
+pub const CINEMETA_REQUEST_DURATION_SECONDS: &str = "torrential_cinemeta_request_duration_seconds";
+pub const CINEMETA_REQUESTS_TOTAL: &str = "torrential_cinemeta_requests_total";
+pub const CINEMETA_RESPONSE_BYTES: &str = "torrential_cinemeta_response_bytes";
 pub const CATALOG_CACHE_TOTAL: &str = "torrential_catalog_cache_total";
+pub const CATALOG_PERMIT_WAIT_SECONDS: &str = "torrential_catalog_permit_wait_seconds";
+pub const CATALOG_CACHE_BYTES: &str = "torrential_catalog_cache_bytes";
 pub const CATALOG_ROWS_TOTAL: &str = "torrential_catalog_rows_total";
 pub const CATALOG_BROWSE_DURATION_SECONDS: &str = "torrential_catalog_browse_duration_seconds";
-pub const CATALOG_BROWSE_TOTAL: &str = "torrential_catalog_browse_total";
+pub const CATALOG_BROWSE_PAGES_SCANNED: &str = "torrential_catalog_browse_pages_scanned";
+pub const CATALOG_BROWSE_ITEMS_RETURNED: &str = "torrential_catalog_browse_items_returned";
+pub const CATALOG_VALIDATION_ERRORS_TOTAL: &str = "torrential_catalog_validation_errors_total";
+pub const HOME_TRENDING_TOTAL: &str = "torrential_home_trending_total";
 pub const DOWNLOAD_RATE_BYTES_PER_SECOND: &str = "torrential_download_rate_bytes_per_second";
 pub const UPLOAD_RATE_BYTES_PER_SECOND: &str = "torrential_upload_rate_bytes_per_second";
 pub const PEERS: &str = "torrential_peers";
@@ -78,6 +84,10 @@ const STREAM_WAIT_BUCKETS: &[f64] = &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0,
 const HLS_RUN_BUCKETS: &[f64] = &[0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0];
 const HLS_START_BUCKETS: &[f64] = &[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 15.0, 20.0, 30.0, 60.0];
 const HTTP_BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0];
+const BYTES_BUCKETS: &[f64] = &[1024.0, 4096.0, 16384.0, 65536.0, 262144.0, 524288.0, 1048576.0, 4194304.0, 8388608.0];
+const PERMIT_WAIT_BUCKETS: &[f64] = &[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
+const PAGES_BUCKETS: &[f64] = &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 12.0, 20.0, 40.0, 60.0];
+const ITEMS_BUCKETS: &[f64] = &[0.0, 1.0, 4.0, 8.0, 12.0, 16.0, 20.0, 24.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MetricKind {
@@ -222,24 +232,45 @@ pub const METRICS: &[Metric] = &[
         buckets: REFRESH_BUCKETS,
     },
     Metric {
-        name: CATALOG_REQUEST_DURATION_SECONDS,
+        name: CINEMETA_REQUEST_DURATION_SECONDS,
         kind: MetricKind::Histogram,
-        help: "Cinemeta catalog source page fetch durations in seconds.",
-        labels: &["stream", "outcome"],
+        help: "Cinemeta upstream request durations in seconds.",
+        labels: &["endpoint", "catalog", "outcome"],
         buckets: FETCH_BUCKETS,
     },
     Metric {
-        name: CATALOG_REQUESTS_TOTAL,
+        name: CINEMETA_REQUESTS_TOTAL,
         kind: MetricKind::Counter,
-        help: "Cinemeta catalog source page fetch outcomes.",
-        labels: &["stream", "outcome"],
+        help: "Cinemeta upstream requests by endpoint and outcome.",
+        labels: &["endpoint", "catalog", "outcome"],
         buckets: &[],
+    },
+    Metric {
+        name: CINEMETA_RESPONSE_BYTES,
+        kind: MetricKind::Histogram,
+        help: "Cinemeta upstream response body sizes in bytes.",
+        labels: &["endpoint", "catalog"],
+        buckets: BYTES_BUCKETS,
     },
     Metric {
         name: CATALOG_CACHE_TOTAL,
         kind: MetricKind::Counter,
         help: "Catalog source page cache events.",
         labels: &["event"],
+        buckets: &[],
+    },
+    Metric {
+        name: CATALOG_PERMIT_WAIT_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time waiting for an outbound catalog permit, in seconds.",
+        labels: &[],
+        buckets: PERMIT_WAIT_BUCKETS,
+    },
+    Metric {
+        name: CATALOG_CACHE_BYTES,
+        kind: MetricKind::Gauge,
+        help: "Bytes of Cinemeta catalog source pages kept on disk after trimming.",
+        labels: &[],
         buckets: &[],
     },
     Metric {
@@ -253,14 +284,35 @@ pub const METRICS: &[Metric] = &[
         name: CATALOG_BROWSE_DURATION_SECONDS,
         kind: MetricKind::Histogram,
         help: "Explore catalog browse durations in seconds.",
-        labels: &["result"],
+        labels: &["sort", "outcome"],
         buckets: SEARCH_BUCKETS,
     },
     Metric {
-        name: CATALOG_BROWSE_TOTAL,
+        name: CATALOG_BROWSE_PAGES_SCANNED,
+        kind: MetricKind::Histogram,
+        help: "Cinemeta source pages scanned per browse response.",
+        labels: &["sort"],
+        buckets: PAGES_BUCKETS,
+    },
+    Metric {
+        name: CATALOG_BROWSE_ITEMS_RETURNED,
+        kind: MetricKind::Histogram,
+        help: "Catalog items returned per browse response.",
+        labels: &["sort"],
+        buckets: ITEMS_BUCKETS,
+    },
+    Metric {
+        name: CATALOG_VALIDATION_ERRORS_TOTAL,
         kind: MetricKind::Counter,
-        help: "Explore catalog browse outcomes.",
-        labels: &["result"],
+        help: "Explore catalog requests and cursors rejected by validation, by reason.",
+        labels: &["reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: HOME_TRENDING_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Home trending responses by outcome.",
+        labels: &["outcome"],
         buckets: &[],
     },
     Metric {
@@ -1001,41 +1053,62 @@ impl HlsRestartReason {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CatalogStream {
-    Top,
-    Rating,
-    Year,
+pub enum CinemetaEndpoint {
+    Catalog,
+    Meta,
+    Search,
 }
 
-impl CatalogStream {
+impl CinemetaEndpoint {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Top => "top",
-            Self::Rating => "imdbRating",
-            Self::Year => "year",
+            Self::Catalog => "catalog",
+            Self::Meta => "meta",
+            Self::Search => "search",
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CatalogFetchOutcome {
-    Ok,
-    Http,
-    Connect,
-    Timeout,
-    TooLarge,
-    Decode,
+pub enum CinemetaCatalog {
+    Top,
+    ImdbRating,
+    Year,
+    None,
 }
 
-impl CatalogFetchOutcome {
+impl CinemetaCatalog {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::ImdbRating => "imdb_rating",
+            Self::Year => "year",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CinemetaOutcome {
+    Ok,
+    HttpError,
+    Timeout,
+    TooLarge,
+    RedirectRefused,
+    ParseError,
+    Network,
+}
+
+impl CinemetaOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
-            Self::Http => "http",
-            Self::Connect => "connect",
+            Self::HttpError => "http_error",
             Self::Timeout => "timeout",
             Self::TooLarge => "too_large",
-            Self::Decode => "decode",
+            Self::RedirectRefused => "redirect_refused",
+            Self::ParseError => "parse_error",
+            Self::Network => "network",
         }
     }
 }
@@ -1044,11 +1117,9 @@ impl CatalogFetchOutcome {
 pub enum CatalogCacheEvent {
     MemoryHit,
     DiskHit,
-    SingleFlightJoin,
-    Write,
-    Trim,
-    StaleServe,
-    OfflineHit,
+    Miss,
+    StaleServed,
+    SingleFlightJoined,
     OfflineMiss,
 }
 
@@ -1057,11 +1128,9 @@ impl CatalogCacheEvent {
         match self {
             Self::MemoryHit => "memory_hit",
             Self::DiskHit => "disk_hit",
-            Self::SingleFlightJoin => "single_flight_join",
-            Self::Write => "write",
-            Self::Trim => "trim",
-            Self::StaleServe => "stale_serve",
-            Self::OfflineHit => "offline_hit",
+            Self::Miss => "miss",
+            Self::StaleServed => "stale_served",
+            Self::SingleFlightJoined => "single_flight_joined",
             Self::OfflineMiss => "offline_miss",
         }
     }
@@ -1083,21 +1152,82 @@ impl CatalogRow {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogBrowseSort {
+    Popular,
+    Featured,
+    New,
+}
+
+impl CatalogBrowseSort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Popular => "popular",
+            Self::Featured => "featured",
+            Self::New => "new",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CatalogBrowseOutcome {
     Ok,
+    Truncated,
+    FetchFailed,
     Offline,
     Stale,
-    Invalid,
-    Failed,
 }
 
 impl CatalogBrowseOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
+            Self::Truncated => "truncated",
+            Self::FetchFailed => "fetch_failed",
             Self::Offline => "offline",
             Self::Stale => "stale",
-            Self::Invalid => "invalid",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CatalogValidation {
+    Filter,
+    CursorSize,
+    CursorFormat,
+    CursorQuery,
+    CursorBounds,
+    CursorYear,
+    CursorOffset,
+}
+
+impl CatalogValidation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Filter => "filter",
+            Self::CursorSize => "cursor_size",
+            Self::CursorFormat => "cursor_format",
+            Self::CursorQuery => "cursor_query",
+            Self::CursorBounds => "cursor_bounds",
+            Self::CursorYear => "cursor_year",
+            Self::CursorOffset => "cursor_offset",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HomeTrendingOutcome {
+    Ok,
+    Stale,
+    Offline,
+    Failed,
+}
+
+impl HomeTrendingOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Stale => "stale",
+            Self::Offline => "offline",
             Self::Failed => "failed",
         }
     }
@@ -1357,32 +1487,68 @@ pub fn dht_peers(peers: u32) {
     metrics::histogram!(DHT_PEERS).record(f64::from(peers));
 }
 
-pub fn catalog_request(stream: CatalogStream, outcome: CatalogFetchOutcome, secs: f64) {
+pub fn cinemeta_request(endpoint: CinemetaEndpoint, catalog: CinemetaCatalog, outcome: CinemetaOutcome, secs: f64) {
     metrics::counter!(
-        CATALOG_REQUESTS_TOTAL,
-        "stream" => stream.as_str(),
+        CINEMETA_REQUESTS_TOTAL,
+        "endpoint" => endpoint.as_str(),
+        "catalog" => catalog.as_str(),
         "outcome" => outcome.as_str()
     )
     .increment(1);
     metrics::histogram!(
-        CATALOG_REQUEST_DURATION_SECONDS,
-        "stream" => stream.as_str(),
+        CINEMETA_REQUEST_DURATION_SECONDS,
+        "endpoint" => endpoint.as_str(),
+        "catalog" => catalog.as_str(),
         "outcome" => outcome.as_str()
     )
     .record(secs);
+}
+
+pub fn cinemeta_response_bytes(endpoint: CinemetaEndpoint, catalog: CinemetaCatalog, bytes: usize) {
+    metrics::histogram!(
+        CINEMETA_RESPONSE_BYTES,
+        "endpoint" => endpoint.as_str(),
+        "catalog" => catalog.as_str()
+    )
+    .record(bytes as f64);
 }
 
 pub fn catalog_cache(event: CatalogCacheEvent) {
     metrics::counter!(CATALOG_CACHE_TOTAL, "event" => event.as_str()).increment(1);
 }
 
+pub fn catalog_permit_wait(secs: f64) {
+    metrics::histogram!(CATALOG_PERMIT_WAIT_SECONDS).record(secs);
+}
+
+pub fn catalog_cache_bytes(bytes: u64) {
+    metrics::gauge!(CATALOG_CACHE_BYTES).set(bytes as f64);
+}
+
 pub fn catalog_row(result: CatalogRow) {
     metrics::counter!(CATALOG_ROWS_TOTAL, "result" => result.as_str()).increment(1);
 }
 
-pub fn catalog_browse(outcome: CatalogBrowseOutcome, secs: f64) {
-    metrics::counter!(CATALOG_BROWSE_TOTAL, "result" => outcome.as_str()).increment(1);
-    metrics::histogram!(CATALOG_BROWSE_DURATION_SECONDS, "result" => outcome.as_str()).record(secs);
+pub fn catalog_browse(sort: CatalogBrowseSort, outcome: CatalogBrowseOutcome, secs: f64) {
+    metrics::histogram!(
+        CATALOG_BROWSE_DURATION_SECONDS,
+        "sort" => sort.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .record(secs);
+}
+
+pub fn catalog_browse_stats(sort: CatalogBrowseSort, pages_scanned: u32, items_returned: usize) {
+    metrics::histogram!(CATALOG_BROWSE_PAGES_SCANNED, "sort" => sort.as_str()).record(f64::from(pages_scanned));
+    metrics::histogram!(CATALOG_BROWSE_ITEMS_RETURNED, "sort" => sort.as_str()).record(items_returned as f64);
+}
+
+pub fn catalog_validation_error(reason: CatalogValidation) {
+    metrics::counter!(CATALOG_VALIDATION_ERRORS_TOTAL, "reason" => reason.as_str()).increment(1);
+}
+
+pub fn home_trending(outcome: HomeTrendingOutcome) {
+    metrics::counter!(HOME_TRENDING_TOTAL, "outcome" => outcome.as_str()).increment(1);
 }
 
 pub fn title_cache_event(event: CacheEvent) {

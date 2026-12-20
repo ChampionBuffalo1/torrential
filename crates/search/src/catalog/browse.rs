@@ -13,12 +13,16 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use torrential_core::catalog::{CatalogItem, CatalogPage, CatalogSort, CatalogType};
-use torrential_core::metrics::{self, CatalogBrowseOutcome, CatalogCacheEvent, CatalogFetchOutcome, CatalogStream};
+use torrential_core::metrics::{
+    self, CatalogBrowseOutcome, CatalogBrowseSort, CatalogCacheEvent, CatalogValidation, CinemetaCatalog,
+    CinemetaEndpoint, CinemetaOutcome,
+};
 use torrential_core::{Error, ErrorCode, Kind, TitleId};
 use url::Url;
 
 use super::Catalog;
 use super::cinemeta::{self, ListingItem, ListingPage};
+use super::fetch_outcome;
 use crate::flight::SingleFlight;
 use crate::http::{FetchError, Http};
 use crate::store::{self, Store};
@@ -123,11 +127,11 @@ impl Stream {
         }
     }
 
-    fn metric(self) -> CatalogStream {
+    fn catalog(self) -> CinemetaCatalog {
         match self {
-            Stream::Top => CatalogStream::Top,
-            Stream::Rating => CatalogStream::Rating,
-            Stream::Year => CatalogStream::Year,
+            Stream::Top => CinemetaCatalog::Top,
+            Stream::Rating => CinemetaCatalog::ImdbRating,
+            Stream::Year => CinemetaCatalog::Year,
         }
     }
 }
@@ -230,14 +234,25 @@ impl Catalog {
     pub async fn browse(&self, request: &BrowseRequest) -> Result<CatalogPage, Error> {
         let started = Instant::now();
         let result = self.browse_page(request).await;
-        let outcome = match &result {
-            Ok(page) if page.offline => CatalogBrowseOutcome::Offline,
-            Ok(page) if page.stale => CatalogBrowseOutcome::Stale,
-            Ok(_) => CatalogBrowseOutcome::Ok,
-            Err(error) if error.code == ErrorCode::Usage => CatalogBrowseOutcome::Invalid,
-            Err(_) => CatalogBrowseOutcome::Failed,
-        };
-        metrics::catalog_browse(outcome, started.elapsed().as_secs_f64());
+        let sort = sort_metric(request.sort);
+        match &result {
+            Ok(page) => {
+                let outcome = if page.offline {
+                    CatalogBrowseOutcome::Offline
+                } else if page.stale {
+                    CatalogBrowseOutcome::Stale
+                } else if page.truncated {
+                    CatalogBrowseOutcome::Truncated
+                } else {
+                    CatalogBrowseOutcome::Ok
+                };
+                metrics::catalog_browse(sort, outcome, started.elapsed().as_secs_f64());
+            }
+            Err(error) if error.code != ErrorCode::Usage => {
+                metrics::catalog_browse(sort, CatalogBrowseOutcome::FetchFailed, started.elapsed().as_secs_f64());
+            }
+            Err(_) => {}
+        }
         result
     }
 
@@ -247,6 +262,7 @@ impl Catalog {
             Some(text) => decode_cursor(text, &plan)?,
             None => (initial_streams(&plan), 0),
         };
+        let mut pages_scanned = 0u32;
         let mut truncated = false;
         let mut stale = false;
         let mut loaded: Vec<Option<Arc<ListingPage>>> = vec![None; streams.len()];
@@ -287,7 +303,9 @@ impl Catalog {
                         pages += 1;
                     }
                     let result = prefetched.remove(&key).expect("checked above");
-                    use_page_result(index, result, &mut streams, &mut loaded, &mut stale)?;
+                    if use_page_result(index, result, &mut streams, &mut loaded, &mut stale)? {
+                        pages_scanned += 1;
+                    }
                     lookahead[index] = false;
                     continue;
                 }
@@ -338,7 +356,9 @@ impl Catalog {
                 for (key, owner, result) in results {
                     if let Some(index) = owner {
                         lookahead[index] = false;
-                        use_page_result(index, result, &mut streams, &mut loaded, &mut stale)?;
+                        if use_page_result(index, result, &mut streams, &mut loaded, &mut stale)? {
+                            pages_scanned += 1;
+                        }
                     } else if self.online {
                         prefetched.entry(key).or_insert(result);
                     }
@@ -400,6 +420,7 @@ impl Catalog {
         } else {
             None
         };
+        metrics::catalog_browse_stats(sort_metric(plan.sort), pages_scanned, out.len());
         Ok(CatalogPage { items: out, next_cursor, offline: !self.online, stale, truncated })
     }
 
@@ -419,7 +440,7 @@ impl Catalog {
         let shared = {
             let mut cache = lock_cache(&self.catalog_cache);
             if let Some(shared) = cache.flights.join(&key) {
-                metrics::catalog_cache(CatalogCacheEvent::SingleFlightJoin);
+                metrics::catalog_cache(CatalogCacheEvent::SingleFlightJoined);
                 shared
             } else {
                 let key_for_load = key.clone();
@@ -473,7 +494,7 @@ async fn load_uncached(
     if !online {
         return Ok(cached
             .map(|(_, page)| {
-                metrics::catalog_cache(CatalogCacheEvent::OfflineHit);
+                metrics::catalog_cache(CatalogCacheEvent::DiskHit);
                 LoadedPage { page, stale: false }
             })
             .or_else(|| {
@@ -481,6 +502,7 @@ async fn load_uncached(
                 None
             }));
     }
+    metrics::catalog_cache(CatalogCacheEvent::Miss);
     let path = key.path();
     let url = match base.join(&path) {
         Ok(url) => url,
@@ -494,15 +516,14 @@ async fn load_uncached(
             let page = Arc::new(page);
             if let Ok(bytes) = serde_json::to_vec(&*page) {
                 store.put(&name, &bytes).await;
-                metrics::catalog_cache(CatalogCacheEvent::Write);
-                store.trim(store::CATALOGS, CATALOG_BUDGET).await;
-                metrics::catalog_cache(CatalogCacheEvent::Trim);
+                let remaining = store.trim(store::CATALOGS, CATALOG_BUDGET).await;
+                metrics::catalog_cache_bytes(remaining);
             }
             Ok(Some(LoadedPage { page, stale: false }))
         }
         Err(error) => match cached {
             Some((_, page)) => {
-                metrics::catalog_cache(CatalogCacheEvent::StaleServe);
+                metrics::catalog_cache(CatalogCacheEvent::StaleServed);
                 Ok(Some(LoadedPage { page, stale: true }))
             }
             None => Err(failed(error)),
@@ -517,31 +538,45 @@ async fn fetch_page(
     kind: Kind,
     stream: Stream,
 ) -> Result<ListingPage, FetchError> {
-    let _permit = permits.acquire().await.map_err(|_| FetchError::Connect("the catalog stopped fetching".into()))?;
+    let wait_started = Instant::now();
+    let permit = permits.acquire().await;
+    metrics::catalog_permit_wait(wait_started.elapsed().as_secs_f64());
+    let _permit = permit.map_err(|_| FetchError::Connect("the catalog stopped fetching".into()))?;
+    let catalog = stream.catalog();
     let started = Instant::now();
     let deadline = started + LOOKUP_WITHIN;
     let body = match http.get(&url, LARGEST_LISTING, deadline).await {
         Ok(body) => body,
         Err(error) => {
-            let outcome = match &error {
-                FetchError::Timeout(_) => CatalogFetchOutcome::Timeout,
-                FetchError::Status(_) => CatalogFetchOutcome::Http,
-                FetchError::Connect(_) => CatalogFetchOutcome::Connect,
-                FetchError::TooLarge(_) => CatalogFetchOutcome::TooLarge,
-                FetchError::Decode(_) => CatalogFetchOutcome::Decode,
-            };
-            metrics::catalog_request(stream.metric(), outcome, started.elapsed().as_secs_f64());
+            metrics::cinemeta_request(
+                CinemetaEndpoint::Catalog,
+                catalog,
+                fetch_outcome(&error),
+                started.elapsed().as_secs_f64(),
+            );
             return Err(error);
         }
     };
+    metrics::cinemeta_response_bytes(CinemetaEndpoint::Catalog, catalog, body.len());
     match cinemeta::page(&body, kind) {
         Ok(page) => {
-            metrics::catalog_request(stream.metric(), CatalogFetchOutcome::Ok, started.elapsed().as_secs_f64());
+            metrics::cinemeta_request(
+                CinemetaEndpoint::Catalog,
+                catalog,
+                CinemetaOutcome::Ok,
+                started.elapsed().as_secs_f64(),
+            );
             Ok(page)
         }
         Err(error) => {
-            metrics::catalog_request(stream.metric(), CatalogFetchOutcome::Decode, started.elapsed().as_secs_f64());
-            Err(FetchError::Decode(error.to_string()))
+            let error = FetchError::Decode(error.to_string());
+            metrics::cinemeta_request(
+                CinemetaEndpoint::Catalog,
+                catalog,
+                CinemetaOutcome::ParseError,
+                started.elapsed().as_secs_f64(),
+            );
+            Err(error)
         }
     }
 }
@@ -552,25 +587,26 @@ fn use_page_result(
     streams: &mut [StreamCursor],
     loaded: &mut [Option<Arc<ListingPage>>],
     stale: &mut bool,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     match result? {
         Some(page) => {
             if page.stale {
                 *stale = true;
             }
             if streams[index].offset as usize > page.page.items.len() {
-                return Err(cursor_error());
+                return Err(rejected(CatalogValidation::CursorOffset));
             }
             loaded[index] = Some(page.page);
+            Ok(true)
         }
         None => {
             streams[index].done = true;
             streams[index].skip = 0;
             streams[index].offset = 0;
             loaded[index] = None;
+            Ok(false)
         }
     }
-    Ok(())
 }
 
 fn plan(request: &BrowseRequest) -> Result<Plan, Error> {
@@ -583,6 +619,7 @@ fn plan(request: &BrowseRequest) -> Result<Plan, Error> {
         Some(raw) => Some(
             canonical_genre(raw)
                 .ok_or_else(|| {
+                    metrics::catalog_validation_error(CatalogValidation::Filter);
                     Error::new(ErrorCode::Usage, format!("{raw} is not an approved genre"))
                         .with_hint(format!("use one of: {}", GENRES.join(", ")))
                 })?
@@ -594,6 +631,7 @@ fn plan(request: &BrowseRequest) -> Result<Plan, Error> {
     let year = match request.year {
         Some(year) if (OLDEST_YEAR..=current).contains(&year) => Some(year),
         Some(year) => {
+            metrics::catalog_validation_error(CatalogValidation::Filter);
             return Err(Error::new(
                 ErrorCode::Usage,
                 format!("year {year} is not a year from {OLDEST_YEAR} to {current}"),
@@ -604,6 +642,7 @@ fn plan(request: &BrowseRequest) -> Result<Plan, Error> {
     };
     let min_rating = match request.min_rating {
         Some(rating) if !rating.is_finite() || !(0.0..=10.0).contains(&rating) => {
+            metrics::catalog_validation_error(CatalogValidation::Filter);
             return Err(Error::new(ErrorCode::Usage, format!("rating {rating} is not a number from 0 to 10"))
                 .with_hint("use a number from 0 to 10"));
         }
@@ -612,6 +651,14 @@ fn plan(request: &BrowseRequest) -> Result<Plan, Error> {
     };
     let q = query_hash(request.kind, request.sort, genre.as_deref(), year, min_rating);
     Ok(Plan { kinds, sort: request.sort, genre, year, min_rating, q })
+}
+
+fn sort_metric(sort: CatalogSort) -> CatalogBrowseSort {
+    match sort {
+        CatalogSort::Popular => CatalogBrowseSort::Popular,
+        CatalogSort::Featured => CatalogBrowseSort::Featured,
+        CatalogSort::New => CatalogBrowseSort::New,
+    }
 }
 
 struct Plan {
@@ -773,48 +820,55 @@ struct StreamCursor {
 
 fn decode_cursor(text: &str, plan: &Plan) -> Result<(Vec<StreamCursor>, u32), Error> {
     if text.len() > MAX_CURSOR_BYTES {
-        return Err(cursor_error());
+        return Err(rejected(CatalogValidation::CursorSize));
     }
-    let bytes = base64url_decode(text).ok_or_else(cursor_error)?;
-    let cursor: Cursor = serde_json::from_slice(&bytes).map_err(|_| cursor_error())?;
-    if cursor.v != 1
-        || cursor.q != plan.q
-        || cursor.truncated
-        || cursor.pages == 0
-        || cursor.pages > MAX_SCANNED_PAGES
-        || cursor.streams.len() != plan.kinds.len()
-    {
-        return Err(cursor_error());
+    let bytes = base64url_decode(text).ok_or_else(|| rejected(CatalogValidation::CursorFormat))?;
+    let cursor: Cursor = serde_json::from_slice(&bytes).map_err(|_| rejected(CatalogValidation::CursorFormat))?;
+    if cursor.v != 1 || cursor.truncated {
+        return Err(rejected(CatalogValidation::CursorFormat));
+    }
+    if cursor.q != plan.q {
+        return Err(rejected(CatalogValidation::CursorQuery));
+    }
+    if cursor.pages == 0 || cursor.streams.len() != plan.kinds.len() {
+        return Err(rejected(CatalogValidation::CursorFormat));
+    }
+    if cursor.pages > MAX_SCANNED_PAGES {
+        return Err(rejected(CatalogValidation::CursorBounds));
     }
     let current = current_year();
     for (stream, &kind) in cursor.streams.iter().zip(&plan.kinds) {
-        if stream.kind != kind
-            || stream.skip % SOURCE_PAGE != 0
+        if stream.kind != kind {
+            return Err(rejected(CatalogValidation::CursorQuery));
+        }
+        if stream.skip % SOURCE_PAGE != 0
             || stream.skip >= MAX_SCANNED_PAGES * SOURCE_PAGE
             || (stream.done && (stream.skip != 0 || stream.offset != 0))
-            || (!stream.done && stream.offset as u32 > SOURCE_PAGE)
         {
-            return Err(cursor_error());
+            return Err(rejected(CatalogValidation::CursorBounds));
+        }
+        if !stream.done && stream.offset as u32 > SOURCE_PAGE {
+            return Err(rejected(CatalogValidation::CursorOffset));
         }
         if plan.sort == CatalogSort::New {
             let (min, max) = year_range(kind, current);
             match (stream.year, plan.year) {
                 (Some(year), Some(wanted)) => {
                     if year != wanted || !(min..=max).contains(&year) {
-                        return Err(cursor_error());
+                        return Err(rejected(CatalogValidation::CursorYear));
                     }
                 }
                 (Some(year), None) => {
                     if !(min..=max).contains(&year) {
-                        return Err(cursor_error());
+                        return Err(rejected(CatalogValidation::CursorYear));
                     }
                 }
                 (None, Some(wanted)) => {
                     if !stream.done || (min..=max).contains(&wanted) {
-                        return Err(cursor_error());
+                        return Err(rejected(CatalogValidation::CursorYear));
                     }
                 }
-                (None, None) => return Err(cursor_error()),
+                (None, None) => return Err(rejected(CatalogValidation::CursorYear)),
             }
         }
     }
@@ -826,7 +880,8 @@ fn encode_cursor(cursor: &Cursor) -> String {
     base64url_encode(&json)
 }
 
-fn cursor_error() -> Error {
+fn rejected(reason: CatalogValidation) -> Error {
+    metrics::catalog_validation_error(reason);
     Error::new(ErrorCode::Usage, "the cursor is not one this engine gave for these filters")
         .with_hint("start over without a cursor")
 }
