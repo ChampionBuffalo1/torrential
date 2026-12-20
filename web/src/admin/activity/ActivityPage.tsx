@@ -86,7 +86,7 @@ export function ActivityPage({ person: asked, range }: { person: string | null; 
   const section: Section | null = everyone && { person, picked, range, show, pick, everyone };
   const unknown = person !== null && picked === null;
   return (
-    <div className="mx-auto flex min-h-dvh max-w-5xl flex-col px-page pb-16">
+    <div className="shell flex min-h-dvh flex-col pb-16">
       <Header current="admin" />
       <main className="flex flex-col gap-5 pt-[min(3vh,--spacing(6))]">
         <header className="flex flex-wrap items-end justify-between gap-3.5">

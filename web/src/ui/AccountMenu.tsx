@@ -133,12 +133,12 @@ export function AccountMenu() {
         aria-expanded={open}
         aria-label={`Account: ${user.name}`}
         onClick={() => setOpen(!open)}
-        className="grid size-11 cursor-pointer place-items-center rounded-full hover:bg-white/5 aria-expanded:bg-white/8"
+        className="grid size-9 cursor-pointer place-items-center rounded-full hover:bg-white/5 aria-expanded:bg-white/8 max-sm:size-11 pointer-coarse:size-11"
       >
         <span
           aria-hidden="true"
           style={{ backgroundColor: personColor(user.color) }}
-          className="grid size-7 place-items-center rounded-full text-xs font-semibold text-paper sm:size-7.5 sm:text-[0.8125rem]"
+          className="grid size-7 place-items-center rounded-full text-xs font-semibold text-paper"
         >
           {initial(user.name)}
         </span>

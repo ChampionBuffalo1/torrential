@@ -25,7 +25,7 @@ export function LinkModeButton() {
       aria-label="Play a link"
       title="Play a link (L)"
       onClick={() => toggle(!on, home)}
-      className={`grid size-11 cursor-pointer place-items-center rounded-[0.625rem] ${on ? "bg-action/16 text-action" : "text-soft hover:bg-white/5 hover:text-ink"}`}
+      className={`grid size-9 cursor-pointer place-items-center rounded-lg max-sm:size-11 max-sm:rounded-[0.625rem] pointer-coarse:size-11 pointer-coarse:rounded-[0.625rem] ${on ? "bg-action/16 text-action" : "text-soft hover:bg-white/5 hover:text-ink"}`}
     >
       <MagnetIcon className="size-[1.125rem]" />
     </button>

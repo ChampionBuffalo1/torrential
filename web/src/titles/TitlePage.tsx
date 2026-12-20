@@ -135,7 +135,7 @@ export function TitlePage({ id, season, sources }: Props) {
   return (
     <div className="relative isolate min-h-dvh">
       {page && <Backdrop page={page} />}
-      <div className="mx-auto flex max-w-4xl flex-col px-page pb-24">
+      <div className="shell flex flex-col pb-24">
         <Header current={null} />
         {state.kind === "loading" && (
           <div className="flex justify-center pt-[30vh]">

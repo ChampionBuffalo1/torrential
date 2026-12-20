@@ -65,7 +65,7 @@ function App() {
       return role === "admin" ? <PeoplePage /> : <Away />;
     case "missing":
       return (
-        <main className="mx-auto flex min-h-dvh max-w-4xl flex-col items-start justify-center gap-2 px-page">
+        <main className="shell flex min-h-dvh flex-col items-start justify-center gap-2">
           <h1 className="text-lg font-medium text-ink">There is no page here</h1>
           <Link href="/" className="relative hit-area rounded-sm text-sm text-action hover:text-ink">
             Go to search
@@ -83,7 +83,7 @@ function Signed() {
       return null;
     case "failed":
       return (
-        <main className="mx-auto flex min-h-dvh max-w-4xl flex-col items-start justify-center gap-2 px-page">
+        <main className="shell flex min-h-dvh flex-col items-start justify-center gap-2">
           <h1 className="text-lg font-medium text-ink">{account.error.message}</h1>
           {account.error.hint && <p className="text-sm">{account.error.hint}</p>}
           <Button onClick={() => void loadAccount()} className="mt-2">
