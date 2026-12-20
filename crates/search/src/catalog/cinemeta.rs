@@ -538,7 +538,6 @@ fn show_status(text: &str) -> Option<ShowStatus> {
     }
 }
 
-/// A YouTube video ID: eleven letters, digits, underscores or hyphens.
 fn youtube_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }

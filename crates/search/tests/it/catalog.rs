@@ -401,6 +401,37 @@ async fn a_trailers_still_is_the_first_trailers_youtube_thumbnail() {
 }
 
 #[tokio::test]
+async fn a_kept_trailer_still_is_read_from_disk_under_its_youtube_id() {
+    let server = Server::recorded().await;
+    let dir = scratch_dir("trailer");
+    let online = server.catalog(true, Some(&dir));
+    online.title(&id("tt32547691")).await.unwrap();
+    let poster = fixture(POSTER);
+    std::fs::create_dir_all(dir.join("pictures")).unwrap();
+    std::fs::write(dir.join("pictures/tt32547691.trailer-jjdOSchcobk"), &poster).unwrap();
+    let before = server.asked().len();
+    let offline = server.catalog(false, Some(&dir));
+    let picture = offline.art(&id("tt32547691"), ArtKind::Trailer).await.unwrap();
+    assert_eq!((picture.bytes.as_slice(), picture.format), (poster.as_slice(), ImageFormat::Jpeg));
+    assert_eq!(server.asked().len(), before, "the kept still answers without asking anyone");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn an_offline_trailer_still_with_no_kept_copy_is_an_offline_miss() {
+    let server = Server::recorded().await;
+    let error = server.catalog(false, None).art(&id("tt32547691"), ArtKind::Trailer).await.unwrap_err();
+    assert_eq!(
+        (error.code, error.message.as_str()),
+        (
+            ErrorCode::Usage,
+            "title lookups are off in config.yaml, and the picture for tt32547691 is not kept on this machine"
+        )
+    );
+    assert_eq!(server.asked(), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn by_person_lists_only_credited_non_short_series_in_cinemetas_order() {
     let server = Server::recorded().await;
     let found = server.catalog(true, None).by_person("Ronald D. Moore", &id("tt32140872")).await.unwrap();
@@ -431,6 +462,29 @@ async fn by_person_lists_nothing_with_fewer_than_three_series() {
     .await;
     let found = server.catalog(true, None).by_person("Ronald D. Moore", &id("tt32140872")).await.unwrap();
     assert_eq!(found, []);
+}
+
+#[tokio::test]
+async fn by_person_does_not_count_duplicate_hits_twice() {
+    let server = Server::start(|base| {
+        let search = br#"{"metas":[
+            {"id":"tt3006802","type":"series","name":"Outlander","releaseInfo":"2014"},
+            {"id":"tt3006802","type":"series","name":"Outlander","releaseInfo":"2014"},
+            {"id":"tt0407362","type":"series","name":"Battlestar Galactica","releaseInfo":"2004"}
+        ]}"#;
+        [vec![("/catalog/series/top/search=ronald", ok(search.to_vec()))], recorded(base)].concat()
+    })
+    .await;
+    let found = server.catalog(true, None).by_person("Ronald D. Moore", &id("tt32140872")).await.unwrap();
+    assert_eq!(found, [], "two distinct credited series are fewer than three");
+}
+
+#[tokio::test]
+async fn by_person_with_a_blank_name_asks_no_one() {
+    let server = Server::recorded().await;
+    let found = server.catalog(true, None).by_person("   ", &id("tt32140872")).await.unwrap();
+    assert_eq!(found, []);
+    assert_eq!(server.asked(), Vec::<String>::new());
 }
 
 #[tokio::test]
