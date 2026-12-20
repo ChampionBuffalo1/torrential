@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { CatalogItem } from "../wire";
 import {
   activeChips,
   DEFAULT_EXPLORE,
@@ -9,8 +10,19 @@ import {
   GENRES,
   parseExploreSearch,
   patchExplore,
+  pickGenreArt,
   TOP_GENRES,
+  topGenres,
 } from "./query";
+
+const title = (id: string, genres: string[]): CatalogItem => ({
+  id,
+  kind: "film",
+  name: id,
+  year: 2024,
+  rating: 7,
+  genres,
+});
 
 const parse = (path: string) => parseExploreSearch(new URL(path, "http://torrential.test").searchParams);
 
@@ -39,6 +51,35 @@ test("the defaults name the bare explore page and the top genres keep their orde
     "War",
     "Western",
   ]);
+});
+
+test("the top genres rank approved genres by count, break ties by approved order, and fall back when sparse", () => {
+  const items = [
+    title("a", ["Sci-Fi", "Sci-Fi", "Thriller", "Reality-TV"]),
+    title("b", ["Sci-Fi", "Action", "Reality-TV"]),
+    title("c", ["Action", "Drama", "Thriller"]),
+    title("d", ["Action", "Drama", "Crime"]),
+    title("e", ["Drama", "Crime", "Thriller"]),
+  ];
+  expect(topGenres(items)).toEqual(["Action", "Drama", "Thriller", "Crime", "Sci-Fi"]);
+  expect(topGenres([])).toEqual(["Action", "Comedy", "Drama", "Horror", "Sci-Fi"]);
+  expect(topGenres([title("f", ["Horror", "Talk-Show"])])).toEqual(["Horror", "Action", "Comedy", "Drama", "Sci-Fi"]);
+});
+
+test("each genre picks the first title not already used by an earlier tile", () => {
+  const shared = title("tt1", ["Action", "Sci-Fi"]);
+  const pages = new Map([
+    ["Action", [shared, title("tt2", ["Action"])]],
+    ["Sci-Fi", [shared, title("tt3", ["Sci-Fi"])]],
+    ["Drama", [shared]],
+    ["Horror", []],
+  ]);
+  const art = pickGenreArt(["Action", "Sci-Fi", "Drama", "Comedy", "Horror"], pages);
+  expect(Object.fromEntries(Object.entries(art).map(([genre, item]) => [genre, item.id]))).toEqual({
+    Action: "tt1",
+    "Sci-Fi": "tt3",
+  });
+  expect(pickGenreArt(["Action", "Drama"], pages)).toEqual({ Action: shared });
 });
 
 test("an explore path leaves out defaults and parses back to the same filter", () => {

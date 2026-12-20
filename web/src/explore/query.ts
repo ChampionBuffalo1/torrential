@@ -1,4 +1,4 @@
-import type { CatalogSort, CatalogType } from "../wire";
+import type { CatalogItem, CatalogSort, CatalogType } from "../wire";
 import { genreChipLabel, ratingChipLabel, yearChipLabel } from "./words";
 
 /** The filters the Explore page keeps in its address. */
@@ -18,8 +18,9 @@ export const DEFAULT_EXPLORE: ExploreFilter = {
   sort: "popular",
 };
 
-/** The five genres offered as fixed tiles, in their approved order. */
+/** The fallback tiles while the popular sample loads, or if it fails. */
 export const TOP_GENRES: readonly string[] = ["Action", "Comedy", "Drama", "Horror", "Sci-Fi"];
+export const TOP_GENRE_COUNT = 5;
 
 /** The ordered genre list accepted by the catalog and offered in the Genre filter. */
 export const GENRES: readonly string[] = [
@@ -95,6 +96,43 @@ export function patchExplore(filter: ExploreFilter, change: Partial<ExploreFilte
 
 export function equalExplore(a: ExploreFilter, b: ExploreFilter): boolean {
   return a.type === b.type && a.genre === b.genre && a.year === b.year && a.rating === b.rating && a.sort === b.sort;
+}
+
+/** The five most common approved genres in these titles, breaking ties by the approved order. */
+export function topGenres(items: readonly CatalogItem[]): string[] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    for (const genre of new Set(item.genres)) {
+      if (!GENRES.includes(genre)) continue;
+      counts.set(genre, (counts.get(genre) ?? 0) + 1);
+    }
+  }
+  const order = new Map(GENRES.map((genre, at) => [genre, at]));
+  const ranked = [...counts.keys()].sort(
+    (a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0) || (order.get(a) ?? 0) - (order.get(b) ?? 0),
+  );
+  const picked = ranked.slice(0, TOP_GENRE_COUNT);
+  for (const fallback of TOP_GENRES) {
+    if (picked.length >= TOP_GENRE_COUNT) break;
+    if (!picked.includes(fallback)) picked.push(fallback);
+  }
+  return picked;
+}
+
+/** Picks each genre's first title whose ID is not already used by an earlier genre. */
+export function pickGenreArt(
+  genres: readonly string[],
+  pages: ReadonlyMap<string, readonly CatalogItem[]>,
+): Record<string, CatalogItem> {
+  const used = new Set<string>();
+  const art: Record<string, CatalogItem> = {};
+  for (const genre of genres) {
+    const pick = pages.get(genre)?.find((item) => !used.has(item.id));
+    if (!pick) continue;
+    used.add(pick.id);
+    art[genre] = pick;
+  }
+  return art;
 }
 
 /** The canonical query string: equal filters share it, and it keys the Explore cache. */

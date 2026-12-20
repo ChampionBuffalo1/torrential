@@ -5,7 +5,8 @@ import { Link, titlePath } from "../router";
 import { Blank, Picture } from "../titles/Picture";
 import { Header } from "../ui/Header";
 import { Skeleton } from "../ui/Skeleton";
-import { DEFAULT_EXPLORE, type ExploreFilter, GENRES, patchExplore, TOP_GENRES } from "./query";
+import { DEFAULT_EXPLORE, type ExploreFilter, GENRES, patchExplore } from "./query";
+import { useGenreRow } from "./useGenres";
 import type { ExploreState } from "./useExplore";
 import { emptyExplore, exploreHeading } from "./words";
 
@@ -517,6 +518,7 @@ export function ExploreTv({
 }) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"filters" | "sort" | null>(null);
+  const { genres: topGenres } = useGenreRow(filter.type, { enabled: !lookupsOff });
   const items = state.items;
   const itemCount = useRef(items.length);
   itemCount.current = items.length;
@@ -535,7 +537,7 @@ export function ExploreTv({
   const firstRow = rows[0] ?? [];
   const remainingRows = rows.slice(1);
   const moreActive =
-    (filter.genre !== null && !TOP_GENRES.includes(filter.genre)) || filter.year !== null || filter.rating !== null;
+    (filter.genre !== null && !topGenres.includes(filter.genre)) || filter.year !== null || filter.rating !== null;
   const removeLast = () => {
     const remove = empty.remove;
     if (!remove) return;
@@ -601,7 +603,7 @@ export function ExploreTv({
 
           <div className="flex flex-wrap items-center gap-[0.6667rem]">
             <span className="mr-[0.3333rem] text-[0.9167rem] font-semibold text-soft">Genre</span>
-            {TOP_GENRES.map((genre) => {
+            {topGenres.map((genre) => {
               const selected = filter.genre === genre;
               return (
                 <button
