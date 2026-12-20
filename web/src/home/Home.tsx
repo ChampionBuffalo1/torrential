@@ -13,6 +13,7 @@ import { SearchField, useSearchText } from "../search/SearchField";
 import { useTitles } from "../titles/useTitles";
 import { Header } from "../ui/Header";
 import { Notice } from "../ui/Notice";
+import { Skeleton } from "../ui/Skeleton";
 import { ContinueWatching } from "./ContinueWatching";
 import { Discovery } from "./Discovery";
 import { LinkPanel } from "./LinkPanel";
@@ -52,6 +53,49 @@ function LookupsOff() {
   );
 }
 
+function ContinueSkeleton() {
+  return (
+    <section
+      role="status"
+      aria-label="Loading continue watching"
+      aria-busy="true"
+      className="flex flex-col gap-3.5 max-sm:gap-3 tv:gap-[0.8333rem]"
+    >
+      <div className="flex min-h-8 items-center">
+        <Skeleton className="h-5 w-48" />
+      </div>
+      <div className="flex gap-4 overflow-hidden max-sm:gap-3 tv:gap-[1.1667rem]">
+        {Array.from({ length: 4 }, (_, at) => (
+          <div key={at} className="w-[21.5rem] shrink-0 max-sm:w-[16.5rem] tv:w-[16.6667rem]">
+            <Skeleton className="aspect-video w-full rounded-[0.6875rem] tv:rounded-[0.5833rem]" />
+            <Skeleton className="mt-2 h-4 w-3/4" />
+            <Skeleton className="mt-1 h-3 w-1/3" />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function SavedSkeleton() {
+  return (
+    <section aria-hidden="true" className="flex flex-col gap-3.5 max-sm:gap-3 tv:gap-[0.8333rem]">
+      <div className="flex min-h-8 items-center">
+        <Skeleton className="h-5 w-24" />
+      </div>
+      <div className="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-6 sm:gap-x-4 sm:gap-y-6">
+        {Array.from({ length: 6 }, (_, at) => (
+          <div key={at} className="flex flex-col gap-2">
+            <Skeleton className="aspect-2/3 w-full" />
+            <Skeleton className="h-4 w-3/4" />
+            <Skeleton className="h-3 w-1/2" />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 /** The first page: a search for films and shows, and under it what to watch next. */
 export function Home({ query }: { query: string }) {
   const linkMode = useLinkMode();
@@ -87,10 +131,11 @@ export function Home({ query }: { query: string }) {
   const played = incognito ? [] : shelf.links;
   const saved = shelf.shelf.saved;
   const hasHistory = shelf.shelf.continue.length > 0 || shelf.shelf.saved.length > 0 || shelf.links.length > 0;
+  const shelfLoading = shelf.state.kind === "loading";
   const ready = shelf.state.kind === "ready";
   const returning = ready && hasHistory;
   const firstRun = ready && !hasHistory && !trimmed;
-  const online = catalog.online === true;
+  const showDiscovery = catalog.online === true || catalog.status === "loading";
   const lookupsOff = catalog.online === false;
   const failed = shelf.state.kind === "failed" && shelf.state.error.code !== ENGINE_UNREACHABLE && (
     <p className="max-w-[60ch] text-base text-pretty text-pencil sm:text-sm">
@@ -117,6 +162,8 @@ export function Home({ query }: { query: string }) {
       onFocusTitle={tv ? (video) => setFocusedVideo(video) : undefined}
     />
   );
+  const continueBlock = shelfLoading && !incognito ? <ContinueSkeleton /> : continueSection;
+  const savedBlock = shelfLoading ? <SavedSkeleton /> : <SavedSection titles={saved} />;
 
   return (
     <div className="relative isolate flex min-h-dvh flex-col">
@@ -133,8 +180,8 @@ export function Home({ query }: { query: string }) {
               Play, Save and new rows wait until the engine is back.
             </Notice>
             <div className="flex flex-col gap-7 opacity-50 sm:gap-12 tv:gap-[1.6667rem]">
-              {continueSection}
-              <SavedSection titles={saved} />
+              {continueBlock}
+              {savedBlock}
             </div>
           </>
         ) : (
@@ -165,17 +212,17 @@ export function Home({ query }: { query: string }) {
                 {failed}
                 {tv ? (
                   <>
-                    {continueSection}
-                    {online && <Discovery />}
-                    <SavedSection titles={saved} />
+                    {continueBlock}
+                    {showDiscovery && <Discovery />}
+                    {savedBlock}
                     {lookupsOff && <LookupsOff />}
                   </>
                 ) : (
                   <>
-                    {continueSection}
-                    <SavedSection titles={saved} />
-                    {returning && online && <DiscoverDivider />}
-                    {online && <Discovery />}
+                    {continueBlock}
+                    {savedBlock}
+                    {returning && showDiscovery && <DiscoverDivider />}
+                    {showDiscovery && <Discovery />}
                     {lookupsOff && <LookupsOff />}
                   </>
                 )}
