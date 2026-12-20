@@ -6,11 +6,23 @@ retries = 1
 # tests for each of its four cores.
 test-threads = 12
 
-# The slowest tests start first, so none is left running alone at the end.
+# The slowest tests start first, so none is left running alone at the end. The ranking test has no
+# peers to wait on, so it starts at once.
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential-search) & test(/^assemble::tests::a_thousand_shuffles_give_one_order$/)'
+priority = 150
+
 [[profile.ci.overrides]]
 filter = 'binary_id(torrential-engine::engine) | (binary_id(torrential::e2e) & test(/^(swarm|golden|titles|update)::/))'
 priority = 100
 
+# These suites mostly wait on a timeout, a fake peer or a fake TV, so they run side by side before
+# the shorter unit tests fill the remaining slots. The search integration tests cover the catalog,
+# its cache and the subtitle and search timeouts.
 [[profile.ci.overrides]]
-filter = 'binary_id(torrential::e2e) | test(/^daemon::tests::(cast|titles|plays|accounts)::/) | test(/^segments::/)'
+filter = '(binary_id(torrential-daemon) & test(/^daemon::tests::(cast|titles|plays|accounts)::/)) | binary_id(torrential-search::it)'
+priority = 75
+
+[[profile.ci.overrides]]
+filter = 'binary_id(torrential::e2e) | (binary_id(torrential-daemon) & test(/^daemon::tests::/))'
 priority = 50
