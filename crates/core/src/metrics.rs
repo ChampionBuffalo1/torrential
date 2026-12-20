@@ -1470,14 +1470,6 @@ impl TitleDetailsParseOutcome {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TitleDetailsField {
-    Released,
-    Languages,
-    CountryNames,
-    Status,
-    Directors,
-    Writers,
-    Creators,
-    Awards,
     RuntimeMin,
     Genres,
     Cast,
@@ -1493,14 +1485,6 @@ pub enum TitleDetailsField {
 impl TitleDetailsField {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Released => "released",
-            Self::Languages => "languages",
-            Self::CountryNames => "country_names",
-            Self::Status => "status",
-            Self::Directors => "directors",
-            Self::Writers => "writers",
-            Self::Creators => "creators",
-            Self::Awards => "awards",
             Self::RuntimeMin => "runtime_min",
             Self::Genres => "genres",
             Self::Cast => "cast",
