@@ -1,11 +1,11 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { type CatalogItem, type CatalogSort, artUrl } from "../api";
-import { useBrand } from "../lib/brand";
 import { isBack } from "../lib/tv";
-import { homePath, Link, titlePath } from "../router";
+import { Link, titlePath } from "../router";
 import { Blank, Picture } from "../titles/Picture";
+import { Header } from "../ui/Header";
 import { Skeleton } from "../ui/Skeleton";
-import { DEFAULT_EXPLORE, explorePath, type ExploreFilter, GENRES, patchExplore, TOP_GENRES } from "./query";
+import { DEFAULT_EXPLORE, type ExploreFilter, GENRES, patchExplore, TOP_GENRES } from "./query";
 import type { ExploreState } from "./useExplore";
 import { emptyExplore, exploreHeading } from "./words";
 
@@ -32,43 +32,6 @@ const CARD_ACTION =
   "inline-flex h-[2.6667rem] cursor-pointer items-center justify-center gap-[0.3333rem] rounded-[0.4167rem] px-[1rem] text-[0.9167rem] font-semibold";
 const RAISED_ACTION = `${CARD_ACTION} bg-raised text-ink inset-ring inset-ring-rule hover:bg-white/5`;
 const QUIET_ACTION = `${CARD_ACTION} text-soft hover:text-ink`;
-
-function Mark() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="size-[0.75rem]"
-    >
-      <path d="M7 17 11 7" />
-      <path d="M11 17 15 7" />
-      <path d="M15 17 19 7" />
-    </svg>
-  );
-}
-
-function SearchIcon() {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.6}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="size-[1.25rem]"
-    >
-      <circle cx="11" cy="11" r="6.5" />
-      <path d="m16 16 4.5 4.5" />
-    </svg>
-  );
-}
 
 function ChevronIcon() {
   return (
@@ -175,56 +138,6 @@ function CloudOffIcon({ className = "size-[1.125rem]" }: { className?: string })
       <path d="M7 18h10a4 4 0 0 0 .5-8 6 6 0 0 0-11.5 1.5A3.3 3.3 0 0 0 7 18z" />
       <path d="M4 4l16 16" />
     </svg>
-  );
-}
-
-function TvNav({ hideExplore }: { hideExplore: boolean }) {
-  const brand = useBrand();
-  const [iconFailed, setIconFailed] = useState(false);
-  const icon = brand.icon && !iconFailed ? brand.icon : null;
-  return (
-    <header>
-      <nav aria-label="Main" className="flex items-center gap-[0.3333rem]">
-        <Link
-          href={homePath()}
-          aria-label={`${brand.name}, Home`}
-          className="mr-[1.6667rem] flex items-center gap-[0.5833rem] text-[1.25rem] leading-[36px] font-bold text-ink"
-        >
-          <span
-            aria-hidden="true"
-            className="grid size-[1.25rem] shrink-0 place-items-center rounded-[0.3333rem] bg-raised text-action inset-ring inset-ring-rule"
-          >
-            {icon ? (
-              <img
-                src={icon}
-                alt=""
-                onError={() => setIconFailed(true)}
-                className="size-[1rem] rounded-[0.1667rem] object-contain"
-              />
-            ) : (
-              <Mark />
-            )}
-          </span>
-          {brand.name}
-        </Link>
-        {!hideExplore && (
-          <Link
-            href={explorePath(DEFAULT_EXPLORE)}
-            aria-current="page"
-            className="rounded-[0.5833rem] bg-raised px-[1rem] py-[0.5rem] text-[1.0833rem] leading-[31px] font-medium text-ink"
-          >
-            Explore
-          </Link>
-        )}
-        <Link
-          href={homePath()}
-          aria-label="Search"
-          className="grid size-[2.6667rem] place-items-center rounded-[0.5833rem] text-soft hover:text-ink"
-        >
-          <SearchIcon />
-        </Link>
-      </nav>
-    </header>
   );
 }
 
@@ -528,7 +441,7 @@ function factsOf(item: CatalogItem): string {
     .join(" · ");
 }
 
-function TvCard({
+const TvCard = memo(function TvCard({
   item,
   index,
   onFocus,
@@ -555,7 +468,7 @@ function TvCard({
       </Link>
     </li>
   );
-}
+});
 
 function TvRow({
   items,
@@ -605,13 +518,18 @@ export function ExploreTv({
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"filters" | "sort" | null>(null);
   const items = state.items;
+  const itemCount = useRef(items.length);
+  itemCount.current = items.length;
   const activeItem = items.find((item) => item.id === focusedId) ?? items[0] ?? null;
   const empty = emptyExplore(filter);
 
-  const focusItem = (id: string, index: number) => {
-    setFocusedId(id);
-    if (index >= items.length - 4) loadMore();
-  };
+  const focusItem = useCallback(
+    (id: string, index: number) => {
+      setFocusedId(id);
+      if (index >= itemCount.current - 4) loadMore();
+    },
+    [loadMore],
+  );
 
   const rows = chunk(items, 7);
   const firstRow = rows[0] ?? [];
@@ -629,8 +547,8 @@ export function ExploreTv({
   if (lookupsOff) {
     return (
       <div className="min-h-dvh bg-paper text-soft">
-        <div className="flex flex-col gap-[1.3333rem] p-[2rem_4rem]">
-          <TvNav hideExplore />
+        <Header current="explore" />
+        <div className="shell pt-[1.3333rem] pb-[2rem]">
           <main>
             <TvStateCard
               icon={<CloudOffIcon />}
@@ -645,9 +563,8 @@ export function ExploreTv({
 
   return (
     <div className="min-h-dvh bg-paper text-soft">
-      <div className="flex flex-col gap-[1.3333rem] p-[2rem_4rem]">
-        <TvNav hideExplore={lookupsOff} />
-
+      <Header current="explore" />
+      <div className="shell pt-[1.3333rem] pb-[2rem]">
         <main className="flex flex-col gap-[1.3333rem]">
           <div className="mt-[0.3333rem] flex flex-wrap items-center gap-[0.6667rem]">
             {(
