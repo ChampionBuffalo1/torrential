@@ -147,7 +147,10 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
           <span className="max-sm:sr-only">{brand.name}</span>
         </Link>
         {(showExplore || tv) && (
-          <nav aria-label="Main" className="flex gap-0.5 max-sm:order-2 max-sm:basis-full tv:gap-[0.3333rem]">
+          <nav
+            aria-label="Main"
+            className="flex items-center gap-0.5 max-sm:order-2 max-sm:basis-full tv:gap-[0.3333rem]"
+          >
             {showExplore && (
               <Link
                 href={explorePath(DEFAULT_EXPLORE)}
