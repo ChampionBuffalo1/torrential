@@ -135,7 +135,7 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
         <Link
           href="/"
           aria-label={`${brand.name}, Home`}
-          className="flex shrink-0 items-center gap-2.5 rounded-lg text-[1.1875rem] leading-none font-bold tracking-[-0.01em] text-ink tv:gap-[0.5833rem] tv:text-[1.25rem] tv:leading-[1.2] tv:tracking-normal max-sm:p-[0.4375rem]"
+          className="flex shrink-0 items-center gap-2.5 rounded-lg text-[1.1875rem] leading-none font-bold tracking-[-0.01em] text-ink tv:gap-[0.5833rem] tv:text-[1.25rem] tv:leading-[1.2] tv:tracking-normal max-sm:p-[0.4375rem] pointer-coarse:min-h-11"
         >
           <span
             aria-hidden="true"
@@ -164,7 +164,7 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
               <Link
                 href={explorePath(DEFAULT_EXPLORE)}
                 aria-current={onExplore ? "page" : undefined}
-                className="rounded-[0.5625rem] px-3.5 py-[0.5625rem] text-[0.9375rem] leading-[1.5] font-medium text-soft hover:text-ink aria-[current=page]:bg-raised aria-[current=page]:text-ink max-sm:leading-[normal] tv:rounded-[0.5833rem] tv:px-4 tv:py-2 tv:text-[1.0833rem] tv:leading-[normal]"
+                className="inline-flex items-center rounded-[0.5625rem] px-3.5 py-[0.5625rem] text-[0.9375rem] leading-[1.5] font-medium text-soft hover:text-ink aria-[current=page]:bg-raised aria-[current=page]:text-ink max-sm:leading-[normal] tv:rounded-[0.5833rem] tv:px-4 tv:py-2 tv:text-[1.0833rem] tv:leading-[normal] pointer-coarse:min-h-11"
               >
                 Explore
               </Link>
