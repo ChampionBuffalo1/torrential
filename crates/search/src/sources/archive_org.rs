@@ -7,7 +7,7 @@ use futures_util::future::{BoxFuture, Shared, join_all};
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 use torrential_core::filetype::{FileType, Kind};
-use torrential_core::metrics::{self, SourceRowOutcome};
+use torrential_core::metrics::{self, CacheKind, CacheOperation, SourceRowOutcome};
 use torrential_core::{Category, Codec, Error, ErrorCode, Flag};
 use url::Url;
 
@@ -154,9 +154,13 @@ impl Lists {
             let task = tokio::spawn(async move {
                 if let Some(store) = &store
                     && let Some(kept) = store.get(&name).await.filter(|kept| kept.age() < FRESH_FOR)
-                    && let Ok(files) = video_files(&kept.bytes)
                 {
-                    return Some(files);
+                    match video_files(&kept.bytes) {
+                        Ok(files) => return Some(files),
+                        Err(_) => {
+                            metrics::cache_io_failure(CacheKind::ArchiveFiles, CacheOperation::DecodeCorrupt);
+                        }
+                    }
                 }
                 let body = http.get(&url, 2 << 20, Instant::now() + LIST_WITHIN).await.ok()?;
                 let files = video_files(&body).ok()?;

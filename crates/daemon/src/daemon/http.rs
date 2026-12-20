@@ -1765,4 +1765,12 @@ mod tests {
         }
         assert!(matches!(range(Some("bytes=-1"), 0), Err(Unsatisfiable)), "an empty file has no last byte");
     }
+
+    #[test]
+    fn explore_and_trending_routes_have_their_own_metric_classes() {
+        assert_eq!(classify_route("/api/explore"), HttpRouteClass::Explore);
+        assert_eq!(classify_route("/api/explore/options"), HttpRouteClass::ExploreOptions);
+        assert_eq!(classify_route("/api/home/trending"), HttpRouteClass::HomeTrending);
+        assert_eq!(classify_route("/api/home"), HttpRouteClass::Api);
+    }
 }

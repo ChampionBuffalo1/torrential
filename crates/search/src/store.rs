@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use torrential_core::metrics::{self, CacheKind, CacheOperation};
+
 /// The folder of each title's details, kept as Cinemeta answered them.
 pub const TITLES: &str = "titles";
 /// The folder of pictures, and of the misses remembered for a day.
@@ -49,8 +51,29 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let at = tokio::fs::metadata(&path).await.ok()?.modified().ok()?;
-                Some(Kept { bytes: Arc::new(tokio::fs::read(&path).await.ok()?), at })
+                let meta = match tokio::fs::metadata(&path).await {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        return None;
+                    }
+                };
+                let at = match meta.modified() {
+                    Ok(at) => at,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        return None;
+                    }
+                };
+                match tokio::fs::read(&path).await {
+                    Ok(bytes) => Some(Kept { bytes: Arc::new(bytes), at }),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        None
+                    }
+                }
             }
             Store::Memory(items) => lock(items).get(name).cloned(),
         }
@@ -63,7 +86,10 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let Some(folder) = path.parent() else { return false };
+                let Some(folder) = path.parent() else {
+                    fail(name, CacheOperation::Write);
+                    return false;
+                };
                 let n = NEXT.fetch_add(1, Ordering::Relaxed);
                 let tmp = dir.join(format!("{name}.{}.{n}{TMP}", std::process::id()));
                 let written = async {
@@ -73,6 +99,7 @@ impl Store {
                 };
                 let written = written.await.is_ok();
                 if !written {
+                    fail(name, CacheOperation::Write);
                     let _ = tokio::fs::remove_file(&tmp).await;
                 }
                 written
@@ -89,8 +116,21 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let at = tokio::fs::metadata(&path).await.ok()?.modified().ok()?;
-                SystemTime::now().duration_since(at).ok()
+                let meta = match tokio::fs::metadata(&path).await {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        return None;
+                    }
+                };
+                match meta.modified() {
+                    Ok(at) => SystemTime::now().duration_since(at).ok(),
+                    Err(_) => {
+                        fail(name, CacheOperation::Read);
+                        None
+                    }
+                }
             }
             Store::Memory(items) => lock(items).get(name).map(Kept::age),
         }
@@ -101,10 +141,13 @@ impl Store {
         match self {
             Store::Disk(dir) => {
                 let path = dir.join(name);
-                let _ = tokio::task::spawn_blocking(move || {
+                let result = tokio::task::spawn_blocking(move || {
                     std::fs::File::options().write(true).open(path)?.set_modified(SystemTime::now())
                 })
                 .await;
+                if !matches!(result, Ok(Ok(()))) {
+                    fail(name, CacheOperation::Touch);
+                }
             }
             Store::Memory(items) => {
                 if let Some(kept) = lock(items).get_mut(name) {
@@ -114,31 +157,66 @@ impl Store {
         }
     }
 
-    /// Removes the least recently used items in `folder` until the rest take at most `budget` bytes.
-    pub async fn trim(&self, folder: &str, budget: u64) {
+    /// Removes the least recently used items in `folder` until the rest take at most `budget` bytes,
+    /// and answers how many bytes remain.
+    pub async fn trim(&self, folder: &str, budget: u64) -> u64 {
         match self {
             Store::Disk(dir) => {
                 let dir = dir.join(folder);
-                let _ = tokio::task::spawn_blocking(move || {
+                let result = tokio::task::spawn_blocking(move || {
                     let mut items = Vec::new();
-                    collect_files(&dir, &mut items)?;
-                    for path in oldest_over(items, budget) {
-                        let _ = std::fs::remove_file(path);
+                    match collect_files(&dir, &mut items) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            return std::io::Result::Ok((0, false));
+                        }
+                        Err(error) => return Err(error),
                     }
-                    std::io::Result::Ok(())
+                    let (removed, remaining) = oldest_over(items, budget);
+                    std::io::Result::Ok(remove_trimmed(removed, remaining))
                 })
                 .await;
+                match result {
+                    Ok(Ok((remaining, failed))) => {
+                        if failed {
+                            fail(folder, CacheOperation::Trim);
+                        }
+                        remaining
+                    }
+                    _ => {
+                        fail(folder, CacheOperation::Trim);
+                        0
+                    }
+                }
             }
             Store::Memory(items) => {
                 let mut items = lock(items);
                 let prefix = format!("{folder}/");
                 let listed = items.iter().filter(|(name, _)| name.starts_with(&prefix));
                 let listed = listed.map(|(name, kept)| (kept.at, kept.bytes.len() as u64, name.clone())).collect();
-                for name in oldest_over(listed, budget) {
+                let (removed, remaining) = oldest_over(listed, budget);
+                for (name, _) in removed {
                     items.remove(&name);
                 }
+                remaining
             }
         }
+    }
+}
+
+fn cache_kind(name: &str) -> Option<CacheKind> {
+    match name.split('/').next()? {
+        "catalogs" => Some(CacheKind::CatalogPages),
+        "titles" => Some(CacheKind::Titles),
+        "pictures" => Some(CacheKind::Pictures),
+        "files" => Some(CacheKind::ArchiveFiles),
+        _ => None,
+    }
+}
+
+fn fail(name: &str, operation: CacheOperation) {
+    if let Some(cache) = cache_kind(name) {
+        metrics::cache_io_failure(cache, operation);
     }
 }
 
@@ -155,8 +233,9 @@ fn collect_files(dir: &std::path::Path, items: &mut Vec<(SystemTime, u64, PathBu
     Ok(())
 }
 
-/// The items to remove, oldest first, so the rest take at most `budget` bytes.
-fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> Vec<T> {
+/// The items to remove, oldest first with their sizes, so the rest take at most `budget` bytes,
+/// and the bytes left.
+fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> (Vec<(T, u64)>, u64) {
     let mut total: u64 = items.iter().map(|(_, size, _)| size).sum();
     items.sort_by_key(|(at, _, _)| *at);
     let mut removed = Vec::new();
@@ -165,9 +244,26 @@ fn oldest_over<T>(mut items: Vec<(SystemTime, u64, T)>, budget: u64) -> Vec<T> {
             break;
         }
         total -= size;
-        removed.push(item);
+        removed.push((item, size));
     }
-    removed
+    (removed, total)
+}
+
+/// Removes the trimmed files, counting the bytes of any that could not be removed. A file another
+/// trim removed first is already gone and counts as a success.
+fn remove_trimmed(removed: Vec<(PathBuf, u64)>, mut remaining: u64) -> (u64, bool) {
+    let mut failed = false;
+    for (path, size) in removed {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                failed = true;
+                remaining += size;
+            }
+        }
+    }
+    (remaining, failed)
 }
 
 fn lock(items: &Mutex<HashMap<String, Kept>>) -> std::sync::MutexGuard<'_, HashMap<String, Kept>> {
@@ -204,6 +300,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("torrential-store-{}-{nanos}", std::process::id()));
         assert_eq!(trimmed(&Store::new(Some(dir.clone()))).await, expected, "on disk");
         assert_eq!(trimmed(&Store::new(None)).await, expected, "in memory");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_file_removed_by_another_trim_is_skipped_and_a_failed_removal_keeps_its_bytes() {
+        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("torrential-store-remove-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let present = dir.join("present");
+        let missing = dir.join("missing");
+        let stuck = dir.join("stuck");
+        std::fs::write(&present, b"present").unwrap();
+        std::fs::create_dir(&stuck).unwrap();
+        let (remaining, failed) = remove_trimmed(vec![(missing, 10), (present, 7), (stuck, 5)], 3);
+        assert_eq!((remaining, failed), (8, true), "the missing file did not fail and the directory stayed counted");
+        assert!(!dir.join("present").exists(), "removal continued past the missing file");
         let _ = std::fs::remove_dir_all(dir);
     }
 
