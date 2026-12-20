@@ -1,7 +1,7 @@
 //! Explore's catalog browsing and Home's trending rails.
 
 use serde_json::Value;
-use torrential_core::catalog::{CatalogPage, CatalogSort, CatalogType, ExploreOptions, HomeTrending};
+use torrential_core::catalog::{CatalogPage, CatalogSort, CatalogType, ExploreOptions, HomeTrending, YearRange};
 use torrential_core::{Error, ErrorCode, TitleCard};
 use torrential_search::catalog::{
     BrowseRequest, GENRES, OLDEST_YEAR, canonical_genre, current_year, genres, year_options,
@@ -36,12 +36,12 @@ pub(super) async fn browse(ctx: &Ctx, request: &Request) -> Result<Value, Error>
     let current = current_year();
     let year = match request.param("year") {
         None => None,
-        Some(text) => match text.parse::<u16>() {
-            Ok(year) if (OLDEST_YEAR..=current).contains(&year) => Some(year),
-            _ => {
+        Some(text) => match YearRange::parse(&text, OLDEST_YEAR, current) {
+            Some(range) => Some(range),
+            None => {
                 return Err(usage(
-                    format!("year={text} is not a year from {OLDEST_YEAR} to {current}"),
-                    format!("use a year from {OLDEST_YEAR} to {current}"),
+                    format!("year={text} is not a year or range from {OLDEST_YEAR} to {current}"),
+                    format!("use a year from {OLDEST_YEAR} to {current}, or a range such as 2020-2024"),
                 ));
             }
         },
