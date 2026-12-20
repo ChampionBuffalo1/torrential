@@ -184,6 +184,7 @@ export class HlsSource implements Source {
     private readonly options: HlsOptions,
     private readonly onState: OnState,
     private readonly onAudioTimeout?: () => void,
+    private readonly onAudioSwitch?: (switching: boolean) => void,
   ) {
     this.target = options.start > 0 ? options.start : null;
     this.audio = options.audio;
@@ -221,17 +222,20 @@ export class HlsSource implements Source {
     const token = this.audioTokens;
     const timer = setTimeout(() => this.audioTimedOut(token), AUDIO_SWITCH_MS);
     this.audioWait = { timer, token };
+    this.onAudioSwitch?.(true);
     return token;
   }
 
   private clearAudioWait(): void {
-    if (this.audioWait) clearTimeout(this.audioWait.timer);
+    if (!this.audioWait) return;
+    clearTimeout(this.audioWait.timer);
     this.audioWait = null;
+    this.onAudioSwitch?.(false);
   }
 
   private audioTimedOut(token: number): void {
     if (this.audioWait?.token !== token) return;
-    this.audioWait = null;
+    this.clearAudioWait();
     if (!this.element.paused && !this.element.ended) return;
     this.say("audio switch timed out");
     this.onAudioTimeout?.();
@@ -244,6 +248,8 @@ export class HlsSource implements Source {
     const wanted = audioTrackOf(hls.audioTracks, this.audio ?? -1);
     if (wanted === -1 || id !== wanted) return;
     this.clearAudioWait();
+    // Seeking drops frames the element decoded from the old track before the switch.
+    this.element.currentTime += 0.001;
     this.element.play().catch(() => {});
   }
 
