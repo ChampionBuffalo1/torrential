@@ -83,7 +83,7 @@ function SkeletonGrid({ count }: { count: number }) {
       role="list"
       aria-busy="true"
       aria-label="Loading titles"
-      className="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-6 sm:gap-x-4 sm:gap-y-6"
+      className="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-4 sm:gap-x-4 sm:gap-y-6 lg:grid-cols-5 xl:grid-cols-6"
     >
       {Array.from({ length: count }, (_, at) => (
         <SkeletonCard key={at} />
@@ -102,19 +102,23 @@ function FooterSkeletonCard() {
   );
 }
 
+function FooterSkeletonRow({ count, className }: { count: number; className: string }) {
+  return (
+    <div aria-hidden="true" className={className}>
+      {Array.from({ length: count }, (_, at) => (
+        <FooterSkeletonCard key={at} />
+      ))}
+    </div>
+  );
+}
+
 function LoadingFooter() {
   return (
     <div aria-live="polite" className="flex flex-col gap-[18px]">
-      <div aria-hidden="true" className="hidden grid-cols-6 gap-4 sm:grid">
-        {Array.from({ length: 6 }, (_, at) => (
-          <FooterSkeletonCard key={at} />
-        ))}
-      </div>
-      <div aria-hidden="true" className="grid grid-cols-3 gap-4 sm:hidden">
-        {Array.from({ length: 3 }, (_, at) => (
-          <FooterSkeletonCard key={at} />
-        ))}
-      </div>
+      <FooterSkeletonRow count={6} className="hidden grid-cols-6 gap-4 xl:grid" />
+      <FooterSkeletonRow count={5} className="hidden grid-cols-5 gap-4 lg:grid xl:hidden" />
+      <FooterSkeletonRow count={4} className="hidden grid-cols-4 gap-4 sm:grid lg:hidden" />
+      <FooterSkeletonRow count={3} className="grid grid-cols-3 gap-4 sm:hidden" />
       <div role="status" className="flex items-center justify-center gap-2.5 text-[14px] text-soft">
         <span
           aria-hidden="true"
