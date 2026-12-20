@@ -65,7 +65,8 @@ const JSON: &str = "application/json";
 const NOSNIFF: &str = "X-Content-Type-Options: nosniff\r\n";
 /// The web app's page runs only the app's own scripts and styles and talks only to this engine.
 const APP_POLICY: &str = "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; \
-    img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; worker-src 'self' blob:; \
+    img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'; \
+    frame-src https://www.youtube-nocookie.com; worker-src 'self' blob:; \
     object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n";
 
 /// Binds the first of `ports` that is free where `reach` says, or any free port when other programs
@@ -1340,6 +1341,7 @@ pub(crate) fn classify_route(path: &str) -> HttpRouteClass {
                 "explore/options" => HttpRouteClass::ExploreOptions,
                 "home/trending" => HttpRouteClass::HomeTrending,
                 "titles" => HttpRouteClass::TitleSearch,
+                "titles/by" => HttpRouteClass::TitlesByPerson,
                 "thumbnail" => HttpRouteClass::Thumbnail,
                 "media" => HttpRouteClass::Media,
                 "segments" => HttpRouteClass::Segments,
@@ -1772,5 +1774,6 @@ mod tests {
         assert_eq!(classify_route("/api/explore/options"), HttpRouteClass::ExploreOptions);
         assert_eq!(classify_route("/api/home/trending"), HttpRouteClass::HomeTrending);
         assert_eq!(classify_route("/api/home"), HttpRouteClass::Api);
+        assert_eq!(classify_route("/api/titles/by"), HttpRouteClass::TitlesByPerson);
     }
 }

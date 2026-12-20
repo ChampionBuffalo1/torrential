@@ -39,6 +39,7 @@ pub struct Pictures {
     poster: Option<Url>,
     background: Option<Url>,
     logo: Option<Url>,
+    trailer: Option<Url>,
     thumbnails: HashMap<Episode, Url>,
 }
 
@@ -48,6 +49,7 @@ impl Pictures {
             ArtKind::Poster => self.poster.as_ref(),
             ArtKind::Background => self.background.as_ref(),
             ArtKind::Logo => self.logo.as_ref(),
+            ArtKind::Trailer => self.trailer.as_ref(),
             ArtKind::Thumbnail(episode) => self.thumbnails.get(&episode),
         }
     }
@@ -359,6 +361,9 @@ pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_j
         poster: address(meta.poster.clone()),
         background: address(meta.background.clone()),
         logo: address(meta.logo.clone()),
+        trailer: trailers
+            .first()
+            .and_then(|id| address(Some(format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg")))),
         thumbnails: episodes.iter().filter_map(|(info, url)| Some((info.episode, url.clone()?))).collect(),
     };
     let details = TitleDetails {

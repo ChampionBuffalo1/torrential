@@ -28,6 +28,8 @@ pub trait CatalogPort: Send + Sync {
     /// The titles of `card`'s kind under its normalized name, `card` among them, in the order the
     /// catalog lists them.
     fn namesakes<'a>(&'a self, card: &'a TitleCard) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>>;
+    /// The series `name` is credited on as a writer or director, other than `not`.
+    fn by_person<'a>(&'a self, name: &'a str, not: &'a TitleId) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>>;
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>>;
     fn picture_address<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Option<Url>, Error>>;
     fn browse<'a>(&'a self, request: &'a BrowseRequest) -> BoxFuture<'a, Result<CatalogPage, Error>>;
@@ -60,6 +62,10 @@ impl CatalogPort for Live {
 
     fn namesakes<'a>(&'a self, card: &'a TitleCard) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>> {
         Box::pin(self.0.namesakes(card))
+    }
+
+    fn by_person<'a>(&'a self, name: &'a str, not: &'a TitleId) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>> {
+        Box::pin(self.0.by_person(name, not))
     }
 
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {
@@ -209,6 +215,7 @@ fn has_picture(details: &TitleDetails, kind: ArtKind) -> bool {
         ArtKind::Poster => details.art.poster,
         ArtKind::Background => details.art.background,
         ArtKind::Logo => details.art.logo,
+        ArtKind::Trailer => !details.trailers.is_empty(),
         ArtKind::Thumbnail(e) => {
             details.seasons.iter().flat_map(|s| &s.episodes).any(|info| info.episode == e && info.thumbnail)
         }
@@ -373,6 +380,23 @@ impl CatalogPort for Fake {
         Box::pin(async move { cards })
     }
 
+    fn by_person<'a>(&'a self, name: &'a str, not: &'a TitleId) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>> {
+        let mut cards: Vec<TitleCard> = self
+            .titles
+            .iter()
+            .filter(|t| t.card.kind == Kind::Series && t.card.id != *not)
+            .filter(|t| t.writers.iter().chain(&t.directors).any(|credit| credit == name))
+            .filter(|t| !t.genres.iter().any(|genre| genre == "Short"))
+            .take(10)
+            .map(|t| t.card.clone())
+            .collect();
+        if cards.len() < 3 {
+            cards.clear();
+        }
+        let cards = self.searched(cards);
+        Box::pin(async move { cards })
+    }
+
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {
         let found = self.find(id).and_then(|t| {
             has_picture(t, kind)
@@ -383,6 +407,7 @@ impl CatalogPort for Fake {
             ArtKind::Poster => TitleArtKind::Poster,
             ArtKind::Background => TitleArtKind::Background,
             ArtKind::Logo => TitleArtKind::Logo,
+            ArtKind::Trailer => TitleArtKind::Trailer,
             ArtKind::Thumbnail(_) => TitleArtKind::Thumbnail,
         };
         let outcome = if found.is_ok() { TitleArtOutcome::Fetched } else { TitleArtOutcome::MissNoAddress };
@@ -397,6 +422,9 @@ impl CatalogPort for Fake {
                     ArtKind::Poster => "poster".to_string(),
                     ArtKind::Background => "background".to_string(),
                     ArtKind::Logo => "logo".to_string(),
+                    ArtKind::Trailer => {
+                        t.trailers.first().map_or_else(|| "trailer".to_string(), |id| format!("trailer-{id}"))
+                    }
                     ArtKind::Thumbnail(e) => format!("s{}e{}", e.season, e.episode),
                 };
                 Url::parse(&format!("https://pictures.test/{id}/{kind}.jpg")).expect("fake picture URLs are valid")

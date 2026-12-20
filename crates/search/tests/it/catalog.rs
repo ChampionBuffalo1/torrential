@@ -153,6 +153,7 @@ fn recorded(base: &str) -> Vec<(&'static str, Reply)> {
             "/catalog/series/top/search=big%20buck%20bunny.json",
             answer(base, "cinemeta/search-series-big-buck-bunny.json"),
         ),
+        ("/catalog/series/top/search=ronald", answer(base, "cinemeta/search-series-person.json")),
         ("/meta/movie/tt0063350.json", answer(base, "cinemeta/meta-movie-tt0063350.json")),
         ("/meta/series/tt0063350.json", answer(base, "cinemeta/meta-series-tt0063350.json")),
         ("/meta/movie/tt1727587.json", answer(base, "cinemeta/meta-movie-tt1727587.json")),
@@ -161,6 +162,15 @@ fn recorded(base: &str) -> Vec<(&'static str, Reply)> {
         ("/meta/movie/tt0903747.json", answer(base, "cinemeta/meta-movie-tt0903747.json")),
         ("/meta/movie/tt32547691.json", answer(base, "cinemeta/meta-movie-tt32547691.json")),
         ("/meta/series/tt32140872.json", answer(base, "cinemeta/meta-series-tt32140872.json")),
+        ("/meta/series/tt3006802.json", answer(base, "cinemeta/meta-series-tt3006802.json")),
+        ("/meta/series/tt0407362.json", answer(base, "cinemeta/meta-series-tt0407362.json")),
+        ("/meta/series/tt7772588.json", answer(base, "cinemeta/meta-series-tt7772588.json")),
+        ("/meta/series/tt0799862.json", answer(base, "cinemeta/meta-series-tt0799862.json")),
+        ("/meta/series/tt0840800.json", answer(base, "cinemeta/meta-series-tt0840800.json")),
+        ("/meta/series/tt1338724.json", answer(base, "cinemeta/meta-series-tt1338724.json")),
+        ("/meta/series/tt1334430.json", answer(base, "cinemeta/meta-series-tt1334430.json")),
+        ("/meta/series/tt44933696.json", answer(base, "cinemeta/meta-series-tt44933696.json")),
+        ("/meta/series/tt50276065.json", answer(base, "cinemeta/meta-series-tt50276065.json")),
         ("/images/poster/small/", ok(fixture(POSTER))),
         ("/amazon/images/", ok(fixture(POSTER))),
     ]
@@ -383,6 +393,62 @@ async fn a_film_details_carry_its_credits_release_awards_and_ids() {
 }
 
 #[tokio::test]
+async fn a_trailers_still_is_the_first_trailers_youtube_thumbnail() {
+    let server = Server::recorded().await;
+    let catalog = server.catalog(true, None);
+    let still = catalog.picture_address(&id("tt32547691"), ArtKind::Trailer).await.unwrap().unwrap();
+    assert_eq!(still.as_str(), "https://i.ytimg.com/vi/jjdOSchcobk/maxresdefault.jpg");
+}
+
+#[tokio::test]
+async fn by_person_lists_only_credited_non_short_series_in_cinemetas_order() {
+    let server = Server::recorded().await;
+    let found = server.catalog(true, None).by_person("Ronald D. Moore", &id("tt32140872")).await.unwrap();
+    assert_eq!(
+        listed(&found),
+        [
+            ("tt3006802", Kind::Series, "Outlander", Some(2014)),
+            ("tt0407362", Kind::Series, "Battlestar Galactica", Some(2004)),
+            ("tt7772588", Kind::Series, "For All Mankind", Some(2019)),
+            ("tt0799862", Kind::Series, "Caprica", Some(2009)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn by_person_lists_nothing_with_fewer_than_three_series() {
+    let server = Server::start(|base| {
+        let search = br#"{"metas":[
+            {"id":"tt3006802","type":"series","name":"Outlander","releaseInfo":"2014"},
+            {"id":"tt0407362","type":"series","name":"Battlestar Galactica","releaseInfo":"2004"}
+        ]}"#;
+        vec![
+            ("/catalog/series/top/search=ronald", ok(search.to_vec())),
+            ("/meta/series/tt3006802.json", answer(base, "cinemeta/meta-series-tt3006802.json")),
+            ("/meta/series/tt0407362.json", answer(base, "cinemeta/meta-series-tt0407362.json")),
+        ]
+    })
+    .await;
+    let found = server.catalog(true, None).by_person("Ronald D. Moore", &id("tt32140872")).await.unwrap();
+    assert_eq!(found, []);
+}
+
+#[tokio::test]
+async fn by_person_drops_a_hit_whose_details_fail_to_load() {
+    let server =
+        Server::start(|base| [vec![("/meta/series/tt0799862.json", status(503))], recorded(base)].concat()).await;
+    let found = server.catalog(true, None).by_person("Ronald D. Moore", &id("tt32140872")).await.unwrap();
+    assert_eq!(
+        listed(&found),
+        [
+            ("tt3006802", Kind::Series, "Outlander", Some(2014)),
+            ("tt0407362", Kind::Series, "Battlestar Galactica", Some(2004)),
+            ("tt7772588", Kind::Series, "For All Mankind", Some(2019)),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_series_details_carry_its_credits_status_country_trailer_and_ids() {
     let server = Server::recorded().await;
     let series = server.catalog(true, None).title(&id("tt32140872")).await.unwrap();
@@ -521,6 +587,7 @@ async fn turned_off_it_asks_no_one_and_answers_from_disk() {
         rating: None,
     };
     assert_eq!(offline.namesakes(&card).await.unwrap(), []);
+    assert_eq!(offline.by_person("Ronald D. Moore", &id("tt32140872")).await.unwrap(), []);
     assert_eq!(server.asked(), Vec::<String>::new());
 
     let online = server.catalog(true, Some(&dir)).title(&id(NOTLD)).await.unwrap();

@@ -41,6 +41,17 @@ pub async fn search(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     value(Found { titles: ctx.titles.catalog.search(words.trim()).await?, offline: false })
 }
 
+/// `GET /api/titles/by?name=&not=`: the series a credited creator made, other than `not`. With
+/// title lookups off in config.yaml it finds none, and says it is offline.
+pub async fn by_person(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
+    if !ctx.titles.catalog.online() {
+        return value(Found { titles: Vec::new(), offline: true });
+    }
+    let name = required(request, "name")?;
+    let not: TitleId = required(request, "not")?.parse()?;
+    value(Found { titles: ctx.titles.catalog.by_person(&name, &not).await?, offline: false })
+}
+
 /// What `GET /api/titles` answers.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "TitleSearch"))]
@@ -83,6 +94,7 @@ fn art_of(request: &Request) -> Result<(TitleId, ArtKind), Error> {
         "poster" => ArtKind::Poster,
         "background" => ArtKind::Background,
         "logo" => ArtKind::Logo,
+        "trailer" => ArtKind::Trailer,
         "thumbnail" => {
             let numbered = |name| {
                 number(request, name)?
@@ -93,7 +105,7 @@ fn art_of(request: &Request) -> Result<(TitleId, ArtKind), Error> {
         other => {
             return Err(Error::new(
                 ErrorCode::Usage,
-                format!("{other} is not a kind of picture: use poster, background, logo, or thumbnail"),
+                format!("{other} is not a kind of picture: use poster, background, logo, trailer, or thumbnail"),
             ));
         }
     };

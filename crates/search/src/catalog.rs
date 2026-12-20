@@ -18,17 +18,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use futures_util::stream::{self, StreamExt};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use torrential_core::metrics::{
     self, CacheKind, CacheOperation, CatalogAsset, CinemetaCatalog, CinemetaEndpoint, CinemetaOutcome, TitleArtKind,
-    TitleArtOutcome, TitleDetailsCacheEvent, TitleSearchOutcome, TitleSearchProvider, TitleSearchProviderOutcome,
+    TitleArtOutcome, TitleByPersonDroppedReason, TitleByPersonOutcome, TitleDetailsCacheEvent, TitleSearchOutcome,
+    TitleSearchProvider, TitleSearchProviderOutcome,
 };
 use torrential_core::title::normalized;
 use torrential_core::{ArtKind, Error, ErrorCode, Kind, TitleCard, TitleDetails, TitleId};
 use url::{Host, Origin, Url};
 
+use self::browse::CATALOG_CONCURRENCY;
 use self::cinemeta::Described;
 use crate::http::{BROWSER, FetchError, Http, endpoint};
 use crate::imdb;
@@ -47,9 +50,10 @@ const DETAILS_BUDGET: u64 = 32 << 20;
 const MISS_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const REDIRECTS: usize = 5;
 /// The hosts the catalogs' pictures are on: Cinemeta's under metahub.space, IMDb's under
-/// media-amazon.com, and image.tmdb.org, where Cinemeta's episode pictures redirect. A host
-/// matches an entry that it is or ends with after a dot. Checked live on 2026-11-13.
-const PICTURE_HOSTS: &[&str] = &["metahub.space", "media-amazon.com", "image.tmdb.org"];
+/// media-amazon.com, image.tmdb.org, where Cinemeta's episode pictures redirect, and YouTube's
+/// trailer stills under ytimg.com. A host matches an entry that it is or ends with after a dot.
+/// The first three were checked live on 2026-11-13.
+const PICTURE_HOSTS: &[&str] = &["metahub.space", "media-amazon.com", "image.tmdb.org", "ytimg.com"];
 /// The hosts the catalog listings may be fetched from, besides the mirror.
 const CATALOG_HOSTS: &[&str] = &["v3-cinemeta.strem.io", "cinemeta-catalogs.strem.io"];
 /// Titles remembered from searches. Past this many the memory starts over.
@@ -130,6 +134,7 @@ impl Lack {
             ArtKind::Poster => "poster".to_string(),
             ArtKind::Background => "background".to_string(),
             ArtKind::Logo => "logo".to_string(),
+            ArtKind::Trailer => "trailer still".to_string(),
             ArtKind::Thumbnail(e) => format!("season {} episode {} picture", e.season, e.episode),
         };
         let message = match self {
@@ -339,6 +344,76 @@ impl Catalog {
         Ok(cards)
     }
 
+    /// The series `name` is credited on as a writer or director, other than `not`, at most ten, in
+    /// Cinemeta's order. Shorts are left out, and fewer than three are not listed. Empty when
+    /// turned off.
+    pub async fn by_person(&self, name: &str, not: &TitleId) -> Result<Vec<TitleCard>, Error> {
+        let started = Instant::now();
+        if !self.online {
+            metrics::title_by_person_duration(TitleByPersonOutcome::Empty, started.elapsed().as_secs_f64());
+            return Ok(Vec::new());
+        }
+        let deadline = Instant::now() + LOOKUP_WITHIN;
+        let hits = match self.listing(Kind::Series, name, deadline).await {
+            Ok(hits) => hits,
+            Err(error) => {
+                metrics::title_by_person_duration(TitleByPersonOutcome::Failed, started.elapsed().as_secs_f64());
+                return Err(failed("search Cinemeta", error));
+            }
+        };
+        let mut candidates = Vec::new();
+        for listed in hits {
+            if listed.card.id == *not {
+                metrics::title_by_person_dropped(TitleByPersonDroppedReason::SelfTitle);
+            } else {
+                candidates.push(listed.card.id);
+            }
+        }
+        let loaded = stream::iter(candidates.into_iter().map(|id| async move {
+            match self.kept_title(&id).await {
+                Some(details) => Some(details),
+                None => match tokio::time::timeout_at(deadline, self.title(&id)).await {
+                    Ok(Ok(details)) => Some(details),
+                    Ok(Err(_)) | Err(_) => None,
+                },
+            }
+        }))
+        .buffered(CATALOG_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+        let mut partial = false;
+        let mut kept = Vec::new();
+        for details in loaded {
+            let Some(details) = details else {
+                partial = true;
+                metrics::title_by_person_dropped(TitleByPersonDroppedReason::LoadFailed);
+                continue;
+            };
+            if !details.writers.iter().any(|writer| writer == name)
+                && !details.directors.iter().any(|director| director == name)
+            {
+                metrics::title_by_person_dropped(TitleByPersonDroppedReason::NotCredited);
+            } else if details.genres.iter().any(|genre| genre == "Short") {
+                metrics::title_by_person_dropped(TitleByPersonDroppedReason::Short);
+            } else {
+                kept.push(details.card);
+            }
+        }
+        kept.truncate(10);
+        if kept.len() < 3 {
+            kept.clear();
+        }
+        let outcome = if partial {
+            TitleByPersonOutcome::Partial
+        } else if kept.is_empty() {
+            TitleByPersonOutcome::Empty
+        } else {
+            TitleByPersonOutcome::Ok
+        };
+        metrics::title_by_person_duration(outcome, started.elapsed().as_secs_f64());
+        Ok(kept)
+    }
+
     /// From disk while fresh, a film for 30 days and a series for 1 day. A stale copy answers
     /// when Cinemeta does not. Turned off, only a kept copy answers.
     pub async fn title(&self, id: &TitleId) -> Result<TitleDetails, Error> {
@@ -361,7 +436,22 @@ impl Catalog {
     }
 
     async fn art_picture(&self, id: &TitleId, kind: ArtKind, outcome: &mut TitleArtOutcome) -> Result<Picture, Error> {
-        let name = picture_name(id, kind);
+        let resolved = if kind == ArtKind::Trailer {
+            match self.picture_address(id, kind).await {
+                Ok(address) => Some(address),
+                Err(error) => {
+                    *outcome = if error.code == ErrorCode::Usage {
+                        TitleArtOutcome::MissNotConfigured
+                    } else {
+                        TitleArtOutcome::FetchFailed
+                    };
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        let name = picture_name(id, kind, resolved.as_ref().and_then(|address| address.as_ref()));
         if let Some(kept) = self.store.get(&name).await {
             if let Some(format) = ImageFormat::of(&kept.bytes) {
                 self.store.touch(&name).await;
@@ -382,7 +472,11 @@ impl Catalog {
             return Err(turned_off(&format!("the picture for {id} is not kept on this machine")));
         }
         let remembered = self.remembered_address(id, kind).is_some();
-        let lack = match self.picture_address(id, kind).await {
+        let address = match resolved {
+            Some(address) => Ok(address),
+            None => self.picture_address(id, kind).await,
+        };
+        let lack = match address {
             Ok(None) => Lack::Unnamed,
             Ok(Some(url)) if !self.picture_from.allows(&url) => Lack::Elsewhere,
             Ok(Some(url)) => match self.pictures.get(&url, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await {
@@ -722,6 +816,7 @@ fn art_kind(kind: ArtKind) -> TitleArtKind {
         ArtKind::Poster => TitleArtKind::Poster,
         ArtKind::Background => TitleArtKind::Background,
         ArtKind::Logo => TitleArtKind::Logo,
+        ArtKind::Trailer => TitleArtKind::Trailer,
         ArtKind::Thumbnail(_) => TitleArtKind::Thumbnail,
     }
 }
@@ -808,14 +903,23 @@ fn details_name(id: &TitleId) -> String {
     format!("{}/{id}.json", store::TITLES)
 }
 
-fn picture_name(id: &TitleId, kind: ArtKind) -> String {
+fn picture_name(id: &TitleId, kind: ArtKind, trailer: Option<&Url>) -> String {
     let kind = match kind {
         ArtKind::Poster => "poster".to_string(),
         ArtKind::Background => "background".to_string(),
         ArtKind::Logo => "logo".to_string(),
+        ArtKind::Trailer => match trailer.and_then(trailer_id) {
+            Some(id) => format!("trailer-{id}"),
+            None => "trailer".to_string(),
+        },
         ArtKind::Thumbnail(e) => format!("s{}e{}", e.season, e.episode),
     };
     format!("{}/{id}.{kind}", store::PICTURES)
+}
+
+/// The YouTube video ID of a trailer still's address.
+fn trailer_id(url: &Url) -> Option<&str> {
+    url.path().strip_prefix("/vi/")?.strip_suffix("/maxresdefault.jpg")
 }
 
 fn turned_off(why: &str) -> Error {
