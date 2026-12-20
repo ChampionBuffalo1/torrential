@@ -73,7 +73,7 @@ function SeeMore({ type }: { type: "movies" | "shows" }) {
   return (
     <Link
       href={explorePath({ ...DEFAULT_EXPLORE, type })}
-      className="inline-flex min-h-11 items-center gap-0.5 text-sm font-medium text-soft hover:text-ink tv:hidden sm:gap-1 sm:rounded-[0.625rem] sm:bg-raised sm:pr-2.5 sm:pl-3.5 sm:font-semibold sm:text-ink sm:inset-ring sm:inset-ring-rule sm:hover:bg-white/8 pointer-fine:sm:h-10 pointer-fine:sm:min-h-0"
+      className="relative hit-area inline-flex min-h-11 items-center gap-0.5 text-sm font-medium text-soft hover:text-ink tv:hidden sm:h-10 sm:min-h-0 sm:gap-1 sm:rounded-[0.625rem] sm:bg-raised sm:pr-2.5 sm:pl-3.5 sm:font-semibold sm:text-ink sm:inset-ring sm:inset-ring-rule sm:hover:bg-white/8"
     >
       See more
       <ChevronRightIcon aria-hidden="true" className="size-4" />
