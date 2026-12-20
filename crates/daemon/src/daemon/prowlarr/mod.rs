@@ -15,6 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use torrential_core::Error;
 use torrential_core::indexer::ApiKey;
+use torrential_core::metrics::{self, IndexerOperation, IndexerOutcome};
 use torrential_search::{Privacy, SearchConfig, TorznabConfig};
 use url::Url;
 
@@ -428,16 +429,52 @@ fn prowlarr_root(base_url: &str) -> Option<Url> {
 }
 
 async fn lookup_privacy(http: &reqwest::Client, base_url: &str, api_key: Option<&str>, id: i64) -> Option<Privacy> {
-    let root = prowlarr_root(base_url)?;
+    let record = |outcome| metrics::indexer_probe(IndexerOperation::PrivacyLookup, outcome);
+    let Some(root) = prowlarr_root(base_url) else {
+        record(IndexerOutcome::Error);
+        return None;
+    };
     let url = format!("{}/api/v1/indexer/{id}", root.as_str().trim_end_matches('/'));
     let mut request = http.get(url).timeout(LOOKUP_WITHIN);
     if let Some(key) = api_key.filter(|key| !key.is_empty()) {
         request = request.header("X-Api-Key", key);
     }
-    let response = request.send().await.ok()?.error_for_status().ok()?;
-    let body = response.bytes().await.ok()?;
-    let value: Value = serde_json::from_slice(&body).ok()?;
-    privacy_of(value.get("privacy")?.as_str()?)
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            record(if error.is_timeout() { IndexerOutcome::Timeout } else { IndexerOutcome::Error });
+            return None;
+        }
+    };
+    let status = response.status();
+    if matches!(status.as_u16(), 401 | 403) {
+        record(IndexerOutcome::Refused);
+        return None;
+    }
+    if !status.is_success() {
+        record(IndexerOutcome::Error);
+        return None;
+    }
+    let body = match response.bytes().await {
+        Ok(body) => body,
+        Err(error) => {
+            record(if error.is_timeout() { IndexerOutcome::Timeout } else { IndexerOutcome::Error });
+            return None;
+        }
+    };
+    let privacy = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|value| value.get("privacy").and_then(Value::as_str).and_then(privacy_of));
+    match privacy {
+        Some(privacy) => {
+            record(IndexerOutcome::Ok);
+            Some(privacy)
+        }
+        None => {
+            record(IndexerOutcome::Fails);
+            None
+        }
+    }
 }
 
 const LOOKUP_WITHIN: Duration = Duration::from_secs(10);
