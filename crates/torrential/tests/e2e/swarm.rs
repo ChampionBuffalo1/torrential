@@ -404,7 +404,7 @@ fn a_paused_download_keeps_its_file_progress_across_an_engine_restart() {
 fn a_killed_engine_resumes_by_itself_without_downloading_verified_pieces_again() {
     let fixture = Fixture::new("big", &BIG, 5);
     let seeder = Seeder::start(&fixture, SLOW);
-    let home = Home::seeded_by(&[&seeder]);
+    let mut home = Home::seeded_by(&[&seeder]);
     home.get(&fixture.torrent_file(), &[]);
     let job = home.until(&fixture.id(), "a third is verified", |j| verified(j) >= fixture.total() / 3);
     let before_kill = verified(&job);
