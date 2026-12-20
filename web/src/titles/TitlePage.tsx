@@ -215,16 +215,24 @@ function CreatorRail({ page, writer }: { page: Title; writer: string }) {
   if (problem) return null;
   const title = `More from ${writer}`;
   const subtitle = `${page.writers.length > 1 ? "Co-creator" : "Creator"} of ${page.name}`;
-  if (value === null) return <RelatedRail title={title} subtitle={subtitle} cards={null} />;
-  return <RelatedRail title={title} subtitle={subtitle} cards={value.offline ? [] : value.titles} />;
+  if (value === null) {
+    return (
+      <div className="pt-2">
+        <RelatedRail title={title} subtitle={subtitle} cards={null} />
+      </div>
+    );
+  }
+  const cards = value.offline ? [] : value.titles;
+  if (cards.length === 0) return null;
+  return (
+    <div className="pt-2">
+      <RelatedRail title={title} subtitle={subtitle} cards={cards} />
+    </div>
+  );
 }
 
 function SeriesRail({ page }: { page: Title }) {
-  const linkMode = useLinkMode();
-  const catalog = useCatalog();
-  const { link } = useJobs();
-  const offline = link === "lost";
-  const enabled = !linkMode && !offline && catalog.online === true;
+  const enabled = useCatalogEnabled();
   const writer = page.writers[0];
   if (!enabled || !writer) return null;
   return <CreatorRail key={`${page.id}:${writer}`} page={page} writer={writer} />;
@@ -262,16 +270,19 @@ function SeriesRow({
     {
       label: "Premiered",
       value: page.released !== null ? day(page.released) : null,
+      numeric: true,
     },
     { label: "Aired", value: cadence(page) ?? "" },
-    { label: "Episodes", value: episodeTotal(page) },
+    { label: "Episodes", value: episodeTotal(page), numeric: true },
     { label: placesLabel(page.country_names), value: page.country_names.join(", ") },
   ];
   return (
     <div className="flex flex-wrap items-start gap-x-14 gap-y-12">
-      <div className="min-w-0 flex-[999_1_35rem]">
-        <Episodes page={page} season={shownSeason ?? 0} next={next} onSeason={onSeason} />
-      </div>
+      {shownSeason !== null && (
+        <div className="min-w-0 flex-[999_1_35rem]">
+          <Episodes page={page} season={shownSeason} next={next} onSeason={onSeason} />
+        </div>
+      )}
       <aside
         aria-label="About the series"
         className="flex max-w-[22.5rem] min-w-0 flex-[1_1_20rem] flex-col gap-7 pt-[58px]"
@@ -385,9 +396,7 @@ function Details({
       {page.kind === "series" && (
         <>
           <SeriesRow page={page} shownSeason={shownSeason} next={primary?.video ?? null} onSeason={onSeason} />
-          <div className="pt-2">
-            <SeriesRail page={page} />
-          </div>
+          <SeriesRail page={page} />
         </>
       )}
     </main>

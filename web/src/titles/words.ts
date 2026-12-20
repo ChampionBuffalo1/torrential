@@ -41,7 +41,6 @@ function utcYear(unixSeconds: number): number {
   return new Date(unixSeconds * 1000).getUTCFullYear();
 }
 
-/** The regular seasons that list at least one episode. */
 function regularSeasons(page: Pick<TitlePage, "seasons">): Season[] {
   return page.seasons.filter((season) => season.number > 0 && season.episodes.length > 0);
 }
@@ -50,7 +49,6 @@ function seasonEpisodes(page: Pick<TitlePage, "seasons">, number: number): Episo
   return page.seasons.find((season) => season.number === number)?.episodes ?? [];
 }
 
-/** Every listed episode of the season has aired, and no announced episode can still join it. */
 function seasonDone(page: SeriesPage, number: number, now: number): boolean {
   if (number <= 0) return false;
   const episodes = seasonEpisodes(page, number);
