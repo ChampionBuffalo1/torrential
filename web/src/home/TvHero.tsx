@@ -7,12 +7,13 @@ import { continueLeft } from "./ContinueWatching";
 /** The full-width backdrop behind the TV home hero. */
 export function TvBackdrop({ item }: { item: Continue }) {
   return (
-    <div aria-hidden="true" className="absolute inset-x-0 top-0 -z-10 h-[30rem] overflow-hidden">
+    <div aria-hidden="true" className="absolute inset-x-0 top-0 -z-10 h-[30rem] overflow-hidden bg-raised">
       <Picture
         src={artUrl(item.title.id, "background")}
         alt=""
         className="size-full object-cover"
         fallback={<Blank kind={item.title.kind} />}
+        priority
       />
       <div className="absolute inset-0 bg-linear-to-r from-paper/97 via-paper/70 via-38% to-transparent to-70%" />
       <div className="absolute inset-0 bg-linear-to-t from-paper from-0% to-transparent to-40%" />
