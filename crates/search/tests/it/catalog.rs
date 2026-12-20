@@ -418,6 +418,19 @@ async fn a_kept_trailer_still_is_read_from_disk_under_its_youtube_id() {
 }
 
 #[tokio::test]
+async fn a_cached_trailer_still_answers_before_its_details_are_kept() {
+    let server = Server::recorded().await;
+    let dir = scratch_dir("trailer-cached");
+    let poster = fixture(POSTER);
+    std::fs::create_dir_all(dir.join("pictures")).unwrap();
+    std::fs::write(dir.join("pictures/tt32547691.trailer-jjdOSchcobk"), &poster).unwrap();
+    let picture = server.catalog(true, Some(&dir)).art(&id("tt32547691"), ArtKind::Trailer).await.unwrap();
+    assert_eq!((picture.bytes.as_slice(), picture.format), (poster.as_slice(), ImageFormat::Jpeg));
+    assert_eq!(server.asked(), ["/meta/series/tt32547691.json", "/meta/movie/tt32547691.json"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn an_offline_trailer_still_with_no_kept_copy_is_an_offline_miss() {
     let server = Server::recorded().await;
     let error = server.catalog(false, None).art(&id("tt32547691"), ArtKind::Trailer).await.unwrap_err();
