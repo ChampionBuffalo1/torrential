@@ -354,8 +354,9 @@ impl Catalog {
                     continue;
                 }
                 let Some(page) = loaded[index].clone() else { continue };
+                let has_more = page.more_follows();
                 if (streams[index].offset as usize) >= page.items.len() {
-                    advance_stream(&mut streams[index], page.has_more, &plan);
+                    advance_stream(&mut streams[index], has_more, &plan);
                     loaded[index] = None;
                     consumed = true;
                     continue;
@@ -363,12 +364,12 @@ impl Catalog {
                 let row = page.items[streams[index].offset as usize].clone();
                 let source_year = streams[index].year;
                 let full_page_from_start =
-                    streams[index].offset == 0 && page.has_more && page.items.len() == SOURCE_PAGE as usize;
+                    streams[index].offset == 0 && has_more && page.items.len() == SOURCE_PAGE as usize;
                 streams[index].offset += 1;
                 scanned_rows += 1;
                 consumed = true;
                 if (streams[index].offset as usize) >= page.items.len() {
-                    advance_stream(&mut streams[index], page.has_more, &plan);
+                    advance_stream(&mut streams[index], has_more, &plan);
                     loaded[index] = None;
                 }
                 let matched = matches(&plan, streams[index].kind, &row, source_year);
