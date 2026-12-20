@@ -1,8 +1,12 @@
+import { useState } from "react";
 import { useCatalog, retryCatalog } from "../lib/catalog";
+import { isTv } from "../lib/tv";
 import { navigate } from "../router";
 import { Header } from "../ui/Header";
 import { ExploreFilters } from "./ExploreFilters";
 import { ExploreGrid } from "./ExploreGrid";
+import { ExploreTv } from "./ExploreTv";
+import { FilterSheet } from "./FilterSheet";
 import { GenreBrowse } from "./GenreBrowse";
 import { equalExplore, type ExploreFilter, explorePath, patchExplore } from "./query";
 import { useExplore } from "./useExplore";
@@ -55,6 +59,7 @@ export function ExplorePage({ filter }: { filter: ExploreFilter }) {
   const years = catalog.options?.years.length ? catalog.options.years : fallbackYears();
   const enabled = catalog.online !== false;
   const { state, loadMore, retry: retryExplore, retryMore } = useExplore(filter, { enabled });
+  const [sheetOpen, setSheetOpen] = useState(false);
   const lookupsOff = catalog.online === false || state.offline;
 
   const apply = (next: ExploreFilter) => {
@@ -66,25 +71,65 @@ export function ExplorePage({ filter }: { filter: ExploreFilter }) {
     if (catalog.status === "failed") void retryCatalog();
   };
 
+  if (isTv()) {
+    return (
+      <ExploreTv
+        filter={filter}
+        years={years}
+        state={state}
+        lookupsOff={lookupsOff}
+        onChange={change}
+        onApply={apply}
+        onRetry={retry}
+        onRetryMore={retryMore}
+        loadMore={loadMore}
+      />
+    );
+  }
+
   return (
     <div className="min-h-dvh">
       <Header current="explore" />
       {lookupsOff ? (
         <LookupsOff />
       ) : (
-        <main className="shell flex flex-col gap-4 pt-[18px] pb-[18px] sm:gap-7 sm:pt-[34px] sm:pb-[72px]">
-          <GenreBrowse filter={filter} onChange={change} />
-          <ExploreFilters filter={filter} years={years} onChange={change} onApply={apply} onOpenFilters={() => {}} />
-          <h2 className="hidden text-[19px] font-semibold text-ink sm:block">{exploreHeading(filter)}</h2>
-          <ExploreGrid
+        <>
+          <div
+            className={sheetOpen ? "opacity-35" : ""}
+            aria-hidden={sheetOpen || undefined}
+            inert={sheetOpen || undefined}
+          >
+            <main className="shell flex flex-col gap-4 pt-[18px] pb-[18px] sm:gap-7 sm:pt-[34px] sm:pb-[72px]">
+              <GenreBrowse filter={filter} onChange={change} />
+              <ExploreFilters
+                filter={filter}
+                years={years}
+                onChange={change}
+                onApply={apply}
+                onOpenFilters={() => setSheetOpen(true)}
+              />
+              <h2 className="hidden text-[19px] font-semibold text-ink sm:block">{exploreHeading(filter)}</h2>
+              <ExploreGrid
+                filter={filter}
+                state={state}
+                loadMore={loadMore}
+                retry={retry}
+                retryMore={retryMore}
+                onApply={apply}
+              />
+            </main>
+          </div>
+          <FilterSheet
+            open={sheetOpen}
             filter={filter}
-            state={state}
-            loadMore={loadMore}
-            retry={retry}
-            retryMore={retryMore}
-            onApply={apply}
+            years={years}
+            onClose={() => setSheetOpen(false)}
+            onApply={(next) => {
+              setSheetOpen(false);
+              apply(next);
+            }}
           />
-        </main>
+        </>
       )}
     </div>
   );
