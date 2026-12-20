@@ -1,8 +1,8 @@
 import type { CatalogSort, CatalogType } from "../api";
 import { FilterChip } from "../ui/FilterChip";
-import { FilterMenu, type FilterMenuOption } from "../ui/FilterMenu";
+import { FilterMenu, type FilterMenuGroup, type FilterMenuOption } from "../ui/FilterMenu";
 import { SegmentedControl, type SegmentedOption } from "../ui/SegmentedControl";
-import { activeChips, DEFAULT_EXPLORE, type ExploreFilter, GENRES } from "./query";
+import { activeChips, DEFAULT_EXPLORE, type ExploreFilter, GENRES, groupYearsByDecade } from "./query";
 
 const TYPE_OPTIONS: readonly SegmentedOption<CatalogType>[] = [
   { value: "all", label: "All" },
@@ -33,6 +33,8 @@ const GENRE_OPTIONS: readonly FilterMenuOption<string>[] = [
   { value: "", label: "Any genre" },
   ...GENRES.map((genre) => ({ value: genre, label: genre })),
 ];
+
+const ANY_YEAR_OPTIONS: readonly FilterMenuOption<string>[] = [{ value: "", label: "Any year" }];
 
 function FilterLinesIcon() {
   return (
@@ -79,10 +81,10 @@ export function ExploreFilters({
   onOpenFilters: () => void;
 }) {
   const chips = activeChips(filter);
-  const yearOptions: FilterMenuOption<string>[] = [
-    { value: "", label: "Any year" },
-    ...years.map((year) => ({ value: String(year), label: String(year) })),
-  ];
+  const yearGroups: FilterMenuGroup<string>[] = groupYearsByDecade(years).map((group) => ({
+    label: group.label,
+    options: group.years.map((year) => ({ value: String(year), label: String(year) })),
+  }));
 
   return (
     <>
@@ -117,9 +119,13 @@ export function ExploreFilters({
             valueLabel={filter.year !== null ? String(filter.year) : "Any year"}
             active={filter.year !== null}
             placeholder={filter.year === null}
-            options={yearOptions}
+            header="Release year"
+            options={ANY_YEAR_OPTIONS}
+            groups={yearGroups}
             value={filter.year !== null ? String(filter.year) : ""}
             onChange={(year) => onChange({ year: year === "" ? null : Number(year) })}
+            columns={4}
+            marker="none"
             className="min-w-[140px]"
           />
           <FilterMenu

@@ -83,6 +83,24 @@ export function explorePath(filter: ExploreFilter): string {
   return search ? `/explore?${search}` : "/explore";
 }
 
+export interface YearGroup {
+  label: string;
+  years: number[];
+}
+
+/** Years newest first, grouped into labelled decades such as `2020s`. */
+export function groupYearsByDecade(years: readonly number[]): YearGroup[] {
+  const sorted = [...new Set(years)].sort((a, b) => b - a);
+  const groups: YearGroup[] = [];
+  for (const year of sorted) {
+    const label = `${Math.floor(year / 10) * 10}s`;
+    const last = groups[groups.length - 1];
+    if (last?.label === label) last.years.push(year);
+    else groups.push({ label, years: [year] });
+  }
+  return groups;
+}
+
 /** `filter` with `change` applied. Clear a filter with `null`; a missing key leaves it as it was. */
 export function patchExplore(filter: ExploreFilter, change: Partial<ExploreFilter>): ExploreFilter {
   return {

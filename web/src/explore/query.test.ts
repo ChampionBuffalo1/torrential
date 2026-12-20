@@ -8,6 +8,7 @@ import {
   explorePath,
   exploreSearch,
   GENRES,
+  groupYearsByDecade,
   parseExploreSearch,
   patchExplore,
   pickGenreArt,
@@ -51,6 +52,15 @@ test("the defaults name the bare explore page and the top genres keep their orde
     "War",
     "Western",
   ]);
+});
+
+test("years group into labelled decades newest first", () => {
+  expect(groupYearsByDecade([2026, 2019, 2025, 2020, 1920, 2019])).toEqual([
+    { label: "2020s", years: [2026, 2025, 2020] },
+    { label: "2010s", years: [2019] },
+    { label: "1920s", years: [1920] },
+  ]);
+  expect(groupYearsByDecade([])).toEqual([]);
 });
 
 test("the top genres rank approved genres by count, break ties by approved order, and fall back when sparse", () => {
