@@ -16,7 +16,9 @@ use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{oneshot, watch};
 use torrential_core::filetype::FileType;
-use torrential_core::metrics::{self, HttpMethod, HttpRouteClass, HttpStatusClass};
+use torrential_core::metrics::{
+    self, AuthEvent, HttpAcceptErrorKind, HttpMethod, HttpRefusalReason, HttpRouteClass, HttpStatusClass,
+};
 use torrential_core::{ErrorCode, TorrentId};
 
 use super::cast::{Dlna, HELLO};
@@ -232,6 +234,7 @@ pub async fn accept(ctx: Arc<Ctx>, mut listener: tokio::net::TcpListener, mut re
                 Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset) => {}
                 // Out of file descriptors or memory, which connections give back as they end.
                 Err(e) => {
+                    metrics::http_accept_error(HttpAcceptErrorKind::Accept);
                     log(&format!("cannot take a connection: {e}"));
                     tokio::time::sleep(BACKOFF).await;
                 }
@@ -269,7 +272,10 @@ async fn accept_on(listener: &Option<tokio::net::TcpListener>) -> io::Result<(Tc
 
 /// Serves one connection in a task of its own.
 fn spawn(ctx: &Arc<Ctx>, strangers: &Arc<Strangers>, stream: TcpStream, remote: SocketAddr) {
-    let Ok(local) = stream.local_addr() else { return };
+    let Ok(local) = stream.local_addr() else {
+        metrics::http_accept_error(HttpAcceptErrorKind::SpawnLocalAddr);
+        return;
+    };
     let peer = Peer::of(local, remote);
     let stranger = match peer {
         Peer::Loopback => None,
@@ -278,6 +284,7 @@ fn spawn(ctx: &Arc<Ctx>, strangers: &Arc<Strangers>, stream: TcpStream, remote: 
     };
     let ctx = ctx.clone();
     tokio::spawn(async move {
+        let _open = OpenConnection::open();
         let _ = stream.set_nodelay(true);
         let (rd, wr) = stream.into_split();
         let connection = |stranger| Connection {
@@ -301,6 +308,21 @@ fn spawn(ctx: &Arc<Ctx>, strangers: &Arc<Strangers>, stream: TcpStream, remote: 
             },
         }
     });
+}
+
+struct OpenConnection;
+
+impl OpenConnection {
+    fn open() -> Self {
+        metrics::http_connection(1);
+        Self
+    }
+}
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        metrics::http_connection(-1);
+    }
 }
 
 /// The connections from the network that no request has shown a session's cookie or a cast grant
@@ -343,6 +365,7 @@ impl Strangers {
             (connections.len() >= STRANGERS).then_some(0)
         };
         if let Some(waiting) = oldest.and_then(|at| connections.remove(at)) {
+            metrics::http_refusal(HttpRefusalReason::StrangerEvicted);
             let _ = waiting.close.send(());
         }
         let (close, closed) = oneshot::channel();
@@ -555,6 +578,7 @@ impl Connection<'_> {
             let keep_alive = match self.read_head(by).await? {
                 None => return Ok(()),
                 Some(Head::Refused(status)) => {
+                    metrics::http_refusal(HttpRefusalReason::BadHead);
                     self.begin_exchange(HttpMethod::Other, HttpRouteClass::Other);
                     self.empty(status, "", false).await?
                 }
@@ -568,6 +592,7 @@ impl Connection<'_> {
                     // No token from an address that offered too many that opened nothing is checked.
                     let keyed = request.bearer.is_some() || request.api_key.is_some();
                     if (offered || keyed) && ctx.gate.spent(peer.ip(), now) {
+                        metrics::http_refusal(HttpRefusalReason::TooManyRequests);
                         self.empty("429 Too Many Requests", "Retry-After: 60\r\n", false).await?;
                         self.linger(request.length).await;
                         return Ok(());
@@ -577,6 +602,7 @@ impl Connection<'_> {
                     let most =
                         if request.path == wire::PATH && ask_now(&request).is_ok() { MAX_FRAME } else { MAX_BODY };
                     if request.length > most {
+                        metrics::http_refusal(HttpRefusalReason::BodyTooLarge);
                         self.empty("413 Content Too Large", "", false).await?;
                         self.linger(request.length).await;
                         return Ok(());
@@ -714,16 +740,27 @@ impl Connection<'_> {
 
     async fn refuse(&mut self, refusal: Refusal) -> io::Result<()> {
         let (status, text) = match refusal {
-            Refusal::Forbidden => return self.empty("403 Forbidden", "", false).await.map(drop),
+            Refusal::Forbidden => {
+                metrics::http_refusal(HttpRefusalReason::Forbidden);
+                return self.empty("403 Forbidden", "", false).await.map(drop);
+            }
             Refusal::Unauthorized => {
+                metrics::http_refusal(HttpRefusalReason::Unauthorized);
                 return self.empty("401 Unauthorized", "WWW-Authenticate: Bearer\r\n", false).await.map(drop);
             }
-            Refusal::Elsewhere(address) => (
-                "403 Forbidden",
-                format!("torrential answers only at its own address, so open {address} on this device instead.\n"),
-            ),
-            Refusal::CastEnded => ("404 Not Found", "This cast has ended, so press Play on TV again.\n".to_string()),
+            Refusal::Elsewhere(address) => {
+                metrics::http_refusal(HttpRefusalReason::Elsewhere);
+                (
+                    "403 Forbidden",
+                    format!("torrential answers only at its own address, so open {address} on this device instead.\n"),
+                )
+            }
+            Refusal::CastEnded => {
+                metrics::http_refusal(HttpRefusalReason::CastEnded);
+                ("404 Not Found", "This cast has ended, so press Play on TV again.\n".to_string())
+            }
             Refusal::Moved(location) => {
+                metrics::http_refusal(HttpRefusalReason::Moved);
                 return self
                     .empty("307 Temporary Redirect", &format!("Location: {location}\r\n"), false)
                     .await
@@ -1167,6 +1204,7 @@ fn ask(peer: Peer, request: &Request, ctx: &Ctx, now: i64) -> Result<Asker, Refu
     let session = token.and_then(|token| match ctx.accounts.session(token, peer.ip(), now) {
         Ok(session) => session,
         Err(e) => {
+            metrics::auth_event(AuthEvent::SessionLookupError);
             log(&format!("cannot look up a session: {}", e.message));
             None
         }
@@ -1277,7 +1315,7 @@ fn metric_method(method: Method) -> HttpMethod {
     }
 }
 
-fn classify_route(path: &str) -> HttpRouteClass {
+pub(crate) fn classify_route(path: &str) -> HttpRouteClass {
     if path == HELLO {
         return HttpRouteClass::CastHello;
     }
@@ -1301,6 +1339,13 @@ fn classify_route(path: &str) -> HttpRouteClass {
                 "explore" => HttpRouteClass::Explore,
                 "explore/options" => HttpRouteClass::ExploreOptions,
                 "home/trending" => HttpRouteClass::HomeTrending,
+                "titles" => HttpRouteClass::TitleSearch,
+                "thumbnail" => HttpRouteClass::Thumbnail,
+                "media" => HttpRouteClass::Media,
+                "segments" => HttpRouteClass::Segments,
+                "storage" => HttpRouteClass::Storage,
+                rest if rest.starts_with("admin/") => HttpRouteClass::Admin,
+                rest if rest == "cast" || rest.starts_with("cast/") || rest == "tvs" => HttpRouteClass::CastApi,
                 rest if rest == "title" || rest.starts_with("title/") => HttpRouteClass::Title,
                 rest if rest == "subtitles" || rest.starts_with("subtitles/") => HttpRouteClass::Subtitles,
                 _ => HttpRouteClass::Api,

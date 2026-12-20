@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use torrential_core::Error;
+use torrential_core::metrics::{self, UpdateEvent};
 
 use super::ctx::Ctx;
 use super::owner;
@@ -106,10 +107,15 @@ pub async fn watch(env: Env, paths: Paths, board: &Board) -> Version {
                 HOUR
             }
             Ok(policy) => {
-                if Checked::read(&paths).next_check() <= now
-                    && let Err(e) = check(&releases, &paths, now).await
-                {
-                    log(&format!("update check failed: {}", e.message));
+                if Checked::read(&paths).next_check() <= now {
+                    match check(&releases, &paths, now).await {
+                        Ok(latest) => {
+                            if latest.newer_than(&current) {
+                                metrics::update_event(UpdateEvent::Available);
+                            }
+                        }
+                        Err(e) => log(&format!("update check failed: {}", e.message)),
+                    }
                 }
                 let checked = Checked::read(&paths);
                 if policy == Policy::Auto
@@ -144,6 +150,7 @@ pub async fn watch(env: Env, paths: Paths, board: &Board) -> Version {
                             checked.write(&paths);
                         }
                         Err(e) => {
+                            metrics::update_event(UpdateEvent::InstallFailed);
                             log(&format!("update failed: {}", e.message));
                             let mut checked = Checked::read(&paths);
                             checked.install_failed_at = Some(now);
@@ -179,12 +186,14 @@ async fn switch(ctx: &Ctx, to: Version, service: bool) {
     }
     loop {
         if ctx.playing.any() {
+            metrics::update_event(UpdateEvent::SwitchWaiting);
             log(&format!("torrential {to} starts when nothing is playing"));
             ctx.news.post(Some(News::Waiting { latest: to }));
         }
         match stop_for_next(ctx, ctx.playing.close().await).await {
             Ok(()) => return,
             Err(e) => {
+                metrics::update_event(UpdateEvent::SwitchWaiting);
                 log(&format!("torrential {to} waits: {}", e.message));
                 tokio::time::sleep(SWITCH_RETRY).await;
             }
@@ -198,6 +207,7 @@ pub async fn stop_for_next(ctx: &Ctx, closed: Closed) -> Result<(), Error> {
     let stopped = ctx.owner.ask(|reply| owner::Command::Restart { reply }).await;
     if stopped.is_ok() {
         closed.keep();
+        metrics::update_event(UpdateEvent::Switched);
     }
     stopped
 }

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::oneshot;
+use torrential_core::metrics::{self, DiskKind, PlaysEvictionReason};
 use torrential_core::protocol::{Change, ChangeResult, Kept};
 use torrential_core::{Error, TorrentId};
 
@@ -428,8 +429,14 @@ impl Owner {
             }),
             Home::Folder => None,
         });
-        let plays = plays.collect();
-        let free = self.space(&self.config.plays.root).map(|space| space.free.saturating_sub(reserve(space.total)));
+        let plays: Vec<Held> = plays.collect();
+        let space = self.space(&self.config.plays.root);
+        if let Some(space) = space {
+            metrics::disk_available(DiskKind::Plays, space.free);
+        }
+        let free = space.map(|space| space.free.saturating_sub(reserve(space.total)));
+        let used = plays.iter().map(|play| play.bytes).sum();
+        metrics::plays_space(used, self.config.plays.max);
         Room { folder: self.config.plays.root.clone(), max: self.config.plays.max, free, plays }
     }
 
@@ -468,22 +475,26 @@ impl Owner {
     fn make_room(&mut self, incoming: Option<Share>) {
         // What is still to be deleted, or is leaving, takes up room too.
         let mut going = self.tending.deleter.play_bytes();
+        let mut used = 0u64;
         let mut shares: Vec<Share> = incoming.into_iter().collect();
         for job in self.jobs.values() {
             let Home::Plays(play) = job.record.home else { continue };
+            let bytes = self.play_bytes(job);
+            used += bytes;
             if self.leaving(job.id()) {
-                going += self.play_bytes(job);
+                going += bytes;
             } else if self.tended(job) {
                 let id = job.id();
                 shares.push(Share {
                     id,
-                    bytes: self.play_bytes(job),
+                    bytes,
                     watched_at: play.watched_at,
                     busy: self.playing(id),
                     hidden: job.record.hidden.unlisted,
                 });
             }
         }
+        metrics::plays_space(used, self.config.plays.max);
         let leaving = leaving(shares, self.config.plays.max.saturating_sub(going));
         if leaving.is_empty() {
             return;
@@ -508,6 +519,7 @@ impl Owner {
     fn evict(&mut self, ids: Vec<TorrentId>) {
         for id in ids {
             let Some(job) = self.jobs.get_mut(&id) else { continue };
+            metrics::plays_eviction(PlaysEvictionReason::MaxQuota);
             if job.observed.in_engine() {
                 job.observed = Observed::Absent;
                 self.engine.send(id, move |e| e.remove(id));
@@ -541,15 +553,18 @@ impl Owner {
         for id in ready {
             self.tending.leaving.remove(&id);
             let Some(job) = self.jobs.get(&id) else { continue };
-            let why = if !self.tended(job) {
-                Some("it became yours")
-            } else if self.playing(id) {
-                Some("someone streams it")
-            } else {
-                None
-            };
-            if let Some(why) = why {
-                log(&format!("{} stays in the plays folder, for {why}", self.named(id)));
+            if !self.tended(job) {
+                let reason = match job.record.home {
+                    Home::Plays(play) if play.by_hand => PlaysEvictionReason::ByHand,
+                    _ => PlaysEvictionReason::Save,
+                };
+                log(&format!("{} stays in the plays folder, for it became yours", self.named(id)));
+                metrics::plays_eviction(reason);
+                continue;
+            }
+            if self.playing(id) {
+                log(&format!("{} stays in the plays folder, for someone streams it", self.named(id)));
+                metrics::plays_eviction(PlaysEvictionReason::Streamed);
                 continue;
             }
             log(&format!("{} left the plays folder", self.named(id)));

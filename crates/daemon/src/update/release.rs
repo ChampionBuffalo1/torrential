@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::process::Child;
 
+use torrential_core::metrics::{self, UpdateEvent};
 use torrential_core::protocol::{Request, Response, WIRE_VERSION};
 use torrential_core::{Error, ErrorCode};
 
@@ -121,6 +122,8 @@ pub fn runtime() -> Result<tokio::runtime::Runtime, Error> {
 pub async fn check(releases: &Releases, paths: &Paths, now: i64) -> Result<Version, Error> {
     let mut checked = Checked::read(paths);
     let latest = releases.latest().await;
+    let outcome = if latest.is_ok() { UpdateEvent::CheckOk } else { UpdateEvent::CheckFailed };
+    metrics::update_event(outcome);
     match &latest {
         Ok(version) => {
             checked.latest = Some(version.to_string());
@@ -185,6 +188,7 @@ pub(crate) async fn put_release(
     if let Some(installed) = version_of(exe).await.filter(|installed| *installed >= version) {
         return Ok(Put::Current(installed));
     }
+    metrics::update_event(UpdateEvent::InstallStarted);
     let writes = Writes::new(env, "torrential update".into());
     let partial = Partial::create(exe, &writes)?;
     if !wanted() {
@@ -197,7 +201,10 @@ pub(crate) async fn put_release(
     };
     if let Err(error) = tried.await {
         return match error.code {
-            ErrorCode::VerificationFailed => Ok(Put::Refused(error)),
+            ErrorCode::VerificationFailed => {
+                metrics::update_event(UpdateEvent::RefusedTrial);
+                Ok(Put::Refused(error))
+            }
             _ => Err(error),
         };
     }
@@ -205,6 +212,7 @@ pub(crate) async fn put_release(
         return Ok(Put::NotWanted);
     }
     partial.place(exe, &writes)?;
+    metrics::update_event(UpdateEvent::Installed);
     Ok(Put::Installed)
 }
 
@@ -396,6 +404,7 @@ fn verify(asset: &str, tarball: &[u8], sums: &[u8]) -> Result<(), Error> {
     if published.eq_ignore_ascii_case(&sha256(tarball)) {
         return Ok(());
     }
+    metrics::update_event(UpdateEvent::RefusedChecksum);
     Err(Error::new(
         ErrorCode::VerificationFailed,
         format!("{asset} does not match its published checksum, so the installed torrential is unchanged"),

@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use torrential_core::metrics::{self, DeletionOutcome};
 use torrential_core::{Error, ErrorCode, TorrentId};
 
 use super::super::book::{Identity, PlayName};
@@ -372,10 +373,12 @@ impl Deleter {
                 continue;
             }
             let before = pending.what.bytes();
-            let (report, again) = match self.step(&mut pending.what, &in_use, reach) {
-                Outcome::Done(report) | Outcome::Refused(report) => (report, false),
-                Outcome::Again(report) => (report, true),
+            let (report, again, outcome) = match self.step(&mut pending.what, &in_use, reach) {
+                Outcome::Done(report) => (report, false, DeletionOutcome::Done),
+                Outcome::Refused(report) => (report, false, DeletionOutcome::Refused),
+                Outcome::Again(report) => (report, true, DeletionOutcome::Retrying),
             };
+            metrics::deletion(outcome);
             for path in &report.deleted {
                 log(&format!("deleted {}", path.display()));
             }

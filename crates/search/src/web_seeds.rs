@@ -7,6 +7,7 @@ use std::sync::Arc;
 use futures_util::FutureExt;
 use futures_util::future::Either;
 use torrential_core::Error;
+use torrential_core::metrics::{self, WebSeedLookupOutcome};
 
 use crate::{Inner, ResultCache, Search, SearchConfig, redirect};
 
@@ -40,10 +41,25 @@ impl WebSeeds {
                 Some(asked) => asked.boxed(),
                 None => async move { item.mirrors(&inner.http).await }.boxed(),
             };
-            return Some(Either::Left(lookup));
+            return Some(Either::Left(measured(lookup)));
         }
         let file = file.filter(|file| web_seeds.iter().any(|seed| redirect::request(seed, file).is_some()))?;
         let (file, web_seeds) = (file.to_path_buf(), web_seeds.to_vec());
-        Some(Either::Right(async move { Ok(redirect::roots(&inner.seeds, &file, &web_seeds).await) }))
+        Some(Either::Right(measured(async move { Ok(redirect::roots(&inner.seeds, &file, &web_seeds).await) })))
     }
+}
+
+async fn measured<F>(lookup: F) -> Result<Vec<String>, Error>
+where
+    F: Future<Output = Result<Vec<String>, Error>> + Send + 'static,
+{
+    let result = lookup.await;
+    let outcome = match &result {
+        Ok(seeds) if seeds.is_empty() => WebSeedLookupOutcome::Empty,
+        Ok(_) => WebSeedLookupOutcome::Ok,
+        Err(error) if crate::timed_out(error) => WebSeedLookupOutcome::Timeout,
+        Err(_) => WebSeedLookupOutcome::Failed,
+    };
+    metrics::web_seed_lookup(outcome);
+    result
 }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use torrential_core::metrics::{self, SubtitleOperation, SubtitleOutcome};
 use torrential_core::{Error, ErrorCode, TorrentId, title};
 
 use crate::playback::subtitle;
@@ -82,20 +83,39 @@ pub async fn vtt(ctx: &Ctx, request: &Request) -> Result<Arc<Vec<u8>>, Error> {
     let key = (id, index, wanted.clone());
     let kept = ctx.web.converted.lock().expect("no holder panics").get(&key);
     if let Some(vtt) = kept {
+        metrics::subtitle_request(SubtitleOperation::Vtt, SubtitleOutcome::CacheHit);
         return Ok(vtt);
     }
-    let searched = found(ctx, id, index).await?;
-    let subtitle = searched.found.subtitles.iter().find(|s| s.id == wanted).ok_or_else(|| {
-        Error::new(ErrorCode::NotFound, format!("no subtitle {wanted} was found for this file"))
-            .with_hint("ask for the file's online subtitles again, and pick one of those")
-    })?;
-    let bytes = ctx.web.subtitles.fetch(subtitle).await?;
-    let vtt = subtitle::to_vtt(&subtitle::decode(&bytes)).ok_or_else(|| {
-        Error::new(ErrorCode::FetchFailed, format!("{} did not send a subtitle with timed lines", subtitle.source))
-            .with_hint("pick another subtitle")
-    })?;
+    let searched = match found(ctx, id, index).await {
+        Ok(searched) => searched,
+        Err(error) => {
+            metrics::subtitle_request(SubtitleOperation::Vtt, SubtitleOutcome::Http);
+            return Err(error);
+        }
+    };
+    let Some(subtitle) = searched.found.subtitles.iter().find(|s| s.id == wanted) else {
+        metrics::subtitle_request(SubtitleOperation::Vtt, SubtitleOutcome::NotFound);
+        return Err(Error::new(ErrorCode::NotFound, format!("no subtitle {wanted} was found for this file"))
+            .with_hint("ask for the file's online subtitles again, and pick one of those"));
+    };
+    let bytes = match ctx.web.subtitles.fetch(subtitle).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            metrics::subtitle_request(SubtitleOperation::Vtt, SubtitleOutcome::Http);
+            return Err(error);
+        }
+    };
+    let Some(vtt) = subtitle::to_vtt(&subtitle::decode(&bytes)) else {
+        metrics::subtitle_request(SubtitleOperation::Vtt, SubtitleOutcome::Decode);
+        return Err(Error::new(
+            ErrorCode::FetchFailed,
+            format!("{} did not send a subtitle with timed lines", subtitle.source),
+        )
+        .with_hint("pick another subtitle"));
+    };
     let vtt = Arc::new(vtt.into_bytes());
     ctx.web.converted.lock().expect("no holder panics").put(key, vtt.clone());
+    metrics::subtitle_request(SubtitleOperation::Vtt, SubtitleOutcome::Ok);
     Ok(vtt)
 }
 
