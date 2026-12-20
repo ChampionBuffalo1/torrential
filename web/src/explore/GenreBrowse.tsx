@@ -55,7 +55,6 @@ export function GenreBrowse({
       <section className="hidden flex-col gap-3 sm:flex">
         <div className="flex min-h-8 flex-wrap items-center justify-between gap-4">
           <h2 className="text-[18px] leading-[27px] font-semibold tracking-[-0.005em] text-ink">Browse by genre</h2>
-          <span className="text-[13.5px] text-pencil">Every genre is in the Genre filter</span>
         </div>
         <div className="grid grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-3.5">
           {genres.map((genre) => {
