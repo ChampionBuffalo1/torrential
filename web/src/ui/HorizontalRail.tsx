@@ -90,11 +90,11 @@ export function HorizontalRail({
   const forward = `Scroll ${label.toLowerCase()} forward`;
 
   return (
-    <section aria-labelledby={headingId} className={`flex flex-col ${gapClass} ${className}`}>
+    <section aria-labelledby={headingId} className={`flex flex-col ${gapClass} tv:gap-[0.8333rem] ${className}`}>
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-4">
-        <h2 id={headingId} className="text-lg font-semibold tracking-[-0.005em] text-ink">
+        <h2 id={headingId} className="text-lg font-semibold tracking-[-0.005em] text-ink tv:text-[1.1667rem]">
           {title}
-          {count && <span className="ml-2 text-sm font-normal text-pencil">{count}</span>}
+          {count && <span className="ml-2 text-sm font-normal text-pencil tv:hidden">{count}</span>}
         </h2>
         {(controls || buttons) && (
           <div className="flex items-center gap-3">
@@ -116,9 +116,9 @@ export function HorizontalRail({
         ref={rail.ref}
         role="region"
         aria-label={label}
-        tabIndex={0}
+        tabIndex={isTv() ? -1 : 0}
         onKeyDown={keys}
-        className="no-scrollbar -m-[3px] flex snap-x snap-proximity gap-4 overflow-x-auto rounded-xl px-[3px] py-[3px] scroll-px-[3px] focus-visible:outline-offset-4 max-sm:-mx-4 max-sm:my-0 max-sm:snap-mandatory max-sm:gap-3 max-sm:px-4 max-sm:py-0 max-sm:scroll-px-4"
+        className="no-scrollbar -m-[3px] flex snap-x snap-proximity gap-4 overflow-x-auto rounded-xl px-[3px] py-[3px] scroll-px-[3px] focus-visible:outline-offset-4 max-sm:-mx-4 max-sm:my-0 max-sm:snap-mandatory max-sm:gap-3 max-sm:px-4 max-sm:py-0 max-sm:scroll-px-4 tv:mx-[-0.5rem] tv:my-[-0.4167rem] tv:snap-mandatory tv:gap-[1.1667rem] tv:px-[0.5rem] tv:py-[0.4167rem] tv:scroll-px-0"
       >
         <ul role="list" className="contents">
           {children}

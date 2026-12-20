@@ -1,421 +1,72 @@
-import { EllipsisVerticalIcon } from "@heroicons/react/16/solid";
-import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
-import {
-  type ApiError,
-  artUrl,
-  type Continue,
-  ENGINE_UNREACHABLE,
-  forgetWatched,
-  type Home as HomeData,
-  home,
-  saveWatched,
-} from "../api";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { ENGINE_UNREACHABLE } from "../api";
+import { INCOGNITO_HOME } from "../explore/words";
 import { setTitle } from "../lib/brand";
-import { count, minutesLeft, sentence } from "../lib/format";
+import { useCatalog } from "../lib/catalog";
+import { sentence } from "../lib/format";
 import { useIncognito } from "../lib/incognito";
 import { useJobs } from "../lib/jobs";
 import { useLinkMode } from "../lib/linkMode";
-import { fileName, readable } from "../lib/release";
-import { forgetPosition, HISTORY_FORGOTTEN, type Position, positions, savePosition } from "../lib/storage";
-import { useLatest } from "../lib/useLatest";
+import { isTv } from "../lib/tv";
+import { homePath, navigate, titlePath } from "../router";
 import { SearchField, useSearchText } from "../search/SearchField";
-import { homePath, Link, navigate, playPath, titlePath, torrentsPath, watchPath } from "../router";
-import { Blank, Picture } from "../titles/Picture";
-import { TitleGrid } from "../titles/TitleGrid";
-import { type TitlesState, useTitles } from "../titles/useTitles";
-import { episodeCode, episodeName } from "../titles/words";
+import { useTitles } from "../titles/useTitles";
 import { Header } from "../ui/Header";
-import { Meter } from "../ui/Meter";
+import { Notice } from "../ui/Notice";
+import { ContinueWatching } from "./ContinueWatching";
+import { Discovery } from "./Discovery";
 import { LinkPanel } from "./LinkPanel";
+import { SavedSection } from "./SavedSection";
+import { describe, Results } from "./SearchResults";
+import { TvBackdrop, TvHero } from "./TvHero";
+import { useShelf } from "./useShelf";
 
-function describe(state: TitlesState): string {
-  switch (state.kind) {
-    case "idle":
-    case "failed":
-    case "offline":
-      return "";
-    case "searching":
-      return "Searching";
-    case "found": {
-      const films = state.titles.filter((card) => card.kind === "film").length;
-      const shows = state.titles.length - films;
-      return [films ? count(films, "film") : null, shows ? count(shows, "show") : null].filter(Boolean).join(" and ");
-    }
-  }
-}
-
-/** The way to today's torrent search, for what the catalog does not list. */
-function TorrentsLink({ query }: { query: string }) {
+function Intro() {
   return (
-    <Link
-      href={torrentsPath(query, false)}
-      className="self-start rounded-sm text-sm text-pencil hover:text-ink pointer-coarse:py-3"
-    >
-      Search torrents for “{query}”
-    </Link>
-  );
-}
-
-/** A sentence in place of results, dimmed while the next answer is on its way. */
-function Note({ query, stale, children }: { query: string; stale: boolean; children: ReactNode }) {
-  return (
-    <div aria-busy={stale} className="flex max-w-[60ch] flex-col gap-3 aria-busy:opacity-50">
-      {children}
-      <TorrentsLink query={query} />
-    </div>
-  );
-}
-
-function Results({
-  query,
-  state,
-  onLeaveTop,
-  grid,
-}: {
-  query: string;
-  state: TitlesState;
-  onLeaveTop: () => void;
-  grid: RefObject<HTMLOListElement | null>;
-}) {
-  // The previous answer stays, dimmed, until this one arrives, so the page does not jump.
-  const answer = state.kind === "searching" ? state.before : state.kind === "idle" ? null : state;
-  const stale = state.kind === "searching";
-  if (!answer) return null;
-  if (answer.kind === "failed") {
-    return (
-      <Note query={query} stale={stale}>
-        <div role="alert" className="flex flex-col gap-1">
-          <p className="text-base font-medium text-ink sm:text-sm">The search failed</p>
-          <p className="text-base text-pretty text-soft sm:text-sm">{sentence(answer.error.message)}</p>
-          {answer.error.hint && (
-            <p className="text-base text-pretty text-pencil sm:text-sm">{sentence(answer.error.hint)}</p>
-          )}
-        </div>
-      </Note>
-    );
-  }
-  if (answer.kind === "offline") {
-    return (
-      <Note query={query} stale={stale}>
-        <p className="text-base text-pretty text-soft sm:text-sm">Title lookups are turned off in config.yaml.</p>
-      </Note>
-    );
-  }
-  if (answer.titles.length === 0) {
-    return (
-      <Note query={query} stale={stale}>
-        <p className="text-base text-pretty text-soft sm:text-sm">
-          The catalog lists no film or show called “{query}”.
-        </p>
-      </Note>
-    );
-  }
-  return (
-    <div className="flex flex-col gap-8 pt-2">
-      <TitleGrid list={grid} titles={answer.titles} label="Films and shows" stale={stale} onLeaveTop={onLeaveTop} />
-      <div className="flex flex-col gap-4">
-        <TorrentsLink query={query} />
-        <p className="text-sm text-pencil max-sm:hidden tv:hidden">
-          <kbd className="font-sans font-medium text-soft">↑ ↓ ← →</kbd> to choose ·{" "}
-          <kbd className="font-sans font-medium text-soft">Enter</kbd> to open ·{" "}
-          <kbd className="font-sans font-medium text-soft">/</kbd> to search
-        </p>
-      </div>
-    </div>
-  );
-}
-
-/** The ⋮ on a card in Continue watching, the same on a phone as with a mouse. */
-/** The videos played from links in this browser that did not play to the end, newest first. */
-function unfinishedLinks(): Position[] {
-  return positions().filter((entry) => !entry.finished);
-}
-
-function ContinueMenu({ name, onWatched, onRemove }: { name: string; onWatched: () => void; onRemove: () => void }) {
-  const [open, setOpen] = useState(false);
-  const menu = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    menu.current?.querySelector("button")?.focus();
-    const away = (event: PointerEvent) => {
-      if (!menu.current?.parentElement?.contains(event.target as Node)) setOpen(false);
-    };
-    const key = (event: globalThis.KeyboardEvent) => event.key === "Escape" && setOpen(false);
-    addEventListener("pointerdown", away);
-    addEventListener("keydown", key);
-    return () => {
-      removeEventListener("pointerdown", away);
-      removeEventListener("keydown", key);
-    };
-  }, [open]);
-  const choose = (action: () => void) => () => {
-    setOpen(false);
-    action();
-  };
-  const item =
-    "w-full cursor-pointer rounded-md px-3 py-2 text-left text-sm text-ink hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-none pointer-coarse:py-3";
-  return (
-    <div className="absolute right-0 -bottom-1.5 tv:hidden">
-      <button
-        type="button"
-        aria-label={`More for ${name}`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="relative hit-area grid size-8 cursor-pointer place-items-center rounded-lg text-pencil hover:bg-white/10 hover:text-ink aria-expanded:bg-white/10 aria-expanded:text-ink"
-      >
-        <EllipsisVerticalIcon aria-hidden="true" className="size-4" />
-      </button>
-      {open && (
-        <div
-          ref={menu}
-          role="menu"
-          aria-label={name}
-          className="absolute top-full right-0 z-20 mt-1 flex w-44 animate-pop flex-col rounded-xl bg-neutral-900/95 p-1 inset-ring inset-ring-white/10 backdrop-blur-xl motion-reduce:animate-none"
-        >
-          <button type="button" role="menuitem" onClick={choose(onWatched)} className={item}>
-            Mark as watched
-          </button>
-          <button type="button" role="menuitem" onClick={choose(onRemove)} className={item}>
-            Remove
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-interface CardProps {
-  href: string;
-  /** The title's page, opened by a click on the words under the picture. */
-  titleHref?: string;
-  name: string;
-  /** What else tells it apart, such as its year or episode. */
-  what: string | number | null;
-  left: string;
-  picture: ReactNode;
-  watched: number | null;
-  onWatched: () => void;
-  onRemove: () => void;
-}
-
-function ContinueCard({ href, titleHref, name, what, left, picture, watched, onWatched, onRemove }: CardProps) {
-  return (
-    <li className="relative">
-      <Link
-        href={href}
-        aria-label={[name, what, left].filter(Boolean).join(", ")}
-        className="group/card block rounded-lg tv:focus:outline-none"
-      >
-        {/* On a TV the card grows with its ring when it has focus, and the link keeps the place arrow keys measure. */}
-        <div className="flex flex-col gap-2.5 rounded-lg tv:transition-transform tv:group-focus/card:scale-105 tv:group-focus/card:outline-[0.1875rem] tv:group-focus/card:outline-offset-[0.1875rem] tv:group-focus/card:outline-ink motion-reduce:tv:transition-none">
-          <div className="relative aspect-video overflow-hidden rounded-lg bg-raised outline-1 -outline-offset-1 outline-white/10 group-hover/card:outline-white/30">
-            {picture}
-            {watched !== null && (
-              <div className="absolute inset-x-0 bottom-0 bg-linear-to-t from-black/70 to-transparent px-3 pt-6 pb-3">
-                <Meter fraction={watched} label="Watched" />
-              </div>
-            )}
-          </div>
-          <div
-            onClick={
-              titleHref
-                ? (event) => {
-                    event.preventDefault();
-                    navigate(titleHref);
-                  }
-                : undefined
-            }
-            className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 pl-0.5"
-          >
-            <p className="truncate text-base font-medium text-ink sm:text-sm">{name}</p>
-            <p className="pr-0.5 text-sm text-pencil tabular-nums">{left}</p>
-            <p className="col-span-full min-h-5 truncate pr-9 text-sm text-pencil tabular-nums tv:pr-0.5">{what}</p>
-          </div>
-        </div>
-      </Link>
-      <ContinueMenu name={name} onWatched={onWatched} onRemove={onRemove} />
-    </li>
-  );
-}
-
-function TitleCard({ item, onWatched, onRemove }: { item: Continue; onWatched: () => void; onRemove: () => void }) {
-  const { title, episode } = item;
-  const background = (
-    <Picture
-      src={artUrl(title.id, "background")}
-      alt=""
-      className="absolute inset-0 size-full object-cover"
-      fallback={<Blank kind={title.kind} />}
-    />
-  );
-  const started = item.resume_at !== null && item.duration !== null && item.duration > 0;
-  return (
-    <ContinueCard
-      href={playPath(item.video)}
-      titleHref={titlePath(title.id)}
-      name={title.name}
-      what={episode ? `${episodeCode(episode)} · ${episodeName(episode)}` : title.year}
-      left={started ? minutesLeft(item.resume_at!, item.duration!) : episode ? "Next episode" : "Not started"}
-      picture={
-        episode?.thumbnail ? (
-          <Picture
-            src={artUrl(title.id, episode)}
-            alt=""
-            className="absolute inset-0 size-full object-cover"
-            fallback={background}
-          />
-        ) : (
-          background
-        )
-      }
-      watched={started ? item.resume_at! / item.duration! : null}
-      onWatched={onWatched}
-      onRemove={onRemove}
-    />
-  );
-}
-
-/** A video played from a link, which this browser keeps by its file name. */
-function LinkCard({ entry, onChange }: { entry: Position; onChange: () => void }) {
-  const name = readable(fileName(entry.path));
-  return (
-    <ContinueCard
-      href={watchPath(entry.id, entry.file)}
-      name={name.title}
-      what={name.tags}
-      left={minutesLeft(entry.time, entry.duration)}
-      picture={<Blank kind="film" />}
-      watched={entry.time / entry.duration}
-      onWatched={() => {
-        savePosition({ ...entry, time: entry.duration });
-        onChange();
-      }}
-      onRemove={() => {
-        forgetPosition(entry.id, entry.file);
-        onChange();
-      }}
-    />
-  );
-}
-
-type HomeState = { kind: "loading" } | { kind: "ready"; home: HomeData } | { kind: "failed"; error: ApiError };
-
-/** The shelf as it last was in this visit, shown at once on the way back while the engine is asked again. */
-let lastShelf: HomeData | null = null;
-
-const EMPTY: HomeData = { continue: [], saved: [] };
-
-/** What there is to pick up again, from titles and from links, and the titles saved for later. Incognito shows nothing to pick up. */
-function Shelf({ linkMode }: { linkMode: boolean }) {
-  const [state, setState] = useState<HomeState>(() =>
-    lastShelf ? { kind: "ready", home: lastShelf } : { kind: "loading" },
-  );
-  const [links, setLinks] = useState(unfinishedLinks);
-  const [forgotten, setForgotten] = useState(0);
-  useEffect(() => {
-    const forget = () => {
-      setLinks(unfinishedLinks());
-      setForgotten((times) => times + 1);
-    };
-    addEventListener(HISTORY_FORGOTTEN, forget);
-    return () => removeEventListener(HISTORY_FORGOTTEN, forget);
-  }, []);
-  // Asks again when the engine comes back.
-  const live = useJobs().link === "live";
-  const incognito = useIncognito();
-  useLatest(
-    home,
-    (found) => {
-      lastShelf = found;
-      setState({ kind: "ready", home: found });
-    },
-    (error) => setState({ kind: "failed", error }),
-    [live, forgotten],
-  );
-
-  const shelf = state.kind === "ready" ? state.home : EMPTY;
-  const show = (found: HomeData) => {
-    lastShelf = found;
-    setState({ kind: "ready", home: found });
-  };
-  const remove = (item: Continue) => {
-    forgetWatched(item.video, true)
-      .then(() => home())
-      .then(show);
-  };
-  // Saved as stopped at its end, so a show's next episode takes its place. One not started has no length yet, so it
-  // goes on record as one second long.
-  const watched = (item: Continue) => {
-    const end = item.duration ?? 1;
-    const at = {
-      video: item.video,
-      position: end,
-      duration: end,
-      release: null,
-      tab: "",
-      starts: false,
-      playing: false,
-    };
-    saveWatched(at)
-      .then(() => home())
-      .then(show);
-  };
-  const { saved } = shelf;
-  const titles = incognito ? [] : shelf.continue;
-  const played = incognito ? [] : links;
-  // The header says when the engine is not running.
-  const failed = state.kind === "failed" && state.error.code !== ENGINE_UNREACHABLE && (
-    <p className="max-w-[60ch] text-base text-pretty text-pencil sm:text-sm">
-      {sentence(state.error.message)} {state.error.hint && sentence(state.error.hint)}
-    </p>
-  );
-  if (titles.length === 0 && played.length === 0 && saved.length === 0) {
-    if (failed) return failed;
-    if (state.kind !== "ready" || linkMode) return null;
-    return (
-      <p className="max-w-[60ch] text-base text-pretty text-pencil sm:text-sm">
-        Search for a film or a show to watch. It plays here while it downloads.
+    <div className="flex flex-col gap-1.5">
+      <h1 className="text-[1.875rem] leading-[1.5] font-[650] tracking-[-0.015em] text-ink">
+        What do you feel like watching?
+      </h1>
+      <p className="text-[0.96875rem] leading-[1.5] text-soft">
+        Search for a film or a show, paste a magnet link, or start from what’s trending below. It plays while it
+        downloads.
       </p>
-    );
-  }
-  return (
-    <div className="flex flex-col gap-10 pt-2">
-      {failed}
-      {saved.length > 0 && (
-        <section aria-labelledby="saved" className="flex flex-col gap-3">
-          <h2 id="saved" className="text-sm font-medium text-pencil">
-            Saved
-          </h2>
-          <TitleGrid titles={saved} label="Saved" />
-        </section>
-      )}
-      {titles.length + played.length > 0 && (
-        <section aria-labelledby="continue" className="flex flex-col gap-3">
-          <h2 id="continue" className="text-sm font-medium text-pencil">
-            Continue watching
-          </h2>
-          <ul role="list" className="grid grid-cols-2 gap-x-4 gap-y-6 lg:grid-cols-3">
-            {titles.map((item) => (
-              <TitleCard key={item.video} item={item} onWatched={() => watched(item)} onRemove={() => remove(item)} />
-            ))}
-            {played.map((entry) => (
-              <LinkCard key={`${entry.id}:${entry.file}`} entry={entry} onChange={() => setLinks(unfinishedLinks())} />
-            ))}
-          </ul>
-        </section>
-      )}
     </div>
+  );
+}
+
+function DiscoverDivider() {
+  return (
+    <div aria-hidden="true" className="hidden items-center gap-3.5 sm:flex tv:hidden">
+      <span className="text-xs font-bold tracking-[0.14em] text-pencil">DISCOVER</span>
+      <span className="h-px flex-1 bg-rule" />
+    </div>
+  );
+}
+
+function LookupsOff() {
+  return (
+    <p className="text-sm text-pencil">
+      Title lookups are turned off in config, so Explore and the trending rows are hidden. Search still finds torrents.
+    </p>
   );
 }
 
 /** The first page: a search for films and shows, and under it what to watch next. */
 export function Home({ query }: { query: string }) {
   const linkMode = useLinkMode();
+  const incognito = useIncognito();
+  const catalog = useCatalog();
+  const { link } = useJobs();
+  const offline = link === "lost";
+  const tv = isTv();
   const input = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLOListElement>(null);
-  const state = useTitles(query);
+  const titlesState = useTitles(query);
   const search = useSearchText(query, (words) => navigate(homePath(words), { replace: true }));
+  const shelf = useShelf();
+  const [focusedVideo, setFocusedVideo] = useState<string | null>(null);
+  const trimmed = query.trim();
 
   useEffect(() => {
     setTitle(query || null);
@@ -423,7 +74,7 @@ export function Home({ query }: { query: string }) {
 
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (search.keyDown(event)) return;
-    const first = state.kind === "found" ? state.titles[0] : undefined;
+    const first = titlesState.kind === "found" ? titlesState.titles[0] : undefined;
     if (event.key === "ArrowDown" && grid.current) {
       event.preventDefault();
       grid.current.querySelector("a")?.focus();
@@ -432,30 +83,103 @@ export function Home({ query }: { query: string }) {
     }
   };
 
+  const titles = incognito ? [] : shelf.shelf.continue;
+  const played = incognito ? [] : shelf.links;
+  const saved = shelf.shelf.saved;
+  const hasHistory = shelf.shelf.continue.length > 0 || shelf.shelf.saved.length > 0 || shelf.links.length > 0;
+  const ready = shelf.state.kind === "ready";
+  const returning = ready && hasHistory;
+  const firstRun = ready && !hasHistory && !trimmed;
+  const online = catalog.online === true;
+  const lookupsOff = catalog.online === false;
+  const failed = shelf.state.kind === "failed" && shelf.state.error.code !== ENGINE_UNREACHABLE && (
+    <p className="max-w-[60ch] text-base text-pretty text-pencil sm:text-sm">
+      {sentence(shelf.state.error.message)} {shelf.state.error.hint && sentence(shelf.state.error.hint)}
+    </p>
+  );
+  const focused = titles.find((item) => item.video === focusedVideo) ?? titles[0] ?? null;
+  const showTvHero = tv && !linkMode && !offline && !trimmed && focused !== null;
+  const showSearch = !linkMode && !(offline && !trimmed) && (!tv || Boolean(trimmed) || !returning);
+
+  let gap = "gap-7 sm:gap-12";
+  if (linkMode) gap = "gap-7 sm:gap-6";
+  else if (offline || trimmed) gap = "gap-7";
+  else if (incognito || firstRun) gap = "gap-7 sm:gap-10";
+
+  const continueSection = (
+    <ContinueWatching
+      titles={titles}
+      played={played}
+      onWatched={shelf.watched}
+      onRemove={shelf.remove}
+      onPlayLink={shelf.playLink}
+      onRemoveLink={shelf.forgetLink}
+      onFocusTitle={tv ? (video) => setFocusedVideo(video) : undefined}
+    />
+  );
+
   return (
-    <div className="mx-auto flex min-h-dvh max-w-4xl flex-col px-page pb-16">
+    <div className="relative isolate flex min-h-dvh flex-col">
+      {showTvHero && focused && <TvBackdrop item={focused} />}
       <Header current="search" />
-      <main className="flex flex-col gap-3 pt-[min(3vh,--spacing(6))]">
+      <main
+        className={`shell flex flex-1 flex-col pb-7 pt-[1.125rem] sm:pb-[4.5rem] sm:pt-[1.875rem] tv:gap-[1.6667rem] tv:pt-0 tv:pb-8 ${gap}`}
+      >
         {linkMode ? (
+          <LinkPanel />
+        ) : offline && !trimmed ? (
           <>
-            <LinkPanel />
-            <Shelf linkMode />
+            <Notice tone="warn" lead="Showing what was loaded earlier.">
+              Play, Save and new rows wait until the engine is back.
+            </Notice>
+            <div className="flex flex-col gap-7 opacity-50 sm:gap-12 tv:gap-[1.6667rem]">
+              {continueSection}
+              <SavedSection titles={saved} />
+            </div>
           </>
         ) : (
           <>
-            <SearchField
-              input={input}
-              search={search}
-              label="Search films and shows"
-              placeholder="Search for a film or a show"
-              busy={state.kind === "searching"}
-              onKeyDown={keyDown}
-              status={describe(state)}
-            />
-            {query.trim() ? (
-              <Results query={query.trim()} state={state} grid={grid} onLeaveTop={() => input.current?.focus()} />
+            {showTvHero && focused && <TvHero item={focused} />}
+            {firstRun && <Intro />}
+            {showSearch && (
+              <SearchField
+                input={input}
+                search={search}
+                label="Search films and shows"
+                placeholder="Search for a film or a show"
+                busy={titlesState.kind === "searching"}
+                onKeyDown={keyDown}
+                status={describe(titlesState)}
+                variant="home"
+              />
+            )}
+            {trimmed ? (
+              <Results query={trimmed} state={titlesState} grid={grid} onLeaveTop={() => input.current?.focus()} />
             ) : (
-              <Shelf linkMode={false} />
+              <>
+                {incognito && (
+                  <Notice tone="incognito" lead={INCOGNITO_HOME.lead}>
+                    {INCOGNITO_HOME.body}
+                  </Notice>
+                )}
+                {failed}
+                {tv ? (
+                  <>
+                    {continueSection}
+                    {online && <Discovery />}
+                    <SavedSection titles={saved} />
+                    {lookupsOff && <LookupsOff />}
+                  </>
+                ) : (
+                  <>
+                    {continueSection}
+                    <SavedSection titles={saved} />
+                    {returning && online && <DiscoverDivider />}
+                    {online && <Discovery />}
+                    {lookupsOff && <LookupsOff />}
+                  </>
+                )}
+              </>
             )}
           </>
         )}
