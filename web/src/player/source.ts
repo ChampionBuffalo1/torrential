@@ -108,6 +108,8 @@ const BUFFER_BEHIND = 60;
 const ENGINE_WAIT_MS = 120_000;
 /** A starting point not reached by then is given up, as after a seek of the person's own. */
 const TARGET_MS = 15_000;
+/** Longest playback stays paused for another audio track to start. */
+export const AUDIO_SWITCH_MS = 5000;
 /** The engine ended the stream this close to the stated duration: the file is a little shorter than it says. */
 const NEAR_END = 60;
 
@@ -148,7 +150,8 @@ function playId(): string {
  * Source buffer, or where there is none, by the browser itself. The playlist starts players at the
  * keyframe at or before `start`, and this moves on to `start` once that stretch has arrived.
  *
- * Each audio track is a rendition of its own, so hls.js changes track without stopping the picture.
+ * Each audio track is a rendition of its own, so hls.js changes track without opening the stream
+ * again. Playback pauses while the chosen track loads, so the old one never plays on.
  *
  * A fatal error first gets what a page refresh does: the stream opened again, as a new play, where
  * the playhead is (see `reload.ts`). The person sees the error only when that keeps failing.
@@ -172,11 +175,15 @@ export class HlsSource implements Source {
   /** The audio track to hear, which the stream opens with. */
   private audio: number | undefined;
   private settling?: ReturnType<typeof setTimeout>;
+  /** Set while playback is paused for an audio switch, until its track is ready or the wait gives up. */
+  private audioWait: { timer: ReturnType<typeof setTimeout>; token: number } | null = null;
+  private audioTokens = 0;
 
   constructor(
     private readonly element: HTMLVideoElement,
     private readonly options: HlsOptions,
     private readonly onState: OnState,
+    private readonly onAudioTimeout?: () => void,
   ) {
     this.target = options.start > 0 ? options.start : null;
     this.audio = options.audio;
@@ -189,15 +196,60 @@ export class HlsSource implements Source {
 
   hear(stream: number | undefined): void {
     if (stream === this.audio) return;
+    const playing = !this.element.paused && !this.element.ended;
     this.audio = stream;
     // The browser's own HLS has no track switch this can drive, so it opens the stream again.
-    if (!this.hls) return this.restart(`audio to stream ${stream ?? "default"}: reopen`);
+    if (!this.hls) {
+      const token = this.waitForAudio(playing);
+      const resume = playing || token !== null ? true : undefined;
+      return this.restart(`audio to stream ${stream ?? "default"}: reopen`, resume, token ?? undefined);
+    }
     this.say(`audio to stream ${stream ?? "default"}`);
+    this.waitForAudio(playing);
     this.pickAudio();
+  }
+
+  /** Pauses playback for an audio switch, unless one is already waiting, and gives the wait up after AUDIO_SWITCH_MS. */
+  private waitForAudio(playing: boolean): number | null {
+    if (this.audioWait) {
+      if (playing) this.element.pause();
+      return this.audioWait.token;
+    }
+    if (!playing) return null;
+    this.element.pause();
+    this.audioTokens += 1;
+    const token = this.audioTokens;
+    const timer = setTimeout(() => this.audioTimedOut(token), AUDIO_SWITCH_MS);
+    this.audioWait = { timer, token };
+    return token;
+  }
+
+  private clearAudioWait(): void {
+    if (this.audioWait) clearTimeout(this.audioWait.timer);
+    this.audioWait = null;
+  }
+
+  private audioTimedOut(token: number): void {
+    if (this.audioWait?.token !== token) return;
+    this.audioWait = null;
+    if (!this.element.paused && !this.element.ended) return;
+    this.say("audio switch timed out");
+    this.onAudioTimeout?.();
+  }
+
+  /** hls.js buffered the chosen track at the playhead. */
+  private onAudioSwitched(id: number): void {
+    const { hls, audioWait } = this;
+    if (!audioWait || !hls) return;
+    const wanted = audioTrackOf(hls.audioTracks, this.audio ?? -1);
+    if (wanted === -1 || id !== wanted) return;
+    this.clearAudioWait();
+    this.element.play().catch(() => {});
   }
 
   destroy(): void {
     clearTimeout(this.settling);
+    this.clearAudioWait();
     this.stop.abort();
     this.run.abort();
     this.hls?.destroy();
@@ -206,8 +258,8 @@ export class HlsSource implements Source {
     this.element.load();
   }
 
-  /** Opens the stream of `this.play` at `at` seconds, and plays it when `resume`. */
-  private async open(at: number, resume: boolean): Promise<void> {
+  /** Opens the stream of `this.play` at `at` seconds, and plays it when `resume`, if the audio switch wait still `audioToken`. */
+  private async open(at: number, resume: boolean, audioToken?: number): Promise<void> {
     const { signal } = this.run;
     const { id, file, video, player } = this.options;
     const url = hlsUrl(id, file, { play: this.play, t: at, audio: this.audio, video });
@@ -235,11 +287,16 @@ export class HlsSource implements Source {
       hls.on(Events.FRAG_BUFFERED, () => this.reachTarget());
       // A track picked before hls.js listed the tracks.
       hls.on(Events.AUDIO_TRACKS_UPDATED, () => this.pickAudio());
+      hls.on(Events.AUDIO_TRACK_SWITCHED, (_, data) => this.onAudioSwitched(data.id));
       hls.loadSource(url);
       hls.attachMedia(this.element);
     }
     // A new source pauses the element. A browser that refuses to play without a click keeps the play button.
-    if (resume) this.element.play().catch(() => {});
+    if (resume) {
+      if (audioToken !== undefined && this.audioWait?.token !== audioToken) return;
+      this.clearAudioWait();
+      this.element.play().catch(() => {});
+    }
   }
 
   /** Moves to where the person was once it is buffered. */
@@ -323,10 +380,16 @@ export class HlsSource implements Source {
   }
 
   /** Opens the stream again, as a new play, where the playhead is, and says `why` in the log. */
-  private restart(why: string): void {
+  private restart(why: string, resume?: boolean, audioToken?: number): void {
     const { element } = this;
     const at = element.currentTime;
-    const playing = !element.paused && !element.ended;
+    let playing: boolean;
+    if (resume !== undefined) playing = resume;
+    else if (this.audioWait) {
+      // A reload during an audio switch resumes once the stream opens again.
+      this.clearAudioWait();
+      playing = true;
+    } else playing = !element.paused && !element.ended;
     const previous = this.play;
     this.run.abort();
     this.run = new AbortController();
@@ -337,7 +400,7 @@ export class HlsSource implements Source {
     this.target = at > 0 ? at : null;
     this.opened = Date.now();
     this.shortfall = null;
-    void this.open(at, playing);
+    void this.open(at, playing, audioToken);
   }
 
   /** Asks the engine again for what failed, for its reason. */
@@ -395,6 +458,7 @@ export class HlsSource implements Source {
   private fail(error: ApiError): void {
     if (this.failed) return;
     this.failed = true;
+    this.clearAudioWait();
     this.say(`gave up: ${error.message}${error.hint ? ` ${error.hint}` : ""}`);
     this.hls?.stopLoad();
     this.onState({ kind: "failed", error, play: this.play });

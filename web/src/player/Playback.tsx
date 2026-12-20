@@ -283,6 +283,7 @@ function Stage({
               player: player!,
             },
             setSourceState,
+            () => feedback.note("The audio track did not start in time"),
           );
     const remembered = preferences();
     element.volume = remembered.volume;
@@ -297,7 +298,7 @@ function Stage({
       source.current = null;
       made.destroy();
     };
-  }, [element, howKind, videoMode, player, id, file.index, file.url, media.duration, attempt]);
+  }, [element, howKind, videoMode, player, id, file.index, file.url, media.duration, attempt, feedback]);
   // Another audio track is another rendition of the same stream: the picture plays on.
   useEffect(() => source.current?.hear(heard ?? undefined), [heard]);
 
