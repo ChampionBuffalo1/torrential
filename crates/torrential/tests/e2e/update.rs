@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use torrential_core::protocol::{Request, Response, WIRE_VERSION};
+use torrential_core::protocol::{Request, Response, WIRE_VERSION, read_frame};
 use torrential_daemon::wire::{self, Access, Client};
 
 #[allow(dead_code)]
@@ -447,7 +447,10 @@ impl Install {
     fn running(&self) -> Option<(i64, String)> {
         let access = Access::read(&self.state().join("engine-token")).ok().flatten()?;
         let client = Client { version: env!("CARGO_PKG_VERSION"), wire: WIRE_VERSION };
-        match wire::ask(&access, client, &Request::Hello).ok()? {
+        let answer =
+            wire::post(&access.address(), &access.token, client, &Request::Hello, Duration::from_millis(200)).ok()?;
+        let wire::Answer::Frames(mut frames) = answer else { return None };
+        match read_frame(&mut frames).ok().flatten()? {
             Response::Hello { engine_version, pid, .. } => Some((i64::from(pid), engine_version)),
             _ => None,
         }
