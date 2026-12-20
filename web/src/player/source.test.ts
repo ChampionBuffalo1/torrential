@@ -119,12 +119,17 @@ const settle = async () => {
 const engineError = (status: number, code: string, message: string) =>
   new Response(JSON.stringify({ error: { code, message } }), { status });
 
-function open(options: Partial<HlsOptions> = {}, onAudioTimeout?: () => void) {
+function open(
+  options: Partial<HlsOptions> = {},
+  onAudioTimeout?: () => void,
+  onAudioSwitch?: (switching: boolean) => void,
+) {
   const source = new HlsSource(
     element as unknown as HTMLVideoElement,
     { id: "ab12", file: 0, duration: 600, video: "copy", audio: 2, start: 30.5, player: "hlsjs", ...options },
     (state) => states.push(state),
     onAudioTimeout,
+    onAudioSwitch,
   );
   return source;
 }
@@ -368,9 +373,11 @@ test("another audio track is switched in hls.js, with no new play and the pictur
   expect(asked).toHaveLength(1);
 });
 
-test("a playing video pauses for an audio switch and resumes once the new track is buffered", async () => {
+test("a playing video pauses for an audio switch and resumes on the new track once it is buffered", async () => {
   element.paused = false;
-  const source = open();
+  element.currentTime = 42.25;
+  const switching: boolean[] = [];
+  const source = open({}, undefined, (on) => switching.push(on));
   await settle();
   const hls = FakeHls.made[0]!;
   hls.audioTracks = TRACKS;
@@ -379,10 +386,13 @@ test("a playing video pauses for an audio switch and resumes once the new track 
   expect(hls.audioTrack).toBe(0);
   expect(element.paused).toBe(true);
   expect(element.played).toBe(0);
+  expect(switching).toEqual([true]);
   hls.emit(Events.AUDIO_TRACK_SWITCHED, { id: 1 });
   expect(element.played).toBe(0);
   hls.emit(Events.AUDIO_TRACK_SWITCHED, { id: 0 });
   expect([element.played, element.paused]).toEqual([1, false]);
+  expect(element.currentTime).toBeCloseTo(42.251);
+  expect(switching).toEqual([true, false]);
   hls.emit(Events.AUDIO_TRACK_SWITCHED, { id: 0 });
   expect(element.played).toBe(1);
   source.destroy();
@@ -409,7 +419,12 @@ test("changing audio again while waiting keeps playback paused and resumes for t
 test("an audio switch still waiting after five seconds gives up paused and says so", async () => {
   element.paused = false;
   let timedOut = 0;
-  const source = open({}, () => (timedOut += 1));
+  const switching: boolean[] = [];
+  const source = open(
+    {},
+    () => (timedOut += 1),
+    (on) => switching.push(on),
+  );
   await settle();
   const hls = FakeHls.made[0]!;
   hls.audioTracks = TRACKS;
@@ -423,6 +438,7 @@ test("an audio switch still waiting after five seconds gives up paused and says 
     expect(timedOut).toBe(1);
     expect(element.paused).toBe(true);
     expect(element.played).toBe(0);
+    expect(switching).toEqual([true, false]);
     expect(failure()).toBeUndefined();
     hls.emit(Events.AUDIO_TRACK_SWITCHED, { id: 0 });
     expect(element.played).toBe(0);
@@ -437,7 +453,12 @@ test("an audio switch still waiting after five seconds gives up paused and says 
 test("destroying the source cancels a pending audio switch", async () => {
   element.paused = false;
   let timedOut = 0;
-  const source = open({}, () => (timedOut += 1));
+  const switching: boolean[] = [];
+  const source = open(
+    {},
+    () => (timedOut += 1),
+    (on) => switching.push(on),
+  );
   await settle();
   const hls = FakeHls.made[0]!;
   hls.audioTracks = TRACKS;
@@ -448,6 +469,7 @@ test("destroying the source cancels a pending audio switch", async () => {
     source.destroy();
     jest.advanceTimersByTime(AUDIO_SWITCH_MS);
     expect(timedOut).toBe(0);
+    expect(switching).toEqual([true, false]);
     hls.emit(Events.AUDIO_TRACK_SWITCHED, { id: 0 });
     expect(element.played).toBe(0);
   } finally {
@@ -483,16 +505,19 @@ test("the browser's own HLS opens the stream again with the other track, where t
 });
 
 test("the browser's own HLS pauses for an audio switch and resumes once the new stream is attached", async () => {
-  const source = open({ player: "native" });
+  const switching: boolean[] = [];
+  const source = open({ player: "native" }, undefined, (on) => switching.push(on));
   await settle();
   element.paused = false;
   element.currentTime = 20;
   source.hear(1);
   expect(element.paused).toBe(true);
   expect(element.played).toBe(0);
+  expect(switching).toEqual([true]);
   await settle();
   expect(element.src).toMatch(/\/index\.m3u8\?t=20\.000&audio=1$/);
   expect([element.played, element.paused]).toEqual([1, false]);
+  expect(switching).toEqual([true, false]);
   source.destroy();
 });
 
@@ -506,7 +531,12 @@ test("the browser's own HLS does not start late after an audio switch times out"
           init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
         })) as typeof fetch;
   let timedOut = 0;
-  const source = open({ player: "native" }, () => (timedOut += 1));
+  const switching: boolean[] = [];
+  const source = open(
+    { player: "native" },
+    () => (timedOut += 1),
+    (on) => switching.push(on),
+  );
   await settle();
   element.paused = false;
   element.currentTime = 20;
@@ -515,6 +545,7 @@ test("the browser's own HLS does not start late after an audio switch times out"
     source.hear(1);
     jest.advanceTimersByTime(AUDIO_SWITCH_MS);
     expect(timedOut).toBe(1);
+    expect(switching).toEqual([true, false]);
   } finally {
     jest.useRealTimers();
   }

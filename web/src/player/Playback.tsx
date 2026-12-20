@@ -41,6 +41,7 @@ import {
   Problem,
   SkipButton,
   SkippedNote,
+  SwitchingAudio,
   TopBar,
   UpNextCard,
 } from "./Chrome";
@@ -249,9 +250,11 @@ function Stage({
   );
 
   const [audio, setAudio] = useState<number | null>(null);
+  const [switchingAudio, setSwitchingAudio] = useState(false);
   const [directWorks, setDirectWorks] = useState(true);
   const how = useMemo(() => plan(media, audio, directWorks), [media, audio, directWorks]);
   const heard = audio ?? defaultAudio(media.audio)?.stream ?? null;
+  const switchingTo = media.audio.find((track) => track.stream === heard);
   /** What a new source starts with. A change of track later goes to the source itself. */
   const heardAtStart = useRef(heard);
   heardAtStart.current = heard;
@@ -284,6 +287,7 @@ function Stage({
             },
             setSourceState,
             () => feedback.note("The audio track did not start in time"),
+            setSwitchingAudio,
           );
     const remembered = preferences();
     element.volume = remembered.volume;
@@ -681,6 +685,7 @@ function Stage({
         />
         {starting && shown.cover}
         {!stuck && <Buffering play={play} quiet={shown.replacing} />}
+        {!stuck && switchingAudio && switchingTo && <SwitchingAudio label={audioLabel(switchingTo)} />}
         <FeedbackLayer />
 
         {/* Shown while it waits too: iOS buffers nothing until a tap starts the video. */}

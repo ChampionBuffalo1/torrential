@@ -273,6 +273,21 @@ export function Buffering({ play, quiet = false }: { play: PlayInfo; quiet?: boo
   );
 }
 
+/** Shown while a chosen audio track loads; playback stays paused until the new track starts. */
+export function SwitchingAudio({ label }: { label: string }) {
+  return (
+    <div
+      role="status"
+      className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center"
+    >
+      <div className="flex items-center gap-3 rounded-2xl bg-black/55 px-6 py-5 backdrop-blur-md">
+        <Spinner className="size-6 text-white" />
+        <p className="text-sm text-pretty text-white/90">Switching audio to {label}…</p>
+      </div>
+    </div>
+  );
+}
+
 const UP_NEXT_SECONDS = 10;
 
 /** The video after this one. A torrent's next video has only its name. */
