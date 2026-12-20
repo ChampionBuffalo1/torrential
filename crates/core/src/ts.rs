@@ -89,7 +89,6 @@ pub fn declarations(cfg: &Config) -> Vec<String> {
         Kind::decl(cfg),
         CatalogType::decl(cfg),
         CatalogSort::decl(cfg),
-        ShowStatus::decl(cfg),
         words("Country", Country::ALL.map(Country::code)),
         TitleCard::decl(cfg),
         Art::decl(cfg),

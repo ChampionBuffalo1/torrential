@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use torrential_core::catalog::Episode;
-use torrential_core::catalog::{Countries, Country, ShowStatus};
+use torrential_core::catalog::{Countries, Country};
 use torrential_core::metrics::{self, CatalogRow};
 use torrential_core::{Art, ArtKind, EpisodeInfo, Kind, Season, TitleCard, TitleDetails, TitleId};
 use url::Url;
@@ -87,13 +87,9 @@ pub(crate) struct ListingItem {
     #[serde(default)]
     pub(crate) cast: Vec<String>,
     #[serde(default)]
-    pub(crate) country_names: Vec<String>,
-    #[serde(default)]
     pub(crate) description: Option<String>,
     #[serde(default)]
     pub(crate) popularity: Option<f64>,
-    #[serde(default)]
-    pub(crate) status: Option<ShowStatus>,
     #[serde(default)]
     pub(crate) poster: Option<String>,
     #[serde(default)]
@@ -137,14 +133,8 @@ struct Meta {
     released: Option<String>,
     runtime: Option<Loose>,
     cast: Option<Value>,
-    country: Option<Value>,
+    country: Option<String>,
     popularity: Option<Loose>,
-    status: Option<String>,
-    director: Option<Value>,
-    writer: Option<Value>,
-    creator: Option<Value>,
-    language: Option<Value>,
-    awards: Option<String>,
     poster: Option<String>,
     background: Option<String>,
     logo: Option<String>,
@@ -194,31 +184,6 @@ impl Meta {
         self.released.as_deref().and_then(dates::rfc3339)
     }
 
-    fn country_names(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        match self.country.clone() {
-            Some(Value::String(text)) => out.extend(text.split(',').map(unescaped)),
-            Some(Value::Array(items)) => {
-                for item in items {
-                    if let Value::String(text) = item {
-                        out.extend(text.split(',').map(unescaped));
-                    }
-                }
-            }
-            _ => {}
-        }
-        out.retain(|name| !name.is_empty());
-        out
-    }
-
-    fn languages(&self) -> Vec<String> {
-        names(self.language.clone())
-            .into_iter()
-            .flat_map(|entry| entry.split(',').map(unescaped).collect::<Vec<_>>())
-            .filter(|language| !language.is_empty())
-            .collect()
-    }
-
     fn runtime_min(&self) -> Option<u32> {
         self.runtime.as_ref().and_then(|runtime| minutes(&runtime.text()))
     }
@@ -226,10 +191,6 @@ impl Meta {
     fn popularity(&self) -> Option<f64> {
         let value = self.popularity.as_ref()?.text().parse::<f64>().ok()?;
         value.is_finite().then_some(value)
-    }
-
-    fn awards(&self) -> Option<String> {
-        self.awards.as_deref().map(unescaped).filter(|awards| !awards.is_empty())
     }
 
     fn description(&self) -> Option<String> {
@@ -243,10 +204,8 @@ impl Meta {
             released: self.released_at(),
             runtime_min: self.runtime_min(),
             cast: names(self.cast.clone()),
-            country_names: self.country_names(),
             description: self.description(),
             popularity: self.popularity(),
-            status: status_of(self.status.as_deref()),
             poster: self.poster.clone(),
             background: self.background.clone(),
         })
@@ -300,28 +259,19 @@ pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_j
         logo: address(meta.logo.clone()),
         thumbnails: episodes.iter().filter_map(|(info, url)| Some((info.episode, url.clone()?))).collect(),
     };
-    let country_names = meta.country_names();
     let details = TitleDetails {
         card,
         synopsis: meta.description(),
         genres: meta.genres(),
         runtime_min: meta.runtime_min(),
         cast: names(meta.cast.clone()),
-        countries: listed_in(&country_names.join(", ")),
+        countries: meta.country.as_deref().map(listed_in).unwrap_or_default(),
         art: Art {
             poster: pictures.poster.is_some(),
             background: pictures.background.is_some(),
             logo: pictures.logo.is_some(),
         },
         seasons: seasons(episodes.into_iter().map(|(info, _)| info)),
-        released: meta.released_at(),
-        languages: meta.languages(),
-        country_names,
-        status: status_of(meta.status.as_deref()),
-        directors: names(meta.director.clone()),
-        writers: names(meta.writer.clone()),
-        creators: names(meta.creator.clone()),
-        awards: meta.awards(),
     };
     Ok(Some(Described { details, pictures }))
 }
@@ -391,14 +341,6 @@ fn names(value: Option<Value>) -> Vec<String> {
         _ => Vec::new(),
     };
     items.into_iter().filter(|name| !name.is_empty()).collect()
-}
-
-fn status_of(text: Option<&str>) -> Option<ShowStatus> {
-    match text?.trim().to_ascii_lowercase().as_str() {
-        "continuing" => Some(ShowStatus::Continuing),
-        "ended" => Some(ShowStatus::Ended),
-        _ => None,
-    }
 }
 
 /// The year a `releaseInfo` such as `1968` or `2008–2013` starts with.
@@ -540,10 +482,8 @@ mod tests {
         assert_eq!(item.released, Some(1_709_251_200));
         assert_eq!(item.runtime_min, Some(167));
         assert_eq!(item.cast, ["Ada Lovelace"]);
-        assert_eq!(item.country_names, ["United States", "Canada"]);
         assert_eq!(item.description.as_deref(), Some("Plot"));
         assert_eq!(item.popularity, Some(3.5));
-        assert_eq!(item.status, Some(ShowStatus::Ended));
         assert!(item.poster.is_some() && item.background.is_some());
 
         let no_flag = br#"{"metas":[]}"#;
@@ -552,30 +492,6 @@ mod tests {
             (0..50).map(|n| format!(r#"{{"id":"tt{:07}","type":"movie","name":"Film {n}"}}"#, n + 1)).collect();
         let fifty = format!(r#"{{"metas":[{}]}}"#, many.join(","));
         assert!(page(fifty.as_bytes(), Kind::Film).unwrap().has_more);
-    }
-
-    #[test]
-    fn described_fills_the_extra_fields_from_cinemeta_meta() {
-        let body = br#"{"meta":{"id":"tt0903747","type":"series","name":"Show",
-            "released":"2008-01-20T00:00:00.000Z","runtime":"49 min","country":"United States, Canada",
-            "genre":["Crime","Drama"],"director":"Vince Gilligan","writer":["A","B"],"creator":null,
-            "language":"English, Spanish","status":"Continuing","awards":"Won 16 Emmys."}}"#;
-        let details = described(body, &"tt0903747".parse().unwrap()).unwrap().unwrap().details;
-        assert_eq!(details.released, Some(1_200_787_200));
-        assert_eq!(details.runtime_min, Some(49));
-        assert_eq!(details.genres, ["Crime", "Drama"]);
-        assert_eq!(details.country_names, ["United States", "Canada"]);
-        assert_eq!(details.countries, Countries::from([Country::Us, Country::Ca]));
-        assert_eq!(details.directors, ["Vince Gilligan"]);
-        assert_eq!(details.writers, ["A", "B"]);
-        assert!(details.creators.is_empty());
-        assert_eq!(details.languages, ["English", "Spanish"]);
-        assert_eq!(details.status, Some(ShowStatus::Continuing));
-        assert_eq!(details.awards.as_deref(), Some("Won 16 Emmys."));
-
-        let unknown = br#"{"meta":{"id":"tt0903747","type":"series","name":"Show","status":"Other"}}"#;
-        let details = described(unknown, &"tt0903747".parse().unwrap()).unwrap().unwrap().details;
-        assert_eq!(details.status, None);
     }
 
     #[test]

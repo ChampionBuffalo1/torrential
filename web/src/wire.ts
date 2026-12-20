@@ -170,8 +170,6 @@ export type CatalogType = "all" | "movies" | "shows";
 
 export type CatalogSort = "popular" | "featured" | "new";
 
-export type ShowStatus = "continuing" | "ended";
-
 export type Country = "US" | "UK" | "AU" | "CA" | "NZ" | "IE";
 
 export type TitleCard = { id: string, kind: Kind, name: string,
@@ -207,11 +205,7 @@ countries: Array<Country>, art: Art,
 /**
  * Empty for a film. Season 0 holds specials.
  */
-seasons: Array<Season>,
-/**
- * Unix seconds. `None` when the catalog does not say.
- */
-released?: number | null, languages?: Array<string>, country_names?: Array<string>, status?: ShowStatus | null, directors?: Array<string>, writers?: Array<string>, creators?: Array<string>, awards?: string | null, id: string, kind: Kind, name: string,
+seasons: Array<Season>, id: string, kind: Kind, name: string,
 /**
  * A film's year, or the year a series began.
  */
@@ -295,11 +289,7 @@ countries: Array<Country>, art: Art,
 /**
  * Empty for a film. Season 0 holds specials.
  */
-seasons: Array<Season>,
-/**
- * Unix seconds. `None` when the catalog does not say.
- */
-released?: number | null, languages?: Array<string>, country_names?: Array<string>, status?: ShowStatus | null, directors?: Array<string>, writers?: Array<string>, creators?: Array<string>, awards?: string | null, id: string, kind: Kind, name: string,
+seasons: Array<Season>, id: string, kind: Kind, name: string,
 /**
  * A film's year, or the year a series began.
  */

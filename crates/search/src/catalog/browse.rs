@@ -308,24 +308,33 @@ impl Catalog {
             let mut fetch: Vec<(PageKey, Option<usize>)> =
                 need.iter().map(|(index, key)| (key.clone(), Some(*index))).collect();
             if self.online {
-                for (index, stream) in streams.iter().enumerate() {
-                    if !lookahead[index] || stream.done || loaded[index].is_some() {
-                        continue;
+                let bases: Vec<PageKey> = (0..streams.len())
+                    .filter(|&index| lookahead[index] && !streams[index].done && loaded[index].is_none())
+                    .map(|index| page_key(&plan, &streams[index]))
+                    .collect();
+                let remaining_rows = SCAN_ROWS_PER_REQUEST - scanned_rows;
+                let page_budget = remaining_rows
+                    .div_ceil(SOURCE_PAGE as usize)
+                    .min(MAX_SCANNED_PAGES.saturating_sub(pages) as usize + 1);
+                let mut remaining_pages = page_budget.saturating_sub(fetch.len());
+                for step in 0..MAX_SCANNED_PAGES as usize {
+                    if remaining_pages == 0 {
+                        break;
                     }
-                    let base = page_key(&plan, stream);
-                    let remaining_rows = SCAN_ROWS_PER_REQUEST - scanned_rows;
-                    let max_keys =
-                        remaining_rows.div_ceil(SOURCE_PAGE as usize).min((MAX_SCANNED_PAGES - pages) as usize + 1);
-                    for step in 0..max_keys {
-                        let Some(skip) = base.skip.checked_add(step as u32 * SOURCE_PAGE) else { break };
-                        if skip >= MAX_SCANNED_PAGES * SOURCE_PAGE {
+                    for base in &bases {
+                        if remaining_pages == 0 {
                             break;
+                        }
+                        let Some(skip) = base.skip.checked_add(step as u32 * SOURCE_PAGE) else { continue };
+                        if skip >= MAX_SCANNED_PAGES * SOURCE_PAGE {
+                            continue;
                         }
                         let key = PageKey { skip, ..base.clone() };
                         if prefetched.contains_key(&key) || fetch.iter().any(|(existing, _)| *existing == key) {
                             continue;
                         }
                         fetch.push((key, None));
+                        remaining_pages -= 1;
                     }
                 }
             }
@@ -363,8 +372,7 @@ impl Catalog {
                 }
                 let row = page.items[streams[index].offset as usize].clone();
                 let source_year = streams[index].year;
-                let full_page_from_start =
-                    streams[index].offset == 0 && has_more && page.items.len() == SOURCE_PAGE as usize;
+                let full_page_from_start = streams[index].offset == 0 && has_more;
                 streams[index].offset += 1;
                 scanned_rows += 1;
                 consumed = true;
@@ -374,7 +382,6 @@ impl Catalog {
                 }
                 let matched = matches(&plan, streams[index].kind, &row, source_year);
                 if matched && seen.insert(row.card.id.clone()) {
-                    self.remember_listings(std::slice::from_ref(&row));
                     out.push(CatalogItem { card: row.card.clone(), genres: row.genres.clone() });
                 }
                 if full_page_from_start && out.len() < PAGE_SIZE && scanned_rows < SCAN_ROWS_PER_REQUEST && self.online
@@ -447,7 +454,11 @@ impl Catalog {
                 })
             }
         };
-        shared.await
+        let result = shared.await;
+        if let Ok(Some(loaded)) = &result {
+            self.remember_listings(&loaded.page.items);
+        }
+        result
     }
 }
 
@@ -559,7 +570,7 @@ fn use_page_result(
             if page.stale {
                 *stale = true;
             }
-            if streams[index].offset as usize > page.page.items.len() {
+            if u32::from(streams[index].offset) > SOURCE_PAGE {
                 return Err(cursor_error());
             }
             loaded[index] = Some(page.page);

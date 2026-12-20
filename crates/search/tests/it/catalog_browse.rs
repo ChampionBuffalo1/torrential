@@ -213,7 +213,7 @@ fn tamper(cursor: &str, change: impl FnOnce(&mut Value)) -> String {
 }
 
 #[tokio::test]
-async fn recorded_meta_fills_the_extended_title_details_fields() {
+async fn recorded_meta_fills_title_details_without_the_dropped_fields() {
     let server = Server::start(|_, path| match path {
         "/meta/movie/tt15239678.json" => Reply::ok(fixture("meta-movie-tt15239678.json")),
         "/meta/series/tt11280740.json" => Reply::ok(fixture("meta-series-tt11280740.json")),
@@ -222,35 +222,27 @@ async fn recorded_meta_fills_the_extended_title_details_fields() {
     .await;
     let catalog = server.catalog(true, None);
 
-    let dune = catalog.title(&id("tt15239678")).await.unwrap();
-    assert_eq!((dune.card.name.as_str(), dune.card.year, dune.card.rating), ("Dune: Part Two", Some(2024), Some(8.4)));
-    assert_eq!(dune.released, Some(1_709_251_200));
-    assert_eq!(dune.runtime_min, Some(167));
-    assert_eq!(dune.directors, ["Denis Villeneuve"]);
-    assert_eq!(dune.writers, ["Denis Villeneuve", "Jon Spaihts", "Frank Herbert"]);
-    assert!(dune.creators.is_empty() && dune.languages.is_empty());
-    assert_eq!(dune.status, None);
+    let dune = serde_json::to_value(catalog.title(&id("tt15239678")).await.unwrap()).unwrap();
     assert_eq!(
-        dune.country_names,
-        ["United States", "Canada", "United Arab Emirates", "Hungary", "Italy", "New Zealand", "Jordan"]
+        (&dune["name"], &dune["year"], &dune["rating"], &dune["runtime_min"]),
+        (
+            &serde_json::json!("Dune: Part Two"),
+            &serde_json::json!(2024),
+            &serde_json::json!(8.4),
+            &serde_json::json!(167)
+        )
     );
-    assert_eq!(
-        dune.countries.iter().collect::<Vec<_>>(),
-        [
-            torrential_core::catalog::Country::Us,
-            torrential_core::catalog::Country::Ca,
-            torrential_core::catalog::Country::Nz
-        ]
-    );
-    assert_eq!(dune.awards.as_deref(), Some("Won 2 Oscars. 126 wins & 375 nominations total"));
+    assert_eq!(dune["genres"], serde_json::json!(["Action", "Adventure", "Drama"]));
+    assert_eq!(dune["cast"], serde_json::json!(["Timothée Chalamet", "Zendaya", "Rebecca Ferguson"]));
+    assert_eq!(dune["countries"], serde_json::json!(["US", "CA", "NZ"]));
+    for dropped in ["released", "languages", "country_names", "status", "directors", "writers", "creators", "awards"] {
+        assert!(dune.get(dropped).is_none(), "{dropped} is not part of the title details");
+    }
 
     let severance = catalog.title(&id("tt11280740")).await.unwrap();
-    assert_eq!(severance.released, Some(1_645_142_400));
-    assert_eq!(severance.status, Some(torrential_core::catalog::ShowStatus::Continuing));
-    assert_eq!(severance.writers, ["Dan Erickson"]);
-    assert!(severance.directors.is_empty() && severance.creators.is_empty() && severance.languages.is_empty());
-    assert_eq!(severance.country_names, ["United States"]);
+    assert_eq!(severance.card.name, "Severance");
     assert_eq!(severance.runtime_min, Some(49));
+    assert_eq!(severance.countries, [torrential_core::catalog::Country::Us].into());
 }
 
 #[tokio::test]
@@ -285,7 +277,7 @@ async fn popular_movies_paginate_with_source_pages_and_validate_cursor_offsets()
     assert_eq!(server.asked(), ["/catalog/movie/top.json", "/catalog/movie/top/skip=50.json"]);
 
     for tampered in [
-        tamper(&cursor, |value| value["streams"][0]["offset"] = Value::from(50)),
+        tamper(&cursor, |value| value["streams"][0]["offset"] = Value::from(51)),
         tamper(&cursor, |value| value["streams"][0]["skip"] = Value::from(25)),
         tamper(&cursor, |value| value["q"] = Value::from("0000000000000000")),
         tamper(&cursor, |value| value["v"] = Value::from(2)),
@@ -296,6 +288,53 @@ async fn popular_movies_paginate_with_source_pages_and_validate_cursor_offsets()
         assert_eq!(error.code, ErrorCode::Usage, "{}", error.message);
         assert_eq!(error.message, "the cursor is not one this engine gave for these filters");
     }
+}
+
+#[tokio::test]
+async fn cursor_past_a_shrunk_refetched_page_advances_the_stream() {
+    let rows = |count: usize, base: usize, has_more: bool| {
+        let rows: Vec<String> = (0..count)
+            .map(|n| {
+                format!(
+                    r#"{{"id":"tt{:07}","type":"movie","name":"Film {n}","releaseInfo":"2020","imdbRating":"7.0","genres":["Drama"]}}"#,
+                    base + n
+                )
+            })
+            .collect();
+        format!(r#"{{"metas":[{}],"hasMore":{has_more}}}"#, rows.join(",")).into_bytes()
+    };
+    let shrunk = Arc::new(Mutex::new(false));
+    let flag = shrunk.clone();
+    let server = Server::start(move |_, path| match path {
+        "/catalog/movie/top.json" => {
+            let count = if *flag.lock().unwrap() { 10 } else { 49 };
+            Reply::ok(rows(count, 1_000_000, count == 10))
+        }
+        "/catalog/movie/top/skip=50.json" => Reply::ok(rows(24, 1_001_000, false)),
+        _ => Reply::status(404),
+    })
+    .await;
+    let dir = scratch_dir("shrunk");
+    let catalog = server.catalog(true, Some(&dir));
+    let mut req = request(CatalogType::Movies, CatalogSort::Popular);
+    let first = catalog.browse(&req).await.unwrap();
+    assert_eq!(first.items.len(), 24);
+    let cursor = first.next_cursor.expect("more of the 49-row page remains");
+
+    *shrunk.lock().unwrap() = true;
+    age_files(&dir, Duration::from_secs(7 * 60 * 60));
+    req.cursor = Some(cursor);
+    let page = catalog.browse(&req).await.unwrap();
+    assert_eq!(page.items.len(), 24);
+    assert_eq!(page.items[0].card.id.to_string(), "tt1001000", "the shrunken page was skipped");
+    let mut asked = server.asked();
+    asked.sort();
+    assert_eq!(
+        asked,
+        ["/catalog/movie/top.json", "/catalog/movie/top.json", "/catalog/movie/top/skip=50.json"],
+        "the shrunken page was fetched again and then skipped"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -652,27 +691,32 @@ async fn scan_cap_yields_empty_pages_with_a_cursor_and_the_page_cap_truncates() 
 
 #[tokio::test]
 async fn filtered_scans_fetch_pages_with_bounded_concurrency() {
-    let server = Server::start(|_, path| {
-        if path.starts_with("/catalog/movie/top/genre=Western") {
+    for kind in [CatalogType::Movies, CatalogType::All] {
+        let server = Server::start(|_, path| {
+            let slug = if path.starts_with("/catalog/movie/top/genre=Western") {
+                "movie"
+            } else if path.starts_with("/catalog/series/top/genre=Western") {
+                "series"
+            } else {
+                return Reply::status(404);
+            };
             let rows: Vec<String> = (0..50)
-                .map(|n| format!(r#"{{"id":"tt{:07}","type":"movie","name":"Film {n}","releaseInfo":"2020","genres":["Action"]}}"#, 2_000_000 + n))
+                .map(|n| format!(r#"{{"id":"tt{:07}","type":"{slug}","name":"Film {n}","releaseInfo":"2020","genres":["Action"]}}"#, 2_000_000 + n))
                 .collect();
             Reply::ok(format!(r#"{{"metas":[{}],"hasMore":true}}"#, rows.join(",")).into_bytes())
                 .delayed(Duration::from_millis(80))
-        } else {
-            Reply::status(404)
-        }
-    })
-    .await;
-    let catalog = server.catalog(true, None);
-    let mut req = request(CatalogType::Movies, CatalogSort::Popular);
-    req.genre = Some("Western".into());
-    let page = catalog.browse(&req).await.unwrap();
-    assert!(page.items.is_empty());
-    assert!(page.next_cursor.is_some());
-    let peak = server.peak();
-    assert!((2..=4).contains(&peak), "concurrent upstream pages: {peak}");
-    assert_eq!(server.asked().len(), 6);
+        })
+        .await;
+        let catalog = server.catalog(true, None);
+        let mut req = request(kind, CatalogSort::Popular);
+        req.genre = Some("Western".into());
+        let page = catalog.browse(&req).await.unwrap();
+        assert!(page.items.is_empty());
+        assert!(page.next_cursor.is_some());
+        let peak = server.peak();
+        assert!((2..=4).contains(&peak), "{kind:?}: concurrent upstream pages: {peak}");
+        assert_eq!(server.asked().len(), 6, "{kind:?}: six pages stayed within the scan cap");
+    }
 }
 
 #[tokio::test]

@@ -325,14 +325,6 @@ mod tests {
             countries: Default::default(),
             art: Art::default(),
             seasons,
-            released: None,
-            languages: Vec::new(),
-            country_names: Vec::new(),
-            status: None,
-            directors: Vec::new(),
-            writers: Vec::new(),
-            creators: Vec::new(),
-            awards: None,
         }
     }
 
