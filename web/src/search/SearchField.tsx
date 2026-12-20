@@ -85,6 +85,7 @@ interface Props {
 /**
  * The search field at the top of a page, which `/` focuses from anywhere on it. It takes focus by
  * itself only where a keyboard is at hand, since on a phone or a TV that opens the keyboard on screen.
+ * The home field waits for `/` unless it already shows a query, so the resting page stays unringed.
  */
 export function SearchField({
   input,
@@ -101,10 +102,17 @@ export function SearchField({
   useEffect(() => {
     const pressed = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
-      if ((event.target as Element).closest("input, textarea, select")) return;
+      const field = input.current;
+      const target = event.target as Element;
+      if (field && target === field) {
+        event.preventDefault();
+        field.select();
+        return;
+      }
+      if (target.closest("input, textarea, select")) return;
       event.preventDefault();
-      input.current?.focus();
-      input.current?.select();
+      field?.focus();
+      field?.select();
     };
     addEventListener("keydown", pressed);
     return () => removeEventListener("keydown", pressed);
@@ -121,7 +129,7 @@ export function SearchField({
             name="q"
             aria-label={label}
             placeholder={placeholder}
-            autoFocus={!isTv() && matchMedia("(pointer: fine)").matches}
+            autoFocus={!isTv() && matchMedia("(pointer: fine)").matches && Boolean(text)}
             autoComplete="off"
             spellCheck={false}
             enterKeyHint="search"

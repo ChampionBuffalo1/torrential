@@ -64,13 +64,13 @@ function move(event: KeyboardEvent<HTMLOListElement>, onLeaveTop?: () => void): 
 
 type Columns = 2 | 3 | 4 | 5 | 6;
 
-/** Columns for the wide pages; their phones always show three posters across. */
+/** Columns for the wide pages; their phones always show three 108px posters across. */
 const COLUMNS: Record<Columns, string> = {
-  2: "grid-cols-2 gap-x-4 gap-y-6",
-  3: "grid-cols-3 gap-x-3 gap-y-4 sm:gap-x-4 sm:gap-y-6",
-  4: "grid-cols-3 gap-x-3 gap-y-4 min-[30rem]:grid-cols-4 sm:gap-x-4 sm:gap-y-6",
-  5: "grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-5 sm:gap-x-4 sm:gap-y-6",
-  6: "grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-6 sm:gap-x-4 sm:gap-y-6",
+  2: "grid-cols-2 gap-x-4",
+  3: "grid-cols-[repeat(3,108px)] gap-x-3 sm:grid-cols-3",
+  4: "grid-cols-[repeat(3,108px)] gap-x-3 min-[30rem]:grid-cols-4",
+  5: "grid-cols-[repeat(3,108px)] gap-x-3 sm:grid-cols-5",
+  6: "grid-cols-[repeat(3,108px)] gap-x-3 sm:grid-cols-6",
 };
 
 const WIDE = "grid-cols-2 gap-x-4 gap-y-6 min-[30rem]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5";
@@ -87,10 +87,16 @@ interface Props {
   hrefFor?: (card: TitleCard) => string;
   /** Columns from `sm` up; three or more use three columns on a phone. Unset keeps the page's old grid. */
   columns?: Columns;
+  /** Tighter row gaps on a phone, as in the Saved grid. */
+  dense?: boolean;
 }
 
 /** Titles as posters. Each opens its title page. */
-export function TitleGrid({ titles, label, stale = false, onLeaveTop, list, hrefFor, columns }: Props) {
+export function TitleGrid({ titles, label, stale = false, onLeaveTop, list, hrefFor, columns, dense }: Props) {
+  const grid =
+    columns === undefined
+      ? WIDE
+      : `${COLUMNS[columns]} ${columns === 2 ? "gap-y-6" : dense ? "gap-y-3" : "gap-y-4"} sm:gap-x-4 sm:gap-y-6`;
   return (
     <ol
       ref={list}
@@ -98,7 +104,7 @@ export function TitleGrid({ titles, label, stale = false, onLeaveTop, list, href
       aria-label={label}
       aria-busy={stale}
       onKeyDown={(event) => move(event, onLeaveTop)}
-      className={`grid aria-busy:opacity-50 ${columns === undefined ? WIDE : COLUMNS[columns]}`}
+      className={`grid aria-busy:opacity-50 ${grid}`}
     >
       {titles.map((card) => (
         <Card key={card.id} card={card} href={hrefFor ? hrefFor(card) : titlePath(card.id)} />

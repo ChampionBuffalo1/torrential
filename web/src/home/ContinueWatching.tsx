@@ -131,13 +131,15 @@ function ContinueCard({
             className="flex flex-col gap-1 pl-0.5"
           >
             <div className="flex items-baseline justify-between gap-2.5">
-              <p className="truncate text-[0.90625rem] font-medium text-ink tv:text-[0.9167rem] tv:text-soft tv:group-focus/card:font-semibold tv:group-focus/card:text-ink">
+              <p className="truncate text-[0.90625rem] font-medium text-ink max-sm:leading-[normal] tv:text-[0.9167rem] tv:leading-[normal] tv:text-soft tv:group-focus/card:font-semibold tv:group-focus/card:text-ink">
                 {name}
               </p>
-              <p className="shrink-0 text-[13px] text-pencil tabular-nums tv:hidden">{left}</p>
+              <p className="shrink-0 text-[13px] text-pencil tabular-nums max-sm:leading-[normal] tv:hidden">{left}</p>
             </div>
-            <div className="flex min-h-5 items-center justify-between gap-2.5 tv:hidden">
-              <p className="truncate pr-9 text-[13px] text-pencil tabular-nums tv:pr-0.5">{what}</p>
+            <div className="flex min-h-5 items-center justify-between gap-2.5 max-sm:min-h-0 tv:hidden">
+              <p className="truncate pr-9 text-[13px] text-pencil tabular-nums max-sm:leading-[normal] tv:pr-0.5">
+                {what}
+              </p>
             </div>
           </div>
         </div>

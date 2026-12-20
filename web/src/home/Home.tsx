@@ -83,7 +83,7 @@ function SavedSkeleton() {
       <div className="flex min-h-8 items-center">
         <Skeleton className="h-5 w-24" />
       </div>
-      <div className="grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-6 sm:gap-x-4 sm:gap-y-6">
+      <div className="grid grid-cols-[repeat(3,108px)] gap-3 sm:grid-cols-6 sm:gap-x-4 sm:gap-y-6">
         {Array.from({ length: 6 }, (_, at) => (
           <div key={at} className="flex flex-col gap-2">
             <Skeleton className="aspect-2/3 w-full" />
@@ -168,9 +168,9 @@ export function Home({ query }: { query: string }) {
   return (
     <div className="relative isolate flex min-h-dvh flex-col">
       {showTvHero && focused && <TvBackdrop item={focused} />}
-      <Header current="search" />
+      <Header current={null} />
       <main
-        className={`shell flex flex-1 flex-col pb-7 pt-[1.125rem] sm:pb-[4.5rem] sm:pt-[1.875rem] tv:gap-[1.6667rem] tv:pt-0 tv:pb-8 ${gap}`}
+        className={`shell flex flex-1 flex-col pb-7 pt-[1.125rem] sm:pb-[4.5rem] sm:pt-[1.875rem] tv:gap-[1.6667rem] tv:pt-[1.6667rem] tv:pb-8 ${gap}`}
       >
         {linkMode ? (
           <LinkPanel />

@@ -63,7 +63,7 @@ function PosterCard({ card }: { card: TitleCard }) {
         <p className="line-clamp-2 text-sm leading-[1.3] font-medium text-ink tv:hidden" title={card.name}>
           {card.name}
         </p>
-        <p className="text-[13px] text-pencil tabular-nums tv:hidden">{cardFacts(card)}</p>
+        <p className="text-[13px] text-pencil tabular-nums max-sm:leading-[normal] tv:hidden">{cardFacts(card)}</p>
       </div>
     </Link>
   );

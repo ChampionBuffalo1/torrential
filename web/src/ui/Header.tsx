@@ -5,6 +5,7 @@ import { useCatalog } from "../lib/catalog";
 import { useIncognito } from "../lib/incognito";
 import { isActive, listed, useJobs } from "../lib/jobs";
 import { headerBorder, setLinkMode, useLinkMode } from "../lib/linkMode";
+import { isTv } from "../lib/tv";
 import { DEFAULT_EXPLORE, explorePath } from "../explore/query";
 import { homePath, Link, navigate, useRoute } from "../router";
 import { AccountMenu } from "./AccountMenu";
@@ -25,7 +26,7 @@ function Icon({ children }: { children: ReactNode }) {
       strokeWidth={1.6}
       strokeLinecap="round"
       strokeLinejoin="round"
-      className="size-[1.125rem]"
+      className="size-[1.125rem] tv:size-[1.25rem]"
     >
       {children}
     </svg>
@@ -43,7 +44,7 @@ function Mark() {
       strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
-      className="size-[1.125rem]"
+      className="size-[1.125rem] tv:size-[0.75rem]"
     >
       <path d="M7 17 11 7" />
       <path d="M11 17 15 7" />
@@ -92,6 +93,7 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
   const brand = useBrand();
   const catalog = useCatalog();
   const route = useRoute();
+  const tv = isTv();
   const [iconFailed, setIconFailed] = useState(false);
   const icon = brand.icon && !iconFailed ? brand.icon : null;
   const incognito = useIncognito();
@@ -102,21 +104,41 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
   const onExplore = current === "explore" || route.page === "explore";
   const showExplore = catalog.online !== false;
   const item =
-    "relative grid size-11 place-items-center rounded-[0.625rem] text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink";
+    "relative grid size-11 place-items-center rounded-[0.625rem] text-soft hover:bg-white/5 hover:text-ink aria-[current=page]:bg-white/8 aria-[current=page]:text-ink tv:size-[2.6667rem] tv:rounded-[0.5833rem]";
+  const search = (
+    <Link
+      href={homePath()}
+      aria-label="Search"
+      title="Search (/)"
+      aria-current={current === "search" ? "page" : undefined}
+      className={item}
+    >
+      <Icon>
+        <circle cx="7" cy="7" r="4.5" />
+        <path d="M10.5 10.5 14 14" />
+      </Icon>
+    </Link>
+  );
+  const idle = !incognito && !linkMode && !offline;
   return (
-    <header className={`full-bleed ${headerBorder(incognito, linkMode, offline)}`}>
-      <div className="mx-auto flex w-full max-w-[75rem] flex-wrap items-center gap-x-7 gap-y-2.5 px-6 py-3.5 tv:max-w-none tv:gap-x-10 tv:gap-y-4 tv:px-16 tv:py-8 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:px-3 max-sm:pt-2.5 max-sm:pb-1.5">
+    <header className={`full-bleed ${tv && idle ? "" : headerBorder(incognito, linkMode, offline)}`}>
+      <div className="mx-auto flex w-full max-w-[75rem] flex-wrap items-center gap-x-7 gap-y-2.5 px-6 py-3.5 tv:max-w-none tv:gap-x-8 tv:gap-y-0 tv:px-16 tv:pt-8 tv:pb-0 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:px-3 max-sm:pt-2.5 max-sm:pb-1.5">
         <Link
           href="/"
           aria-label={`${brand.name}, Home`}
-          className="flex shrink-0 items-center gap-2.5 rounded-lg text-[1.1875rem] leading-none font-bold tracking-[-0.01em] text-ink max-sm:p-[0.4375rem]"
+          className="flex shrink-0 items-center gap-2.5 rounded-lg text-[1.1875rem] leading-none font-bold tracking-[-0.01em] text-ink tv:gap-[0.5833rem] tv:text-[1.25rem] tv:leading-[1.2] tv:tracking-normal max-sm:p-[0.4375rem]"
         >
           <span
             aria-hidden="true"
-            className="grid size-[1.875rem] shrink-0 place-items-center rounded-lg bg-raised text-action inset-ring inset-ring-rule"
+            className="grid size-[1.875rem] shrink-0 place-items-center rounded-lg bg-raised text-action inset-ring inset-ring-rule tv:size-[1.25rem] tv:rounded-[0.3333rem]"
           >
             {icon ? (
-              <img src={icon} alt="" onError={() => setIconFailed(true)} className="size-6 rounded-sm object-contain" />
+              <img
+                src={icon}
+                alt=""
+                onError={() => setIconFailed(true)}
+                className="size-6 rounded-sm object-contain tv:size-[0.75rem]"
+              />
             ) : (
               <Mark />
             )}
@@ -124,19 +146,22 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
           {/* On a phone the mark alone stands for the name. */}
           <span className="max-sm:sr-only">{brand.name}</span>
         </Link>
-        {showExplore && (
-          <nav aria-label="Main" className="flex gap-0.5 max-sm:order-2 max-sm:basis-full">
-            <Link
-              href={explorePath(DEFAULT_EXPLORE)}
-              aria-current={onExplore ? "page" : undefined}
-              className="rounded-[0.5625rem] px-3.5 py-[0.5625rem] text-[0.9375rem] leading-[1.5] font-medium text-soft hover:text-ink aria-[current=page]:bg-raised aria-[current=page]:text-ink"
-            >
-              Explore
-            </Link>
+        {(showExplore || tv) && (
+          <nav aria-label="Main" className="flex gap-0.5 max-sm:order-2 max-sm:basis-full tv:gap-[0.3333rem]">
+            {showExplore && (
+              <Link
+                href={explorePath(DEFAULT_EXPLORE)}
+                aria-current={onExplore ? "page" : undefined}
+                className="rounded-[0.5625rem] px-3.5 py-[0.5625rem] text-[0.9375rem] leading-[1.5] font-medium text-soft hover:text-ink aria-[current=page]:bg-raised aria-[current=page]:text-ink max-sm:leading-[normal] tv:rounded-[0.5833rem] tv:px-4 tv:py-2 tv:text-[1.0833rem] tv:leading-[normal]"
+              >
+                Explore
+              </Link>
+            )}
+            {tv && search}
           </nav>
         )}
         {/* A line about the engine. On a phone it takes a row of its own under the navigation. */}
-        <div className="min-w-0 sm:flex-1 max-sm:order-3 max-sm:basis-full max-sm:empty:hidden">
+        <div className="min-w-0 sm:flex-1 tv:hidden max-sm:order-3 max-sm:basis-full max-sm:empty:hidden">
           {offline ? (
             <p role="status" className="text-sm text-pretty text-error sm:truncate sm:px-3">
               {ON_MAC ? (
@@ -151,56 +176,47 @@ export function Header({ current }: { current: "search" | "downloads" | "admin" 
             <UpdateNotice link={link} />
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-0.5 max-sm:ml-auto">
-          <Link
-            href={homePath()}
-            aria-label="Search"
-            title="Search (/)"
-            aria-current={current === "search" ? "page" : undefined}
-            className={item}
-          >
-            <Icon>
-              <circle cx="7" cy="7" r="4.5" />
-              <path d="M10.5 10.5 14 14" />
-            </Icon>
-          </Link>
-          {admin && (
-            <Link
-              href="/downloads"
-              aria-label={active > 0 ? `Downloads, ${active} active` : "Downloads"}
-              title="Downloads"
-              aria-current={current === "downloads" ? "page" : undefined}
-              className={item}
-            >
-              <Icon>
-                <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7" />
-                <path d="M2.5 13.5h11" />
-              </Icon>
-              {active > 0 && (
-                <span className="absolute top-1.5 right-1.5 h-3.75 min-w-3.75 rounded-full bg-action px-0.75 text-center text-[0.625rem]/3.75 font-semibold text-paper tabular-nums ring-2 ring-paper">
-                  {active}
-                </span>
-              )}
-            </Link>
-          )}
-          {admin && (
-            <Link
-              href="/admin"
-              aria-label="Activity"
-              title="Activity"
-              aria-current={current === "admin" ? "page" : undefined}
-              className={item}
-            >
-              <Icon>
-                <path d="M3 13V9M8 13V4M13 13V7" />
-              </Icon>
-            </Link>
-          )}
-          <span aria-hidden="true" className="mx-1.5 h-[1.375rem] w-px bg-rule max-sm:hidden" />
-          <LinkModeButton />
-          <IncognitoButton />
-          <AccountMenu />
-        </div>
+        {!tv && (
+          <div className="flex shrink-0 items-center gap-0.5 max-sm:ml-auto">
+            {search}
+            {admin && (
+              <Link
+                href="/downloads"
+                aria-label={active > 0 ? `Downloads, ${active} active` : "Downloads"}
+                title="Downloads"
+                aria-current={current === "downloads" ? "page" : undefined}
+                className={item}
+              >
+                <Icon>
+                  <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7" />
+                  <path d="M2.5 13.5h11" />
+                </Icon>
+                {active > 0 && (
+                  <span className="absolute top-1.5 right-1.5 h-3.75 min-w-3.75 rounded-full bg-action px-0.75 text-center text-[0.625rem]/3.75 font-semibold text-paper tabular-nums ring-2 ring-paper">
+                    {active}
+                  </span>
+                )}
+              </Link>
+            )}
+            {admin && (
+              <Link
+                href="/admin"
+                aria-label="Activity"
+                title="Activity"
+                aria-current={current === "admin" ? "page" : undefined}
+                className={item}
+              >
+                <Icon>
+                  <path d="M3 13V9M8 13V4M13 13V7" />
+                </Icon>
+              </Link>
+            )}
+            <span aria-hidden="true" className="mx-1.5 h-[1.375rem] w-px bg-rule max-sm:hidden" />
+            <LinkModeButton />
+            <IncognitoButton />
+            <AccountMenu />
+          </div>
+        )}
       </div>
     </header>
   );

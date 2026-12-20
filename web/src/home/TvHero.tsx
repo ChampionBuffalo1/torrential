@@ -32,12 +32,12 @@ export function TvHero({ item }: { item: Continue }) {
     : [item.title.year, continueLeft(item) === "Not started" ? null : continueLeft(item)].filter(Boolean).join(" · ");
 
   return (
-    <div className="flex max-w-[36.6667rem] flex-col gap-[0.75rem] pt-[2.5rem]">
-      <div className="text-[0.8333rem] leading-[1.5] font-bold tracking-[0.12em] text-soft">
+    <div className="flex max-w-[36.6667rem] flex-col gap-[0.75rem] pt-[2.9167rem]">
+      <div className="text-[0.8333rem] leading-[normal] font-bold tracking-[0.12em] text-soft">
         {kind} <span className="text-pencil">·</span> <span className="text-warn">CONTINUE WATCHING</span>
       </div>
       <h1 className="text-[4rem] leading-none font-bold tracking-[0.14em] text-ink uppercase">{item.title.name}</h1>
-      <div className="text-[1rem] leading-[1.5] text-soft">{line}</div>
+      <div className="text-[1rem] leading-[normal] text-soft">{line}</div>
       {synopsis && <p className="text-[1rem] leading-[1.5] text-soft">{synopsis}</p>}
     </div>
   );
