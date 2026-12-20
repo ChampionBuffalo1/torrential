@@ -4,8 +4,10 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::process::Stdio;
+use std::time::Instant;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use torrential_core::metrics::{self, SubtitleOperation, SubtitleOutcome};
 use torrential_core::protocol::Event;
 use torrential_core::{Error, TorrentId};
 
@@ -137,12 +139,37 @@ async fn subtitle_conversion(ctx: &Ctx, request: &Request) -> Result<Conversion,
 
 /// Runs a conversion and sends what it writes as it writes it. The program stops when the browser
 /// stops reading: it is killed once this returns.
+struct ConversionMetric {
+    operation: SubtitleOperation,
+    started: Instant,
+    finished: bool,
+}
+
+impl ConversionMetric {
+    fn finish(&mut self, ok: bool) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        let outcome = if ok { SubtitleOutcome::Ok } else { SubtitleOutcome::Failed };
+        metrics::subtitle_conversion(self.operation, outcome, self.started.elapsed().as_secs_f64());
+    }
+}
+
+impl Drop for ConversionMetric {
+    fn drop(&mut self) {
+        self.finish(false);
+    }
+}
+
 async fn pipe(
     conn: &mut Connection<'_>,
     request: &Request,
-    (program, args, input, _grant): Conversion,
+    conversion: Conversion,
     content_type: &str,
 ) -> io::Result<bool> {
+    let Conversion { program, args, input, grant: _grant, operation } = conversion;
+    let mut metric = ConversionMetric { operation, started: Instant::now(), finished: false };
     let mut command = tokio::process::Command::new(&program);
     command
         .args(args)
@@ -152,7 +179,10 @@ async fn pipe(
         .kill_on_drop(true);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(e) => return fail(conn, request, &crate::ffmpeg::cannot_run(&program, &e)).await,
+        Err(e) => {
+            metric.finish(false);
+            return fail(conn, request, &crate::ffmpeg::cannot_run(&program, &e)).await;
+        }
     };
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         tokio::spawn(async move {
@@ -189,16 +219,22 @@ async fn pipe(
     let succeeded = child.wait().await?.success();
     let complaint = crate::ffmpeg::complaint(&complaints.await.unwrap_or_default());
     match (begun, succeeded) {
-        (true, true) => conn.end().await,
+        (true, true) => {
+            metric.finish(true);
+            conn.end().await
+        }
         (false, true) => {
+            metric.finish(true);
             conn.begin(content_type, request).await?;
             conn.end().await
         }
         (true, false) => {
+            metric.finish(false);
             log(&format!("ffmpeg stopped while converting for the web player: {complaint}"));
             Err(io::ErrorKind::ConnectionAborted.into())
         }
         (false, false) => {
+            metric.finish(false);
             let error = Error::internal(format!("ffmpeg cannot convert this file: {complaint}"));
             conn.json("502 Bad Gateway", &super::ErrorBody { error: &error }, request).await
         }

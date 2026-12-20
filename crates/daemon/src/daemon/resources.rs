@@ -272,6 +272,7 @@ fn collect_children(state: &mut ChildCpu) -> bool {
     let resident_memory: u64 = children.iter().map(|&(_, _, resident)| resident).sum();
     metrics::ffmpeg_cpu_seconds(total_cpu);
     metrics::ffmpeg_resident_memory(resident_memory);
+    metrics::ffmpeg_processes(children.len());
     true
 }
 

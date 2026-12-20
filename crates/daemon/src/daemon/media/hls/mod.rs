@@ -16,7 +16,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use torrential_core::metrics::{self, HlsRestartReason, HlsRunOutcome, HlsSegmentKind, HlsSegmentOutcome};
+use torrential_core::metrics::{
+    self, HlsPicture, HlsPictureReason, HlsPlayFailureReason, HlsPlayOpenOutcome, HlsRestartReason, HlsRunOutcome,
+    HlsSegmentKind, HlsSegmentOutcome,
+};
 use torrential_core::{Error, ErrorCode, TorrentId};
 
 use super::super::ctx::Ctx;
@@ -308,26 +311,75 @@ impl Plays {
             inner.pictures.get(&asked.play)
         };
         let began = Instant::now();
-        let program = ctx.media.ffmpeg.now()?.ffmpeg;
-        let media = super::probe(ctx, asked.id, asked.index).await?;
+        let program = match ctx.media.ffmpeg.now() {
+            Ok(tools) => tools.ffmpeg,
+            Err(error) => {
+                metrics::hls_play_open(HlsPlayOpenOutcome::ProbeFailed);
+                return Err(error);
+            }
+        };
+        let media = match super::probe(ctx, asked.id, asked.index).await {
+            Ok(media) => media,
+            Err(error) => {
+                metrics::hls_play_open(HlsPlayOpenOutcome::ProbeFailed);
+                return Err(error);
+            }
+        };
         let (id, index) = (asked.id, asked.index);
-        let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
+        let file = match ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await {
+            Ok(file) => file,
+            Err(error) => {
+                metrics::hls_play_open(HlsPlayOpenOutcome::Other);
+                return Err(error);
+            }
+        };
         let name = super::name(&file);
         let Some(video) = media.video.clone() else {
+            metrics::hls_play_open(HlsPlayOpenOutcome::NoVideo);
             return Err(Error::new(ErrorCode::NoSelection, format!("{name} has no video track")));
         };
-        let Some(duration) = media.duration.filter(|d| d.is_finite() && *d > 0.0) else {
+        let Some(duration) = media.duration else {
+            metrics::hls_play_open(HlsPlayOpenOutcome::NoDuration);
             return Err(Error::new(ErrorCode::Usage, format!("cannot tell how long {name} runs"))
                 .with_hint("the web player streams only a video whose length ffprobe reads"));
         };
+        if !duration.is_finite() || duration <= 0.0 {
+            metrics::hls_play_open(HlsPlayOpenOutcome::InvalidDuration);
+            return Err(Error::new(ErrorCode::Usage, format!("cannot tell how long {name} runs"))
+                .with_hint("the web player streams only a video whose length ffprobe reads"));
+        }
         if duration > LONGEST {
+            metrics::hls_play_open(HlsPlayOpenOutcome::TooLong);
             return Err(Error::new(ErrorCode::Usage, format!("{name} says it runs {:.0} hours", duration / 3600.0))
                 .with_hint("the file's header is likely wrong, so the web player cannot stream it"));
         }
         let key = &asked.play;
-        let (picture, segments, why) = layout(ctx, asked, had, duration).await?;
-        let open = ctx.playing.open()?;
-        let (url, grant) = super::lent(ctx, id, index, &name)?;
+        let (picture, segments, why) = match layout(ctx, asked, had, duration).await {
+            Ok(layout) => layout,
+            Err(error) => {
+                let outcome = if error.code == ErrorCode::NotFound {
+                    HlsPlayOpenOutcome::Ended
+                } else {
+                    HlsPlayOpenOutcome::KeyframeError
+                };
+                metrics::hls_play_open(outcome);
+                return Err(error);
+            }
+        };
+        let open = match ctx.playing.open() {
+            Ok(open) => open,
+            Err(error) => {
+                metrics::hls_play_open(HlsPlayOpenOutcome::Other);
+                return Err(error);
+            }
+        };
+        let (url, grant) = match super::lent(ctx, id, index, &name) {
+            Ok(lent) => lent,
+            Err(error) => {
+                metrics::hls_play_open(HlsPlayOpenOutcome::Other);
+                return Err(error);
+            }
+        };
         let pacing = ctx.media.paces(&program).await;
         let (codec, bandwidth) = match picture {
             Picture::Copy => {
@@ -356,6 +408,7 @@ impl Plays {
             // A new play takes the place of one left idle, never of one in use.
             let idle = inner.live.iter().filter(|(_, play)| play.seen.elapsed() >= BUSY);
             let Some(oldest) = idle.min_by_key(|(_, play)| play.seen).map(|(key, _)| key.clone()) else {
+                metrics::hls_play_open(HlsPlayOpenOutcome::CapacityBusy);
                 return Err(Error::new(
                     ErrorCode::Interrupted,
                     format!("the engine is streaming {PLAYS} videos already"),
@@ -385,6 +438,7 @@ impl Plays {
             _open: open,
         };
         inner.live.insert(key.clone(), play);
+        metrics::hls_play_open(HlsPlayOpenOutcome::Ok);
         Ok(())
     }
 }
@@ -412,24 +466,30 @@ async fn layout(
     had: Option<Picture>,
     duration: f64,
 ) -> Result<(Picture, Segments, String), Error> {
-    let encoded = |why: String| Ok((Picture::H264, Segments::every_target(duration), why));
+    let encoded = |reason: HlsPictureReason, why: String| {
+        metrics::hls_picture(HlsPicture::H264, reason);
+        Ok((Picture::H264, Segments::every_target(duration), why))
+    };
     if asked.picture == Picture::H264 {
-        return encoded("the browser does not decode the file's own".to_string());
+        return encoded(HlsPictureReason::BrowserH264, "the browser does not decode the file's own".to_string());
     }
     if had == Some(Picture::H264) {
-        return encoded("as before the play was idle".to_string());
+        return encoded(HlsPictureReason::IdleH264, "as before the play was idle".to_string());
     }
     let keyframes = match super::keyframes(ctx, asked.id, asked.index).await {
         Ok(Some(keyframes)) => keyframes,
-        Ok(None) if had.is_none() => return encoded("the file has no keyframe index the engine reads".to_string()),
-        Err(e) if had.is_none() => return encoded(e.message),
+        Ok(None) if had.is_none() => {
+            return encoded(HlsPictureReason::NoIndex, "the file has no keyframe index the engine reads".to_string());
+        }
+        Err(e) if had.is_none() => return encoded(HlsPictureReason::KeyframeTimeout, e.message),
         // The player has the copied picture's init, which no encoded segment fits.
         Ok(None) | Err(_) => return Err(ended()),
     };
     let gap = segments::widest_gap(&keyframes, duration);
     if gap > WIDEST_GAP && had.is_none() {
-        return encoded(format!("its keyframes are up to {gap:.0} s apart"));
+        return encoded(HlsPictureReason::GapWide, format!("its keyframes are up to {gap:.0} s apart"));
     }
+    metrics::hls_picture(HlsPicture::Copy, HlsPictureReason::KeyframesIndex);
     let why = format!("{} keyframes, at most {gap:.1} s apart", keyframes.len());
     Ok((Picture::Copy, Segments::at_keyframes(&keyframes, duration), why))
 }
@@ -653,8 +713,10 @@ impl Rendering {
         let command = shown_command(&args, &source.url);
         log(&format!("{prefix}: starts ffmpeg at segment {n}, {at:.3} s: {command}"));
         self.started = Some(Instant::now());
-        let run = Run::start(&source.program, &args, source.starts.clone(), n, serial, listener)
-            .inspect_err(|e| log(&format!("{prefix}: cannot start ffmpeg: {}", e.message)))?;
+        let run = Run::start(&source.program, &args, source.starts.clone(), n, serial, listener).inspect_err(|e| {
+            metrics::hls_play_failure(HlsPlayFailureReason::FfmpegStartFailed);
+            log(&format!("{prefix}: cannot start ffmpeg: {}", e.message));
+        })?;
         self.run = Some(run);
         Ok(())
     }
@@ -789,6 +851,11 @@ impl Rendering {
             Outcome::Broken(_) => HlsRunOutcome::Broken,
         };
         metrics::hls_ffmpeg_run_duration(kind, elapsed);
+        match &outcome {
+            Outcome::Clean => {}
+            Outcome::Failed { .. } => metrics::hls_play_failure(HlsPlayFailureReason::FfmpegFailed),
+            Outcome::Broken(_) => metrics::hls_play_failure(HlsPlayFailureReason::SplitterBroken),
+        }
         let count = source.segments.count();
         let ran = format!("segments {first} to {next}, {made} served");
         let why = match outcome {
@@ -829,6 +896,8 @@ impl Rendering {
             None => "the init segment".to_string(),
         };
         let why = self.trouble.as_deref().unwrap_or("no reason was given");
+        let reason = if n.is_some() { HlsPlayFailureReason::SegmentFailed } else { HlsPlayFailureReason::InitFailed };
+        metrics::hls_play_failure(reason);
         log(&format!("{}: gives up on {what} after {} tries: {why}", self.prefix(source), decide::ATTEMPTS));
         Error::internal(format!("cannot stream {what} of the {} of {}: {why}", self.rendition, source.name))
             .with_hint("the file may be damaged, or ffmpeg cannot read it here")

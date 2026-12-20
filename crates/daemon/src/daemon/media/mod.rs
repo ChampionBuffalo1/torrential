@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
+use torrential_core::metrics::{self, MediaProbeOutcome, MediaProbeSource, SubtitleOperation};
 use torrential_core::{Error, ErrorCode, TorrentId};
 
 use super::ctx::Ctx;
@@ -43,7 +44,13 @@ pub type Made = Arc<Vec<u8>>;
 
 /// A program to run, its arguments, what to write to its stdin, and the grant it reads the file
 /// through while it runs.
-pub type Conversion = (PathBuf, Vec<String>, Option<Vec<u8>>, Option<CastGrant>);
+pub struct Conversion {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub input: Option<Vec<u8>>,
+    pub grant: Option<CastGrant>,
+    pub operation: SubtitleOperation,
+}
 
 /// ffmpeg, and what the engine remembers of the videos it has read.
 pub struct State {
@@ -132,11 +139,19 @@ impl<K: Clone + Eq + Hash, V: Clone> Kept<K, V> {
 /// What is inside file `index` of a download. ffprobe reads the file from the engine's own HTTP
 /// server, which fetches the pieces it asks for first.
 pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, Error> {
+    let started = std::time::Instant::now();
     let cached = ctx.media.probes.lock().expect("no holder panics").get(&(id, index));
     if let Some(media) = cached {
+        metrics::media_probe(MediaProbeSource::Cache, MediaProbeOutcome::Ok, started.elapsed().as_secs_f64());
         return Ok(media);
     }
-    let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
+    let file = match ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await {
+        Ok(file) => file,
+        Err(error) => {
+            metrics::media_probe(MediaProbeSource::Ffprobe, MediaProbeOutcome::Failed, started.elapsed().as_secs_f64());
+            return Err(error);
+        }
+    };
     let name = name(&file);
     let ffprobe = match ctx.media.ffmpeg.found() {
         Found::Installed(programs) | Found::Fetched(programs) => programs.ffprobe,
@@ -145,23 +160,42 @@ pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, E
             let head = http::read(ctx, id, index, &file, 0, end).await.unwrap_or_default();
             let tail = http::read(ctx, id, index, &file, file.size - end, file.size).await.unwrap_or_default();
             let duration = crate::playback::media::duration(&head, &tail).map(|d| d.as_secs_f64());
-            return Ok(Arc::new(Media::without_ffprobe(&name, duration, missing.readiness())));
+            let media = Media::without_ffprobe(&name, duration, missing.readiness());
+            metrics::media_probe(MediaProbeSource::NoFfprobe, MediaProbeOutcome::Ok, started.elapsed().as_secs_f64());
+            return Ok(Arc::new(media));
         }
     };
-    let (url, _grant) = lent(ctx, id, index, &name)?;
+    let (url, _grant) = match lent(ctx, id, index, &name) {
+        Ok(lent) => lent,
+        Err(error) => {
+            metrics::media_probe(MediaProbeSource::Ffprobe, MediaProbeOutcome::Failed, started.elapsed().as_secs_f64());
+            return Err(error);
+        }
+    };
     let output = tokio::process::Command::new(&ffprobe)
         .args(ffmpeg::probe(&url))
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(|e| crate::ffmpeg::cannot_run(&ffprobe, &e))?;
+        .map_err(|e| {
+            metrics::media_probe(MediaProbeSource::Ffprobe, MediaProbeOutcome::Failed, started.elapsed().as_secs_f64());
+            crate::ffmpeg::cannot_run(&ffprobe, &e)
+        })?;
     if !output.status.success() {
         let complaint = crate::ffmpeg::complaint(&String::from_utf8_lossy(&output.stderr));
+        metrics::media_probe(MediaProbeSource::Ffprobe, MediaProbeOutcome::Failed, started.elapsed().as_secs_f64());
         return Err(Error::internal(format!("ffprobe cannot read {name}: {complaint}"))
             .with_hint("the file may not be a video, or its download may be damaged"));
     }
-    let media = Arc::new(Media::from_ffprobe(&output.stdout, &name)?);
+    let media = match Media::from_ffprobe(&output.stdout, &name) {
+        Ok(media) => Arc::new(media),
+        Err(error) => {
+            metrics::media_probe(MediaProbeSource::Ffprobe, MediaProbeOutcome::Failed, started.elapsed().as_secs_f64());
+            return Err(error);
+        }
+    };
+    metrics::media_probe(MediaProbeSource::Ffprobe, MediaProbeOutcome::Ok, started.elapsed().as_secs_f64());
     ctx.media.probes.lock().expect("no holder panics").put((id, index), media.clone());
     Ok(media)
 }
@@ -223,7 +257,13 @@ pub async fn subtitles(ctx: &Ctx, id: TorrentId, index: u32, stream: Option<u32>
             .await
             .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot read {name}: {e}")))?;
         let text = crate::playback::subtitle::decode(&bytes).into_bytes();
-        return Ok((program, ffmpeg::subtitle_file(ffmpeg::subtitle_format(&name)), Some(text), None));
+        return Ok(Conversion {
+            program,
+            args: ffmpeg::subtitle_file(ffmpeg::subtitle_format(&name)),
+            input: Some(text),
+            grant: None,
+            operation: SubtitleOperation::File,
+        });
     };
     let media = probe(ctx, id, index).await?;
     match media.subtitles.iter().find(|track| track.stream == stream) {
@@ -238,7 +278,13 @@ pub async fn subtitles(ctx: &Ctx, id: TorrentId, index: u32, stream: Option<u32>
     }
     let (url, grant) = lent(ctx, id, index, &name)?;
     let pacing = ctx.media.paces(&program).await;
-    Ok((program, ffmpeg::embedded_subtitles(&url, stream, t, pacing), None, Some(grant)))
+    Ok(Conversion {
+        program,
+        args: ffmpeg::embedded_subtitles(&url, stream, t, pacing),
+        input: None,
+        grant: Some(grant),
+        operation: SubtitleOperation::Embedded,
+    })
 }
 
 /// The URL ffmpeg reads file `index` of a download at, which works while the grant lives.
