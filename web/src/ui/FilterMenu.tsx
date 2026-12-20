@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { isBack } from "../lib/tv";
 
 export interface FilterMenuOption<T extends string = string> {
@@ -88,6 +88,49 @@ function gridTarget(items: HTMLButtonElement[], at: number, key: string): HTMLBu
   )[0]?.item;
 }
 
+function placeMenu(menu: HTMLDivElement, root: HTMLDivElement, trigger: HTMLButtonElement, vw: number, vh: number) {
+  menu.style.left = "";
+  menu.style.right = "";
+  menu.style.top = "";
+  menu.style.maxWidth = "";
+  menu.style.maxHeight = "";
+  menu.style.marginTop = "";
+
+  const gutter = vw >= 640 ? 24 : 16;
+  let box = menu.getBoundingClientRect();
+  const maxWidth = vw - gutter * 2;
+  if (box.width > maxWidth) {
+    menu.style.maxWidth = `${maxWidth}px`;
+    box = menu.getBoundingClientRect();
+  }
+  const rootBox = root.getBoundingClientRect();
+  const triggerBox = trigger.getBoundingClientRect();
+  if (box.left < -0.5 || box.right > vw + 0.5) {
+    let left = rootBox.right - box.width;
+    if (left < gutter) left = gutter;
+    else if (left + box.width > vw - gutter) left = vw - gutter - box.width;
+    menu.style.left = `${left - rootBox.left}px`;
+    menu.style.right = "auto";
+  }
+  if (box.top >= -0.5 && box.bottom <= vh + 0.5) return;
+
+  const gap = parseFloat(getComputedStyle(menu).marginTop) || 0;
+  const spaceBelow = vh - gutter - (triggerBox.bottom + gap);
+  const spaceAbove = triggerBox.top - gap - gutter;
+  let maxHeight = box.height;
+  let top: number;
+  if (spaceBelow < box.height && spaceAbove > spaceBelow) {
+    maxHeight = Math.min(box.height, Math.max(0, spaceAbove));
+    top = triggerBox.top - gap - maxHeight;
+  } else {
+    maxHeight = Math.min(box.height, Math.max(0, spaceBelow));
+    top = triggerBox.bottom + gap;
+  }
+  menu.style.marginTop = "0px";
+  menu.style.top = `${top - rootBox.top}px`;
+  menu.style.maxHeight = `${maxHeight}px`;
+}
+
 /** An anchored radio menu: a button showing the value, and a list of mutually exclusive choices. */
 export function FilterMenu<T extends string>({
   label,
@@ -112,10 +155,33 @@ export function FilterMenu<T extends string>({
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const viewport = useRef({ width: 0, height: 0 });
   const labelId = useId();
   const valueId = useId();
   const menuId = useId();
   const compact = variant === "compact";
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const current = menu.current;
+    const rootNode = root.current;
+    const triggerNode = trigger.current;
+    if (!current || !rootNode || !triggerNode) return;
+    const place = (width?: number, height?: number) => {
+      if (width !== undefined && height !== undefined) viewport.current = { width, height };
+      placeMenu(
+        current,
+        rootNode,
+        triggerNode,
+        viewport.current.width || document.documentElement.clientWidth,
+        viewport.current.height || window.innerHeight,
+      );
+    };
+    place();
+    const resized = () => place(document.documentElement.clientWidth, window.innerHeight);
+    addEventListener("resize", resized);
+    return () => removeEventListener("resize", resized);
+  }, [open, align]);
 
   useEffect(() => {
     if (!open) return;
@@ -237,7 +303,10 @@ export function FilterMenu<T extends string>({
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         aria-labelledby={compact ? undefined : `${labelId} ${valueId}`}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          if (!open) viewport.current = { width: document.documentElement.clientWidth, height: window.innerHeight };
+          setOpen(!open);
+        }}
         className={`${triggerLook} ${triggerClassName}`}
       >
         {compact ? (
@@ -282,7 +351,7 @@ export function FilterMenu<T extends string>({
             </div>
           )}
           <div
-            className={`max-h-[22.5rem] overflow-y-auto overscroll-contain ${grouped ? "flex flex-col gap-2" : grid}`}
+            className={`max-h-[22.5rem] min-h-0 overflow-y-auto overscroll-contain ${grouped ? "flex flex-col gap-2" : grid}`}
           >
             {grouped ? (
               <>
