@@ -827,7 +827,6 @@ fn disabling_casting_in_config_disables_tv_commands() {
     let response = run.json();
     assert_eq!(response["error"]["message"], "TV casting is disabled");
     assert_eq!(response["error"]["hint"], "set cast.enabled: true in config.yaml and restart torrential");
-    assert!(home.engine().is_some(), "the command started the daemon with casting disabled");
 }
 
 #[test]

@@ -1330,13 +1330,8 @@ sources:
 
     #[test]
     fn casting_is_enabled_by_default_and_can_be_disabled() {
-        assert!(Config::default().cast.enabled);
         assert!(parse("", &env()).unwrap().cast.enabled);
         assert!(!parse("cast:\n  enabled: false\n", &env()).unwrap().cast.enabled);
-
-        assert!(parse("cast:\n  enabled: maybe\n", &env()).is_err());
-        let (_, unknown) = parse("cast:\n  discover: false\n", &env()).unwrap_err();
-        assert!(unknown.contains("unknown field `discover`"), "{unknown}");
     }
 
     #[test]

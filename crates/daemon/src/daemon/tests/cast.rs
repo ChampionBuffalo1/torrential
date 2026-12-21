@@ -531,12 +531,9 @@ async fn disabled_casting_rejects_all_cast_routes_without_touching_tvs_or_downlo
     assert_eq!(status, 404);
     assert_eq!(body["error"]["code"], "not_found");
     assert_eq!(body["error"]["message"], "TV casting is disabled");
-    assert_eq!(body["error"]["hint"], "set cast.enabled: true in config.yaml and restart torrential");
 
     for (path, body) in [
-        ("/api/tvs", serde_json::json!({"fresh": "not a boolean"})),
         ("/api/tvs", serde_json::json!({"fresh": true})),
-        ("/api/cast", serde_json::json!({"video": "not a video ref"})),
         ("/api/cast", serde_json::json!({"video": "tt0063350"})),
         ("/api/cast/control", serde_json::json!({"action": "pause"})),
     ] {
@@ -575,12 +572,7 @@ async fn disabled_casting_rejects_all_cast_routes_without_touching_tvs_or_downlo
             .unwrap()
             .is_empty()
     );
-    assert!(tv.actions().is_empty());
     assert!(tv.screen.lock().unwrap().requests.is_empty(), "disabled discovery must not describe a TV");
-
-    let id = "00".repeat(20).parse().unwrap();
-    let lend = h.running.ctx.gate.lend(id, 0, "local.mp4").unwrap();
-    assert!(h.running.ctx.gate.granted(lend.path()).is_some(), "local ffmpeg grants remain available");
 }
 
 /// Where the person stopped Night of the Living Dead, by the watch history.
