@@ -163,7 +163,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Post, "admin/sessions/end") => sessions::end(ctx, body(request)?, asker),
         (Method::Get, "admin/watch-time") => watch_time::report(ctx, request).await,
         (Method::Get, "admin/activity") => activity::activity(ctx, request).await,
-        (Method::Get, "admin/live") => live::live(ctx),
+        (Method::Get, "admin/live") => live::live(ctx).await,
         (Method::Get, "admin/plays") => plays::plays(ctx, request),
         (Method::Get, "admin/watching") => watching::report(ctx, request),
         (Method::Get, "admin/alerts") => alerts::alerts(ctx),

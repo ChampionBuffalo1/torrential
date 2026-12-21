@@ -34,6 +34,7 @@ use super::owner::{Command, MetaTarget};
 use super::playing::Open;
 use super::titles;
 use super::titles::attempt::{self, Outcome, PlayTitle, Played};
+use super::titles::play_log;
 use super::titles::watch_time::Watch;
 use super::titles::watching::{Screen, Watching};
 use crate::log::log;
@@ -72,6 +73,8 @@ const RESUME_TRIES: u32 = 3;
 /// How long a TV that took the seek that resumes a video may take to get there. Until then the
 /// cast shows where it resumes.
 const RESUME_WITHIN: Duration = Duration::from_secs(30);
+/// How often a cast that plays steadily reports its state to the play log.
+const BEAT_EVERY: Duration = Duration::from_secs(10);
 
 /// The TVs on the home network, and a cast for each TV that plays one.
 pub struct Casts {
@@ -641,7 +644,9 @@ impl Run {
             caption: caption_url.as_deref().zip(kind.as_deref()).map(|(url, kind)| didl::Caption { url, kind }),
         });
         self.send(&url, &metadata).await?;
-        self.follow(found, video.token(), duration, control).await
+        let result = self.follow(found, video.token(), duration, control).await;
+        self.closed(found);
+        result
     }
 
     /// Tells the TV to play `url`. A TV that refuses a new video while it plays one gets a Stop
@@ -682,6 +687,8 @@ impl Run {
         let mut saved = Instant::now();
         let mut resume = found.start_at.filter(|at| *at > WORTH_SAVING).map(Resume::new);
         let mut polls = 0u32;
+        let mut beaten: Option<(play_log::State, Instant)> = None;
+        self.beat(found, &mut beaten);
         let mut tick = tokio::time::interval(POLL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -711,6 +718,7 @@ impl Run {
                     if stop {
                         return Ok(());
                     }
+                    self.beat(found, &mut beaten);
                     continue;
                 }
             }
@@ -757,6 +765,7 @@ impl Run {
                     _ => {}
                 }
             }
+            self.beat(found, &mut beaten);
             if let Some(error) = contact.lost(now, &tv.name) {
                 self.save(found);
                 return Err(error);
@@ -869,6 +878,47 @@ impl Run {
         if let (Some(video), Some(user)) = (&found.video, &self.user) {
             self.ctx.titles.watching.stop(user, &Screen::Cast(self.id), video);
         }
+    }
+
+    /// Tells the play log what the TV does and where it is, on each change of state and every 10 s.
+    fn beat(&self, found: &Found, beaten: &mut Option<(play_log::State, Instant)>) {
+        let (state, position, duration) = {
+            let cast = self.view.borrow();
+            let state = match cast.state {
+                CastState::Playing => play_log::State::Playing,
+                CastState::Paused => play_log::State::Paused,
+                CastState::Finding | CastState::Loading => play_log::State::Buffering,
+                CastState::Ended { .. } => play_log::State::Closed,
+            };
+            (state, cast.position.unwrap_or(0.0), cast.duration)
+        };
+        let now = Instant::now();
+        let due =
+            beaten.is_none_or(|(reported, at)| reported != state || now.saturating_duration_since(at) >= BEAT_EVERY);
+        if !due {
+            return;
+        }
+        self.tell(found, state, position, duration);
+        *beaten = Some((state, now));
+    }
+
+    /// Tells the play log that the cast is over.
+    fn closed(&self, found: &Found) {
+        let (position, duration) = {
+            let cast = self.view.borrow();
+            (cast.position.unwrap_or(0.0), cast.duration)
+        };
+        self.tell(found, play_log::State::Closed, position, duration);
+    }
+
+    fn tell(&self, found: &Found, state: play_log::State, position: f64, duration: Option<f64>) {
+        let Some(user) = &self.user else { return };
+        let what = match &found.video {
+            Some(video) => play_log::What::Title(video.clone()),
+            None => play_log::What::Link(found.id),
+        };
+        let heard = play_log::Heard { what, state, position, duration };
+        self.ctx.titles.play_log.hear(user, &Screen::Cast(self.id), Some(&self.tv.tv.name), heard);
     }
 
     /// Counts the TV's watch time, and keeps where it is in the watch history unless another
