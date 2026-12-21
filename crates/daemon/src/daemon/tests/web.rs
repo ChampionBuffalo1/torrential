@@ -2027,6 +2027,10 @@ impl CatalogPort for Unanswered {
         Box::pin(std::future::pending())
     }
 
+    fn by_person<'a>(&'a self, _: &'a str, _: &'a TitleId) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>> {
+        Box::pin(std::future::pending())
+    }
+
     fn art<'a>(&'a self, _: &'a TitleId, _: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {
         Box::pin(std::future::pending())
     }
@@ -2204,7 +2208,18 @@ async fn titles_their_pictures_and_their_sources_come_from_the_catalog_and_the_s
     let (status, headers, missing) = fetch(&h, "GET", "/api/title/art?id=tt0100258&kind=poster", &[], "").await;
     assert_eq!((status, missing.len()), (204, 0));
     assert!(!headers.contains("content-length"), "{headers}");
+    assert_eq!(fetch(&h, "GET", "/api/title/art?id=tt0063350&kind=trailer", &[], "").await.0, 204);
     assert_eq!(error(&get(&h, "/api/title/art?id=tt0063350&kind=banner").await).0, 400);
+
+    assert_eq!(get(&h, "/api/titles/by?name=someone&not=tt0063350").await, (200, json!({ "titles": [] })));
+    assert_eq!(
+        error(&get(&h, "/api/titles/by?name=someone").await),
+        (400, "usage", "the request has no not parameter")
+    );
+    assert_eq!(
+        error(&get(&h, "/api/titles/by?name=someone&not=bad").await),
+        (404, "invalid_ref", "\"bad\" is not a title ID")
+    );
 
     let listing = "/api/title/sources?video=tt0063350&width=1170&height=2532&scale=3&playback=hevc";
     let (status, headers, body) = fetch(&h, "GET", listing, &[], "").await;
@@ -2410,6 +2425,18 @@ async fn with_title_lookups_off_title_search_says_so_and_torrent_search_still_wo
     let catalog = std::sync::Arc::new(super::super::titles::catalog_port::Live::new(&off).unwrap());
     let h = Harness::with_titles(catalog);
     assert_eq!(get(&h, "/api/titles?q=night").await, (200, json!({ "titles": [], "offline": true })));
+    assert_eq!(
+        get(&h, "/api/titles/by?name=Ronald%20D.%20Moore&not=tt32140872").await,
+        (200, json!({ "titles": [], "offline": true }))
+    );
+    assert_eq!(
+        error(&get(&h, "/api/titles/by?name=Ronald%20D.%20Moore").await),
+        (400, "usage", "the request has no not parameter")
+    );
+    assert_eq!(
+        error(&get(&h, "/api/titles/by?not=tt32140872").await),
+        (400, "usage", "the request has no name parameter")
+    );
     assert_eq!(
         error(&get(&h, "/api/title?id=tt0063350").await),
         (400, "usage", "title lookups are off in config.yaml, and tt0063350 is not kept on this machine")

@@ -104,6 +104,8 @@ pub const SUBTITLE_REQUESTS_TOTAL: &str = "torrential_subtitle_requests_total";
 pub const SUBTITLE_FETCH_DURATION_SECONDS: &str = "torrential_subtitle_fetch_duration_seconds";
 pub const TITLE_SEARCH_DURATION_SECONDS: &str = "torrential_title_search_duration_seconds";
 pub const TITLE_SEARCH_PROVIDER_TOTAL: &str = "torrential_title_search_provider_total";
+pub const TITLE_BY_PERSON_DURATION_SECONDS: &str = "torrential_title_by_person_duration_seconds";
+pub const TITLE_BY_PERSON_DROPPED_TOTAL: &str = "torrential_title_by_person_dropped_total";
 
 // Engine, downloads, storage, owner queues.
 pub const JOB_FAILURES_TOTAL: &str = "torrential_job_failures_total";
@@ -866,6 +868,20 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "Title catalog search provider outcomes.",
         labels: &["provider", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: TITLE_BY_PERSON_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Title catalog by-person lookup durations in seconds.",
+        labels: &["outcome"],
+        buckets: SEARCH_BUCKETS,
+    },
+    Metric {
+        name: TITLE_BY_PERSON_DROPPED_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Series dropped from a credited person's list by reason.",
+        labels: &["reason"],
         buckets: &[],
     },
     // Engine, downloads, storage, owner queues.
@@ -1801,6 +1817,7 @@ pub enum TitleArtKind {
     Poster,
     Background,
     Logo,
+    Trailer,
     Thumbnail,
 }
 
@@ -1810,6 +1827,7 @@ impl TitleArtKind {
             Self::Poster => "poster",
             Self::Background => "background",
             Self::Logo => "logo",
+            Self::Trailer => "trailer",
             Self::Thumbnail => "thumbnail",
         }
     }
@@ -2144,6 +2162,7 @@ pub enum HttpRouteClass {
     ExploreOptions,
     HomeTrending,
     TitleSearch,
+    TitlesByPerson,
     Thumbnail,
     Media,
     Segments,
@@ -2175,6 +2194,7 @@ impl HttpRouteClass {
             Self::ExploreOptions => "explore_options",
             Self::HomeTrending => "home_trending",
             Self::TitleSearch => "title_search",
+            Self::TitlesByPerson => "titles_by_person",
             Self::Thumbnail => "thumbnail",
             Self::Media => "media",
             Self::Segments => "segments",
@@ -2952,6 +2972,44 @@ impl TitleSearchOutcome {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleByPersonOutcome {
+    Ok,
+    Empty,
+    Partial,
+    Failed,
+}
+
+impl TitleByPersonOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Empty => "empty",
+            Self::Partial => "partial",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleByPersonDroppedReason {
+    NotCredited,
+    Short,
+    SelfTitle,
+    LoadFailed,
+}
+
+impl TitleByPersonDroppedReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotCredited => "not_credited",
+            Self::Short => "short",
+            Self::SelfTitle => "self_title",
+            Self::LoadFailed => "load_failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TitleSearchProvider {
     Imdb,
     CinemetaMovie,
@@ -3111,6 +3169,14 @@ pub fn title_search_provider(provider: TitleSearchProvider, outcome: TitleSearch
         "outcome" => outcome.as_str()
     )
     .increment(1);
+}
+
+pub fn title_by_person_duration(outcome: TitleByPersonOutcome, secs: f64) {
+    metrics::histogram!(TITLE_BY_PERSON_DURATION_SECONDS, "outcome" => outcome.as_str()).record(secs);
+}
+
+pub fn title_by_person_dropped(reason: TitleByPersonDroppedReason) {
+    metrics::counter!(TITLE_BY_PERSON_DROPPED_TOTAL, "reason" => reason.as_str()).increment(1);
 }
 
 // Engine, downloads, storage, owner queues.

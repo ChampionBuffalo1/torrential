@@ -18,17 +18,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use futures_util::stream::{self, StreamExt};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use torrential_core::metrics::{
     self, CacheKind, CacheOperation, CatalogAsset, CinemetaCatalog, CinemetaEndpoint, CinemetaOutcome, TitleArtKind,
-    TitleArtOutcome, TitleDetailsCacheEvent, TitleSearchOutcome, TitleSearchProvider, TitleSearchProviderOutcome,
+    TitleArtOutcome, TitleByPersonDroppedReason, TitleByPersonOutcome, TitleDetailsCacheEvent, TitleSearchOutcome,
+    TitleSearchProvider, TitleSearchProviderOutcome,
 };
 use torrential_core::title::normalized;
 use torrential_core::{ArtKind, Error, ErrorCode, Kind, TitleCard, TitleDetails, TitleId};
 use url::{Host, Origin, Url};
 
+use self::browse::CATALOG_CONCURRENCY;
 use self::cinemeta::Described;
 use crate::http::{BROWSER, FetchError, Http, endpoint};
 use crate::imdb;
@@ -47,9 +50,9 @@ const DETAILS_BUDGET: u64 = 32 << 20;
 const MISS_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const REDIRECTS: usize = 5;
 /// The hosts the catalogs' pictures are on: Cinemeta's under metahub.space, IMDb's under
-/// media-amazon.com, and image.tmdb.org, where Cinemeta's episode pictures redirect. A host
-/// matches an entry that it is or ends with after a dot. Checked live on 2026-11-13.
-const PICTURE_HOSTS: &[&str] = &["metahub.space", "media-amazon.com", "image.tmdb.org"];
+/// media-amazon.com, image.tmdb.org, where Cinemeta's episode pictures redirect, and YouTube's
+/// trailer stills under ytimg.com. A host matches an entry that it is or ends with after a dot.
+const PICTURE_HOSTS: &[&str] = &["metahub.space", "media-amazon.com", "image.tmdb.org", "ytimg.com"];
 /// The hosts the catalog listings may be fetched from, besides the mirror.
 const CATALOG_HOSTS: &[&str] = &["v3-cinemeta.strem.io", "cinemeta-catalogs.strem.io"];
 /// Titles remembered from searches. Past this many the memory starts over.
@@ -130,6 +133,7 @@ impl Lack {
             ArtKind::Poster => "poster".to_string(),
             ArtKind::Background => "background".to_string(),
             ArtKind::Logo => "logo".to_string(),
+            ArtKind::Trailer => "trailer still".to_string(),
             ArtKind::Thumbnail(e) => format!("season {} episode {} picture", e.season, e.episode),
         };
         let message = match self {
@@ -339,6 +343,78 @@ impl Catalog {
         Ok(cards)
     }
 
+    /// The series `name` is credited on as a writer or director, other than `not`, at most ten, in
+    /// Cinemeta's order. Shorts are left out, and fewer than three are not listed. Empty when
+    /// turned off.
+    pub async fn by_person(&self, name: &str, not: &TitleId) -> Result<Vec<TitleCard>, Error> {
+        let started = Instant::now();
+        let name = name.trim();
+        if !self.online || name.is_empty() {
+            metrics::title_by_person_duration(TitleByPersonOutcome::Empty, started.elapsed().as_secs_f64());
+            return Ok(Vec::new());
+        }
+        let deadline = Instant::now() + LOOKUP_WITHIN;
+        let hits = match self.listing(Kind::Series, name, deadline).await {
+            Ok(hits) => hits,
+            Err(error) => {
+                metrics::title_by_person_duration(TitleByPersonOutcome::Failed, started.elapsed().as_secs_f64());
+                return Err(failed("search Cinemeta", error));
+            }
+        };
+        let mut candidates = Vec::new();
+        let mut seen = HashSet::new();
+        for listed in hits {
+            if listed.card.id == *not {
+                metrics::title_by_person_dropped(TitleByPersonDroppedReason::SelfTitle);
+            } else if seen.insert(listed.card.id.clone()) {
+                candidates.push(listed.card.id);
+            }
+        }
+        let loaded = stream::iter(candidates.into_iter().map(|id| async move {
+            match self.kept_title(&id).await {
+                Some(details) => Some(details),
+                None => match tokio::time::timeout_at(deadline, self.title(&id)).await {
+                    Ok(Ok(details)) => Some(details),
+                    Ok(Err(_)) | Err(_) => None,
+                },
+            }
+        }))
+        .buffered(CATALOG_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+        let mut partial = false;
+        let mut kept = Vec::new();
+        for details in loaded {
+            let Some(details) = details else {
+                partial = true;
+                metrics::title_by_person_dropped(TitleByPersonDroppedReason::LoadFailed);
+                continue;
+            };
+            if !details.writers.iter().any(|writer| writer == name)
+                && !details.directors.iter().any(|director| director == name)
+            {
+                metrics::title_by_person_dropped(TitleByPersonDroppedReason::NotCredited);
+            } else if details.genres.iter().any(|genre| genre == "Short") {
+                metrics::title_by_person_dropped(TitleByPersonDroppedReason::Short);
+            } else {
+                kept.push(details.card);
+            }
+        }
+        kept.truncate(10);
+        if kept.len() < 3 {
+            kept.clear();
+        }
+        let outcome = if partial {
+            TitleByPersonOutcome::Partial
+        } else if kept.is_empty() {
+            TitleByPersonOutcome::Empty
+        } else {
+            TitleByPersonOutcome::Ok
+        };
+        metrics::title_by_person_duration(outcome, started.elapsed().as_secs_f64());
+        Ok(kept)
+    }
+
     /// From disk while fresh, a film for 30 days and a series for 1 day. A stale copy answers
     /// when Cinemeta does not. Turned off, only a kept copy answers.
     pub async fn title(&self, id: &TitleId) -> Result<TitleDetails, Error> {
@@ -361,48 +437,92 @@ impl Catalog {
     }
 
     async fn art_picture(&self, id: &TitleId, kind: ArtKind, outcome: &mut TitleArtOutcome) -> Result<Picture, Error> {
-        let name = picture_name(id, kind);
-        if let Some(kept) = self.store.get(&name).await {
-            if let Some(format) = ImageFormat::of(&kept.bytes) {
-                self.store.touch(&name).await;
-                *outcome = TitleArtOutcome::CacheHit;
-                return Ok(Picture { bytes: kept.bytes, format });
-            }
-            metrics::cache_io_failure(CacheKind::Pictures, CacheOperation::DecodeCorrupt);
-        }
-        let missed = format!("{name}.miss");
-        if let Some(miss) = self.store.get(&missed).await
-            && miss.age() < MISS_FOR
-        {
-            *outcome = TitleArtOutcome::MissCached;
-            return Err(Error::new(ErrorCode::NotFound, String::from_utf8_lossy(&miss.bytes)));
+        let kept = if kind == ArtKind::Trailer { self.kept(id).await } else { None };
+        let mut name = picture_name(id, kind, kept.as_ref().and_then(|(_, described)| described.pictures.trailer_id()));
+        if let Some(picture) = self.cached_picture(&name, outcome).await? {
+            return Ok(picture);
         }
         if !self.online {
             *outcome = TitleArtOutcome::MissOffline;
             return Err(turned_off(&format!("the picture for {id} is not kept on this machine")));
         }
         let remembered = self.remembered_address(id, kind).is_some();
-        let lack = match self.picture_address(id, kind).await {
-            Ok(None) => Lack::Unnamed,
-            Ok(Some(url)) if !self.picture_from.allows(&url) => Lack::Elsewhere,
-            Ok(Some(url)) => match self.pictures.get(&url, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await {
-                Ok(bytes) => match ImageFormat::of(&bytes) {
-                    Some(format) => {
-                        self.store.put(&name, &bytes).await;
-                        let _ = self.store.trim(store::PICTURES, PICTURES_BUDGET).await;
-                        *outcome = if remembered { TitleArtOutcome::Remembered } else { TitleArtOutcome::Fetched };
-                        return Ok(Picture { bytes: Arc::new(bytes), format });
-                    }
-                    None => Lack::NotImage,
-                },
-                Err(FetchError::TooLarge(_)) => Lack::TooLarge,
-                Err(FetchError::Status(status)) if (300..400).contains(&status) => Lack::Elsewhere,
-                Err(FetchError::Status(status)) if (400..500).contains(&status) => Lack::Status(status),
-                Err(e) => {
-                    *outcome = TitleArtOutcome::FetchFailed;
-                    return Err(failed(&format!("fetch a picture for {id}"), e));
+        let (address, trailer, fallback): (Result<Option<Url>, Error>, Option<String>, Option<Url>) =
+            if kind == ArtKind::Trailer {
+                let described = match kept {
+                    Some((_, described)) => Ok(described),
+                    None => self.described_from(id, None).await,
+                };
+                match described {
+                    Ok(described) => (
+                        Ok(described.pictures.address(kind).cloned()),
+                        described.pictures.trailer_id().map(str::to_owned),
+                        described.pictures.trailer_fallback().cloned(),
+                    ),
+                    Err(error) => (Err(error), None, None),
                 }
-            },
+            } else {
+                (self.picture_address(id, kind).await, None, None)
+            };
+        let address = match address {
+            Ok(Some(url)) => {
+                if let Some(trailer) = trailer {
+                    let named = picture_name(id, kind, Some(&trailer));
+                    if named != name {
+                        name = named;
+                        if let Some(picture) = self.cached_picture(&name, outcome).await? {
+                            return Ok(picture);
+                        }
+                    }
+                }
+                Ok(Some(url))
+            }
+            other => other,
+        };
+        let lack = match address {
+            Ok(None) => Lack::Unnamed,
+            Ok(Some(url)) => {
+                let mut candidates = vec![url];
+                if let Some(fallback) = fallback
+                    && candidates.first().is_some_and(|first| *first != fallback)
+                {
+                    candidates.push(fallback);
+                }
+                let last = candidates.len() - 1;
+                let mut lack = Lack::Unnamed;
+                for (at, candidate) in candidates.into_iter().enumerate() {
+                    if !self.picture_from.allows(&candidate) {
+                        lack = Lack::Elsewhere;
+                        continue;
+                    }
+                    match self.pictures.get(&candidate, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await {
+                        Ok(bytes) => match ImageFormat::of(&bytes) {
+                            Some(format) => {
+                                self.store.put(&name, &bytes).await;
+                                let _ = self.store.trim(store::PICTURES, PICTURES_BUDGET).await;
+                                *outcome =
+                                    if remembered { TitleArtOutcome::Remembered } else { TitleArtOutcome::Fetched };
+                                return Ok(Picture { bytes: Arc::new(bytes), format });
+                            }
+                            None => lack = Lack::NotImage,
+                        },
+                        Err(FetchError::TooLarge(_)) => lack = Lack::TooLarge,
+                        Err(FetchError::Status(status)) if (300..400).contains(&status) => lack = Lack::Elsewhere,
+                        Err(FetchError::Status(status)) if (400..500).contains(&status) => {
+                            lack = Lack::Status(status);
+                            if at < last {
+                                continue;
+                            }
+                        }
+                        Err(e) => {
+                            *outcome = TitleArtOutcome::FetchFailed;
+                            return Err(failed(&format!("fetch a picture for {id}"), e));
+                        }
+                    }
+                    break;
+                }
+                lack
+            }
             Err(error) => {
                 *outcome = if error.code == ErrorCode::Usage {
                     TitleArtOutcome::MissNotConfigured
@@ -420,8 +540,29 @@ impl Catalog {
             Lack::TooLarge => TitleArtOutcome::MissTooLarge,
         };
         let error = lack.error(id, kind);
+        let missed = format!("{name}.miss");
         self.store.put(&missed, error.message.as_bytes()).await;
         Err(error)
+    }
+
+    /// The picture kept under `name`, or the miss kept for it. `None` when neither answers.
+    async fn cached_picture(&self, name: &str, outcome: &mut TitleArtOutcome) -> Result<Option<Picture>, Error> {
+        if let Some(kept) = self.store.get(name).await {
+            if let Some(format) = ImageFormat::of(&kept.bytes) {
+                self.store.touch(name).await;
+                *outcome = TitleArtOutcome::CacheHit;
+                return Ok(Some(Picture { bytes: kept.bytes, format }));
+            }
+            metrics::cache_io_failure(CacheKind::Pictures, CacheOperation::DecodeCorrupt);
+        }
+        let missed = format!("{name}.miss");
+        if let Some(miss) = self.store.get(&missed).await
+            && miss.age() < MISS_FOR
+        {
+            *outcome = TitleArtOutcome::MissCached;
+            return Err(Error::new(ErrorCode::NotFound, String::from_utf8_lossy(&miss.bytes)));
+        }
+        Ok(None)
     }
 
     /// IMDb's films and series for `words`, in its order.
@@ -545,7 +686,12 @@ impl Catalog {
     }
 
     async fn described(&self, id: &TitleId) -> Result<Described, Error> {
-        let kept = match self.kept(id).await {
+        self.described_from(id, self.kept(id).await).await
+    }
+
+    /// `id`'s details, given the copy kept on disk when the caller already read it.
+    async fn described_from(&self, id: &TitleId, kept: Option<(Duration, Described)>) -> Result<Described, Error> {
+        let kept = match kept {
             Some((age, described)) if age < fresh_for(described.details.card.kind) => {
                 metrics::title_details_cache(TitleDetailsCacheEvent::FreshHit);
                 return Ok(described);
@@ -696,11 +842,10 @@ impl Catalog {
         if let Some(known) = self.remembered_address(id, kind) {
             return Ok(Some(known));
         }
-        let described = match self.kept(id).await {
-            Some((_, described)) => described,
-            None => self.described(id).await?,
-        };
-        Ok(described.pictures.address(kind).cloned())
+        match self.kept(id).await {
+            Some((_, described)) => Ok(described.pictures.address(kind).cloned()),
+            None => Ok(self.described_from(id, None).await?.pictures.address(kind).cloned()),
+        }
     }
 
     fn remembered_address(&self, id: &TitleId, kind: ArtKind) -> Option<Url> {
@@ -722,6 +867,7 @@ fn art_kind(kind: ArtKind) -> TitleArtKind {
         ArtKind::Poster => TitleArtKind::Poster,
         ArtKind::Background => TitleArtKind::Background,
         ArtKind::Logo => TitleArtKind::Logo,
+        ArtKind::Trailer => TitleArtKind::Trailer,
         ArtKind::Thumbnail(_) => TitleArtKind::Thumbnail,
     }
 }
@@ -808,11 +954,15 @@ fn details_name(id: &TitleId) -> String {
     format!("{}/{id}.json", store::TITLES)
 }
 
-fn picture_name(id: &TitleId, kind: ArtKind) -> String {
+fn picture_name(id: &TitleId, kind: ArtKind, trailer: Option<&str>) -> String {
     let kind = match kind {
         ArtKind::Poster => "poster".to_string(),
         ArtKind::Background => "background".to_string(),
         ArtKind::Logo => "logo".to_string(),
+        ArtKind::Trailer => match trailer {
+            Some(trailer) => format!("trailer-{trailer}"),
+            None => "trailer".to_string(),
+        },
         ArtKind::Thumbnail(e) => format!("s{}e{}", e.season, e.episode),
     };
     format!("{}/{id}.{kind}", store::PICTURES)

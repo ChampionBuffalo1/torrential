@@ -34,11 +34,19 @@ pub struct Described {
     pub pictures: Pictures,
 }
 
+/// A trailer's still and the YouTube video it shows.
+struct Trailer {
+    id: String,
+    url: Url,
+    fallback: Url,
+}
+
 #[derive(Default)]
 pub struct Pictures {
     poster: Option<Url>,
     background: Option<Url>,
     logo: Option<Url>,
+    trailer: Option<Trailer>,
     thumbnails: HashMap<Episode, Url>,
 }
 
@@ -48,8 +56,18 @@ impl Pictures {
             ArtKind::Poster => self.poster.as_ref(),
             ArtKind::Background => self.background.as_ref(),
             ArtKind::Logo => self.logo.as_ref(),
+            ArtKind::Trailer => self.trailer.as_ref().map(|trailer| &trailer.url),
             ArtKind::Thumbnail(episode) => self.thumbnails.get(&episode),
         }
+    }
+
+    /// The YouTube video of the trailer whose still `address` names.
+    pub fn trailer_id(&self) -> Option<&str> {
+        self.trailer.as_ref().map(|trailer| trailer.id.as_str())
+    }
+
+    pub fn trailer_fallback(&self) -> Option<&Url> {
+        self.trailer.as_ref().map(|trailer| &trailer.fallback)
     }
 }
 
@@ -359,6 +377,13 @@ pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_j
         poster: address(meta.poster.clone()),
         background: address(meta.background.clone()),
         logo: address(meta.logo.clone()),
+        trailer: trailers.first().and_then(|id| {
+            Some(Trailer {
+                id: id.clone(),
+                url: address(Some(format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg")))?,
+                fallback: address(Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")))?,
+            })
+        }),
         thumbnails: episodes.iter().filter_map(|(info, url)| Some((info.episode, url.clone()?))).collect(),
     };
     let details = TitleDetails {
@@ -533,7 +558,6 @@ fn show_status(text: &str) -> Option<ShowStatus> {
     }
 }
 
-/// A YouTube video ID: eleven letters, digits, underscores or hyphens.
 fn youtube_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
@@ -740,10 +764,16 @@ mod tests {
     fn trailers_fall_back_status_reads_either_case_and_countries_are_cleaned() {
         let body = br#"{"meta":{"id":"tt32140872","type":"series","name":"Star City","status":"eNdEd",
             "awards":"Won 2 Emmys total","country":"United States, O&apos;Brien, , Canada","trailers":[{"source":"V-yAMs307W4"}]}}"#;
-        let details = described(body, &"tt32140872".parse().unwrap()).unwrap().unwrap().details;
+        let described = described(body, &"tt32140872".parse().unwrap()).unwrap().unwrap();
+        let details = described.details;
         assert_eq!(details.trailers, ["V-yAMs307W4"]);
         assert_eq!(details.status, Some(ShowStatus::Ended));
         assert_eq!(details.awards.as_deref(), Some("Won 2 Emmys"));
         assert_eq!(details.country_names, ["United States", "O'Brien", "Canada"]);
+        assert_eq!(described.pictures.trailer_id(), Some("V-yAMs307W4"));
+        assert_eq!(
+            described.pictures.trailer_fallback().map(Url::as_str),
+            Some("https://i.ytimg.com/vi/V-yAMs307W4/hqdefault.jpg")
+        );
     }
 }

@@ -162,6 +162,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Post, "cast/control") => cast::control(ctx, body(request)?).await,
         (Method::Post, "play") => value(play::play(ctx, body(request)?, &person(ctx, asker)?).await?),
         (Method::Get, "titles") => titles::search(ctx, request).await,
+        (Method::Get, "titles/by") => titles::by_person(ctx, request).await,
         (Method::Get, "title") => titles::page(ctx, request, &person(ctx, asker)?).await,
         (Method::Post, "watched") => titles::watched(ctx, body(request)?, &person(ctx, asker)?).await,
         (Method::Post, "played") => titles::played(ctx, body(request)?, &person(ctx, asker)?),

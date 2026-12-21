@@ -412,6 +412,7 @@ pub enum ArtKind {
     Poster,
     Background,
     Logo,
+    Trailer,
     Thumbnail(Episode),
 }
 
