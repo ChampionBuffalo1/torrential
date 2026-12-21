@@ -13,6 +13,7 @@ use torrential_core::watching::SAVE_EVERY;
 use torrential_core::{ReleaseId, VideoRef, Watched};
 
 use super::super::accounts::UserId;
+use super::play_log::{Heard, PlayLog, State, What};
 use super::prefetch::Prefetch;
 use super::watch_time::{Watch, WatchTime};
 use super::watching::{Screen, Watching};
@@ -22,6 +23,8 @@ use crate::log::log;
 const OPEN_WITHIN: Duration = Duration::from_secs(30);
 /// How often to look for the socket meanwhile.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+/// How often a player that plays steadily reports its state to the play log.
+const BEAT_EVERY: Duration = Duration::from_secs(10);
 /// What the player reports each time it changes, by the number it reports it under.
 const OBSERVED: [&str; 3] = ["time-pos", "duration", "pause"];
 
@@ -33,6 +36,7 @@ static PLAYERS: AtomicU64 = AtomicU64::new(0);
 pub fn follow(
     watching: Arc<Watching>,
     watch_time: Arc<WatchTime>,
+    play_log: Arc<PlayLog>,
     prefetch: Arc<Prefetch>,
     user: UserId,
     video: VideoRef,
@@ -49,6 +53,7 @@ pub fn follow(
         let player = Follower {
             watching: &watching,
             watch_time: &watch_time,
+            play_log: &play_log,
             prefetch: &prefetch,
             user: &user,
             screen: &screen,
@@ -91,6 +96,7 @@ async fn connect(path: &Path) -> std::io::Result<tokio::net::windows::named_pipe
 struct Follower<'a> {
     watching: &'a Watching,
     watch_time: &'a WatchTime,
+    play_log: &'a PlayLog,
     prefetch: &'a Prefetch,
     user: &'a UserId,
     screen: &'a Screen,
@@ -143,12 +149,23 @@ impl Follower<'_> {
         let mut saved = place;
         let mut tick = tokio::time::interval(SAVE_EVERY);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut beat_at = Instant::now();
+        let mut reported = false;
         let quit = loop {
             tokio::select! {
                 line = lines.next_line() => match line {
                     Ok(Some(line)) => {
+                        let before = place;
                         if place.heard(&line) {
                             self.watching.start(self.user, self.screen, self.video);
+                        }
+                        let changed = place.paused != before.paused
+                            || (place.position.is_some() && before.position.is_none());
+                        if changed {
+                            let state = if place.paused { State::Paused } else { State::Playing };
+                            self.tell(place, state);
+                            reported = true;
+                            beat_at = Instant::now();
                         }
                     }
                     Ok(None) => break Ok(()),
@@ -159,13 +176,35 @@ impl Follower<'_> {
                         self.save(place);
                         saved = place;
                     }
+                    if place.position.is_some() && beat_at.elapsed() >= BEAT_EVERY {
+                        let state = if place.paused { State::Paused } else { State::Playing };
+                        self.tell(place, state);
+                        reported = true;
+                        beat_at = Instant::now();
+                    }
                 }
             }
         };
         if place != saved {
             self.save(place);
         }
+        if reported {
+            self.tell(place, State::Closed);
+        }
         quit
+    }
+
+    fn tell(&self, place: Place, state: State) {
+        if place.position.is_none() && state != State::Closed {
+            return;
+        }
+        let position = place.position.unwrap_or(0.0);
+        self.play_log.hear(
+            self.user,
+            self.screen,
+            None,
+            Heard { what: What::Title(self.video.clone()), state, position, duration: place.duration },
+        );
     }
 
     fn save(&self, place: Place) {
