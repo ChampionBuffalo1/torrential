@@ -1,5 +1,5 @@
 import { PlayIcon } from "@heroicons/react/16/solid";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { artUrl } from "../api";
 import { useCatalogEnabled } from "../lib/catalog";
 import { Picture } from "./Picture";
@@ -13,7 +13,6 @@ interface Props {
 
 /** A film or series trailer: its still plays the first trailer in place after a press. */
 export function TrailerCard({ id, name, trailers, size }: Props) {
-  const headingId = useId();
   const playable = useCatalogEnabled();
   const frame = useRef<HTMLIFrameElement>(null);
   const [playing, setPlaying] = useState<string | null>(null);
@@ -50,7 +49,7 @@ export function TrailerCard({ id, name, trailers, size }: Props) {
   const box = "relative block aspect-video w-full overflow-hidden rounded-xl bg-raised text-ink";
 
   return (
-    <section aria-labelledby={headingId} className={`flex flex-col ${large ? "gap-3" : "gap-2.5"}`}>
+    <section aria-label={`${name} trailer`}>
       {active ? (
         <iframe
           ref={frame}
@@ -68,14 +67,6 @@ export function TrailerCard({ id, name, trailers, size }: Props) {
       ) : (
         <div className={box}>{still}</div>
       )}
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 id={headingId} className="text-sm leading-[normal] font-medium text-ink">
-          Watch the trailer
-        </h2>
-        <p className="text-[13px] leading-[normal] text-pencil">
-          {trailers.length > 1 ? `${trailers.length} trailers · YouTube` : "YouTube"}
-        </p>
-      </div>
     </section>
   );
 }
