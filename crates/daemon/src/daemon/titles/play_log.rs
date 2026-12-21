@@ -19,6 +19,7 @@ use super::super::BoxFuture;
 use super::super::accounts::UserId;
 use super::super::ctx::Ctx;
 use super::super::db::{Db, sql_error};
+use super::super::owner::Command;
 use super::watch_time::watched_between;
 use super::watching::Screen;
 use crate::config::{Incognito, Telemetry};
@@ -187,8 +188,14 @@ pub struct Page {
     pub totals: Option<Totals>,
 }
 
-type NamesFuture = BoxFuture<'static, HashMap<VideoRef, String>>;
-type NameLookup = Arc<dyn Fn(Vec<VideoRef>) -> NamesFuture + Send + Sync>;
+#[derive(Default)]
+struct LookedUp {
+    titles: HashMap<VideoRef, String>,
+    links: HashMap<TorrentId, String>,
+}
+
+type NamesFuture = BoxFuture<'static, LookedUp>;
+type NameLookup = Arc<dyn Fn(Vec<VideoRef>, Vec<TorrentId>) -> NamesFuture + Send + Sync>;
 
 #[derive(Clone)]
 struct Live {
@@ -290,20 +297,21 @@ impl Inner {
             .retain(|key, record| record.dirty || live.contains(key) || now - record.seen_at as f64 <= CONTINUES_FOR);
     }
 
-    fn unresolved_titles(&self) -> Vec<VideoRef> {
-        let mut seen = HashSet::new();
+    fn unresolved(&self) -> (Vec<VideoRef>, Vec<TorrentId>) {
+        let mut seen_titles = HashSet::new();
+        let mut seen_links = HashSet::new();
         let mut videos = Vec::new();
+        let mut links = Vec::new();
         for record in self.records.values() {
-            if record.name.is_some() {
-                continue;
-            }
-            if let What::Title(video) = &record.what
-                && seen.insert(video.clone())
-            {
-                videos.push(video.clone());
+            match &record.what {
+                What::Title(video) if record.name.is_none() && seen_titles.insert(video.clone()) => {
+                    videos.push(video.clone());
+                }
+                What::Link(id) if seen_links.insert(*id) => links.push(*id),
+                _ => {}
             }
         }
-        videos
+        (videos, links)
     }
 
     fn matching_record(&self, user: &UserId, screen: &Screen, what: &What, now: f64) -> Option<u64> {
@@ -367,10 +375,6 @@ impl Inner {
             return key;
         }
         let key = self.next_record_key();
-        let (name_text, detail) = match what {
-            What::Link(id) => (Some(id.to_hex()), None),
-            _ => (None, None),
-        };
         self.records.insert(
             key,
             Record {
@@ -379,8 +383,8 @@ impl Inner {
                 what: what.clone(),
                 screen_key: Some(screen.clone()),
                 screen_name: name.map(str::to_string),
-                name: name_text,
-                detail,
+                name: None,
+                detail: None,
                 started_at: t,
                 seen_at: t,
                 watched: 0.0,
@@ -702,15 +706,23 @@ impl PlayLog {
         self.names.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Looks names up through `ctx.titles.names` when flushing plays to disk.
+    /// Looks title names up through `ctx.titles.names` and link names through the owner's downloads
+    /// when flushing plays to disk.
     pub(crate) fn names_from(&self, ctx: Weak<Ctx>) {
-        let lookup: NameLookup = Arc::new(move |videos: Vec<VideoRef>| {
+        let lookup: NameLookup = Arc::new(move |videos: Vec<VideoRef>, links: Vec<TorrentId>| {
             let ctx = ctx.clone();
             Box::pin(async move {
-                match ctx.upgrade() {
-                    Some(ctx) => ctx.titles.names(videos).await,
-                    None => HashMap::new(),
-                }
+                let Some(ctx) = ctx.upgrade() else { return LookedUp::default() };
+                let titles = if videos.is_empty() { HashMap::new() } else { ctx.titles.names(videos).await };
+                let links = if links.is_empty() {
+                    HashMap::new()
+                } else {
+                    match ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await {
+                        Ok(jobs) => jobs.into_iter().filter_map(|job| job.name.map(|name| (job.id, name))).collect(),
+                        Err(_) => HashMap::new(),
+                    }
+                };
+                LookedUp { titles, links }
             })
         });
         *self.names.lock().unwrap_or_else(PoisonError::into_inner) = Some(lookup);
@@ -719,11 +731,17 @@ impl PlayLog {
     #[cfg(test)]
     fn names_by(&self, names: impl Fn(Vec<VideoRef>) -> HashMap<VideoRef, String> + Send + Sync + 'static) {
         let names = Arc::new(names);
-        let lookup: NameLookup = Arc::new(move |videos| {
-            let found = names(videos);
+        self.lookup_by(move |videos, _| LookedUp { titles: names(videos), links: HashMap::new() });
+    }
+
+    #[cfg(test)]
+    fn lookup_by(&self, lookup: impl Fn(Vec<VideoRef>, Vec<TorrentId>) -> LookedUp + Send + Sync + 'static) {
+        let lookup = Arc::new(lookup);
+        let installed: NameLookup = Arc::new(move |videos, links| {
+            let found = lookup(videos, links);
             Box::pin(std::future::ready(found))
         });
-        *self.names.lock().unwrap_or_else(PoisonError::into_inner) = Some(lookup);
+        *self.names.lock().unwrap_or_else(PoisonError::into_inner) = Some(installed);
     }
 
     pub fn on(&self) -> bool {
@@ -880,53 +898,65 @@ impl PlayLog {
         record_play_log(PlayLogOperation::Flush, self.flush_sync())
     }
 
-    fn begin_flush(&self) -> (Option<NameLookup>, Vec<VideoRef>) {
+    fn begin_flush(&self) -> (Option<NameLookup>, Vec<VideoRef>, Vec<TorrentId>) {
         let now = (self.clock)();
         let lookup = self.name_lookup();
-        let (videos, counts) = {
+        let (videos, links, counts) = {
             let mut inner = self.state();
             inner.expire(now);
             inner.prune(now);
-            let videos = if lookup.is_some() { inner.unresolved_titles() } else { Vec::new() };
-            (videos, inner.live_counts())
+            let (videos, links) = if lookup.is_some() { inner.unresolved() } else { (Vec::new(), Vec::new()) };
+            (videos, links, inner.live_counts())
         };
         self.report_live(counts);
-        (lookup, videos)
+        (lookup, videos, links)
     }
 
     fn flush_sync(&self) -> Result<(), Error> {
-        let (lookup, videos) = self.begin_flush();
+        let (lookup, videos, links) = self.begin_flush();
         let looked_up = lookup.is_some();
         let found = match lookup {
-            Some(lookup) if !videos.is_empty() => wait(lookup(videos)),
-            _ => HashMap::new(),
+            Some(lookup) if !videos.is_empty() || !links.is_empty() => wait(lookup(videos, links)),
+            _ => LookedUp::default(),
         };
         self.finish_flush(looked_up, found)
     }
 
     async fn flush_away(&self) -> Result<(), Error> {
-        let (lookup, videos) = self.begin_flush();
+        let (lookup, videos, links) = self.begin_flush();
         let looked_up = lookup.is_some();
         let found = match lookup {
-            Some(lookup) if !videos.is_empty() => lookup(videos).await,
-            _ => HashMap::new(),
+            Some(lookup) if !videos.is_empty() || !links.is_empty() => lookup(videos, links).await,
+            _ => LookedUp::default(),
         };
         self.finish_flush(looked_up, found)
     }
 
-    fn finish_flush(&self, looked_up: bool, names: HashMap<VideoRef, String>) -> Result<(), Error> {
+    fn finish_flush(&self, looked_up: bool, names: LookedUp) -> Result<(), Error> {
         let mut inner = self.state();
         if looked_up {
             for record in inner.records.values_mut() {
-                if record.name.is_some() {
-                    continue;
+                match &record.what {
+                    What::Title(video) => {
+                        if record.name.is_some() {
+                            continue;
+                        }
+                        let text = names.titles.get(video).cloned().unwrap_or_else(|| video.to_string());
+                        let (name, detail) = split_title_name(video, &text);
+                        record.name = Some(name);
+                        record.detail = detail;
+                        record.dirty = true;
+                    }
+                    What::Link(id) => {
+                        if let Some(name) = names.links.get(id)
+                            && record.name.as_deref() != Some(name)
+                        {
+                            record.name = Some(name.clone());
+                            record.dirty = true;
+                        }
+                    }
+                    What::Incognito => {}
                 }
-                let What::Title(video) = &record.what else { continue };
-                let text = names.get(video).cloned().unwrap_or_else(|| video.to_string());
-                let (name, detail) = split_title_name(video, &text);
-                record.name = Some(name);
-                record.detail = detail;
-                record.dirty = true;
             }
         }
         if !inner.records.values().any(|record| record.dirty) {
@@ -1242,7 +1272,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
 
 /// Runs the name lookup to completion outside any lock. The periodic flush awaits it directly;
 /// the synchronous callers (shutdown and reads) bridge to it here.
-fn wait(future: NamesFuture) -> HashMap<VideoRef, String> {
+fn wait(future: NamesFuture) -> LookedUp {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(|| handle.block_on(future))
@@ -1778,7 +1808,45 @@ mod tests {
         let filtered = fake.page(&Asked { from: boundary + 1, offset, q: None, limit: 100, before: None });
         assert_eq!(filtered.plays.len(), 1);
         assert_eq!(filtered.plays[0].what, link());
-        assert_eq!(filtered.plays[0].name.as_deref(), Some(&"07".repeat(20)[..]));
+        assert_eq!(filtered.plays[0].name, None, "a link play stays unnamed until its download has a name");
+    }
+
+    #[test]
+    fn link_plays_take_their_downloads_name_at_the_flush_and_search_by_it() {
+        let name = Arc::new(Mutex::new(None::<String>));
+        let fake = Fake::new(Telemetry::default());
+        let current = name.clone();
+        fake.log.lookup_by(move |_, links| {
+            let named = current.lock().unwrap().clone();
+            LookedUp {
+                titles: HashMap::new(),
+                links: links.into_iter().filter_map(|id| named.clone().map(|name| (id, name))).collect(),
+            }
+        });
+        fake.hear("ada", "a", link(), State::Playing, 0.0);
+        fake.beat(5.0, "a", link(), State::Playing, 5.0);
+        fake.beat(0.0, "a", link(), State::Closed, 5.0);
+        let play = one(&fake);
+        assert_eq!(play.what, link());
+        assert_eq!(play.name, None, "no download name yet");
+
+        let search = |q: &str| {
+            fake.log.page(&Asked { from: 0, offset: 0, q: Some(q.into()), limit: 100, before: None }).unwrap()
+        };
+        *name.lock().unwrap() = Some("Film.mp4".into());
+        let found = search("Film.mp4");
+        assert_eq!(found.plays.len(), 1);
+        assert_eq!(found.plays[0].name.as_deref(), Some("Film.mp4"));
+
+        *name.lock().unwrap() = Some("Film 2026.mp4".into());
+        let renamed = search("Film 2026");
+        assert_eq!(renamed.plays.len(), 1);
+        assert_eq!(renamed.plays[0].name.as_deref(), Some("Film 2026.mp4"));
+        assert!(search("Film.mp4").plays.is_empty(), "the old name no longer matches");
+
+        *name.lock().unwrap() = None;
+        let kept = search("Film 2026");
+        assert_eq!(kept.plays[0].name.as_deref(), Some("Film 2026.mp4"), "a removed download keeps its name");
     }
 
     #[test]
