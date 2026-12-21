@@ -1,9 +1,13 @@
 import { playingPath } from "../../router";
 import { Skeleton } from "../../ui/Skeleton";
 import { SectionHeading } from "./parts";
-import { SEE_MORE_LIVE, TITLES } from "./words";
+import { LiveProblem, StreamTable } from "./StreamRow";
+import { useLive } from "./useLive";
+import { NO_STREAMS_MATCH, SEE_MORE_LIVE, TABLES, TITLES } from "./words";
 
+/** The overview's five busiest live streams. */
 export function PlayingNow() {
+  const { streams, problem, again } = useLive();
   return (
     <>
       <SectionHeading
@@ -11,10 +15,22 @@ export function PlayingNow() {
         title={TITLES.playingNow}
         more={{ kind: "link", href: playingPath(), label: SEE_MORE_LIVE }}
       />
-      <div aria-hidden="true" className="mt-2 flex flex-col gap-2">
-        <Skeleton className="h-5 w-full" />
-        <Skeleton className="h-[260px] w-full" />
-      </div>
+      {streams === null ? (
+        problem !== null ? (
+          <LiveProblem problem={problem} onRetry={again} />
+        ) : (
+          <Skeleton className="h-[238px] w-full max-sm:h-[428px]" />
+        )
+      ) : (
+        <>
+          <StreamTable label={TABLES.playingNow} streams={streams.slice(0, 5)} />
+          {streams.length === 0 && (
+            <p className="m-0 border-t border-white/8 py-[13px] text-[14px] leading-[1.45] text-pencil">
+              {NO_STREAMS_MATCH}
+            </p>
+          )}
+        </>
+      )}
     </>
   );
 }
