@@ -1,7 +1,7 @@
 import { BookmarkIcon, PlayIcon, StarIcon } from "@heroicons/react/16/solid";
 import { Fragment, type ReactNode, useEffect } from "react";
 import { artUrl, setSaved, titlesBy, type TitlePage as Title } from "../api";
-import { DEFAULT_EXPLORE, GENRES, exploreKey } from "../explore/query";
+import { DEFAULT_EXPLORE, exploreKey } from "../explore/query";
 import { cachedExplore, firstExplorePage } from "../explore/useExplore";
 import { setTitle } from "../lib/brand";
 import { useCatalogEnabled } from "../lib/catalog";
@@ -19,6 +19,7 @@ import { Logo } from "./Logo";
 import { OutsideLinks } from "./OutsideLinks";
 import { Picture } from "./Picture";
 import { SeeMore } from "./PosterCard";
+import { filmRailGenre } from "./rail";
 import { RelatedRail } from "./RelatedRail";
 import { Sources } from "./Sources";
 import { hasInfo, TitleInfo, type TitleInfoItem } from "./TitleInfo";
@@ -170,11 +171,6 @@ export function TitlePage({ id, season, sources }: Props) {
   );
 }
 
-function filmRailGenre(genres: readonly string[]): string | null {
-  const approved = genres.filter((genre) => GENRES.includes(genre));
-  return approved.find((genre) => genre !== "Drama") ?? (approved.includes("Drama") ? "Drama" : null);
-}
-
 function GenreRail({ pageId, genre }: { pageId: string; genre: string }) {
   const filter = { ...DEFAULT_EXPLORE, type: "movies" as const, genre };
   const key = exploreKey(filter);
@@ -195,7 +191,7 @@ function GenreRail({ pageId, genre }: { pageId: string; genre: string }) {
 
 function FilmRail({ page }: { page: Title }) {
   const enabled = useCatalogEnabled();
-  const genre = filmRailGenre(page.genres);
+  const genre = filmRailGenre(page.id, page.genres);
   if (!enabled || genre === null) return null;
   return <GenreRail key={`${page.id}:${genre}`} pageId={page.id} genre={genre} />;
 }
