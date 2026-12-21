@@ -264,11 +264,15 @@ function SeriesRow({
         </div>
       )}
       {(showDetails || showTrailer) && (
-        <aside
-          aria-label="About the series"
-          className="flex max-w-[22.5rem] min-w-0 flex-[1_1_20rem] flex-col gap-7 min-[64rem]:pt-[58px]"
-        >
-          {showTrailer && <TrailerCard id={page.id} name={page.name} trailers={page.trailers} size="small" />}
+        <aside aria-label="About the series" className="flex max-w-[22.5rem] min-w-0 flex-[1_1_20rem] flex-col gap-7">
+          {showTrailer && (
+            <section aria-labelledby="trailer" className="flex flex-col gap-4">
+              <h2 id="trailer" className="text-lg leading-[normal] font-medium text-ink">
+                Trailer
+              </h2>
+              <TrailerCard id={page.id} name={page.name} trailers={page.trailers} size="small" />
+            </section>
+          )}
           {showDetails && (
             <section className="flex flex-col gap-4">
               <h2 className="text-lg leading-[normal] font-medium text-ink">Details</h2>
