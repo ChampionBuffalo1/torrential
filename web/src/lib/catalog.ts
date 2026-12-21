@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { type ApiError, asApiError, exploreOptions } from "../api";
 import type { ExploreOptions } from "../wire";
+import { type JobsView, useJobs } from "./jobs";
+import { useLinkMode } from "./linkMode";
 
 export type CatalogState =
   | { status: "loading"; options: null; online: null; error: null }
@@ -56,4 +58,15 @@ export function retryCatalog(): Promise<void> {
 /** The catalog's options and whether title lookups are on. `online` stays null when the engine cannot answer. */
 export function useCatalog(): CatalogState {
   return useSyncExternalStore(subscribe, () => state);
+}
+
+export function catalogEnabled(linkMode: boolean, online: boolean | null, link: JobsView["link"]): boolean {
+  return !linkMode && link !== "lost" && online === true;
+}
+
+export function useCatalogEnabled(): boolean {
+  const linkMode = useLinkMode();
+  const catalog = useCatalog();
+  const { link } = useJobs();
+  return catalogEnabled(linkMode, catalog.online, link);
 }

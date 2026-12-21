@@ -86,12 +86,28 @@ export function minutes(count: number): string {
   return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
-const DAY = new Intl.DateTimeFormat("en", { day: "numeric", month: "short", year: "numeric" });
+const DAY = new Intl.DateTimeFormat("en", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const DAY_MONTH = new Intl.DateTimeFormat("en", { day: "numeric", month: "short", timeZone: "UTC" });
+
+function calendarParts(format: Intl.DateTimeFormat, unixSeconds: number): Record<string, string> {
+  return Object.fromEntries(format.formatToParts(unixSeconds * 1000).map((part) => [part.type, part.value]));
+}
 
 /** A calendar date: `17 Oct 1991`. */
 export function day(unixSeconds: number): string {
-  const parts = Object.fromEntries(DAY.formatToParts(unixSeconds * 1000).map((part) => [part.type, part.value]));
+  const parts = calendarParts(DAY, unixSeconds);
   return `${parts.day} ${parts.month} ${parts.year}`;
+}
+
+/** A calendar day without its year: `29 May`. */
+export function dayMonth(unixSeconds: number): string {
+  const parts = calendarParts(DAY_MONTH, unixSeconds);
+  return `${parts.day} ${parts.month}`;
 }
 
 const DATE = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });

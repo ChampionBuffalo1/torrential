@@ -43,6 +43,7 @@ function reduced(): boolean {
 /** A section heading with optional count and controls, above a single-row snapping rail of cards. */
 export function HorizontalRail({
   title,
+  subtitle,
   label = title,
   count,
   controls,
@@ -52,6 +53,8 @@ export function HorizontalRail({
 }: {
   /** The section heading. */
   title: string;
+  /** A line under the heading, such as a related rail's relation to the title. */
+  subtitle?: string;
   /** The scrolling region's accessible name; the title by default. */
   label?: string;
   /** A count beside the heading, such as `4 titles`. */
@@ -89,16 +92,27 @@ export function HorizontalRail({
   const back = `Scroll ${label.toLowerCase()} back`;
   const forward = `Scroll ${label.toLowerCase()} forward`;
 
+  const heading = (
+    <h2
+      id={headingId}
+      className="text-lg leading-[normal] font-semibold tracking-[-0.005em] text-ink tv:text-[1.1667rem] tv:leading-[normal]"
+    >
+      {title}
+      {count && <span className="ml-2 text-sm font-normal text-pencil tv:hidden">{count}</span>}
+    </h2>
+  );
+
   return (
     <section aria-labelledby={headingId} className={`flex flex-col ${gapClass} tv:gap-[0.8333rem] ${className}`}>
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-4 tv:min-h-[1.3333rem]">
-        <h2
-          id={headingId}
-          className="text-lg font-semibold tracking-[-0.005em] text-ink tv:text-[1.1667rem] tv:leading-[normal]"
-        >
-          {title}
-          {count && <span className="ml-2 text-sm font-normal text-pencil tv:hidden">{count}</span>}
-        </h2>
+        {subtitle ? (
+          <div className="flex flex-col gap-0.5">
+            {heading}
+            <p className="text-[13px] leading-[normal] text-pencil">{subtitle}</p>
+          </div>
+        ) : (
+          heading
+        )}
         {(controls || buttons) && (
           <div className="flex items-center gap-3">
             {controls}
