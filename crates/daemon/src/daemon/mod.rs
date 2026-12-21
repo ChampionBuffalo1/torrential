@@ -284,6 +284,9 @@ pub fn start(
     let history = history::History::open(db)?;
     let watch_time = Arc::new(titles::watch_time::WatchTime::open(db, listen.telemetry)?);
     runtime.spawn(watch_time.clone().run());
+    let play_log = Arc::new(titles::play_log::PlayLog::open(db, listen.telemetry)?);
+    runtime.spawn(play_log.clone().run());
+    runtime.spawn(accounts.wrong_passwords().run());
     let (events_tx, events) = mpsc::unbounded_channel();
     let (engine, thread) = engine_port::spawn(ports.engine, events_tx);
     ports.search.set_dht(engine.dht());
@@ -314,7 +317,7 @@ pub fn start(
         request_wait,
         web: web::State::new(ports.subtitles, ports.segments),
         media: media::State::new(ports.ffmpeg),
-        titles: titles::Titles::new(ports.catalog, shelf, watch_time, timing, ctx.clone()),
+        titles: titles::Titles::new(ports.catalog, shelf, watch_time, play_log, timing, ctx.clone()),
         playing,
         news,
         gate,
@@ -487,6 +490,12 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
         let ended = running.owner.await.unwrap_or(Ended::Stopped);
         if let Err(error) = running.ctx.titles.watch_time.flush() {
             log(&format!("cannot keep watch time: {error}"));
+        }
+        if let Err(error) = running.ctx.titles.play_log.flush() {
+            log(&format!("cannot keep the play log: {error}"));
+        }
+        if let Err(error) = running.ctx.accounts.wrong_passwords().flush() {
+            log(&format!("cannot keep wrong passwords: {error}"));
         }
         // Before the port stops answering, so a stop that finds it refusing waits for the next engine.
         if ended == Ended::Restart && service {

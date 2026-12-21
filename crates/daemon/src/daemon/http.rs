@@ -1336,6 +1336,7 @@ pub(crate) fn classify_route(path: &str) -> HttpRouteClass {
             match rest {
                 "events" => HttpRouteClass::Events,
                 "player/report" => HttpRouteClass::PlayerReport,
+                "playing" => HttpRouteClass::PlayBeat,
                 "title/play" => HttpRouteClass::TitlePlay,
                 "search" => HttpRouteClass::Search,
                 "play" => HttpRouteClass::Play,
@@ -1349,6 +1350,10 @@ pub(crate) fn classify_route(path: &str) -> HttpRouteClass {
                 "media" => HttpRouteClass::Media,
                 "segments" => HttpRouteClass::Segments,
                 "storage" => HttpRouteClass::Storage,
+                "admin/live" => HttpRouteClass::AdminLive,
+                "admin/plays" => HttpRouteClass::AdminPlays,
+                "admin/watching" => HttpRouteClass::AdminWatching,
+                "admin/alerts" | "admin/alerts/dismiss" => HttpRouteClass::AdminAlerts,
                 rest if rest.starts_with("admin/") => HttpRouteClass::Admin,
                 rest if rest == "cast" || rest.starts_with("cast/") || rest == "tvs" => HttpRouteClass::CastApi,
                 rest if rest == "title" || rest.starts_with("title/") => HttpRouteClass::Title,
@@ -1778,5 +1783,15 @@ mod tests {
         assert_eq!(classify_route("/api/home/trending"), HttpRouteClass::HomeTrending);
         assert_eq!(classify_route("/api/home"), HttpRouteClass::Api);
         assert_eq!(classify_route("/api/titles/by"), HttpRouteClass::TitlesByPerson);
+    }
+
+    #[test]
+    fn play_log_routes_have_their_own_metric_classes() {
+        assert_eq!(classify_route("/api/playing"), HttpRouteClass::PlayBeat);
+        assert_eq!(classify_route("/api/admin/live"), HttpRouteClass::AdminLive);
+        assert_eq!(classify_route("/api/admin/plays"), HttpRouteClass::AdminPlays);
+        assert_eq!(classify_route("/api/admin/watching"), HttpRouteClass::AdminWatching);
+        assert_eq!(classify_route("/api/admin/alerts"), HttpRouteClass::AdminAlerts);
+        assert_eq!(classify_route("/api/admin/alerts/dismiss"), HttpRouteClass::AdminAlerts);
     }
 }

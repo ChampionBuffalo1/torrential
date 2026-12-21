@@ -125,6 +125,12 @@ pub const WATCH_TIME_FLUSH_TOTAL: &str = "torrential_watch_time_flush_total";
 pub const PREFETCH_TOTAL: &str = "torrential_prefetch_total";
 pub const UPDATE_EVENTS_TOTAL: &str = "torrential_update_events_total";
 pub const INDEXER_PROBE_TOTAL: &str = "torrential_indexer_probe_total";
+// Play log and admin analytics.
+pub const PLAY_BEATS_TOTAL: &str = "torrential_play_beats_total";
+pub const PLAY_LOG_TOTAL: &str = "torrential_play_log_total";
+pub const PLAY_LOG_ROWS_TOTAL: &str = "torrential_play_log_rows_total";
+pub const LIVE_STREAMS: &str = "torrential_live_streams";
+pub const WRONG_PASSWORDS_TOTAL: &str = "torrential_wrong_passwords_total";
 
 // Media, streaming, player reports and cast.
 pub const HLS_PLAY_OPEN_TOTAL: &str = "torrential_hls_play_open_total";
@@ -1002,6 +1008,42 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "Indexer probe and Prowlarr privacy lookup outcomes.",
         labels: &["operation", "outcome"],
+        buckets: &[],
+    },
+    // Play log and admin analytics.
+    Metric {
+        name: PLAY_BEATS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Beats players sent to the play log by outcome.",
+        labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: PLAY_LOG_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Play log flush, clean and recovery outcomes.",
+        labels: &["operation", "outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: PLAY_LOG_ROWS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Play log rows written or dropped by how the play ended.",
+        labels: &["end"],
+        buckets: &[],
+    },
+    Metric {
+        name: LIVE_STREAMS,
+        kind: MetricKind::Gauge,
+        help: "Streams playing now by state.",
+        labels: &["state"],
+        buckets: &[],
+    },
+    Metric {
+        name: WRONG_PASSWORDS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Wrong passwords kept, unknown or failed to store.",
+        labels: &["outcome"],
         buckets: &[],
     },
     // Media, streaming, player reports and cast.
@@ -2167,6 +2209,11 @@ pub enum HttpRouteClass {
     Media,
     Segments,
     Admin,
+    AdminLive,
+    AdminPlays,
+    AdminWatching,
+    AdminAlerts,
+    PlayBeat,
     Storage,
     Api,
     CastHello,
@@ -2199,6 +2246,11 @@ impl HttpRouteClass {
             Self::Media => "media",
             Self::Segments => "segments",
             Self::Admin => "admin",
+            Self::AdminLive => "admin_live",
+            Self::AdminPlays => "admin_plays",
+            Self::AdminWatching => "admin_watching",
+            Self::AdminAlerts => "admin_alerts",
+            Self::PlayBeat => "play_beat",
             Self::Storage => "storage",
             Self::Api => "api",
             Self::CastHello => "cast_hello",
@@ -3303,6 +3355,110 @@ impl WatchTimeOutcome {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayBeatOutcome {
+    Ok,
+    BadPosition,
+    BadVideo,
+    BadTab,
+}
+
+impl PlayBeatOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::BadPosition => "bad_position",
+            Self::BadVideo => "bad_video",
+            Self::BadTab => "bad_tab",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayLogOperation {
+    Flush,
+    Clean,
+    Recover,
+}
+
+impl PlayLogOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Flush => "flush",
+            Self::Clean => "clean",
+            Self::Recover => "recover",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayLogOutcome {
+    Ok,
+    Failed,
+}
+
+impl PlayLogOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayLogEnd {
+    Stopped,
+    Finished,
+    Failed,
+    Dropped,
+}
+
+impl PlayLogEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::Finished => "finished",
+            Self::Failed => "failed",
+            Self::Dropped => "dropped",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LiveStreamState {
+    Playing,
+    Buffering,
+    Paused,
+}
+
+impl LiveStreamState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Playing => "playing",
+            Self::Buffering => "buffering",
+            Self::Paused => "paused",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WrongPasswordOutcome {
+    Kept,
+    UnknownName,
+    StoreFailed,
+}
+
+impl WrongPasswordOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::UnknownName => "unknown_name",
+            Self::StoreFailed => "store_failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PrefetchOutcome {
     Ready,
     Failed,
@@ -3437,6 +3593,31 @@ pub fn watch_time_flush(operation: WatchTimeOperation, outcome: WatchTimeOutcome
         "outcome" => outcome.as_str()
     )
     .increment(1);
+}
+
+pub fn play_beat(outcome: PlayBeatOutcome) {
+    metrics::counter!(PLAY_BEATS_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn play_log(operation: PlayLogOperation, outcome: PlayLogOutcome) {
+    metrics::counter!(
+        PLAY_LOG_TOTAL,
+        "operation" => operation.as_str(),
+        "outcome" => outcome.as_str()
+    )
+    .increment(1);
+}
+
+pub fn play_log_row(end: PlayLogEnd) {
+    metrics::counter!(PLAY_LOG_ROWS_TOTAL, "end" => end.as_str()).increment(1);
+}
+
+pub fn live_streams(state: LiveStreamState, count: usize) {
+    metrics::gauge!(LIVE_STREAMS, "state" => state.as_str()).set(count as f64);
+}
+
+pub fn wrong_password(outcome: WrongPasswordOutcome) {
+    metrics::counter!(WRONG_PASSWORDS_TOTAL, "outcome" => outcome.as_str()).increment(1);
 }
 
 pub fn prefetch(outcome: PrefetchOutcome) {

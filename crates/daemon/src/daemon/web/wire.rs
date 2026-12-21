@@ -8,20 +8,26 @@ use ts_rs::{Config, TS};
 
 use super::accounts::{Features, Me, NewPassword, SignIn, User};
 use super::activity::{Activity, Kind as ActivityKind, Person as ActivityPerson, Row as ActivityRow};
+use super::alerts::{Alert as WrongPasswords, Alerts, DismissAlert};
 use super::cast::Start;
+use super::live::{LiveState, LiveStream, LiveStreams, PlayedTitle};
 use super::online::{Listed, Named, Online};
 use super::play::Playing;
+use super::playing::PlayBeat;
+use super::plays::{PlayEnd, PlayPage, PlayRow};
 use super::segments::{Segment, Segments};
 use super::sessions::{EndSession, Ended, Network, OpenSession, OpenSessions};
 use super::storage::{Share, Storage};
 use super::titles::{Beat, Forget, Found, Measured, Play, PlayingLine, Position, Saved};
 use super::users::{AddPerson, People, Person, Reach, RemovePerson, Rename, ResetPassword, SetRole, SignOut};
 use super::watch_time::{Bucket, Busiest, Kinds, Report, TopKind, TopTitle};
+use super::watching::WatchReport;
 use super::{BrandingReply, FfmpegLine, Pieces, SearchLine, VersionReply};
 use crate::daemon::accounts::Role;
 use crate::daemon::downloads::{PIECE_RUNS, Served};
 use crate::daemon::media::thumbnail;
 use crate::daemon::media::tracks::{Audio, Chapter, Media, Subtitle, Video};
+use crate::daemon::titles::play_log::FailedWhy;
 use crate::daemon::titles::prefetch::{NextState, UpNext};
 use crate::ffmpeg::fetch::Readiness;
 
@@ -93,6 +99,19 @@ fn declarations(cfg: &Config) -> Vec<String> {
         Activity::decl(cfg),
         Start::decl(cfg),
         BrandingReply::decl(cfg),
+        LiveState::decl(cfg),
+        PlayedTitle::decl(cfg),
+        LiveStream::decl(cfg),
+        LiveStreams::decl(cfg),
+        WrongPasswords::decl(cfg),
+        Alerts::decl(cfg),
+        DismissAlert::decl(cfg),
+        WatchReport::decl(cfg),
+        FailedWhy::decl(cfg),
+        PlayEnd::decl(cfg),
+        PlayRow::decl(cfg),
+        PlayPage::decl(cfg),
+        PlayBeat::decl(cfg),
     ]);
     all
 }

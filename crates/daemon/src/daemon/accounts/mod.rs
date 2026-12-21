@@ -7,6 +7,7 @@ mod screen;
 #[cfg(test)]
 mod tests;
 pub(crate) mod turnstile;
+pub(crate) mod wrong_passwords;
 
 pub(crate) use limits::Tries;
 pub(crate) use screen::screen;
@@ -154,6 +155,7 @@ pub(crate) struct Accounts {
     hashing: Arc<Semaphore>,
     /// Counts ended sessions, so a connection can end once its session does.
     ended: watch::Sender<u64>,
+    wrong_passwords: Arc<wrong_passwords::WrongPasswords>,
 }
 
 impl Accounts {
@@ -164,7 +166,12 @@ impl Accounts {
             limits: Mutex::default(),
             hashing: Arc::new(Semaphore::new(HASHES)),
             ended: watch::Sender::new(0),
+            wrong_passwords: Arc::new(wrong_passwords::WrongPasswords::open(db)?),
         })
+    }
+
+    pub(crate) fn wrong_passwords(&self) -> Arc<wrong_passwords::WrongPasswords> {
+        self.wrong_passwords.clone()
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {

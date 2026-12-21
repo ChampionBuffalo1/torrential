@@ -5,6 +5,7 @@ pub mod attempt;
 pub mod catalog_port;
 pub mod contents;
 pub mod follow;
+pub mod play_log;
 pub mod prefetch;
 pub mod watch_time;
 pub mod watching;
@@ -42,6 +43,7 @@ pub struct Titles {
     pub shelf: Arc<Shelf>,
     pub watching: Arc<watching::Watching>,
     pub watch_time: Arc<watch_time::WatchTime>,
+    pub play_log: Arc<play_log::PlayLog>,
     pub timing: Timing,
     pub prefetch: Arc<prefetch::Prefetch>,
     /// When each release last failed to play, and why. In memory, so a restart gives every one a
@@ -92,6 +94,7 @@ impl Titles {
         catalog: Arc<dyn CatalogPort>,
         shelf: Arc<Shelf>,
         watch_time: Arc<watch_time::WatchTime>,
+        play_log: Arc<play_log::PlayLog>,
         timing: Timing,
         ctx: std::sync::Weak<Ctx>,
     ) -> Self {
@@ -101,6 +104,7 @@ impl Titles {
             watching: Arc::new(watching::Watching::new(shelf.clone())),
             shelf,
             watch_time,
+            play_log,
             timing,
             failed: Mutex::default(),
             contents: Mutex::default(),
@@ -443,10 +447,12 @@ mod tests {
             .unwrap();
         let shelf = Shelf::open(&db).unwrap();
         let watch_time = watch_time::WatchTime::open(&db, Default::default()).unwrap();
+        let play_log = play_log::PlayLog::open(&db, Default::default()).unwrap();
         Titles::new(
             Arc::new(catalog_port::Fake::default()),
             Arc::new(shelf),
             Arc::new(watch_time),
+            Arc::new(play_log),
             Timing::default(),
             std::sync::Weak::new(),
         )

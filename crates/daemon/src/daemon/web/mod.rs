@@ -7,11 +7,15 @@
 
 pub mod accounts;
 mod activity;
+mod alerts;
 pub mod assets;
 mod cast;
 mod explore;
+mod live;
 mod online;
 pub mod play;
+mod playing;
+mod plays;
 mod preview;
 pub mod report;
 mod segments;
@@ -21,6 +25,7 @@ pub(super) mod titles;
 mod users;
 pub mod watch;
 mod watch_time;
+mod watching;
 #[cfg(test)]
 mod wire;
 
@@ -158,6 +163,12 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Post, "admin/sessions/end") => sessions::end(ctx, body(request)?, asker),
         (Method::Get, "admin/watch-time") => watch_time::report(ctx, request).await,
         (Method::Get, "admin/activity") => activity::activity(ctx, request).await,
+        (Method::Get, "admin/live") => live::live(ctx),
+        (Method::Get, "admin/plays") => plays::plays(ctx, request),
+        (Method::Get, "admin/watching") => watching::report(ctx, request),
+        (Method::Get, "admin/alerts") => alerts::alerts(ctx),
+        (Method::Post, "admin/alerts/dismiss") => alerts::dismiss(ctx, body(request)?),
+        (Method::Post, "playing") => playing::beat(ctx, body(request)?, &person(ctx, asker)?, request.agent.as_deref()),
         (Method::Get, "storage") => storage::storage(ctx).await,
         (Method::Get, "tvs") => value(ctx.casts.list()?),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,

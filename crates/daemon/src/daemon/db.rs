@@ -205,6 +205,40 @@ CREATE TABLE prowlarr_indexers (
 ) STRICT;
 "#,
     "ALTER TABLE prowlarr_indexers ADD COLUMN privacy TEXT;",
+    r#"
+CREATE TABLE play_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('title', 'link')),
+    video TEXT NOT NULL,                -- the VideoRef, or a link play's infohash
+    name TEXT,                          -- filled at the flush, for search
+    detail TEXT,
+    screen TEXT,
+    started_at INTEGER NOT NULL,
+    seen_at INTEGER NOT NULL,
+    watched REAL NOT NULL CHECK (watched >= 0),
+    position REAL NOT NULL CHECK (position >= 0),
+    duration REAL,
+    stalls INTEGER NOT NULL DEFAULT 0,
+    ended TEXT NOT NULL CHECK (ended IN ('open', 'stopped', 'finished', 'failed')),
+    why TEXT CHECK ((ended = 'failed') = (why IS NOT NULL))
+) STRICT;
+CREATE INDEX play_log_by_start ON play_log(started_at DESC, id DESC);
+CREATE TABLE wrong_passwords (
+    user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    address TEXT NOT NULL,
+    hour INTEGER NOT NULL,              -- Unix seconds at the start of the UTC hour
+    tries INTEGER NOT NULL CHECK (tries > 0),
+    first_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    got_in_at INTEGER,
+    PRIMARY KEY (user, address, hour)
+) STRICT;
+CREATE TABLE dismissed_alerts (
+    user TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL
+) STRICT;
+"#,
 ];
 
 /// How long a statement waits for another connection's lock before it fails.
@@ -491,6 +525,33 @@ mod tests {
         conn.execute("DELETE FROM users WHERE id = 'u'", []).unwrap();
         let rows: i64 = conn.query_row("SELECT count(*) FROM watch_time", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 0, "removing a person removes their watch time");
+    }
+
+    #[test]
+    fn upgrading_adds_play_log_wrong_passwords_and_dismissed_alerts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let starts = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE play_log")).unwrap();
+        let before = connect_with(&path, &MIGRATIONS[..starts]).unwrap().open().unwrap();
+        before
+            .execute(
+                "INSERT INTO users (id, name, password, role, added_at, password_at) VALUES ('u', 'maya', '', 'viewer', 1, 1)",
+                [],
+            )
+            .unwrap();
+        drop(before);
+        let conn = connect(&path).unwrap().open().unwrap();
+        for table in ["play_log", "wrong_passwords", "dismissed_alerts"] {
+            let found: i64 =
+                conn.query_row("SELECT count(*) FROM sqlite_schema WHERE name = ?1", [table], |r| r.get(0)).unwrap();
+            assert_eq!(found, 1, "the upgrade adds {table}");
+        }
+        let open = "INSERT INTO play_log (user, kind, video, started_at, seen_at, watched, position, ended) \
+                    VALUES ('u', 'title', 'tt0063350', 1, 1, 0, 0, 'open')";
+        conn.execute(open, []).unwrap();
+        conn.execute("DELETE FROM users WHERE id = 'u'", []).unwrap();
+        let rows: i64 = conn.query_row("SELECT count(*) FROM play_log", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0, "removing a person removes their plays");
     }
 
     #[test]
