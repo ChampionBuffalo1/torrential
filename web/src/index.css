@@ -102,7 +102,7 @@
 /* The shared column's widest width and its desktop gutters. Static, since code reads them through var(). */
 @theme static {
   --shell-max: 113rem;
-  --shell-gutter: clamp(1.5rem, 4vw, 4rem);
+  --shell-gutter: clamp(1.5rem, 6vw, 6rem);
 }
 
 @layer base {
