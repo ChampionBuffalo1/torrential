@@ -2038,10 +2038,7 @@ async fn a_play_reported_through_playing_buffering_and_closed_shows_live_and_in_
     let playing = streams[0].clone();
     assert_eq!(playing["person"], json!("ada"));
     assert_eq!(playing["screen"], json!("Firefox on Linux"));
-    assert_eq!(
-        playing["what"],
-        json!({ "title": "tt0063350", "name": "Night of the Living Dead", "detail": "1968" })
-    );
+    assert_eq!(playing["what"], json!({ "title": "tt0063350", "name": "Night of the Living Dead", "detail": "1968" }));
     assert_eq!(playing["state"], json!("playing"));
     assert_eq!((&playing["position"], &playing["duration"]), (&json!(0.0), &json!(5760.0)));
     let since = playing["since"].as_i64().unwrap();
@@ -2070,10 +2067,7 @@ async fn a_play_reported_through_playing_buffering_and_closed_shows_live_and_in_
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     assert_eq!(row["person"], json!("ada"));
-    assert_eq!(
-        row["what"],
-        json!({ "title": "tt0063350", "name": "Night of the Living Dead", "detail": "1968" })
-    );
+    assert_eq!(row["what"], json!({ "title": "tt0063350", "name": "Night of the Living Dead", "detail": "1968" }));
     assert_eq!(row["screen"], json!("Firefox on Linux"));
     assert_eq!((&row["position"], &row["duration"]), (&json!(5.0), &json!(5760.0)));
     assert_eq!(row["stalls"], json!(1));

@@ -1,8 +1,8 @@
 //! Wrong passwords for names that exist, by person, address and UTC hour, for the admin page's
 //! "Needs a look" alerts. Addresses are kept 30 days.
 
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -68,10 +68,7 @@ impl WrongPasswords {
         Self::with_clock(db, || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()))
     }
 
-    fn with_clock(
-        db: &Db,
-        clock: impl Fn() -> f64 + Send + Sync + 'static,
-    ) -> Result<Self, Error> {
+    fn with_clock(db: &Db, clock: impl Fn() -> f64 + Send + Sync + 'static) -> Result<Self, Error> {
         let (conn, path) = (Mutex::new(db.open()?), db.path().to_path_buf());
         Ok(Self { clock: Box::new(clock), conn, path, unsaved: Mutex::default() })
     }
@@ -101,9 +98,12 @@ impl WrongPasswords {
         };
         let hour = at.div_euclid(3600) * 3600;
         let mut unsaved = self.unsaved();
-        let count = unsaved
-            .entry((user.clone(), address.to_string(), hour))
-            .or_insert(Count { tries: 0, first_at: at, last_at: at, got_in_at: None });
+        let count = unsaved.entry((user.clone(), address.to_string(), hour)).or_insert(Count {
+            tries: 0,
+            first_at: at,
+            last_at: at,
+            got_in_at: None,
+        });
         count.tries = count.tries.saturating_add(1);
         count.first_at = count.first_at.min(at);
         count.last_at = count.last_at.max(at);
