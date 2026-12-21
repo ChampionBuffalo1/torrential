@@ -32,9 +32,6 @@ use crate::update::Version;
 use crate::wire;
 
 pub async fn handle(ctx: &Ctx, request: Request) -> Response {
-    if matches!(&request, Request::Tvs { .. } | Request::CastControl { .. }) && !ctx.casts.enabled() {
-        return Response::Error { error: super::cast::disabled() };
-    }
     let owner = &ctx.owner;
     // This user's torrential plays as the oldest admin, and before there is one, keeps no history.
     let user = match ctx.accounts.oldest_admin() {

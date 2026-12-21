@@ -13,6 +13,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { artUrl, type MediaInfo, mediaErrorCode, type PlayInfo, played, type TorrentFile } from "../api";
+import { useFeatures } from "../lib/account";
 import { clock } from "../lib/format";
 import {
   preferences,
@@ -63,7 +64,6 @@ import { Unsaved } from "./saving";
 import { Stats } from "./Stats";
 import { SubtitleLayer } from "./SubtitleLayer";
 import { useAirPlay, useMediaSession, useWakeLock } from "./system";
-import { useFeatures } from "../lib/account";
 import { useSubtitleTracks } from "./tracks";
 import { type Show, useUpNext } from "./upNext";
 import { useVideo, VideoStore } from "./video";

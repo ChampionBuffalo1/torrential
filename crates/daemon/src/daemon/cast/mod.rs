@@ -289,9 +289,6 @@ impl Casts {
         request: CastRequest,
         user: Option<UserId>,
     ) -> Result<(watch::Receiver<Cast>, broadcast::Receiver<AttemptEvent>), Error> {
-        if !self.enabled {
-            return Err(disabled());
-        }
         let ctx = self.ctx.upgrade().ok_or_else(|| Error::internal("the engine is stopping"))?;
         if request.start_at.is_some_and(|at| !at.is_finite() || at < 0.0) {
             return Err(Error::new(ErrorCode::Usage, "start_at is not a time in a video"));
@@ -354,9 +351,6 @@ impl Casts {
     }
 
     async fn control_cast(&self, tv: Option<&str>, action: CastAction) -> Result<Cast, Error> {
-        if !self.enabled {
-            return Err(disabled());
-        }
         let control = {
             let state = self.state();
             let live: Vec<&Entry> = state.casts.values().filter(|entry| !entry.view.borrow().ended()).collect();
