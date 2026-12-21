@@ -10,7 +10,7 @@ use torrential_core::metrics::{
     self, CatalogAsset, CatalogAssetOutcome, CinemetaKind, ListingAnomaly, ListingRowOutcome, TitleDetailsField,
     TitleDetailsFieldState, TitleDetailsKind, TitleDetailsParseOutcome,
 };
-use torrential_core::{Art, ArtKind, EpisodeInfo, Kind, Season, TitleCard, TitleDetails, TitleId};
+use torrential_core::{Art, ArtKind, EpisodeInfo, Kind, Season, ShowStatus, TitleCard, TitleDetails, TitleId};
 use url::Url;
 
 use super::Listed;
@@ -142,6 +142,16 @@ struct Meta {
     background: Option<String>,
     logo: Option<String>,
     videos: Option<Vec<Value>>,
+    director: Option<Value>,
+    writer: Option<Value>,
+    awards: Option<String>,
+    status: Option<String>,
+    trailer_streams: Option<Vec<Value>>,
+    trailers: Option<Vec<Value>>,
+    #[serde(rename = "moviedb_id")]
+    moviedb_id: Option<Loose>,
+    #[serde(rename = "tvdb_id")]
+    tvdb_id: Option<Loose>,
 }
 
 #[derive(Deserialize)]
@@ -198,6 +208,17 @@ impl Meta {
 
     fn description(&self) -> Option<String> {
         self.description.as_deref().map(unescaped).filter(|text| !text.is_empty())
+    }
+
+    fn awards(&self) -> Option<String> {
+        let text = unescaped(self.awards.as_deref()?);
+        let text = text.strip_suffix(" total").unwrap_or(&text).trim_end();
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    fn country_names(&self) -> Vec<String> {
+        let Some(country) = self.country.as_deref() else { return Vec::new() };
+        country.split(',').map(unescaped).filter(|name| !name.is_empty()).collect()
     }
 
     fn listing_item(&self, kind: Kind) -> Option<ListingItem> {
@@ -316,6 +337,24 @@ pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_j
             }
         }
     }
+    let status = meta.status.as_deref().and_then(|text| {
+        let status = show_status(text);
+        if status.is_none() {
+            metrics::title_details_parse(kind_metric, TitleDetailsParseOutcome::StatusUnknown);
+        }
+        status
+    });
+    let mut trailers = Vec::new();
+    let mut seen_trailers = HashSet::new();
+    for id in trailer_candidates(&meta) {
+        if youtube_id(&id) {
+            if seen_trailers.insert(id.clone()) {
+                trailers.push(id);
+            }
+        } else {
+            metrics::title_details_parse(kind_metric, TitleDetailsParseOutcome::TrailerDropped);
+        }
+    }
     let pictures = Pictures {
         poster: address(meta.poster.clone()),
         background: address(meta.background.clone()),
@@ -335,6 +374,15 @@ pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_j
             logo: pictures.logo.is_some(),
         },
         seasons: seasons(episodes.into_iter().map(|(info, _)| info)),
+        directors: names(meta.director.clone()),
+        writers: names(meta.writer.clone()),
+        released: meta.released_at(),
+        awards: meta.awards(),
+        status,
+        country_names: meta.country_names(),
+        trailers,
+        tmdb_id: numeric_id(meta.moviedb_id.as_ref()),
+        tvdb_id: numeric_id(meta.tvdb_id.as_ref()),
     };
     let fields = [
         (TitleDetailsField::RuntimeMin, details.runtime_min.is_some()),
@@ -347,6 +395,15 @@ pub fn described(body: &[u8], id: &TitleId) -> Result<Option<Described>, serde_j
         (TitleDetailsField::Background, details.art.background),
         (TitleDetailsField::Logo, details.art.logo),
         (TitleDetailsField::Seasons, !details.seasons.is_empty()),
+        (TitleDetailsField::Directors, !details.directors.is_empty()),
+        (TitleDetailsField::Writers, !details.writers.is_empty()),
+        (TitleDetailsField::Released, details.released.is_some()),
+        (TitleDetailsField::Awards, details.awards.is_some()),
+        (TitleDetailsField::Status, details.status.is_some()),
+        (TitleDetailsField::CountryNames, !details.country_names.is_empty()),
+        (TitleDetailsField::Trailers, !details.trailers.is_empty()),
+        (TitleDetailsField::TmdbId, details.tmdb_id.is_some()),
+        (TitleDetailsField::TvdbId, details.tvdb_id.is_some()),
     ];
     for (field, present) in fields {
         let state = if present { TitleDetailsFieldState::Present } else { TitleDetailsFieldState::Missing };
@@ -463,6 +520,43 @@ fn names(value: Option<Value>) -> Vec<String> {
         _ => Vec::new(),
     };
     items.into_iter().filter(|name| !name.is_empty()).collect()
+}
+
+fn show_status(text: &str) -> Option<ShowStatus> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("continuing") {
+        Some(ShowStatus::Continuing)
+    } else if text.eq_ignore_ascii_case("ended") {
+        Some(ShowStatus::Ended)
+    } else {
+        None
+    }
+}
+
+/// A YouTube video ID: eleven letters, digits, underscores or hyphens.
+fn youtube_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn trailer_candidates(meta: &Meta) -> Vec<String> {
+    let streams: Vec<String> = meta
+        .trailer_streams
+        .iter()
+        .flatten()
+        .filter_map(|stream| stream.get("ytId").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    if streams.iter().any(|id| !id.is_empty()) {
+        return streams;
+    }
+    meta.trailers
+        .iter()
+        .flatten()
+        .filter_map(|trailer| trailer.get("source").and_then(Value::as_str).map(str::to_string))
+        .collect()
+}
+
+fn numeric_id(value: Option<&Loose>) -> Option<u32> {
+    value?.text().trim().parse::<u32>().ok().filter(|&id| id != 0)
 }
 
 /// The year a `releaseInfo` such as `1968` or `2008–2013` starts with.
@@ -626,5 +720,30 @@ mod tests {
         assert_eq!(name(&film("tt0063350", "channel")), None);
         assert_eq!(name("{}"), None);
         assert!(described(b"[]", &id).is_err());
+    }
+
+    #[test]
+    fn trailer_ids_are_kept_whole_and_bad_ones_dropped() {
+        let body = br#"{"meta":{"id":"tt32547691","type":"movie","name":"Pressure","status":"Paused",
+            "writer":"Ada O&apos;Dea","director":["Anthony Maras"],
+            "trailerStreams":[{"ytId":"jjdOSchcobk"},{"ytId":"bad"},{"ytId":"jjdOSchcobk"},{"ytId":"EBh1LGRwiis"}],
+            "moviedb_id":0,"tvdb_id":449146}}"#;
+        let details = described(body, &"tt32547691".parse().unwrap()).unwrap().unwrap().details;
+        assert_eq!(details.trailers, ["jjdOSchcobk", "EBh1LGRwiis"]);
+        assert_eq!(details.status, None);
+        assert_eq!(details.writers, ["Ada O'Dea"]);
+        assert_eq!(details.directors, ["Anthony Maras"]);
+        assert_eq!((details.tmdb_id, details.tvdb_id), (None, Some(449146)));
+    }
+
+    #[test]
+    fn trailers_fall_back_status_reads_either_case_and_countries_are_cleaned() {
+        let body = br#"{"meta":{"id":"tt32140872","type":"series","name":"Star City","status":"eNdEd",
+            "awards":"Won 2 Emmys total","country":"United States, O&apos;Brien, , Canada","trailers":[{"source":"V-yAMs307W4"}]}}"#;
+        let details = described(body, &"tt32140872".parse().unwrap()).unwrap().unwrap().details;
+        assert_eq!(details.trailers, ["V-yAMs307W4"]);
+        assert_eq!(details.status, Some(ShowStatus::Ended));
+        assert_eq!(details.awards.as_deref(), Some("Won 2 Emmys"));
+        assert_eq!(details.country_names, ["United States", "O'Brien", "Canada"]);
     }
 }

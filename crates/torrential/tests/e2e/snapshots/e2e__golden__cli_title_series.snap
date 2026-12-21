@@ -109,6 +109,15 @@ expression: value
           ]
         }
       ],
+      "directors": [],
+      "writers": [],
+      "released": null,
+      "awards": null,
+      "status": null,
+      "country_names": [],
+      "trailers": [],
+      "tmdb_id": null,
+      "tvdb_id": null,
       "saved": false,
       "watched": [],
       "next": {

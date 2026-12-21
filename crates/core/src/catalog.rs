@@ -190,6 +190,14 @@ fn one_decimal(rating: f32) -> f64 {
     (f64::from(rating) * 10.0).round() / 10.0
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum ShowStatus {
+    Continuing,
+    Ended,
+}
+
 /// One title as the catalog describes it. Pictures are served by title ID, so only whether each
 /// exists shows here.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -208,6 +216,25 @@ pub struct TitleDetails {
     pub art: Art,
     /// Empty for a film. Season 0 holds specials.
     pub seasons: Vec<Season>,
+    #[serde(default)]
+    pub directors: Vec<String>,
+    #[serde(default)]
+    pub writers: Vec<String>,
+    #[serde(default)]
+    pub released: Option<i64>,
+    #[serde(default)]
+    pub awards: Option<String>,
+    #[serde(default)]
+    pub status: Option<ShowStatus>,
+    #[serde(default)]
+    pub country_names: Vec<String>,
+    /// YouTube video IDs, in Cinemeta's order.
+    #[serde(default)]
+    pub trailers: Vec<String>,
+    #[serde(default)]
+    pub tmdb_id: Option<u32>,
+    #[serde(default)]
+    pub tvdb_id: Option<u32>,
 }
 
 /// A title as a catalog lists it: enough for a card, with its genres.

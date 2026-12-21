@@ -1876,6 +1876,8 @@ pub enum TitleDetailsParseOutcome {
     IdMismatch,
     DeserializeDrop,
     VideoDrop,
+    TrailerDropped,
+    StatusUnknown,
 }
 
 impl TitleDetailsParseOutcome {
@@ -1888,6 +1890,8 @@ impl TitleDetailsParseOutcome {
             Self::IdMismatch => "id_mismatch",
             Self::DeserializeDrop => "deserialize_drop",
             Self::VideoDrop => "video_drop",
+            Self::TrailerDropped => "trailer_dropped",
+            Self::StatusUnknown => "status_unknown",
         }
     }
 }
@@ -1904,6 +1908,15 @@ pub enum TitleDetailsField {
     Background,
     Logo,
     Seasons,
+    Directors,
+    Writers,
+    Released,
+    Awards,
+    Status,
+    CountryNames,
+    Trailers,
+    TmdbId,
+    TvdbId,
 }
 
 impl TitleDetailsField {
@@ -1919,6 +1932,15 @@ impl TitleDetailsField {
             Self::Background => "background",
             Self::Logo => "logo",
             Self::Seasons => "seasons",
+            Self::Directors => "directors",
+            Self::Writers => "writers",
+            Self::Released => "released",
+            Self::Awards => "awards",
+            Self::Status => "status",
+            Self::CountryNames => "country_names",
+            Self::Trailers => "trailers",
+            Self::TmdbId => "tmdb_id",
+            Self::TvdbId => "tvdb_id",
         }
     }
 }

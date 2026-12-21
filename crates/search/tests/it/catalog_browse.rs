@@ -235,7 +235,27 @@ async fn recorded_meta_fills_title_details_without_the_dropped_fields() {
     assert_eq!(dune["genres"], serde_json::json!(["Action", "Adventure", "Drama"]));
     assert_eq!(dune["cast"], serde_json::json!(["Timothée Chalamet", "Zendaya", "Rebecca Ferguson"]));
     assert_eq!(dune["countries"], serde_json::json!(["US", "CA", "NZ"]));
-    for dropped in ["released", "languages", "country_names", "status", "directors", "writers", "creators", "awards"] {
+    assert_eq!(dune["directors"], serde_json::json!(["Denis Villeneuve"]));
+    assert_eq!(dune["writers"], serde_json::json!(["Denis Villeneuve", "Jon Spaihts", "Frank Herbert"]));
+    assert_eq!(dune["released"], serde_json::json!(1_709_251_200));
+    assert_eq!(dune["awards"], serde_json::json!("Won 2 Oscars. 126 wins & 375 nominations"));
+    assert_eq!(dune["status"], Value::Null);
+    assert_eq!(
+        dune["country_names"],
+        serde_json::json!([
+            "United States",
+            "Canada",
+            "United Arab Emirates",
+            "Hungary",
+            "Italy",
+            "New Zealand",
+            "Jordan"
+        ])
+    );
+    assert_eq!(dune["trailers"], serde_json::json!(["U2Qp5pL3ovA", "_YUzQa_1RCE", "Way9Dexny3w"]));
+    assert_eq!(dune["tmdb_id"], serde_json::json!(693134));
+    assert_eq!(dune["tvdb_id"], Value::Null);
+    for dropped in ["languages", "creators"] {
         assert!(dune.get(dropped).is_none(), "{dropped} is not part of the title details");
     }
 

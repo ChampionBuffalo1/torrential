@@ -60,6 +60,15 @@ fn details(card: TitleCard, synopsis: &str, runtime_min: u32, seasons: Vec<Seaso
         countries: Default::default(),
         art: Art::default(),
         seasons,
+        directors: Vec::new(),
+        writers: Vec::new(),
+        released: None,
+        awards: None,
+        status: None,
+        country_names: Vec::new(),
+        trailers: Vec::new(),
+        tmdb_id: None,
+        tvdb_id: None,
     }
 }
 
