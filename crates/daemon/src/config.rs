@@ -59,6 +59,7 @@ pub struct Config {
     pub branding: Branding,
     pub telemetry: Telemetry,
     pub turnstile: TurnstileConfig,
+    pub cast: CastConfig,
     /// The internal-only Prometheus metrics listener.
     pub metrics: MetricsConfig,
     /// The key Prowlarr's sync sends torrential. `None` keeps the sync off.
@@ -72,6 +73,17 @@ pub struct MetricsConfig {
 }
 
 pub const METRICS_PORT: u16 = 47920;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CastConfig {
+    pub enabled: bool,
+}
+
+impl Default for CastConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
 
 impl Default for MetricsConfig {
     fn default() -> Self {
@@ -273,6 +285,7 @@ struct File {
     branding: BrandingFile,
     telemetry: TelemetryFile,
     turnstile: TurnstileFile,
+    cast: CastFile,
     metrics: MetricsFile,
     prowlarr: ProwlarrFile,
 }
@@ -324,6 +337,12 @@ impl ProwlarrFile {
 #[serde(default, deny_unknown_fields)]
 struct TurnstileFile {
     appearance: Option<Appearance>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct CastFile {
+    enabled: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1002,6 +1021,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         cache_dir: None,
     };
     let ffmpeg = FfmpegConfig { fetch: file.ffmpeg.fetch.unwrap_or(true) };
+    let cast = CastConfig { enabled: file.cast.enabled.unwrap_or(true) };
     let updates = file.updates.unwrap_or_default();
     let plays_max = match file.plays.max {
         None => PlaysMax::default(),
@@ -1198,6 +1218,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         branding,
         telemetry,
         turnstile: TurnstileConfig { appearance: file.turnstile.appearance.unwrap_or_default() },
+        cast,
         metrics,
         prowlarr,
     })
@@ -1305,6 +1326,12 @@ sources:
         );
         assert_eq!(parse("", &env()).unwrap(), Config::default());
         assert_eq!(parse("# nothing yet\n", &env()).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn casting_is_enabled_by_default_and_can_be_disabled() {
+        assert!(parse("", &env()).unwrap().cast.enabled);
+        assert!(!parse("cast:\n  enabled: false\n", &env()).unwrap().cast.enabled);
     }
 
     #[test]

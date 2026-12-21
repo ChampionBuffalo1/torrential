@@ -613,7 +613,9 @@ must_change: boolean,
  */
 color: number, };
 
-export type Me = { user: User, };
+export type Features = { cast: boolean, };
+
+export type Me = { user: User, features: Features, };
 
 export type SignIn = { username: string, password: string,
 /**

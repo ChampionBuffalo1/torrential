@@ -808,12 +808,25 @@ fn play_points_to_the_web_app_and_starts_nothing() {
             (
                 2,
                 "error[usage]: torrential play no longer opens a media player, as playback is in the web app\nhint: \
-                 run torrential web to watch, or torrential tv play to play on a TV\n"
+                 run torrential web to watch, or torrential tv play when TV casting is enabled\n"
             ),
             "{words:?}"
         );
     }
     assert!(home.engine().is_none(), "play started no engine");
+}
+
+#[test]
+fn disabling_casting_in_config_disables_tv_commands() {
+    let home = Home::new();
+    home.write_config("cast:\n  enabled: false\n");
+
+    let run = home.run(&["tv", "--json"]);
+
+    assert_ne!(run.code, 0, "{}", run.stdout);
+    let response = run.json();
+    assert_eq!(response["error"]["message"], "TV casting is disabled");
+    assert_eq!(response["error"]["hint"], "set cast.enabled: true in config.yaml and restart torrential");
 }
 
 #[test]

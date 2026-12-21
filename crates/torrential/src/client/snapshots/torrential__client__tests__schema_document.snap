@@ -222,7 +222,7 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
     },
     {
       "name": "play",
-      "about": "Say where to watch: playback is in the web app, from torrential web, or on a TV with torrential tv play",
+      "about": "Say where to watch: playback is in the web app, or on a TV when casting is enabled",
       "arguments": [
         {
           "name": "WORDS",
@@ -318,7 +318,7 @@ expression: "serde_json::to_string_pretty(&value).unwrap()"
     },
     {
       "name": "tv",
-      "about": "List the TVs on the home network, play on one, and control what plays",
+      "about": "List TVs on the home network, play on one, and control what plays (when casting is enabled)",
       "arguments": [],
       "flags": [],
       "subcommands": [

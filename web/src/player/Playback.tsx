@@ -13,6 +13,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { artUrl, type MediaInfo, mediaErrorCode, type PlayInfo, played, type TorrentFile } from "../api";
+import { useFeatures } from "../lib/account";
 import { clock } from "../lib/format";
 import {
   preferences,
@@ -220,6 +221,7 @@ function Stage({
   onBack,
   shown,
 }: PlaybackProps & { element: HTMLVideoElement; frame: RefObject<HTMLDivElement | null> }) {
+  const { cast: castEnabled } = useFeatures();
   const { id, video: file } = play;
   const parts = useMemo<PlayerParts>(
     () => ({ element, video: new VideoStore(element), feedback: new FeedbackStore(), scrub: new Scrub() }),
@@ -602,7 +604,10 @@ function Stage({
 
   useMediaSession({ ...shown.nowPlaying, actions, video, onNext: goNext, onPrevious: goPrevious });
   useWakeLock(video);
-  const airPlay = useAirPlay(element, how.kind === "direct" || (how.kind === "hls" && how.player === "native"));
+  const airPlay = useAirPlay(
+    element,
+    castEnabled && (how.kind === "direct" || (how.kind === "hls" && how.player === "native")),
+  );
 
   // The pointer on the picture: a click plays or pauses, a double click is fullscreen, the wheel is volume.
   const click = useRef<ReturnType<typeof setTimeout>>(undefined);

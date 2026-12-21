@@ -17,7 +17,7 @@ pub struct Search {
 /// `POST /api/tvs`: the TVs and the casts, after a search of the home network unless one ran in
 /// the last 30 seconds.
 pub async fn search(ctx: &Ctx, request: Search) -> Result<Value, Error> {
-    super::value(ctx.casts.search(request.fresh).await)
+    super::value(ctx.casts.search(request.fresh).await?)
 }
 
 #[derive(Deserialize)]

@@ -19,9 +19,9 @@ fn heard(udn: &str, address: &str) -> Known {
 
 #[test]
 fn a_device_that_copies_a_tvs_udn_from_another_address_is_listed_as_another_tv() {
-    let casts = Casts::new(Weak::new(), Find::At(SocketAddr::from(([127, 0, 0, 1], 9))));
+    let casts = Casts::new(Weak::new(), Find::At(SocketAddr::from(([127, 0, 0, 1], 9))), true);
     let listed = |casts: &Casts| -> Vec<String> {
-        casts.list().tvs.iter().map(|tv| format!("{} {} {}", tv.id, tv.name, tv.address)).collect()
+        casts.list().unwrap().tvs.iter().map(|tv| format!("{} {} {}", tv.id, tv.name, tv.address)).collect()
     };
     casts.state().found(vec![heard("uuid:lg", "192.168.1.40")]);
     casts.state().found(vec![heard("uuid:lg", "192.168.1.40"), heard("uuid:lg", "192.168.1.66")]);
@@ -96,12 +96,12 @@ fn a_tv_that_does_not_take_the_container_is_refused_in_a_sentence() {
 
 #[test]
 fn the_list_keeps_thirty_two_tvs_and_drops_those_the_last_search_missed_first() {
-    let casts = Casts::new(Weak::new(), Find::At(SocketAddr::from(([127, 0, 0, 1], 9))));
+    let casts = Casts::new(Weak::new(), Find::At(SocketAddr::from(([127, 0, 0, 1], 9))), true);
     let search = |first: u8| (first..first + 32).map(|n| heard(&format!("uuid:{n}"), &format!("10.0.0.{n}"))).collect();
     casts.state().found(search(1));
     casts.state().found(search(101));
     let hosts: Vec<u8> =
-        casts.list().tvs.iter().map(|tv| tv.address.parse::<Ipv4Addr>().unwrap().octets()[3]).collect();
+        casts.list().unwrap().tvs.iter().map(|tv| tv.address.parse::<Ipv4Addr>().unwrap().octets()[3]).collect();
     assert_eq!(hosts.len(), 32);
     assert!(hosts.iter().all(|host| *host > 100), "{hosts:?}");
 }

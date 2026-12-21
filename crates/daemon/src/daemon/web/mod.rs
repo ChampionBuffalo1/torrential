@@ -141,6 +141,9 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
 }
 
 async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Result<Value, Error> {
+    if matches!(route, "tvs" | "cast" | "cast/control") && !ctx.casts.enabled() {
+        return Err(super::cast::disabled());
+    }
     let owner = &ctx.owner;
     match (request.method, route) {
         (Method::Get, "me") => accounts::me(ctx, asker),
@@ -156,7 +159,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Get, "admin/watch-time") => watch_time::report(ctx, request).await,
         (Method::Get, "admin/activity") => activity::activity(ctx, request).await,
         (Method::Get, "storage") => storage::storage(ctx).await,
-        (Method::Get, "tvs") => value(ctx.casts.list()),
+        (Method::Get, "tvs") => value(ctx.casts.list()?),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,
         (Method::Post, "cast") => cast::start(ctx, body(request)?, person(ctx, asker)?).await,
         (Method::Post, "cast/control") => cast::control(ctx, body(request)?).await,

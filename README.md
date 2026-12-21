@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/ChampionBuffalo1/torrential/main/in
 
 The engine then starts when the machine boots, with no one logged in, and listens on the network. Make your own account, the admin, with `torrential users add <name> --admin`, then sign in from any browser. Anyone without an account gets only the sign-in page. `torrential server uninstall` turns this off.
 
-Or run it in Docker, for amd64 and arm64. It needs the host's network to find TVs, and it keeps settings, state and downloads in `/data`. Make the admin account once it runs:
+Or run it in Docker, for amd64 and arm64. Host networking lets torrential find TVs; if this server has no TVs on its LAN, set `cast.enabled: false` instead and Docker can use another network mode. Settings, state and downloads stay in `/data`. Make the admin account once it runs:
 
 ```sh
 mkdir -p ~/torrential
@@ -126,6 +126,8 @@ torrential users remove bo        # remove an account, but never the last admin
 
 LG, Samsung, Sony, and most other smart TVs play over DLNA. On a title page, on your computer or a phone, choose **Play on TV** and pick the TV. The phone then works as the remote. torrential sends the TV only copies in a format it plays.
 
+To turn off TV discovery, casting, and AirPlay controls, set `cast.enabled: false` in `config.yaml`. This does not change the TV-browser layout or `preferences.screen: tv`; see [Settings](#settings).
+
 ```sh
 torrential tv                    # list the TVs on the home network
 torrential tv play tt0063350     # play a film on the TV
@@ -188,7 +190,7 @@ Every key is optional, so leave out what you don't want to change. An unknown ke
 
 ### What the file looks like
 
-A file sets only the keys it changes. Most need just a few:
+A file sets only the keys it changes. This sample shows several optional settings; omit any you don't need:
 
 ```yaml
 downloads:
@@ -200,6 +202,8 @@ preferences:
 torrent:
   interface: wg0
 updates: notify
+cast:
+  enabled: false
 ```
 
 ### Every key
@@ -235,6 +239,7 @@ updates: notify
 | `torrent.play_wait` | `5m` | How long a play goes on trying sources before it gives up. Default: `3m`. |
 | `torrent.tries` | `8` | How many sources a play tries, best first, before it gives up: 1 to 12. Default: `6`. |
 | `server` | `true` | `true` makes the engine listen on the network even before any account exists. `install.sh --server` sets this. Default: `false`. |
+| `cast.enabled` | `false` | Turns off TV discovery and every TV-casting flow, including `torrential tv`. Local playback and ffmpeg still work. It does not change `preferences.screen` or the TV-browser layout. Default: `true`. |
 | `public_address` | `https://tv.example.com` | The `http://` or `https://` address, with no path, that people use to reach the server, such as a domain behind Caddy or a tailnet name with a port. Takes a list, such as `[https://tv.example.com, https://watch.example.org]`, for more than one; links name the first. |
 | `trusted_proxies` | `[172.17.0.1, 10.0.0.0/8]` | IP addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` header is trusted. Loopback is always trusted. Default: none. |
 | `prowlarr.api_key_env` | `PROWLARR_SYNC_KEY` | Turns on Prowlarr's sync: Prowlarr adds torrential as a Radarr app at `/prowlarr/radarr` and a Sonarr app at `/prowlarr/sonarr`, and pushes its trackers to it. Names an environment variable that holds the key Prowlarr sends, at least 16 characters (make one with `openssl rand -hex 16`). The key itself can't be written in this file. Default: off. |
