@@ -447,20 +447,23 @@ impl Catalog {
             return Err(turned_off(&format!("the picture for {id} is not kept on this machine")));
         }
         let remembered = self.remembered_address(id, kind).is_some();
-        let (address, trailer): (Result<Option<Url>, Error>, Option<String>) = if kind == ArtKind::Trailer {
-            let described = match kept {
-                Some((_, described)) => Ok(described),
-                None => self.described_from(id, None).await,
-            };
-            match described {
-                Ok(described) => {
-                    (Ok(described.pictures.address(kind).cloned()), described.pictures.trailer_id().map(str::to_owned))
+        let (address, trailer, fallback): (Result<Option<Url>, Error>, Option<String>, Option<Url>) =
+            if kind == ArtKind::Trailer {
+                let described = match kept {
+                    Some((_, described)) => Ok(described),
+                    None => self.described_from(id, None).await,
+                };
+                match described {
+                    Ok(described) => (
+                        Ok(described.pictures.address(kind).cloned()),
+                        described.pictures.trailer_id().map(str::to_owned),
+                        described.pictures.trailer_fallback().cloned(),
+                    ),
+                    Err(error) => (Err(error), None, None),
                 }
-                Err(error) => (Err(error), None),
-            }
-        } else {
-            (self.picture_address(id, kind).await, None)
-        };
+            } else {
+                (self.picture_address(id, kind).await, None, None)
+            };
         let address = match address {
             Ok(Some(url)) => {
                 if let Some(trailer) = trailer {
@@ -478,25 +481,48 @@ impl Catalog {
         };
         let lack = match address {
             Ok(None) => Lack::Unnamed,
-            Ok(Some(url)) if !self.picture_from.allows(&url) => Lack::Elsewhere,
-            Ok(Some(url)) => match self.pictures.get(&url, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await {
-                Ok(bytes) => match ImageFormat::of(&bytes) {
-                    Some(format) => {
-                        self.store.put(&name, &bytes).await;
-                        let _ = self.store.trim(store::PICTURES, PICTURES_BUDGET).await;
-                        *outcome = if remembered { TitleArtOutcome::Remembered } else { TitleArtOutcome::Fetched };
-                        return Ok(Picture { bytes: Arc::new(bytes), format });
-                    }
-                    None => Lack::NotImage,
-                },
-                Err(FetchError::TooLarge(_)) => Lack::TooLarge,
-                Err(FetchError::Status(status)) if (300..400).contains(&status) => Lack::Elsewhere,
-                Err(FetchError::Status(status)) if (400..500).contains(&status) => Lack::Status(status),
-                Err(e) => {
-                    *outcome = TitleArtOutcome::FetchFailed;
-                    return Err(failed(&format!("fetch a picture for {id}"), e));
+            Ok(Some(url)) => {
+                let mut candidates = vec![url];
+                if let Some(fallback) = fallback
+                    && candidates.first().is_some_and(|first| *first != fallback)
+                {
+                    candidates.push(fallback);
                 }
-            },
+                let last = candidates.len() - 1;
+                let mut lack = Lack::Unnamed;
+                for (at, candidate) in candidates.into_iter().enumerate() {
+                    if !self.picture_from.allows(&candidate) {
+                        lack = Lack::Elsewhere;
+                        continue;
+                    }
+                    match self.pictures.get(&candidate, LARGEST_PICTURE, Instant::now() + LOOKUP_WITHIN).await {
+                        Ok(bytes) => match ImageFormat::of(&bytes) {
+                            Some(format) => {
+                                self.store.put(&name, &bytes).await;
+                                let _ = self.store.trim(store::PICTURES, PICTURES_BUDGET).await;
+                                *outcome =
+                                    if remembered { TitleArtOutcome::Remembered } else { TitleArtOutcome::Fetched };
+                                return Ok(Picture { bytes: Arc::new(bytes), format });
+                            }
+                            None => lack = Lack::NotImage,
+                        },
+                        Err(FetchError::TooLarge(_)) => lack = Lack::TooLarge,
+                        Err(FetchError::Status(status)) if (300..400).contains(&status) => lack = Lack::Elsewhere,
+                        Err(FetchError::Status(status)) if (400..500).contains(&status) => {
+                            lack = Lack::Status(status);
+                            if at < last {
+                                continue;
+                            }
+                        }
+                        Err(e) => {
+                            *outcome = TitleArtOutcome::FetchFailed;
+                            return Err(failed(&format!("fetch a picture for {id}"), e));
+                        }
+                    }
+                    break;
+                }
+                lack
+            }
             Err(error) => {
                 *outcome = if error.code == ErrorCode::Usage {
                     TitleArtOutcome::MissNotConfigured
