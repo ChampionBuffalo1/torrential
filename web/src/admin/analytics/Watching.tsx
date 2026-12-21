@@ -1,18 +1,54 @@
+import { useState } from "react";
+import { type ApiError, watching } from "../../api";
+import { useAnswer } from "../../lib/useLatest";
+import { Button } from "../../ui/Button";
+import { Problem } from "../../ui/Problem";
 import { Skeleton } from "../../ui/Skeleton";
+import { Chart } from "./chart";
 import { RangeControl, SectionHeading } from "./parts";
 import { RANGE_OPTIONS, type AnalyticsRange } from "./ranges";
-import { RANGE_LABEL, TITLES } from "./words";
+import { ACTIONS, NOTHING_WATCHED, RANGE_LABEL, TITLES, WATCH_TIME_OFF } from "./words";
+
+/** The watch report for `range`, asked for by both Watching and Most watched. */
+export function useWatching(range: AnalyticsRange) {
+  const [attempt, setAttempt] = useState(0);
+  const answer = useAnswer((signal) => watching(range, signal), [range], attempt);
+  return { ...answer, again: () => setAttempt((count) => count + 1) };
+}
+
+/** A failed section: what the engine said, and a button to ask again. */
+export function Failed({ problem, again }: { problem: ApiError; again: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <Problem problem={{ ...problem, message: `Problem: ${problem.message}` }} />
+      <Button size="small" onClick={again}>
+        {ACTIONS.tryAgain}
+      </Button>
+    </div>
+  );
+}
 
 export function Watching({ range, onRange }: { range: AnalyticsRange; onRange: (range: AnalyticsRange) => void }) {
+  const { value: report, problem, again } = useWatching(range);
   return (
     <div>
-      <SectionHeading id="watch-h" title={TITLES.watching} className="mb-[18px]">
+      <SectionHeading id="watch-h" title={TITLES.watching} className="mb-[18px] max-sm:gap-y-2.5">
         <RangeControl label={RANGE_LABEL} value={range} options={RANGE_OPTIONS} onChange={onRange} />
       </SectionHeading>
-      <div aria-hidden="true" className="flex flex-col gap-3">
-        <Skeleton className="h-8 w-48 max-w-full" />
-        <Skeleton className="h-[260px] w-full" />
-      </div>
+      {problem !== null ? (
+        <Failed problem={problem} again={again} />
+      ) : report === null ? (
+        <div aria-hidden="true" className="flex flex-col gap-3">
+          <Skeleton className="h-8 w-48 max-w-full" />
+          <Skeleton className="h-[260px] w-full" />
+        </div>
+      ) : report.tracking === "off" ? (
+        <p className="m-0 text-sm text-pencil">{WATCH_TIME_OFF}</p>
+      ) : report.hours === 0 ? (
+        <p className="m-0 text-sm text-pencil">{NOTHING_WATCHED}</p>
+      ) : (
+        <Chart range={range} report={report} />
+      )}
     </div>
   );
 }
