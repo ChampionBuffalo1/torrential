@@ -2080,6 +2080,48 @@ async fn a_play_reported_through_playing_buffering_and_closed_shows_live_and_in_
     assert_eq!(plays["totals"]["days"].as_array().unwrap().len(), 1);
 }
 
+/// A link play is named by its download in both admin live and the play log, and search finds it
+/// by that name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_play_takes_its_downloads_name_and_is_searchable_by_it() {
+    let h = Harness::new();
+    let film = torrent(84, "Film.mp4", &[("Film.mp4", GIB)]);
+    h.swarm.publish(film.clone());
+    let (status, played) = post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    assert_eq!((status, &played["job"]["name"]), (200, &json!("Film.mp4")), "{played}");
+
+    let headers = [
+        "Content-Type: application/json",
+        "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+    ];
+    let body = json!({
+        "video": film.info_hash.id().to_hex(),
+        "tab": "link",
+        "state": "playing",
+        "position": 0.0,
+        "duration": 1000.0,
+        "incognito": null,
+    })
+    .to_string();
+    let (status, _, body) = fetch(&h, "POST", "/api/playing", &headers, &body).await;
+    assert_eq!((status, serde_json::from_slice::<Value>(&body).unwrap()), (200, json!({})));
+
+    let (status, live) = get(&h, "/api/admin/live").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        live["streams"][0]["what"],
+        json!({ "title": null, "name": "Film.mp4", "detail": null }),
+        "admin/live names the link play by its download"
+    );
+
+    let (status, found) = get(&h, "/api/admin/plays?q=Film.mp4").await;
+    assert_eq!(status, 200);
+    let rows = found["plays"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "the play is found by its download's name");
+    assert_eq!(rows[0]["what"], json!({ "title": null, "name": "Film.mp4", "detail": null }));
+    assert_eq!(found["totals"]["plays"], json!(1));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "fills 200 streams; run with --ignored to time admin/live"]
 async fn a_live_list_of_200_streams_answers_within_10_ms() {
