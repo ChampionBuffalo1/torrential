@@ -11,6 +11,7 @@ import { useAnswer } from "../lib/useLatest";
 import { videoOf } from "../lib/video";
 import { Link, navigate, playPath, titlePath } from "../router";
 import { CastButton } from "../cast/CastButton";
+import { useFeatures } from "../lib/account";
 import { Button, buttonClass } from "../ui/Button";
 import { Header } from "../ui/Header";
 import { Spinner } from "../ui/Spinner";
@@ -331,6 +332,7 @@ function Details({
   sources: string | null;
   onChange: (page: Title) => void;
 }) {
+  const { cast } = useFeatures();
   const primary = primaryOf(page);
   const played = primary?.video ?? null;
   const seasonOf = (video: string | null | undefined) => (video ? (findEpisode(page, video)?.season ?? null) : null);
@@ -367,7 +369,7 @@ function Details({
           ) : (
             <p className="text-sm text-pencil">No episode has aired yet.</p>
           )}
-          {primary && <CastButton look="page" start={{ video: primary.video }} />}
+          {cast && primary && <CastButton look="page" start={{ video: primary.video }} />}
           <SaveButton page={page} onChange={onChange} />
         </div>
       </section>

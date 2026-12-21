@@ -77,6 +77,7 @@ const RESUME_WITHIN: Duration = Duration::from_secs(30);
 pub struct Casts {
     ctx: Weak<Ctx>,
     find: Find,
+    enabled: bool,
     http: reqwest::Client,
     /// A random word the engine answers at `HELLO`, so a cast can tell this engine from another
     /// program on the same port.
@@ -177,7 +178,7 @@ impl Dlna {
 }
 
 impl Casts {
-    pub fn new(ctx: Weak<Ctx>, find: Find) -> Self {
+    pub fn new(ctx: Weak<Ctx>, find: Find, enabled: bool) -> Self {
         // A redirect could lead anywhere, and a TV has no use for one.
         let http = reqwest::Client::builder()
             .no_proxy()
@@ -188,7 +189,11 @@ impl Casts {
         let mut word = [0u8; 16];
         getrandom::fill(&mut word).expect("the system gives random bytes");
         let hello = word.iter().map(|b| format!("{b:02x}")).collect();
-        Self { ctx, find, http, hello, state: Mutex::default(), searching: tokio::sync::Mutex::new(()) }
+        Self { ctx, find, enabled, http, hello, state: Mutex::default(), searching: tokio::sync::Mutex::new(()) }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
     }
 
     pub fn hello(&self) -> &str {
@@ -200,16 +205,22 @@ impl Casts {
     }
 
     /// The TVs and the casts as known now.
-    pub fn list(&self) -> TvList {
+    pub fn list(&self) -> Result<TvList, Error> {
+        if !self.enabled {
+            return Err(disabled());
+        }
         let state = self.state();
         let mut casts: Vec<Cast> = state.casts.values().map(|entry| entry.view.borrow().clone()).collect();
         casts.sort_by_key(|cast| cast.started_at);
-        TvList { tvs: state.tvs(), casts }
+        Ok(TvList { tvs: state.tvs(), casts })
     }
 
     /// The TVs and the casts, after a search of the home network unless one ran in the last 30
     /// seconds and `fresh` is false.
-    pub async fn search(&self, fresh: bool) -> TvList {
+    pub async fn search(&self, fresh: bool) -> Result<TvList, Error> {
+        if !self.enabled {
+            return Err(disabled());
+        }
         let before = self.state().searched;
         let _searching = self.searching.lock().await;
         let searched = self.state().searched;
@@ -265,6 +276,9 @@ impl Casts {
         request: CastRequest,
         user: Option<UserId>,
     ) -> Result<(watch::Receiver<Cast>, broadcast::Receiver<AttemptEvent>), Error> {
+        if !self.enabled {
+            return Err(disabled());
+        }
         let result = self.start_cast(request, user).await;
         metrics::cast_operation(CastOperation::Start, error_outcome(&result));
         result
@@ -275,6 +289,9 @@ impl Casts {
         request: CastRequest,
         user: Option<UserId>,
     ) -> Result<(watch::Receiver<Cast>, broadcast::Receiver<AttemptEvent>), Error> {
+        if !self.enabled {
+            return Err(disabled());
+        }
         let ctx = self.ctx.upgrade().ok_or_else(|| Error::internal("the engine is stopping"))?;
         if request.start_at.is_some_and(|at| !at.is_finite() || at < 0.0) {
             return Err(Error::new(ErrorCode::Usage, "start_at is not a time in a video"));
@@ -282,7 +299,7 @@ impl Casts {
         let playing = ctx.playing.open()?;
         let tv = match self.choose(request.tv.as_deref()) {
             Err(error) if error.code == ErrorCode::NotFound => {
-                self.search(true).await;
+                self.search(true).await?;
                 self.choose(request.tv.as_deref())?
             }
             chosen => chosen?,
@@ -328,12 +345,18 @@ impl Casts {
     /// Asks the cast on the TV `tv` names, or the only cast playing, to pause, resume, seek, stop,
     /// or set the volume, and returns it after.
     pub async fn control(&self, tv: Option<&str>, action: CastAction) -> Result<Cast, Error> {
+        if !self.enabled {
+            return Err(disabled());
+        }
         let result = self.control_cast(tv, action).await;
         metrics::cast_operation(CastOperation::Control, error_outcome(&result));
         result
     }
 
     async fn control_cast(&self, tv: Option<&str>, action: CastAction) -> Result<Cast, Error> {
+        if !self.enabled {
+            return Err(disabled());
+        }
         let control = {
             let state = self.state();
             let live: Vec<&Entry> = state.casts.values().filter(|entry| !entry.view.borrow().ended()).collect();
@@ -421,6 +444,11 @@ impl Casts {
             state.casts.remove(tv);
         }
     }
+}
+
+pub fn disabled() -> Error {
+    Error::new(ErrorCode::NotFound, "TV casting is disabled")
+        .with_hint("set cast.enabled: true in config.yaml and restart torrential")
 }
 
 fn outcome_of_code(code: ErrorCode) -> CastOutcome {

@@ -63,6 +63,7 @@ import { Unsaved } from "./saving";
 import { Stats } from "./Stats";
 import { SubtitleLayer } from "./SubtitleLayer";
 import { useAirPlay, useMediaSession, useWakeLock } from "./system";
+import { useFeatures } from "../lib/account";
 import { useSubtitleTracks } from "./tracks";
 import { type Show, useUpNext } from "./upNext";
 import { useVideo, VideoStore } from "./video";
@@ -220,6 +221,7 @@ function Stage({
   onBack,
   shown,
 }: PlaybackProps & { element: HTMLVideoElement; frame: RefObject<HTMLDivElement | null> }) {
+  const { cast: castEnabled } = useFeatures();
   const { id, video: file } = play;
   const parts = useMemo<PlayerParts>(
     () => ({ element, video: new VideoStore(element), feedback: new FeedbackStore(), scrub: new Scrub() }),
@@ -602,7 +604,10 @@ function Stage({
 
   useMediaSession({ ...shown.nowPlaying, actions, video, onNext: goNext, onPrevious: goPrevious });
   useWakeLock(video);
-  const airPlay = useAirPlay(element, how.kind === "direct" || (how.kind === "hls" && how.player === "native"));
+  const airPlay = useAirPlay(
+    element,
+    castEnabled && (how.kind === "direct" || (how.kind === "hls" && how.player === "native")),
+  );
 
   // The pointer on the picture: a click plays or pauses, a double click is fullscreen, the wheel is volume.
   const click = useRef<ReturnType<typeof setTimeout>>(undefined);

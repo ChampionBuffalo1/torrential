@@ -96,7 +96,7 @@ function Signed() {
       return (
         <>
           <App />
-          <CastBar />
+          {account.features.cast && <CastBar />}
         </>
       );
   }

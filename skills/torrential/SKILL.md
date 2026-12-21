@@ -48,7 +48,7 @@ A `# update:` line means a newer torrential is out. Tell the user once and offer
 
 Playback is in the web app only. `torrential play` opens no player and only points to the web app, so never run it. When the user asks to watch something on this computer, run `torrential web`, which opens the web app in the browser. A phone or a TV opens the same address and signs in.
 
-`torrential tv` lists the TVs on the home network (any smart TV with DLNA). When the user asks to watch on the TV, run `torrential tv play <title id or torrent id>`, with `--tv <part of its name>` if more than one answers. It returns once the TV plays, and the cast goes on without you. `torrential tv pause`, `resume`, `seek 1:02:30`, `volume 20`, and `stop` work the remote.
+When TV casting is enabled (`cast.enabled: true`, the default), `torrential tv` lists the TVs on the home network (any smart TV with DLNA). When the user asks to watch on the TV, run `torrential tv play <title id or torrent id>`, with `--tv <part of its name>` if more than one answers. It returns once the TV plays, and the cast goes on without you. `torrential tv pause`, `resume`, `seek 1:02:30`, `volume 20`, and `stop` work the remote. A server with no TVs can set `cast.enabled: false`; then these commands and web casting are unavailable, but local playback and `preferences.screen: tv` still work.
 
 ## Accounts
 

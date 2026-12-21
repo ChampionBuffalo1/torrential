@@ -3,6 +3,7 @@ import { type KeyboardEvent, type Ref, useEffect, useRef, useState, useSyncExter
 import { createPortal } from "react-dom";
 import { type ApiError, asApiError, type Cast, type CastStart, findTvs, startCast, type Tv } from "../api";
 import { sentence } from "../lib/format";
+import { useFeatures } from "../lib/account";
 import { isBack } from "../lib/tv";
 import { ControlButton } from "../ui/ControlButton";
 import { Button } from "../ui/Button";
@@ -54,6 +55,12 @@ function plays(tv: Tv): string {
 
 /** "Play on TV": opens a list of the TVs on the home network, and plays on the one chosen. */
 export function CastButton({ start, at, onCast, onOpen, look, label = "Play on TV" }: Props) {
+  const { cast } = useFeatures();
+  if (!cast) return null;
+  return <EnabledCastButton start={start} at={at} onCast={onCast} onOpen={onOpen} look={look} label={label} />;
+}
+
+function EnabledCastButton({ start, at, onCast, onOpen, look, label = "Play on TV" }: Props) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);

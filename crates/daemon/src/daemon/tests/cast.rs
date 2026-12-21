@@ -19,7 +19,7 @@ use super::super::cast::Find;
 use super::super::fake;
 use super::accounts::{lan, listening, squatter};
 use super::titles::listed;
-use super::web::{magnet_link, post};
+use super::web::{get, magnet_link, post};
 use super::{GIB, Harness, MIB, Outside, prefix, torrent, written};
 use crate::ffmpeg::Tools;
 
@@ -517,6 +517,70 @@ fn night() -> VideoRef {
 
 fn by_hand(target: Target) -> CastRequest {
     CastRequest { tv: None, target, source: None, file: None, video: None, subtitle: None, start_at: None }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disabled_casting_rejects_all_cast_routes_without_touching_tvs_or_downloads() {
+    let tv = FakeTv::start(lan(), SINK).await;
+    let h = Harness::with_outside(
+        fake::Search::new(fake::isos()),
+        Outside { tvs: Find::At(tv.ssdp), cast_enabled: false, ..Outside::default() },
+    );
+
+    let (status, body) = get(&h, "/api/tvs").await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"]["code"], "not_found");
+    assert_eq!(body["error"]["message"], "TV casting is disabled");
+    assert_eq!(body["error"]["hint"], "set cast.enabled: true in config.yaml and restart torrential");
+
+    for (path, body) in [
+        ("/api/tvs", serde_json::json!({"fresh": "not a boolean"})),
+        ("/api/tvs", serde_json::json!({"fresh": true})),
+        ("/api/cast", serde_json::json!({"video": "not a video ref"})),
+        ("/api/cast", serde_json::json!({"video": "tt0063350"})),
+        ("/api/cast/control", serde_json::json!({"action": "pause"})),
+    ] {
+        let (status, reply) = post(&h, path, body).await;
+        assert_eq!((status, reply["error"]["code"].as_str()), (404, Some("not_found")), "{path}: {reply}");
+        assert_eq!(reply["error"]["message"], "TV casting is disabled");
+    }
+
+    for response in [
+        h.ask(Request::Tvs { fresh: true }).await,
+        h.ask(Request::CastControl { tv: None, action: CastAction::Pause }).await,
+        h.ask_cli(Request::Cast(by_hand(Target::Title(night())))).await,
+    ] {
+        let Response::Error { error } = response else { panic!("TV request did not fail: {response:?}") };
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::NotFound, "TV casting is disabled"));
+    }
+
+    let me = get(&h, "/api/me").await.1;
+    assert_eq!(me["features"]["cast"], false);
+    let hello = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("http://127.0.0.1:{}{}", h.running.ctx.http_port, super::super::cast::HELLO))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hello.status(), reqwest::StatusCode::NOT_FOUND);
+
+    assert!(
+        h.running
+            .ctx
+            .owner
+            .ask(|reply| super::super::owner::Command::Status { refs: Vec::new(), reply })
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(tv.actions().is_empty());
+    assert!(tv.screen.lock().unwrap().requests.is_empty(), "disabled discovery must not describe a TV");
+
+    let id = "00".repeat(20).parse().unwrap();
+    let lend = h.running.ctx.gate.lend(id, 0, "local.mp4").unwrap();
+    assert!(h.running.ctx.gate.granted(lend.path()).is_some(), "local ffmpeg grants remain available");
 }
 
 /// Where the person stopped Night of the Living Dead, by the watch history.

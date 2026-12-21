@@ -105,6 +105,8 @@ struct Outside {
     turnstile: Option<crate::env::Turnstile>,
     /// `turnstile.appearance` in config.yaml.
     turnstile_appearance: crate::config::Appearance,
+    /// `cast.enabled` in config.yaml.
+    cast_enabled: bool,
     /// `branding` in config.yaml.
     branding: crate::config::Branding,
     /// Prowlarr's key, from the variable `prowlarr.api_key_env` names.
@@ -133,6 +135,7 @@ impl Default for Outside {
             exposure: crate::config::Exposure::default(),
             turnstile: None,
             turnstile_appearance: crate::config::Appearance::default(),
+            cast_enabled: true,
             branding: crate::config::Branding::default(),
             prowlarr_key: None,
             request_wait: None,
@@ -267,6 +270,7 @@ impl Harness {
             news: None,
             branding: outside.branding.clone(),
             telemetry: Default::default(),
+            cast_enabled: outside.cast_enabled,
             turnstile: outside.turnstile.clone(),
             turnstile_appearance: outside.turnstile_appearance,
             request_wait: outside.request_wait,

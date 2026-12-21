@@ -687,6 +687,9 @@ impl Connection<'_> {
 
     async fn answer(&mut self, request: Request, asker: &Asker) -> io::Result<bool> {
         if request.path == HELLO {
+            if !self.ctx.casts.enabled() {
+                return self.empty("404 Not Found", "", request.keep_alive).await;
+            }
             let hello = self.ctx.casts.hello().as_bytes();
             return self.send("200 OK", "text/plain", "Cache-Control: no-store\r\n", hello, &request).await;
         }

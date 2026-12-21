@@ -32,6 +32,9 @@ use crate::update::Version;
 use crate::wire;
 
 pub async fn handle(ctx: &Ctx, request: Request) -> Response {
+    if matches!(&request, Request::Tvs { .. } | Request::CastControl { .. }) && !ctx.casts.enabled() {
+        return Response::Error { error: super::cast::disabled() };
+    }
     let owner = &ctx.owner;
     // This user's torrential plays as the oldest admin, and before there is one, keeps no history.
     let user = match ctx.accounts.oldest_admin() {
@@ -82,7 +85,7 @@ pub async fn handle(ctx: &Ctx, request: Request) -> Response {
         Request::Sources { video } => {
             sources(ctx, video, user.as_ref()).await.map(|sources| Response::Sources { sources: Box::new(sources) })
         }
-        Request::Tvs { fresh } => Ok(Response::Tvs { list: ctx.casts.search(fresh).await }),
+        Request::Tvs { fresh } => ctx.casts.search(fresh).await.map(|list| Response::Tvs { list }),
         Request::CastControl { tv, action } => {
             ctx.casts.control(tv.as_deref(), action).await.map(|cast| Response::Cast { cast: Box::new(cast) })
         }
@@ -255,6 +258,9 @@ async fn title_frames(conn: &mut Connection<'_>, request: TitleRequest, to: Dest
 /// A cast: a frame for each step of finding a title's source, and returns the cast once the TV
 /// plays it. The cast goes on after the client leaves.
 async fn cast_frames(conn: &mut Connection<'_>, request: CastRequest) -> io::Result<Response> {
+    if !conn.ctx.casts.enabled() {
+        return Ok(Response::Error { error: super::cast::disabled() });
+    }
     let started = match conn.ctx.accounts.oldest_admin() {
         Ok(user) => conn.ctx.casts.start(request, user).await,
         Err(error) => Err(error),

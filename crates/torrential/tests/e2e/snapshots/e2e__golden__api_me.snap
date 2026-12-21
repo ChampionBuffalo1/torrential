@@ -12,6 +12,9 @@ expression: value
       "role": "admin",
       "must_change": false,
       "color": 0
+    },
+    "features": {
+      "cast": true
     }
   }
 }

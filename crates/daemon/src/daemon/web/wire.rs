@@ -6,7 +6,7 @@ use torrential_core::PieceMap;
 use torrential_core::watching::{FINISHED_SHARE, FINISHED_WITHIN, SAVE_EVERY, WORTH_SAVING};
 use ts_rs::{Config, TS};
 
-use super::accounts::{Me, NewPassword, SignIn, User};
+use super::accounts::{Features, Me, NewPassword, SignIn, User};
 use super::activity::{Activity, Kind as ActivityKind, Person as ActivityPerson, Row as ActivityRow};
 use super::cast::Start;
 use super::online::{Listed, Named, Online};
@@ -61,6 +61,7 @@ fn declarations(cfg: &Config) -> Vec<String> {
         Forget::decl(cfg),
         Role::decl(cfg),
         User::decl(cfg),
+        Features::decl(cfg),
         Me::decl(cfg),
         SignIn::decl(cfg),
         NewPassword::decl(cfg),

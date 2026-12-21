@@ -182,6 +182,13 @@ pub(super) struct SignIn {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct Me<'a> {
     user: User<'a>,
+    features: Features,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct Features {
+    cast: bool,
 }
 
 #[derive(Serialize)]
@@ -202,7 +209,10 @@ impl<'a> Me<'a> {
         let users = ctx.accounts.users(now())?;
         let color = users.iter().position(|(user, _)| user.id == session.user).unwrap_or_default();
         let Session { user: id, name, role, must_change, .. } = session;
-        Ok(Self { user: User { id, name, role: *role, must_change: *must_change, color } })
+        Ok(Self {
+            user: User { id, name, role: *role, must_change: *must_change, color },
+            features: Features { cast: ctx.casts.enabled() },
+        })
     }
 }
 

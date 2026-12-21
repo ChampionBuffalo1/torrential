@@ -27,7 +27,7 @@ pub struct Playing {
 /// Refuses up front: players cannot read a play from the engine, so playback is in the web app.
 pub fn run() -> Result<u8, Error> {
     Err(Error::new(ErrorCode::Usage, "torrential play no longer opens a media player, as playback is in the web app")
-        .with_hint("run torrential web to watch, or torrential tv play to play on a TV"))
+        .with_hint("run torrential web to watch, or torrential tv play when TV casting is enabled"))
 }
 
 /// The player config.yaml names, or the first one installed. Without one, the error names `url`

@@ -236,6 +236,8 @@ pub struct Listen<'a> {
     pub news: Option<switch::News>,
     pub branding: crate::config::Branding,
     pub telemetry: crate::config::Telemetry,
+    /// Whether TV discovery and casting are enabled.
+    pub cast_enabled: bool,
     pub turnstile: Option<crate::env::Turnstile>,
     pub turnstile_appearance: crate::config::Appearance,
     /// How long a connection may take to send a whole request; tests shorten it.
@@ -318,7 +320,7 @@ pub fn start(
         gate,
         accounts,
         turnstile,
-        casts: cast::Casts::new(ctx.clone(), ports.tvs),
+        casts: cast::Casts::new(ctx.clone(), ports.tvs, listen.cast_enabled),
         indexers: ports.indexers,
         prowlarr: ports.prowlarr,
         branding: listen.branding,
@@ -463,6 +465,7 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             news,
             branding: settings.branding.clone(),
             telemetry: settings.telemetry,
+            cast_enabled: settings.cast.enabled,
             turnstile,
             turnstile_appearance: settings.turnstile.appearance,
             request_wait: test.and_then(|test| test.duration(hooks::REQUEST_WAIT)),

@@ -54,7 +54,7 @@ pub enum Command {
         after_help = "Examples:\n  torrential get 9b5212\n  torrential get 'magnet:?xt=urn:btih:…' --dir ~/isos\n  torrential get 6bc1af --files '*.mp4' --dry-run\n  torrential get tt0063350"
     )]
     Get(GetArgs),
-    /// Say where to watch: playback is in the web app, from torrential web, or on a TV with torrential tv play
+    /// Say where to watch: playback is in the web app, or on a TV when casting is enabled
     Play(PlayArgs),
     /// Open the web app, to search and watch in your browser
     #[command(after_help = "Examples:\n  torrential web\n  torrential web --no-open")]
@@ -67,7 +67,7 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<IndexersCommand>,
     },
-    /// List the TVs on the home network, play on one, and control what plays
+    /// List TVs on the home network, play on one, and control what plays (when casting is enabled)
     #[command(
         after_help = "Examples:\n  torrential tv\n  torrential tv play tt0063350\n  torrential tv play tt0903747 s03e05 --tv bedroom\n  torrential tv play 6bc1af --json\n  torrential tv pause\n  torrential tv seek 1:02:30"
     )]
