@@ -12,7 +12,7 @@ use super::super::ctx::Ctx;
 use super::super::http::Request;
 use super::value;
 
-const TRENDING_MOST: usize = 6;
+const TRENDING_MOST: usize = 10;
 const MAX_CURSOR_BYTES: usize = 4096;
 /// How long Home stays on one themed pair before rotating to the next.
 const ROTATION_SECONDS: i64 = 12 * 60 * 60;

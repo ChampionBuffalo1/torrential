@@ -158,7 +158,7 @@ export function Header({
         className={
           inColumn
             ? "flex w-full flex-wrap items-center gap-x-8 gap-y-0"
-            : "mx-auto flex w-full max-w-[75rem] flex-wrap items-center gap-x-3 gap-y-2.5 px-6 py-3.5 tv:max-w-none tv:gap-x-8 tv:gap-y-0 tv:px-16 tv:pt-8 tv:pb-0 max-sm:gap-x-0 max-sm:gap-y-1 max-sm:px-1 max-sm:py-1.5"
+            : "mx-auto flex w-full max-w-(--shell-max) flex-wrap items-center gap-x-3 gap-y-2.5 px-(--shell-gutter) py-3.5 tv:max-w-none tv:gap-x-8 tv:gap-y-0 tv:px-16 tv:pt-8 tv:pb-0 max-sm:gap-x-0 max-sm:gap-y-1 max-sm:px-1 max-sm:py-1.5"
         }
       >
         <Link
