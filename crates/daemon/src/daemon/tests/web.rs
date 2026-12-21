@@ -1992,6 +1992,11 @@ async fn a_viewer_is_refused_every_admin_route_and_no_one_else_sees_their_incogn
         ("POST", "/api/pause", refs.clone()),
         ("POST", "/api/resume", refs.clone()),
         ("POST", "/api/remove", refs),
+        ("GET", "/api/admin/live", String::new()),
+        ("GET", "/api/admin/plays", String::new()),
+        ("GET", "/api/admin/watching", String::new()),
+        ("GET", "/api/admin/alerts", String::new()),
+        ("POST", "/api/admin/alerts/dismiss", json!({ "id": "ada" }).to_string()),
     ];
     for (method, path, body) in routes {
         let page = Page(Page::stranger(&h, Ipv4Addr::LOCALHOST).await.0, Some(bo.clone()));
@@ -2000,6 +2005,116 @@ async fn a_viewer_is_refused_every_admin_route_and_no_one_else_sees_their_incogn
         assert_eq!(error(&(status, body)), (403, "admin_only", "only an admin can do this"), "{method} {path}");
     }
     assert_eq!(h.status().await.len(), 2, "nothing a viewer asked of an admin route happened");
+}
+
+/// A signed-in admin's browser reports a film playing, buffering and closed: the admin's live list
+/// follows each beat, and the play log answers one finished play with its stall and looked-up name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_reported_through_playing_buffering_and_closed_shows_live_and_in_the_log() {
+    let h = Harness::new();
+    async fn announce(h: &Harness, state: &str, position: f64) {
+        let headers = [
+            "Content-Type: application/json",
+            "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+        ];
+        let body = json!({
+            "video": "tt0063350",
+            "tab": "a1",
+            "state": state,
+            "position": position,
+            "duration": 5760.0,
+            "incognito": null,
+        })
+        .to_string();
+        let (status, _, body) = fetch(h, "POST", "/api/playing", &headers, &body).await;
+        assert_eq!((status, serde_json::from_slice::<Value>(&body).unwrap()), (200, json!({})));
+    }
+
+    announce(&h, "playing", 0.0).await;
+    let (status, live) = get(&h, "/api/admin/live").await;
+    assert_eq!(status, 200);
+    let streams = live["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 1);
+    let playing = streams[0].clone();
+    assert_eq!(playing["person"], json!("ada"));
+    assert_eq!(playing["screen"], json!("Firefox on Linux"));
+    assert_eq!(playing["what"], json!({ "title": "tt0063350", "name": "Night of the Living Dead", "detail": "1968" }));
+    assert_eq!(playing["state"], json!("playing"));
+    assert_eq!((&playing["position"], &playing["duration"]), (&json!(0.0), &json!(5760.0)));
+    let since = playing["since"].as_i64().unwrap();
+    assert!(since > 0);
+    assert!(!playing["id"].as_str().unwrap().is_empty());
+
+    // Enough real time playing for the play to count as watched, so a flush keeps it.
+    tokio::time::sleep(Duration::from_millis(5_500)).await;
+    announce(&h, "playing", 5.0).await;
+    announce(&h, "buffering", 5.0).await;
+    let (_, live) = get(&h, "/api/admin/live").await;
+    let streams = live["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 1);
+    let buffering = &streams[0];
+    assert_eq!(buffering["id"], playing["id"]);
+    assert_eq!(buffering["state"], json!("buffering"));
+    assert_eq!(buffering["position"], json!(5.0));
+    assert!(buffering["since"].as_i64().unwrap() > since, "the state's start moved with the beat");
+
+    announce(&h, "closed", 5.0).await;
+    assert_eq!(get(&h, "/api/admin/live").await, (200, json!({ "streams": [] })));
+
+    let (status, plays) = get(&h, "/api/admin/plays").await;
+    assert_eq!(status, 200);
+    let rows = plays["plays"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["person"], json!("ada"));
+    assert_eq!(row["what"], json!({ "title": "tt0063350", "name": "Night of the Living Dead", "detail": "1968" }));
+    assert_eq!(row["screen"], json!("Firefox on Linux"));
+    assert_eq!((&row["position"], &row["duration"]), (&json!(5.0), &json!(5760.0)));
+    assert_eq!(row["stalls"], json!(1));
+    assert_eq!(row["end"], json!({ "how": "stopped" }));
+    let watched = row["watched"].as_f64().unwrap();
+    assert!((5.0..8.0).contains(&watched), "watched {watched}");
+    assert_eq!(plays["next"], Value::Null);
+    assert_eq!(plays["totals"]["plays"], json!(1));
+    assert_eq!(plays["totals"]["people"], json!(1));
+    assert_eq!(plays["totals"]["days"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "fills 200 streams; run with --ignored to time admin/live"]
+async fn a_live_list_of_200_streams_answers_within_10_ms() {
+    use super::super::accounts::UserId;
+    use super::super::titles::play_log::{Heard, State, What};
+    use super::super::titles::watching::Screen;
+    let h = Harness::new();
+    let user = UserId::from("ada");
+    for i in 0..200 {
+        let video: VideoRef = format!("tt{:07}", 6_335_000 + i % 10).parse().unwrap();
+        h.running.ctx.titles.play_log.hear(
+            &user,
+            &Screen::Tab(format!("tab{i}")),
+            Some("Firefox on Linux"),
+            Heard { what: What::Title(video), state: State::Playing, position: i as f64, duration: Some(5760.0) },
+        );
+    }
+    let mut timings = Vec::new();
+    for _ in 0..5 {
+        let started = Instant::now();
+        let (status, live) = get(&h, "/api/admin/live").await;
+        let elapsed = started.elapsed();
+        assert_eq!(status, 200);
+        assert_eq!(live["streams"].as_array().unwrap().len(), 200);
+        timings.push(elapsed);
+    }
+    timings.sort();
+    let median = timings[timings.len() / 2];
+    eprintln!(
+        "admin/live with 200 streams: min {:?}, median {:?}, max {:?}",
+        timings[0],
+        median,
+        timings[timings.len() - 1]
+    );
+    assert!(median < Duration::from_millis(10), "median {median:?} over {:?}", timings);
 }
 
 /// The fake catalog's titles kept on this machine, behind a network that drops every packet: no

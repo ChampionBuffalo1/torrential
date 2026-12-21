@@ -329,6 +329,7 @@ pub fn start(
         branding: listen.branding,
         history,
     });
+    ctx.titles.play_log.names_from(Arc::downgrade(&ctx));
     if ctx.prowlarr.on() {
         runtime.spawn(prowlarr::resolve_privacy(ctx.clone()));
     }

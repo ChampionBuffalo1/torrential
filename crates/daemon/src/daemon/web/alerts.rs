@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use torrential_core::Error;
+use torrential_core::time::now;
 
+use super::super::accounts::wrong_passwords::Alert as Stored;
 use super::super::ctx::Ctx;
 use super::value;
 
@@ -38,14 +40,29 @@ pub(super) struct DismissAlert {
     id: String,
 }
 
+impl From<Stored> for Alert {
+    fn from(alert: Stored) -> Self {
+        Self {
+            id: alert.id,
+            person: alert.person,
+            count: alert.count,
+            first: alert.first,
+            last: alert.last,
+            from: alert.from,
+            several: alert.several,
+            got_in: alert.got_in,
+        }
+    }
+}
+
 /// `GET /api/admin/alerts`.
 pub(super) fn alerts(ctx: &Ctx) -> Result<Value, Error> {
-    let _ = ctx;
-    value(Alerts { wrong_passwords: Vec::new() })
+    let found = ctx.accounts.wrong_passwords().alerts(now())?;
+    value(Alerts { wrong_passwords: found.into_iter().map(Alert::from).collect() })
 }
 
 /// `POST /api/admin/alerts/dismiss`: dismisses one alert.
 pub(super) fn dismiss(ctx: &Ctx, request: DismissAlert) -> Result<Value, Error> {
-    let _ = ctx;
-    value(request)
+    ctx.accounts.wrong_passwords().dismiss(&request.id, now())?;
+    alerts(ctx)
 }

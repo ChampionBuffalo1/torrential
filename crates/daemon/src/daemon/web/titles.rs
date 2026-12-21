@@ -14,7 +14,7 @@ use torrential_core::{
     TitleCard, TitleId, TorrentId, Tried, VideoRef, Viewer, Watched,
 };
 
-use super::super::accounts::UserId;
+use super::super::accounts::{UserId, screen as screen_name};
 use super::super::book::Hidden;
 use super::super::ctx::Ctx;
 use super::super::gate::Asker;
@@ -23,6 +23,7 @@ use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Shelving};
 use super::super::titles;
 use super::super::titles::attempt::{self, Outcome, PlayTitle, Played};
+use super::super::titles::play_log::FailedWhy;
 use super::super::titles::prefetch::UpNext;
 use super::super::titles::watch_time::Watch;
 use super::super::titles::watching::Screen;
@@ -258,6 +259,12 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
         Ok(ask) => ask,
         Err(error) => return fail(conn, request, &error).await,
     };
+    let failure = (
+        ask.user.clone(),
+        ask.video.clone(),
+        request.agent.as_deref().and_then(screen_name),
+        ask.hidden.incognito.is_some(),
+    );
     ctx.web.segments.warm(ask.video.clone());
     let viewer = super::viewer(asker);
     conn.begin(NDJSON, request).await?;
@@ -285,6 +292,12 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
     };
     let outcome = match outcome {
         Outcome::Failed { error, tried: before } => {
+            if !failure.3
+                && let Some(user) = &failure.0
+            {
+                let why = failed_why(error.code, before.is_empty());
+                ctx.titles.play_log.never_started(user, &failure.1, failure.2.as_deref(), why);
+            }
             Outcome::Failed { error: super::told(viewer, error), tried: tried(before) }
         }
         Outcome::Played(mut played) => {
@@ -309,6 +322,17 @@ fn skip(viewer: bool, reason: Skip) -> Skip {
         Skip::TooLarge { error } => Skip::TooLarge { error: super::told(viewer, error) },
         Skip::Failed { error } => Skip::Failed { error: super::told(viewer, error) },
         reason => reason,
+    }
+}
+
+/// Why a failed title play never started, as the admin page groups it.
+fn failed_why(code: ErrorCode, nothing_tried: bool) -> FailedWhy {
+    match code {
+        ErrorCode::NoSource if nothing_tried => FailedWhy::NoSource,
+        ErrorCode::NoSource | ErrorCode::MetadataTimeout => FailedWhy::NoPeers,
+        ErrorCode::DiskFull => FailedWhy::DiskFull,
+        ErrorCode::NetworkUnavailable | ErrorCode::ProvidersUnavailable => FailedWhy::Network,
+        _ => FailedWhy::Other,
     }
 }
 
@@ -482,4 +506,20 @@ pub async fn library(ctx: &Ctx, request: Library, user: UserId) -> Result<Value,
 /// they saved.
 pub async fn home(ctx: &Ctx, user: &UserId) -> Result<Value, Error> {
     super::value(titles::home(ctx, Some(user)).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_play_says_why_it_never_started() {
+        assert_eq!(failed_why(ErrorCode::NoSource, true), FailedWhy::NoSource);
+        assert_eq!(failed_why(ErrorCode::NoSource, false), FailedWhy::NoPeers);
+        assert_eq!(failed_why(ErrorCode::MetadataTimeout, true), FailedWhy::NoPeers);
+        assert_eq!(failed_why(ErrorCode::DiskFull, true), FailedWhy::DiskFull);
+        assert_eq!(failed_why(ErrorCode::NetworkUnavailable, true), FailedWhy::Network);
+        assert_eq!(failed_why(ErrorCode::ProvidersUnavailable, true), FailedWhy::Network);
+        assert_eq!(failed_why(ErrorCode::Internal, true), FailedWhy::Other);
+    }
 }
