@@ -6,9 +6,9 @@ import { Header } from "../../ui/Header";
 import { Skeleton } from "../../ui/Skeleton";
 import { BackLink, SearchBox, StateFilter } from "./parts";
 import { type PlayKind } from "./ranges";
-import { LiveProblem, StreamTable, streamText } from "./StreamRow";
+import { LiveProblem, StreamTable } from "./StreamRow";
 import { useLive } from "./useLive";
-import { liveLine, NO_STREAMS_MATCH, SEARCH_LIVE, streams as streamCount, TABLES, TITLES } from "./words";
+import { liveLine, NO_STREAMS_MATCH, SEARCH_LIVE, streams as streamCount, streamText, TABLES, TITLES } from "./words";
 
 function matches(stream: LiveStream, needle: string): boolean {
   if (needle === "") return true;
@@ -39,9 +39,9 @@ export function PlayingPage({ query, kind }: { query: string; kind: PlayKind }) 
   return (
     <div className="flex min-h-dvh flex-col">
       <Header current="admin" />
-      <main className="shell flex flex-col gap-7 pb-20">
+      <main className="shell flex flex-col gap-7 pb-20 leading-[1.45]">
         <section aria-labelledby="all-live-h" className="pt-2 sm:pt-6">
-          <BackLink />
+          <BackLink gap={6} />
           <h1
             id="all-live-h"
             className="mt-2 text-[clamp(2rem,3.2vw,2.75rem)] leading-[1.1] font-semibold tracking-[-0.026em] text-ink"

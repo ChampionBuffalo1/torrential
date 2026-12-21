@@ -63,8 +63,11 @@
 //   POST /api/admin/users/sign-out  SignOut                Ended, with every session of theirs ended
 //   GET  /api/admin/sessions?person=                       OpenSessions, the open sessions, last seen first, everyone's or one person's
 //   POST /api/admin/sessions/end    EndSession             Ended, with that session ended
-//   GET  /api/admin/watch-time?range=7d|30d|90d|year&offset=&person=   WatchTime, of one person or everyone, days and hours `offset` minutes east of UTC
-//   GET  /api/admin/activity?person=&range=&offset=&before=&limit=   Activity, everyone's figures and Last activity: each person's latest, or one person's in the range from `before`
+//   GET  /api/admin/live                                  LiveStreams, every live stream, troubled first and then latest started
+//   GET  /api/admin/alerts                                Alerts, the wrong-password alerts that need a look
+//   POST /api/admin/alerts/dismiss  DismissAlert           Alerts, with that alert hidden
+//   GET  /api/admin/watching?range=24h|7d|30d|90d&offset=  WatchReport, hours, days or weeks `offset` minutes east of UTC
+//   GET  /api/admin/plays?range=&offset=&q=&limit=&cursor= PlayPage, newest first
 //
 // The engine:
 //
@@ -79,7 +82,6 @@
 //   POST /api/cast/control     { tv?, ...CastAction }       { cast: Cast }
 
 import type {
-  Activity,
   AddPerson,
   Alerts,
   AttemptEvent,
@@ -184,7 +186,6 @@ import type {
   Viewer,
   Watched,
   WatchReport,
-  WatchTime,
   WrongPasswords,
 } from "./wire";
 import { THUMBNAIL_EVERY } from "./wire";
@@ -280,7 +281,6 @@ export type {
   Viewer,
   Watched,
   WatchReport,
-  WatchTime,
   WrongPasswords,
 };
 
@@ -698,31 +698,6 @@ export function signOut(): Promise<void> {
 
 export function people(signal?: AbortSignal): Promise<People> {
   return request<People>("/api/admin/users", { signal });
-}
-
-/** The Activity page's rolling range, ending now: a day a bar for 7 and 30 days, a week for 90, a month for a year. */
-export type Range = "7d" | "30d" | "90d" | "year";
-
-/** `range` in this browser's days, `offset` minutes east of UTC, and `person` unless it is everyone. */
-function rangeQuery(range: Range, person: string | null): URLSearchParams {
-  const query = new URLSearchParams({ range, offset: String(-new Date().getTimezoneOffset()) });
-  if (person !== null) query.set("person", person);
-  return query;
-}
-
-/** Watch time in `range`, by this browser's days, weeks and hours, of `person` or of everyone. */
-export function watchTime(range: Range, person: string | null, signal?: AbortSignal): Promise<WatchTime> {
-  return request<WatchTime>(`/api/admin/watch-time?${rangeQuery(range, person)}`, { signal });
-}
-
-/** Everyone's figures over `range`, and each person's latest, or what `person` did in it from `before`. */
-export function activity(
-  { person, range, before }: { person: string | null; range: Range; before?: number },
-  signal?: AbortSignal,
-): Promise<Activity> {
-  const query = rangeQuery(range, person);
-  if (before !== undefined) query.set("before", String(before));
-  return request<Activity>(`/api/admin/activity?${query}`, { signal });
 }
 
 /** The live streams of everyone, troubled first and then latest started. */

@@ -4,10 +4,9 @@ import { listed, moving, STATE_WORDS, useJobs, useStorage, waiting } from "../..
 import { readable } from "../../lib/release";
 import { downloadsPath, Link } from "../../router";
 import { Button } from "../../ui/Button";
-import { Problem } from "../../ui/Problem";
 import { Skeleton } from "../../ui/Skeleton";
 import { SHORT_ID } from "../../wire";
-import { SectionHeading } from "./parts";
+import { Problem, SectionHeading } from "./parts";
 import { useNear } from "./useNear";
 import {
   ACTIONS,
@@ -181,7 +180,7 @@ function ServerData({ open, onRetry }: { open: boolean; onRetry: () => void }) {
   if (problem && !shared) {
     return (
       <div className="mt-1 flex flex-wrap items-center gap-3">
-        <Problem problem={problem} />
+        <Problem problem={problem} what="the server" />
         <Button variant="secondary" size="small" onClick={onRetry}>
           {ACTIONS.tryAgain}
         </Button>

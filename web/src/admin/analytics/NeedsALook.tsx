@@ -1,19 +1,13 @@
 import { useState } from "react";
-import { type ApiError, alerts, dismissAlert } from "../../api";
+import { alerts, dismissAlert } from "../../api";
 import { useAnswer } from "../../lib/useLatest";
 import type { WrongPasswords } from "../../wire";
 import { ResetDialog } from "../ResetPassword";
 import { useChange } from "../../ui/Actions";
 import { Button } from "../../ui/Button";
-import { Problem } from "../../ui/Problem";
 import { Skeleton } from "../../ui/Skeleton";
-import { SectionHeading } from "./parts";
+import { Problem, SectionHeading } from "./parts";
 import { ACTIONS, alertDetail, alertTitle, NOTHING_UNUSUAL, resetPasswordAction, TITLES } from "./words";
-
-/** Problem capitalises the engine's message, so a lead-in keeps its words in the engine's case. */
-function loadFailed(problem: ApiError): ApiError {
-  return { ...problem, message: `Could not load alerts: ${problem.message}` };
-}
 
 function CheckMark() {
   return (
@@ -120,7 +114,7 @@ export function NeedsALook() {
       <SectionHeading id="look-h" title={TITLES.needsALook} />
       {problem !== null && value === null ? (
         <div className="flex flex-wrap items-center gap-4 border-t border-white/[0.08] py-[13px]">
-          <Problem problem={loadFailed(problem)} />
+          <Problem problem={problem} what="alerts" />
           <Button onClick={() => setReload((count) => count + 1)}>{ACTIONS.tryAgain}</Button>
         </div>
       ) : list === null ? (
@@ -134,7 +128,7 @@ export function NeedsALook() {
         </p>
       ) : (
         <>
-          {error !== null && <Problem problem={error} />}
+          {error !== null && <Problem problem={error} what="dismiss the alert" doing />}
           {list.map((alert) => (
             <AlertRow
               key={alert.id}

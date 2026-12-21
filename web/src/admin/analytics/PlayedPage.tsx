@@ -3,8 +3,8 @@ import { setTitle } from "../../lib/brand";
 import { navigate, playedPath } from "../../router";
 import { Button } from "../../ui/Button";
 import { Header } from "../../ui/Header";
-import { GhostRows, PLAYED_COLUMNS, PlayError, PlayRow } from "./PlayRow";
-import { BackLink, DayHeading, RangeControl, RowTable, SearchBox } from "./parts";
+import { GhostRows, PLAYED_COLUMNS, PlayRow } from "./PlayRow";
+import { BackLink, DayHeading, Problem, RangeControl, RowTable, SearchBox } from "./parts";
 import { RANGE_OPTIONS, type AnalyticsRange } from "./ranges";
 import { PLAYS_DEBOUNCE_MS, PLAY_PAGE_SIZE, usePlays } from "./usePlays";
 import {
@@ -123,7 +123,7 @@ export function PlayedPage({ range, query }: { range: AnalyticsRange; query: str
               )}
             </p>
           </section>
-          <section aria-label="All plays" className="[&_thead_th]:leading-[1.45]">
+          <section aria-label="All plays">
             <div
               role="group"
               aria-label={PLAYS_FILTER_LABEL}
@@ -137,7 +137,7 @@ export function PlayedPage({ range, query }: { range: AnalyticsRange; query: str
                   onChange={(next) => navigate(playedPath({ range: next, query: committed.current }))}
                 />
               </div>
-              <div className="flex max-w-[280px] min-w-[150px] flex-[1_1_200px] [&_input]:px-[10px] sm:[&_input]:min-h-[32px] max-sm:w-full max-sm:max-w-none max-sm:basis-full">
+              <div className="flex max-w-[280px] min-w-[150px] flex-[1_1_200px] max-sm:w-full max-sm:max-w-none max-sm:basis-full">
                 <SearchBox
                   label={SEARCH_PLAYS.label}
                   placeholder={SEARCH_PLAYS.placeholder}
@@ -146,13 +146,14 @@ export function PlayedPage({ range, query }: { range: AnalyticsRange; query: str
                     edited.current = true;
                     setText(next);
                   }}
+                  compact
                   className="w-full"
                 />
               </div>
             </div>
             {state.status === "failed" ? (
               <div className="flex flex-wrap items-center gap-3 py-2">
-                {state.error && <PlayError problem={state.error} />}
+                {state.error && <Problem problem={state.error} what="plays" />}
                 <Button size="small" variant="quiet" onClick={retry}>
                   {ACTIONS.tryAgain}
                 </Button>
@@ -169,7 +170,7 @@ export function PlayedPage({ range, query }: { range: AnalyticsRange; query: str
                 )}
                 {state.moreError !== null ? (
                   <div className="flex flex-wrap items-center gap-3 border-t border-white/[0.07] pt-3 text-[13px] text-pencil tabular-nums">
-                    <PlayError problem={state.moreError} />
+                    <Problem problem={state.moreError} what="more plays" />
                     <Button size="small" variant="quiet" onClick={retryMore}>
                       {ACTIONS.tryAgain}
                     </Button>

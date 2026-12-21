@@ -3,8 +3,8 @@ import { endSession, people, sessions, signInPath } from "../../api";
 import { type Answer, useAnswer } from "../../lib/useLatest";
 import { Actions, useChange } from "../../ui/Actions";
 import { Dialog } from "../../ui/Dialog";
-import { Problem } from "../../ui/Problem";
 import type { Ended, OpenSession } from "../../wire";
+import { Problem } from "./parts";
 import { ACTIONS, signOutTitle, signOutWords } from "./words";
 
 /** The signed-in screens, and how many people have an account. */
@@ -29,7 +29,8 @@ function after(ended: Ended): void {
   for (const listener of listeners) listener();
 }
 
-function useSignOuts(): number {
+/** How many sign-outs have been made on this page, so a section can ask again when one happens. */
+export function useSignOuts(): number {
   return useSyncExternalStore(subscribe, () => signOuts);
 }
 
@@ -71,7 +72,7 @@ function ConfirmSignOut({ session, onClose }: { session: OpenSession; onClose: (
           <p className="text-sm text-pretty text-soft">
             {signOutWords(session.person, session.browser, session.this_browser)}
           </p>
-          <Problem problem={error} />
+          <Problem problem={error} what="sign out" doing />
           <Actions close={close} busy={busy} action={ACTIONS.signOut} careful />
         </form>
       )}

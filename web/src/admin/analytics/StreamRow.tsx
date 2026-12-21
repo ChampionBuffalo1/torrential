@@ -1,28 +1,7 @@
 import type { ApiError, LiveStream } from "../../api";
 import { Button } from "../../ui/Button";
-import { Problem } from "../../ui/Problem";
-import { Bar, CELL, RowTable, type TableColumn } from "./parts";
-import { ACTIONS, COLUMNS, stateMark, TITLES, watchedLine } from "./words";
-
-/** What an incognito stream says in place of the person, title and screen the engine hides. */
-const SOMEONE = "Someone";
-const PRIVATE_TITLE = "Private session";
-const PRIVATE_DETAIL = "title hidden";
-const INCOGNITO_SCREEN = "Incognito";
-
-export function streamText(stream: LiveStream): {
-  person: string;
-  title: string;
-  detail: string | null;
-  screen: string;
-} {
-  return {
-    person: stream.person ?? SOMEONE,
-    title: stream.what?.name ?? PRIVATE_TITLE,
-    detail: stream.what === null ? PRIVATE_DETAIL : (stream.what.detail ?? null),
-    screen: stream.screen ?? INCOGNITO_SCREEN,
-  };
-}
+import { Bar, CELL, Problem, RowTable, type TableColumn } from "./parts";
+import { ACTIONS, COLUMNS, stateMark, streamText, watchedLine } from "./words";
 
 const LIVE_COLUMNS: TableColumn[] = [
   { label: COLUMNS.person, width: "13%" },
@@ -126,13 +105,11 @@ export function StreamRow({ stream }: { stream: LiveStream }) {
 /** The stream table, shared by the overview's Playing now section and the Playing now page. */
 export function StreamTable({ label, streams }: { label: string; streams: LiveStream[] }) {
   return (
-    <div className="[&_thead_th]:leading-[1.45]">
-      <RowTable label={label} variant="live" columns={LIVE_COLUMNS}>
-        {streams.map((stream) => (
-          <StreamRow key={stream.id} stream={stream} />
-        ))}
-      </RowTable>
-    </div>
+    <RowTable label={label} variant="live" columns={LIVE_COLUMNS}>
+      {streams.map((stream) => (
+        <StreamRow key={stream.id} stream={stream} />
+      ))}
+    </RowTable>
   );
 }
 
@@ -141,7 +118,7 @@ export function LiveProblem({ problem, onRetry }: { problem: ApiError | null; on
   if (problem === null) return null;
   return (
     <div className="mt-2 flex flex-col items-start gap-2.5">
-      <Problem problem={{ ...problem, message: `${TITLES.playingNow}: ${problem.message}` }} />
+      <Problem problem={problem} what="playing now" />
       <Button onClick={onRetry}>{ACTIONS.tryAgain}</Button>
     </div>
   );

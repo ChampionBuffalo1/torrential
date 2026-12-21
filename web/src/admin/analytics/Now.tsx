@@ -1,11 +1,12 @@
 import { Fragment } from "react";
-import { type ApiError, live, sessions, watching } from "../../api";
+import { live, sessions, watching } from "../../api";
 import { useAnswer } from "../../lib/useLatest";
 import { Button } from "../../ui/Button";
-import { Problem } from "../../ui/Problem";
 import { Skeleton } from "../../ui/Skeleton";
 import type { LiveStream } from "../../wire";
+import { Problem } from "./parts";
 import { usePolled } from "./usePolled";
+import { useSignOuts } from "./useSignOut";
 import { ACTIONS, liveLine, screensSignedIn, watchedToday, watchingHeading } from "./words";
 
 /** People whose stream is not paused, counting each private stream as one. */
@@ -20,23 +21,19 @@ function peopleWatching(streams: LiveStream[]): number {
   return named.size + privateStreams;
 }
 
-/** Problem capitalises the engine's message, so a lead-in keeps its words in the engine's case. */
-function loadFailed(problem: ApiError): ApiError {
-  return { ...problem, message: `Could not load who is watching: ${problem.message}` };
-}
-
 function Loading() {
   return (
     <div aria-hidden="true" className="flex flex-col gap-2.5">
       <Skeleton className="h-[35.2px] w-72 max-w-full sm:h-[48.4px]" />
-      <Skeleton className="h-5 w-56 max-w-full" />
+      <Skeleton className="h-[20.3px] w-56 max-w-full max-sm:h-[40.6px]" />
     </div>
   );
 }
 
 export function Now() {
+  const signOuts = useSignOuts();
   const liveAnswer = usePolled((signal) => live(signal), []);
-  const sessionsAnswer = useAnswer((signal) => sessions(null, signal), []);
+  const sessionsAnswer = useAnswer((signal) => sessions(null, signal), [], signOuts);
   const watchAnswer = useAnswer((signal) => watching("24h", signal), []);
 
   const streams = liveAnswer.value?.streams ?? null;
@@ -44,7 +41,7 @@ export function Now() {
     if (liveAnswer.problem === null) return <Loading />;
     return (
       <div id="now" className="flex flex-col items-start gap-3">
-        <Problem problem={loadFailed(liveAnswer.problem)} />
+        <Problem problem={liveAnswer.problem} what="who is watching" />
         <Button onClick={liveAnswer.again}>{ACTIONS.tryAgain}</Button>
       </div>
     );

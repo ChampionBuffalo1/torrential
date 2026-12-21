@@ -8,7 +8,7 @@ import {
   signInPath,
   titlesBy,
   trending,
-  watchTime,
+  watching,
 } from "./api";
 import { DEFAULT_EXPLORE, type ExploreFilter } from "./explore/query";
 
@@ -28,25 +28,25 @@ afterEach(() => {
   setSystemTime();
 });
 
-/** The query of the one request `watchTime` sends. */
-async function asked(...args: Parameters<typeof watchTime>): Promise<URLSearchParams> {
+/** The query of the one request `watching` sends. */
+async function asked(...args: Parameters<typeof watching>): Promise<URLSearchParams> {
   let url = "";
   globalThis.fetch = (async (input: string) => {
     url = input;
     return new Response(JSON.stringify({ tracking: "off" }));
   }) as typeof fetch;
-  await watchTime(...args);
+  await watching(...args);
   return new URL(url, "http://engine").searchParams;
 }
 
-test("watch time asks for the person picked, and this browser's minutes east of UTC on the day", async () => {
+test("watching asks for the range and this browser's minutes east of UTC on the day", async () => {
   process.env.TZ = "America/New_York";
   setSystemTime(new Date("2026-12-08T20:00:00Z"));
-  const ava = await asked("90d", "Ava Lee");
-  expect([ava.get("range"), ava.get("person"), ava.get("offset")]).toEqual(["90d", "Ava Lee", "-300"]);
+  const winter = await asked("90d");
+  expect([winter.get("range"), winter.get("offset")]).toEqual(["90d", "-300"]);
   setSystemTime(new Date("2026-07-08T20:00:00Z"));
-  const everyone = await asked("7d", null);
-  expect([everyone.has("person"), everyone.get("offset")]).toEqual([false, "-240"]);
+  const summer = await asked("7d");
+  expect(summer.get("offset")).toBe("-240");
 });
 
 const filter = (change: Partial<ExploreFilter> = {}): ExploreFilter => ({ ...DEFAULT_EXPLORE, ...change });

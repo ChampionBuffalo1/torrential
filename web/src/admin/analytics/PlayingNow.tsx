@@ -8,13 +8,13 @@ import { NO_STREAMS_MATCH, SEE_MORE_LIVE, TABLES, TITLES } from "./words";
 /** The overview's five busiest live streams. */
 export function PlayingNow() {
   const { streams, problem, again } = useLive();
+  const more =
+    streams !== null && streams.length > 5
+      ? { kind: "link" as const, href: playingPath(), label: SEE_MORE_LIVE }
+      : undefined;
   return (
     <>
-      <SectionHeading
-        id="playing-h"
-        title={TITLES.playingNow}
-        more={{ kind: "link", href: playingPath(), label: SEE_MORE_LIVE }}
-      />
+      <SectionHeading id="playing-h" title={TITLES.playingNow} more={more} />
       {streams === null ? (
         problem !== null ? (
           <LiveProblem problem={problem} onRetry={again} />

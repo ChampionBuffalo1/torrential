@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
+import type { ApiError } from "../../api";
 import { Link } from "../../router";
-import { ACTIONS, plays as playCount, STATE_FILTER_LABEL, stateTab, TITLES } from "./words";
+import { ACTIONS, actionFailed, loadFailed, plays as playCount, STATE_FILTER_LABEL, stateTab, TITLES } from "./words";
 import { type PlayKind } from "./ranges";
 
 /** A section heading, with its "See more" link or toggle when it has one. */
@@ -77,17 +78,19 @@ export function RangeControl<T extends string>({
   value,
   options,
   onChange,
+  className = "",
 }: {
   label: string;
   value: T;
   options: readonly { value: T; label: string }[];
   onChange: (value: T) => void;
+  className?: string;
 }) {
   return (
     <div
       role="group"
       aria-label={label}
-      className="flex gap-0.5 rounded-[10px] bg-raised p-[3px] shadow-[inset_0_0_0_1px_var(--color-rule)] max-sm:order-3 max-sm:w-full max-sm:box-border"
+      className={`flex gap-0.5 rounded-[10px] bg-raised p-[3px] shadow-[inset_0_0_0_1px_var(--color-rule)] max-sm:order-3 max-sm:w-full max-sm:box-border ${className}`}
     >
       {options.map((option) => {
         const pressed = option.value === value;
@@ -115,12 +118,15 @@ export function SearchBox({
   placeholder,
   value,
   onChange,
+  compact = false,
   className = "",
 }: {
   label: string;
   placeholder: string;
   value: string;
   onChange: (value: string) => void;
+  /** The shorter 32 px field with 10 px padding that `/admin/played` uses. */
+  compact?: boolean;
   className?: string;
 }) {
   return (
@@ -130,7 +136,9 @@ export function SearchBox({
       placeholder={placeholder}
       value={value}
       onChange={(event) => onChange(event.target.value)}
-      className={`min-h-[34px] min-w-0 rounded-lg border-0 bg-field px-3 text-[13px] text-ink inset-ring inset-ring-white/12 placeholder:text-pencil max-sm:min-h-11 max-sm:rounded-[10px] max-sm:text-base ${className}`}
+      className={`min-h-[34px] min-w-0 rounded-lg border-0 bg-field text-[13px] text-ink inset-ring inset-ring-white/12 placeholder:text-pencil max-sm:min-h-11 max-sm:rounded-[10px] max-sm:text-base ${
+        compact ? "px-[10px] sm:min-h-[32px]" : "px-3"
+      } ${className}`}
     />
   );
 }
@@ -177,11 +185,22 @@ export function StateFilter({
 }
 
 /** The link back to the overview from the three long lists. */
-export function BackLink({ href = "/admin", label = TITLES.analytics }: { href?: string; label?: string }) {
+export function BackLink({
+  href = "/admin",
+  label = TITLES.analytics,
+  gap = 5,
+}: {
+  href?: string;
+  label?: string;
+  /** The page design's gap between the chevron and the label: 5 px, or 6 px on Playing now. */
+  gap?: 5 | 6;
+}) {
   return (
     <Link
       href={href}
-      className="inline-flex min-h-8 items-center gap-[5px] text-[13px] font-medium whitespace-nowrap text-action hover:text-ink pointer-coarse:min-h-11"
+      className={`inline-flex min-h-8 items-center text-[13px] font-medium whitespace-nowrap text-action hover:text-ink pointer-coarse:min-h-11 ${
+        gap === 6 ? "gap-1.5" : "gap-[5px]"
+      }`}
     >
       <svg
         aria-hidden="true"
@@ -215,6 +234,28 @@ export function DayHeading({ day, plays }: { day: string; plays: number }) {
         <span className="ml-2 text-xs font-normal text-pencil">{playCount(plays)}</span>
       </th>
     </tr>
+  );
+}
+
+/** A failed ask, saying what did not load or what action failed, in the engine's own words. */
+export function Problem({
+  problem,
+  what,
+  doing = false,
+  className = "",
+}: {
+  problem: ApiError | null;
+  /** What failed to load, or the action that failed when `doing` is true. */
+  what: string;
+  doing?: boolean;
+  className?: string;
+}) {
+  if (!problem) return null;
+  return (
+    <p role="alert" className={`text-sm text-pretty text-error ${className}`}>
+      {(doing ? actionFailed : loadFailed)(what, problem.message)}
+      {problem.hint && <span className="text-pencil"> {problem.hint}</span>}
+    </p>
   );
 }
 
@@ -302,7 +343,7 @@ export function RowTable({
                 key={at}
                 scope="col"
                 style={column.width === undefined ? undefined : { width: column.width }}
-                className={`pt-1.5 pr-4 pb-2 text-xs font-medium text-pencil last:pr-0 ${
+                className={`pt-1.5 pr-4 pb-2 text-xs leading-[1.45] font-medium text-pencil last:pr-0 ${
                   column.align === "right" ? "text-right" : "text-left"
                 }`}
               >

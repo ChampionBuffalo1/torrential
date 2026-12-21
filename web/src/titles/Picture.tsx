@@ -61,7 +61,10 @@ export function Picture({ src, alt, className = "", style, fallback = null, onLo
       style={style}
       onLoad={(event) => {
         heard.current?.(event.currentTarget);
-        if (loaded.has(src)) return;
+        if (loaded.has(src)) {
+          changed();
+          return;
+        }
         loaded.add(src);
         setFaded(performance.now() - asked.current > CACHED_MS ? src : null);
         changed();

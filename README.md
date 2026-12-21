@@ -103,9 +103,9 @@ On a phone or a TV, open the computer's address in the browser and sign in. **Ke
 
 ## Admins and viewers
 
-Each account is an admin or a viewer. A viewer can search, play, play on a TV, play a magnet link without keeping it, and use incognito. An admin can also download to keep, pause and remove downloads, see the storage, and manage people. Each person's Continue watching and saved titles are their own, and no one else's Home shows them. The admin's Activity page does list which titles each person started, how far they got, which they finished, and which they saved.
+Each account is an admin or a viewer. A viewer can search, play, play on a TV, play a magnet link without keeping it, and use incognito. An admin can also download to keep, pause and remove downloads, see the storage, and manage people. Each person's Continue watching and saved titles are their own, and no one else's Home shows them. The admin's Analytics page does list which titles each person played recently, how far they got, and how each play ended.
 
-The admin page, `/admin`, is the Activity page. For everyone or for one person, over the last 7, 30 or 90 days, or a year, it shows how many hours each person watched and how that changed over time, what was watched, and what each person did last: plays, saves, downloads and sign-ins. It also shows what is downloading, what fills the storage, and each open session with its IP and browser. The admin can sign out one session, or all of a person's.
+The admin page, `/admin`, is Analytics. It shows who is watching now, what needs a look such as wrong passwords, hours watched over the last 24 hours, 7, 30 or 90 days, what was played, who is signed in, and the server's storage and downloads. Playing now, What was played and Signed in each open in full, with search and filters; the admin can dismiss an alert, reset a password, and sign out one session. People is in the account menu.
 
 The engine counts watch time itself, and it never leaves the machine. The `telemetry` settings turn it off, change how long it is kept, or set whether incognito hours count.
 

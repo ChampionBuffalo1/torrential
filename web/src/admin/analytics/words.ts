@@ -1,5 +1,5 @@
 import { rate, twelveHour } from "../../lib/format";
-import type { FailedWhy, LiveState, PlayRow, WrongPasswords } from "../../wire";
+import type { FailedWhy, LiveState, LiveStream, PlayRow, WrongPasswords } from "../../wire";
 import { type AnalyticsRange, RANGES, type PlayKind } from "./ranges";
 
 /** Every sentence the analytics page says. */
@@ -317,6 +317,48 @@ export function stateTab(kind: PlayKind, count: number): string {
 }
 
 export const THIS_BROWSER = "This one";
+export const UNKNOWN_BROWSER = "Unknown browser";
+
+/** What an incognito stream says in place of the person, title and screen the engine hides. */
+export const INCOGNITO = {
+  someone: "Someone",
+  title: "Private session",
+  detail: "title hidden",
+  screen: "Incognito",
+} as const;
+
+/** A live stream's person, title, detail and screen, with the placeholders for an incognito one. */
+export function streamText(stream: LiveStream): {
+  person: string;
+  title: string;
+  detail: string | null;
+  screen: string;
+} {
+  return {
+    person: stream.person ?? INCOGNITO.someone,
+    title: stream.what?.name ?? INCOGNITO.title,
+    detail: stream.what === null ? INCOGNITO.detail : (stream.what.detail ?? null),
+    screen: stream.screen ?? INCOGNITO.screen,
+  };
+}
+
+/** Last seen: `now`, `12 min ago`, then the time of day. */
+export function lastSeen(seenAt: number, now = Date.now() / 1000): string {
+  const elapsed = Math.max(0, now - seenAt);
+  if (elapsed < 60) return "now";
+  if (elapsed < 3600) return `${Math.floor(elapsed / 60)} min ago`;
+  return startedWhen(seenAt, now);
+}
+
+/** A request that did not answer, keeping the engine's own lower-case words after what failed. */
+export function loadFailed(what: string, message: string): string {
+  return `Could not load ${what}: ${message}`;
+}
+
+/** An action that failed, keeping the engine's own lower-case words after what failed. */
+export function actionFailed(what: string, message: string): string {
+  return `Could not ${what}: ${message}`;
+}
 
 export function signOutLabel(person: string, screen: string | null): string {
   return `Sign out ${person} on ${screen ?? "an unknown browser"}`;

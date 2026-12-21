@@ -1,9 +1,7 @@
-import type { ApiError } from "../../api";
 import { screensPath } from "../../router";
 import { Button } from "../../ui/Button";
-import { Problem } from "../../ui/Problem";
 import { Skeleton } from "../../ui/Skeleton";
-import { SectionHeading } from "./parts";
+import { Problem, SectionHeading } from "./parts";
 import { useSignedIn, useSignOut } from "./useSignOut";
 import {
   ACTIONS,
@@ -13,12 +11,8 @@ import {
   signOutLabel,
   THIS_BROWSER,
   TITLES,
+  UNKNOWN_BROWSER,
 } from "./words";
-
-/** Problem capitalises the engine's message, so a lead-in keeps its words in the engine's case. */
-function loadFailed(problem: ApiError): ApiError {
-  return { ...problem, message: `Could not load who is signed in: ${problem.message}` };
-}
 
 function Loading() {
   return (
@@ -56,7 +50,7 @@ export function SignedIn() {
           <Loading />
         ) : (
           <div className="flex flex-col items-start gap-2">
-            <Problem problem={loadFailed(problem)} />
+            <Problem problem={problem} what="who is signed in" />
             <Button size="small" onClick={retry}>
               {ACTIONS.tryAgain}
             </Button>
@@ -86,7 +80,7 @@ export function SignedIn() {
             >
               <div className="min-w-0 wrap-anywhere">
                 <div className="text-[14px] font-medium text-ink">{session.person}</div>
-                <div className="text-[13px] text-pencil">{session.browser ?? "Unknown browser"}</div>
+                <div className="text-[13px] text-pencil">{session.browser ?? UNKNOWN_BROWSER}</div>
               </div>
               {session.this_browser ? (
                 <span className="shrink-0 text-[13px] whitespace-nowrap text-pencil">{THIS_BROWSER}</span>

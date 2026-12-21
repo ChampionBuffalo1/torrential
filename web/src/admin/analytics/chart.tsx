@@ -51,7 +51,7 @@ export function Chart({ range, report }: { range: AnalyticsRange; report: WatchD
   };
   return (
     <>
-      <p className="m-0 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
+      <p className="m-0 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm leading-[1.45]">
         <span className="text-[32px] leading-[1.2] font-semibold tracking-[-0.02em] text-ink">{big}</span>
         <span>{small}</span>
       </p>

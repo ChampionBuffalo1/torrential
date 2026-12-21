@@ -7,7 +7,6 @@ import {
   parsePlayKind,
   parseRange,
 } from "./admin/analytics/ranges";
-import type { Range } from "./api";
 import { type ExploreFilter, parseExploreSearch } from "./explore/query";
 import { TITLE_ID, VIDEO_REF } from "./lib/video";
 
@@ -148,14 +147,6 @@ export function torrentsPath(query: string, everything: boolean): string {
 
 export function downloadsPath(user?: string): string {
   return withQuery("/downloads", new URLSearchParams(user ? { user } : {}));
-}
-
-/** The old Activity page's addresses, kept until its files go. */
-export function adminPath({ person, range }: { person: string | null; range: Range }): string {
-  const params = new URLSearchParams();
-  if (person) params.set("person", person);
-  if (range !== "30d") params.set("range", range);
-  return withQuery("/admin", params);
 }
 
 /** The analytics overview's address, leaving defaults out. */

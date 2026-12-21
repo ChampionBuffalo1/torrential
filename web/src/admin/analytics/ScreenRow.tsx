@@ -1,14 +1,6 @@
 import type { OpenSession } from "../../wire";
 import { CELL } from "./parts";
-import { ACTIONS, signOutLabel, startedWhen, THIS_BROWSER } from "./words";
-
-/** Last seen: `now`, `12 min ago`, then the time of day. */
-function lastSeen(seenAt: number, now = Date.now() / 1000): string {
-  const elapsed = Math.max(0, now - seenAt);
-  if (elapsed < 60) return "now";
-  if (elapsed < 3600) return `${Math.floor(elapsed / 60)} min ago`;
-  return startedWhen(seenAt, now);
-}
+import { ACTIONS, lastSeen, signOutLabel, THIS_BROWSER, UNKNOWN_BROWSER } from "./words";
 
 /** One signed-in screen: who, where, when they were last seen, their address and a sign-out button. */
 export function ScreenRow({ session, onSignOut }: { session: OpenSession; onSignOut: (session: OpenSession) => void }) {
@@ -21,7 +13,7 @@ export function ScreenRow({ session, onSignOut }: { session: OpenSession; onSign
         {session.person}
       </th>
       <td className={`${CELL.screens} wrap-anywhere max-sm:col-start-1 max-sm:row-start-2 max-sm:text-[13px]`}>
-        {session.browser ?? "Unknown browser"}
+        {session.browser ?? UNKNOWN_BROWSER}
       </td>
       <td
         className={`${CELL.screens} max-sm:col-start-1 max-sm:row-start-3 max-sm:text-[13px] max-sm:text-pencil max-sm:before:content-['Seen_']`}

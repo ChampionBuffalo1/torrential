@@ -23,7 +23,7 @@ import { Dialog } from "../ui/Dialog";
 import { Header } from "../ui/Header";
 import { PasswordInput } from "../ui/PasswordForm";
 import { Problem } from "../ui/Problem";
-import { Avatar, CARD, type Column, Table } from "./activity/parts";
+import { Avatar, CARD, type Column, Table } from "./table";
 import { Handover, ResetDialog } from "./ResetPassword";
 
 const FIELD =

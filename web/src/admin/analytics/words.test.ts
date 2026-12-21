@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   ACTIONS,
+  actionFailed,
   alertDetail,
   alertTitle,
   allPlaysShown,
@@ -14,7 +15,10 @@ import {
   downloadingNow,
   FAILED_WHY,
   hoursTime,
+  INCOGNITO,
+  lastSeen,
   liveLine,
+  loadFailed,
   liveSummary,
   mostSpaceUser,
   NOTHING_UNUSUAL,
@@ -45,6 +49,7 @@ import {
   storageSize,
   storageUsed,
   streams,
+  streamText,
   TABLES,
   THIS_BROWSER,
   timeOfDay,
@@ -197,6 +202,49 @@ test("a signed-in screen's button and dialog say its person and browser", () => 
     "Noor signs in again to use Safari on iPad. Their other sessions stay open.",
   );
   expect(NO_ONE_SIGNED_IN).toBe("No one is signed in");
+});
+
+test("a live stream's words use placeholders for an incognito stream", () => {
+  const watching = {
+    id: "live-1",
+    person: "Ava",
+    what: { title: "tt32140872", name: "Star City", detail: "S1E2 · A Bear on a Chain" },
+    state: "playing" as const,
+    since: NOW,
+    position: 19 * 60,
+    duration: 46 * 60,
+    screen: "Chrome on macOS",
+  };
+  expect(streamText(watching)).toEqual({
+    person: "Ava",
+    title: "Star City",
+    detail: "S1E2 · A Bear on a Chain",
+    screen: "Chrome on macOS",
+  });
+  expect(streamText({ ...watching, person: null, what: null, screen: null })).toEqual({
+    person: INCOGNITO.someone,
+    title: INCOGNITO.title,
+    detail: INCOGNITO.detail,
+    screen: INCOGNITO.screen,
+  });
+  expect(INCOGNITO).toEqual({
+    someone: "Someone",
+    title: "Private session",
+    detail: "title hidden",
+    screen: "Incognito",
+  });
+});
+
+test("last seen reads as now, minutes ago, then the time of day", () => {
+  expect(lastSeen(NOW - 30, NOW)).toBe("now");
+  expect(lastSeen(NOW - 12 * 60, NOW)).toBe("12 min ago");
+  expect(lastSeen(NOW - 2 * 3600, NOW)).toBe("7:20 pm");
+  expect(lastSeen(at(14, 14, 20), NOW)).toBe("Yesterday, 2:14 pm");
+});
+
+test("a failed section names what failed before the engine's own words", () => {
+  expect(loadFailed("alerts", "the engine was offline")).toBe("Could not load alerts: the engine was offline");
+  expect(actionFailed("sign out", "that session already ended")).toBe("Could not sign out: that session already ended");
 });
 
 test("state tabs carry their counts", () => {

@@ -1,13 +1,11 @@
 import { useEffect } from "react";
-import type { ApiError } from "../../api";
 import { setTitle } from "../../lib/brand";
 import { navigate, screensPath } from "../../router";
 import { useSearchText } from "../../search/SearchField";
 import { Button } from "../../ui/Button";
 import { Header } from "../../ui/Header";
-import { Problem } from "../../ui/Problem";
 import { Skeleton } from "../../ui/Skeleton";
-import { BackLink, RowTable, SearchBox } from "./parts";
+import { BackLink, Problem, RowTable, SearchBox } from "./parts";
 import { ScreenRow } from "./ScreenRow";
 import { useSignedIn, useSignOut } from "./useSignOut";
 import {
@@ -20,11 +18,6 @@ import {
   TABLES,
   TITLES,
 } from "./words";
-
-/** Problem capitalises the engine's message, so a lead-in keeps its words in the engine's case. */
-function loadFailed(problem: ApiError): ApiError {
-  return { ...problem, message: `Could not load signed in screens: ${problem.message}` };
-}
 
 function LoadingRows() {
   return (
@@ -68,7 +61,7 @@ export function ScreensPage({ query }: { query: string }) {
   return (
     <div className="flex min-h-dvh flex-col">
       <Header current="admin" />
-      <main className="shell flex flex-col gap-6 pb-20">
+      <main className="shell flex flex-col gap-6 pb-20 leading-[1.45]">
         <section aria-labelledby="all-in-h" className="pt-6 max-sm:pt-2">
           <BackLink />
           <h1
@@ -93,7 +86,7 @@ export function ScreensPage({ query }: { query: string }) {
           />
           {problem !== null && value === null ? (
             <div className="flex flex-wrap items-center gap-4 border-t border-white/[0.07] py-[13px]">
-              <Problem problem={loadFailed(problem)} />
+              <Problem problem={problem} what="signed in screens" />
               <Button onClick={retry}>{ACTIONS.tryAgain}</Button>
             </div>
           ) : sessions === null || shown === null ? (

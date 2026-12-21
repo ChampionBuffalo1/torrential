@@ -1,7 +1,7 @@
 import { playedPath } from "../../router";
 import { Button } from "../../ui/Button";
-import { PLAYED_COLUMNS, GhostRows, PlayError, PlayRow } from "./PlayRow";
-import { RangeControl, RowTable, SectionHeading } from "./parts";
+import { PLAYED_COLUMNS, GhostRows, PlayRow } from "./PlayRow";
+import { Problem, RangeControl, RowTable, SectionHeading } from "./parts";
 import { RANGE_OPTIONS, type AnalyticsRange } from "./ranges";
 import { useNear } from "./useNear";
 import { OVERVIEW_PLAYS, usePlays } from "./usePlays";
@@ -11,17 +11,23 @@ export function WhatWasPlayed({ range, onRange }: { range: AnalyticsRange; onRan
   const [nearRef, near] = useNear(400);
   const { state, retry } = usePlays({ range, limit: OVERVIEW_PLAYS, enabled: near });
   return (
-    <div ref={nearRef} className="text-sm leading-[1.45] [&_thead_th]:leading-[1.45]">
+    <div ref={nearRef} className="text-sm leading-[1.45]">
       <SectionHeading
         id="played-h"
         title={TITLES.whatWasPlayed}
         more={{ kind: "link", href: playedPath({ range }), label: SEE_MORE_PLAYED }}
       >
-        <RangeControl label={PLAYS_RANGE_LABEL} value={range} options={RANGE_OPTIONS} onChange={onRange} />
+        <RangeControl
+          label={PLAYS_RANGE_LABEL}
+          value={range}
+          options={RANGE_OPTIONS}
+          onChange={onRange}
+          className="max-sm:mt-[2px] max-sm:mb-1"
+        />
       </SectionHeading>
       {state.status === "failed" ? (
         <div className="mt-2 flex flex-wrap items-center gap-3">
-          {state.error && <PlayError problem={state.error} />}
+          {state.error && <Problem problem={state.error} what="plays" />}
           <Button size="small" variant="quiet" onClick={retry}>
             {ACTIONS.tryAgain}
           </Button>

@@ -18,9 +18,9 @@ export function AnalyticsPage({ range, plays }: { range: AnalyticsRange; plays: 
   const setRange = (next: AnalyticsRange) => navigate(analyticsPath({ range: next, plays }));
   const setPlays = (next: AnalyticsRange) => navigate(analyticsPath({ range, plays: next }));
   return (
-    <div className="shell flex min-h-dvh flex-col">
+    <div className="flex min-h-dvh flex-col">
       <Header current="admin" />
-      <main className="flex flex-col gap-[52px] pb-20 max-sm:gap-10 max-sm:pb-12">
+      <main className="shell flex flex-col gap-[52px] pb-20 leading-[1.45] max-sm:gap-10 max-sm:pb-12">
         <section aria-labelledby="now" className="pt-9 max-sm:pt-6">
           <Now />
         </section>
@@ -30,7 +30,7 @@ export function AnalyticsPage({ range, plays }: { range: AnalyticsRange; plays: 
         <section aria-labelledby="playing-h">
           <PlayingNow />
         </section>
-        <section aria-labelledby="watch-h" className="flex flex-wrap items-start gap-x-14 gap-y-11">
+        <section aria-labelledby="watch-h" className="flex flex-wrap items-start gap-x-14 gap-y-11 max-sm:gap-y-10">
           <div className="min-w-0 max-w-full flex-[999_1_560px]">
             <Watching range={range} onRange={setRange} />
           </div>
@@ -41,7 +41,7 @@ export function AnalyticsPage({ range, plays }: { range: AnalyticsRange; plays: 
             <MostWatched range={range} />
           </aside>
         </section>
-        <section className="flex flex-wrap items-start gap-x-14 gap-y-11">
+        <section className="flex flex-wrap items-start gap-x-14 gap-y-11 max-sm:gap-y-10">
           <div id="played" role="region" aria-labelledby="played-h" className="min-w-0 max-w-full flex-[999_1_560px]">
             <WhatWasPlayed range={plays} onRange={setPlays} />
           </div>

@@ -2,10 +2,9 @@ import { useState } from "react";
 import { type ApiError, watching } from "../../api";
 import { useAnswer } from "../../lib/useLatest";
 import { Button } from "../../ui/Button";
-import { Problem } from "../../ui/Problem";
 import { Skeleton } from "../../ui/Skeleton";
 import { Chart } from "./chart";
-import { RangeControl, SectionHeading } from "./parts";
+import { Problem, RangeControl, SectionHeading } from "./parts";
 import { RANGE_OPTIONS, type AnalyticsRange } from "./ranges";
 import { ACTIONS, NOTHING_WATCHED, RANGE_LABEL, TITLES, WATCH_TIME_OFF } from "./words";
 
@@ -20,7 +19,7 @@ export function useWatching(range: AnalyticsRange) {
 export function Failed({ problem, again }: { problem: ApiError; again: () => void }) {
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <Problem problem={{ ...problem, message: `Problem: ${problem.message}` }} />
+      <Problem problem={problem} what="watching" />
       <Button size="small" onClick={again}>
         {ACTIONS.tryAgain}
       </Button>

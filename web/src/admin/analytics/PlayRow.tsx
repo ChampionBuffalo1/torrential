@@ -1,4 +1,4 @@
-import { type ApiError, artUrl, type PlayRow as Play } from "../../api";
+import { artUrl, type PlayRow as Play } from "../../api";
 import { Picture } from "../../titles/Picture";
 import { Skeleton } from "../../ui/Skeleton";
 import { Bar, CELL, type TableColumn } from "./parts";
@@ -19,16 +19,6 @@ function fraction(play: Play): number {
   if (play.end.how === "finished") return 1;
   if (play.duration === null) return 0;
   return Math.min(1, Math.max(0, play.watched / play.duration));
-}
-
-/** Why a request for plays failed, worded as the engine sent it. */
-export function PlayError({ problem }: { problem: ApiError }) {
-  return (
-    <p role="alert" className="text-sm text-pretty text-error">
-      {problem.message}
-      {problem.hint && <span className="text-pencil"> {problem.hint}</span>}
-    </p>
-  );
 }
 
 /** One logged play in the Played table, on the overview and on `/admin/played`. */
