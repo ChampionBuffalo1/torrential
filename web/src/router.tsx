@@ -1,5 +1,12 @@
 import { type ComponentProps, type MouseEvent, useSyncExternalStore } from "react";
-import { isRange } from "./admin/activity/ranges";
+import {
+  type AnalyticsRange,
+  DEFAULT_PLAYS,
+  DEFAULT_RANGE,
+  type PlayKind,
+  parsePlayKind,
+  parseRange,
+} from "./admin/analytics/ranges";
 import type { Range } from "./api";
 import { type ExploreFilter, parseExploreSearch } from "./explore/query";
 import { TITLE_ID, VIDEO_REF } from "./lib/video";
@@ -18,8 +25,14 @@ export type Route =
   | { page: "watch"; ref: string; file: number | null; choose: boolean }
   /** `user` names the person whose downloads are shown, or everyone's. */
   | { page: "downloads"; user: string | null }
-  /** The Activity page, filtered to one person by name or to everyone. */
-  | { page: "admin"; person: string | null; range: Range }
+  /** The analytics overview, with each range its addresses name. */
+  | { page: "admin"; range: AnalyticsRange; plays: AnalyticsRange }
+  /** Every live stream, filtered by search and state. */
+  | { page: "playing"; query: string; kind: PlayKind }
+  /** Every play, filtered by range and search. */
+  | { page: "played"; range: AnalyticsRange; query: string }
+  /** Every signed in screen, filtered by search. */
+  | { page: "screens"; query: string }
   /** Adding, resetting and removing people. */
   | { page: "people" }
   | { page: "missing" };
@@ -69,21 +82,37 @@ export function parseRoute(href: string): Route {
     return { page: "watch", ref: parts[1]!, file: file === null ? null : Number(file), choose: query.has("choose") };
   }
   if (parts[0] === "downloads" && parts.length === 1) return { page: "downloads", user: query.get("user") };
-  if (parts[0] === "admin" && parts.length === 1) return { page: "admin", ...adminView(query) };
-  if (parts[0] === "admin" && parts[1] === "people" && parts.length === 2) return { page: "people" };
+  if (parts[0] === "admin" && parts.length === 1) return { page: "admin", ...analyticsView(query) };
+  if (parts[0] === "admin" && parts.length === 2) {
+    if (parts[1] === "playing") return { page: "playing", ...playingView(query) };
+    if (parts[1] === "played") return { page: "played", ...playedView(query) };
+    if (parts[1] === "screens") return { page: "screens", ...screensView(query) };
+    if (parts[1] === "people") return { page: "people" };
+  }
   return { page: "missing" };
 }
 
-/** Ranges an older address names: 4 weeks opens 30 days, and 12 weeks 90. */
-const OLD_RANGES: Partial<Record<string, Range>> = { "4w": "30d", "12w": "90d" };
-
-/** The person and range an Activity address names. No range, or one it does not know, is 30 days. */
-export function adminView(query: URLSearchParams): { person: string | null; range: Range } {
-  const range = query.get("range") ?? "";
+/** The two ranges on the overview's address: Watching's and What was played's. */
+export function analyticsView(query: URLSearchParams): { range: AnalyticsRange; plays: AnalyticsRange } {
   return {
-    person: query.get("person") || null,
-    range: isRange(range) ? range : (OLD_RANGES[range] ?? "30d"),
+    range: parseRange(query.get("range"), DEFAULT_RANGE),
+    plays: parseRange(query.get("plays"), DEFAULT_PLAYS),
   };
+}
+
+/** The search and state on the Playing now list's address. */
+export function playingView(query: URLSearchParams): { query: string; kind: PlayKind } {
+  return { query: query.get("q") ?? "", kind: parsePlayKind(query.get("kind")) };
+}
+
+/** The range and search on the What was played list's address. */
+export function playedView(query: URLSearchParams): { range: AnalyticsRange; query: string } {
+  return { range: parseRange(query.get("range"), DEFAULT_PLAYS), query: query.get("q") ?? "" };
+}
+
+/** The search on the Signed in list's address. */
+export function screensView(query: URLSearchParams): { query: string } {
+  return { query: query.get("q") ?? "" };
 }
 
 function withQuery(path: string, params: URLSearchParams): string {
@@ -121,11 +150,44 @@ export function downloadsPath(user?: string): string {
   return withQuery("/downloads", new URLSearchParams(user ? { user } : {}));
 }
 
+/** The old Activity page's addresses, kept until its files go. */
 export function adminPath({ person, range }: { person: string | null; range: Range }): string {
   const params = new URLSearchParams();
   if (person) params.set("person", person);
   if (range !== "30d") params.set("range", range);
   return withQuery("/admin", params);
+}
+
+/** The analytics overview's address, leaving defaults out. */
+export function analyticsPath({ range, plays }: { range: AnalyticsRange; plays: AnalyticsRange }): string {
+  const params = new URLSearchParams();
+  if (range !== DEFAULT_RANGE) params.set("range", range);
+  if (plays !== DEFAULT_PLAYS) params.set("plays", plays);
+  return withQuery("/admin", params);
+}
+
+/** The Playing now list's address. */
+export function playingPath({ query = "", kind = "all" }: { query?: string; kind?: PlayKind } = {}): string {
+  const params = new URLSearchParams();
+  if (query) params.set("q", query);
+  if (kind !== "all") params.set("kind", kind);
+  return withQuery("/admin/playing", params);
+}
+
+/** The What was played list's address, leaving its default range out. */
+export function playedPath({
+  range = DEFAULT_PLAYS,
+  query = "",
+}: { range?: AnalyticsRange; query?: string } = {}): string {
+  const params = new URLSearchParams();
+  if (range !== DEFAULT_PLAYS) params.set("range", range);
+  if (query) params.set("q", query);
+  return withQuery("/admin/played", params);
+}
+
+/** The Signed in list's address. */
+export function screensPath(query = ""): string {
+  return withQuery("/admin/screens", new URLSearchParams(query ? { q: query } : {}));
 }
 
 export function watchPath(ref: string, file?: number): string {

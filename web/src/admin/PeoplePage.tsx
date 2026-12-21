@@ -8,7 +8,6 @@ import {
   type Person,
   removePerson,
   rename,
-  resetPassword,
   type Role,
   setRole,
 } from "../api";
@@ -17,7 +16,7 @@ import { setTitle } from "../lib/brand";
 import { ago, bytes } from "../lib/format";
 import { ROLES, temporaryPassword } from "../lib/people";
 import { useLatest } from "../lib/useLatest";
-import { adminPath, Link } from "../router";
+import { Link } from "../router";
 import { Actions, useChange } from "../ui/Actions";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -25,6 +24,7 @@ import { Header } from "../ui/Header";
 import { PasswordInput } from "../ui/PasswordForm";
 import { Problem } from "../ui/Problem";
 import { Avatar, CARD, type Column, Table } from "./activity/parts";
+import { Handover, ResetDialog } from "./ResetPassword";
 
 const FIELD =
   "w-full rounded-xl border border-rule bg-raised px-3.5 py-3 text-base text-ink outline-none focus:border-action tv:focus:outline-solid";
@@ -55,21 +55,6 @@ function RoleField({ role }: { role: Role }) {
         ))}
       </select>
     </Field>
-  );
-}
-
-/** A temporary password, shown this once so the admin can hand it over. */
-function Handover({ name, password, close }: { name: string; password: string; close: () => void }) {
-  return (
-    <div className="flex flex-col gap-4">
-      <p role="status" className="text-sm text-soft">
-        Give {name} this password. It is shown only now, and they choose their own when they sign in.
-      </p>
-      <p className="rounded-xl bg-raised px-3.5 py-3 font-mono text-base text-ink select-all">{password}</p>
-      <Button autoFocus onClick={close} className="self-end">
-        Done
-      </Button>
-    </div>
   );
 }
 
@@ -109,44 +94,6 @@ function AddDialog({ onClose, onDone }: { onClose: () => void; onDone: (people: 
               <Problem problem={error} />
               <Actions close={close} busy={busy} action="Add" />
             </fieldset>
-          </form>
-        )
-      }
-    </Dialog>
-  );
-}
-
-function ResetDialog({
-  person,
-  onClose,
-  onDone,
-}: {
-  person: Person;
-  onClose: () => void;
-  onDone: (people: People) => void;
-}) {
-  const [password, setPassword] = useState<string | null>(null);
-  const { busy, error, run } = useChange();
-  const reset = (event: FormEvent) => {
-    event.preventDefault();
-    const chosen = temporaryPassword();
-    run(async () => {
-      onDone(await resetPassword(person.name, chosen));
-      setPassword(chosen);
-    });
-  };
-  return (
-    <Dialog id="reset-password-title" title={`Reset ${person.name}’s password?`} onClose={onClose}>
-      {(close) =>
-        password ? (
-          <Handover name={person.name} password={password} close={close} />
-        ) : (
-          <form onSubmit={reset} className="flex flex-col gap-4">
-            <p className="text-sm text-soft">
-              They are signed out everywhere, and sign in again with a temporary password you hand them.
-            </p>
-            <Problem problem={error} />
-            <Actions close={close} busy={busy} action="Reset password" />
           </form>
         )
       }
@@ -351,10 +298,10 @@ export function PeoplePage() {
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <Link
-                href={adminPath({ person: null, range: "30d" })}
+                href="/admin/screens"
                 className="relative hit-area rounded-sm text-xs tracking-wide text-pencil uppercase hover:text-ink"
               >
-                Activity
+                Signed in
               </Link>
               <h1 id="people" className="text-2xl font-semibold tracking-tight text-ink">
                 People
@@ -393,7 +340,7 @@ export function PeoplePage() {
         {everyone && <SignInElsewhere reach={everyone.reach} />}
       </main>
       {open?.dialog === "add" && <AddDialog onClose={close} onDone={setEveryone} />}
-      {open?.dialog === "reset" && <ResetDialog person={open.person} onClose={close} onDone={setEveryone} />}
+      {open?.dialog === "reset" && <ResetDialog name={open.person.name} onClose={close} onDone={setEveryone} />}
       {open?.dialog === "remove" && (
         <RemoveDialog
           person={open.person}

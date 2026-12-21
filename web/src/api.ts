@@ -81,6 +81,7 @@
 import type {
   Activity,
   AddPerson,
+  Alerts,
   AttemptEvent,
   AudioTrack,
   Beat,
@@ -101,6 +102,7 @@ import type {
   Container,
   Continue,
   Country,
+  DismissAlert,
   EpisodeInfo,
   Error,
   Ended,
@@ -108,6 +110,7 @@ import type {
   ErrorCode,
   Event,
   ExploreOptions,
+  FailedWhy,
   FfmpegMessage,
   Features,
   FilePieces,
@@ -119,6 +122,9 @@ import type {
   HomeTrending,
   Job,
   Kind,
+  LiveState,
+  LiveStream,
+  LiveStreams,
   MediaInfo,
   Me,
   NewPassword,
@@ -132,8 +138,13 @@ import type {
   Decoding,
   People,
   Person,
+  PlayBeat,
+  PlayEnd,
   PlayInfo,
+  PlayPage,
+  PlayRow,
   Playback,
+  PlayedTitle,
   PlayingLine,
   PlayTitle,
   Position,
@@ -172,15 +183,19 @@ import type {
   VideoTrack,
   Viewer,
   Watched,
+  WatchReport,
   WatchTime,
+  WrongPasswords,
 } from "./wire";
 import { THUMBNAIL_EVERY } from "./wire";
 import type { ExploreFilter } from "./explore/query";
 import { exploreSearch } from "./explore/query";
+import type { AnalyticsRange } from "./admin/analytics/ranges";
 import { incognitoSession } from "./lib/incognito";
 import { isLinkMode } from "./lib/linkMode";
 
 export type {
+  Alerts,
   AudioTrack,
   Cast,
   CastAction,
@@ -198,9 +213,11 @@ export type {
   Container,
   Continue,
   Country,
+  DismissAlert,
   EpisodeInfo,
   ErrorCode,
   ExploreOptions,
+  FailedWhy,
   FfmpegMessage,
   Features,
   FilePieces,
@@ -211,6 +228,9 @@ export type {
   HomeTrending,
   Job,
   Kind,
+  LiveState,
+  LiveStream,
+  LiveStreams,
   MediaInfo,
   Me,
   NewPassword,
@@ -223,8 +243,13 @@ export type {
   Decoding,
   People,
   Person,
+  PlayBeat,
+  PlayEnd,
   PlayInfo,
+  PlayPage,
+  PlayRow,
   Playback,
+  PlayedTitle,
   PlayTitle,
   Progress,
   Quality,
@@ -254,7 +279,9 @@ export type {
   VideoTrack,
   Viewer,
   Watched,
+  WatchReport,
   WatchTime,
+  WrongPasswords,
 };
 
 /** A failed request's error: the engine's, or one this app names when the engine cannot answer. */
@@ -698,6 +725,40 @@ export function activity(
   return request<Activity>(`/api/admin/activity?${query}`, { signal });
 }
 
+/** The live streams of everyone, troubled first and then latest started. */
+export function live(signal?: AbortSignal): Promise<LiveStreams> {
+  return request<LiveStreams>("/api/admin/live", { signal });
+}
+
+/** The wrong-password alerts that need an admin's look. */
+export function alerts(signal?: AbortSignal): Promise<Alerts> {
+  return request<Alerts>("/api/admin/alerts", { signal });
+}
+
+/** Hides one alert, answering with what still needs a look. */
+export function dismissAlert(id: string): Promise<Alerts> {
+  const body: DismissAlert = { id };
+  return post<Alerts>("/api/admin/alerts/dismiss", body);
+}
+
+/** Watch time in `range`, by this browser's hours, days or weeks. */
+export function watching(range: AnalyticsRange, signal?: AbortSignal): Promise<WatchReport> {
+  const query = new URLSearchParams({ range, offset: String(-new Date().getTimezoneOffset()) });
+  return request<WatchReport>(`/api/admin/watching?${query}`, { signal });
+}
+
+/** Plays in `range`, newest first. `q` searches titles and people; `limit` is 25 unless given. */
+export function plays(
+  { range, q = "", limit, cursor }: { range: AnalyticsRange; q?: string; limit?: number; cursor?: string | null },
+  signal?: AbortSignal,
+): Promise<PlayPage> {
+  const query = new URLSearchParams({ range, offset: String(-new Date().getTimezoneOffset()) });
+  if (q) query.set("q", q);
+  if (limit !== undefined) query.set("limit", String(limit));
+  if (cursor) query.set("cursor", cursor);
+  return request<PlayPage>(`/api/admin/plays?${query}`, { signal });
+}
+
 export function addPerson(person: AddPerson): Promise<People> {
   return post("/api/admin/users/add", person);
 }
@@ -725,9 +786,9 @@ export function rename(name: string, to: string): Promise<People> {
 }
 
 /** The sessions still open, the last seen first: `person`'s, or everyone's. */
-export function sessions(person: string | null): Promise<OpenSessions> {
+export function sessions(person: string | null, signal?: AbortSignal): Promise<OpenSessions> {
   const query = person === null ? "" : `?${new URLSearchParams({ person })}`;
-  return request<OpenSessions>(`/api/admin/sessions${query}`);
+  return request<OpenSessions>(`/api/admin/sessions${query}`, { signal });
 }
 
 export function endSession(session: string): Promise<Ended> {

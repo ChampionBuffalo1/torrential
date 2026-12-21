@@ -1,6 +1,9 @@
 import { StrictMode, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { ActivityPage } from "./admin/activity/ActivityPage";
+import { AnalyticsPage } from "./admin/analytics/AnalyticsPage";
+import { PlayedPage } from "./admin/analytics/PlayedPage";
+import { PlayingPage } from "./admin/analytics/PlayingPage";
+import { ScreensPage } from "./admin/analytics/ScreensPage";
 import { PeoplePage } from "./admin/PeoplePage";
 import { CastBar } from "./cast/CastBar";
 import { DownloadsPage } from "./downloads/DownloadsPage";
@@ -60,7 +63,13 @@ function App() {
     case "downloads":
       return role === "admin" ? <DownloadsPage user={route.user} /> : <Away />;
     case "admin":
-      return role === "admin" ? <ActivityPage person={route.person} range={route.range} /> : <Away />;
+      return role === "admin" ? <AnalyticsPage range={route.range} plays={route.plays} /> : <Away />;
+    case "playing":
+      return role === "admin" ? <PlayingPage query={route.query} kind={route.kind} /> : <Away />;
+    case "played":
+      return role === "admin" ? <PlayedPage range={route.range} query={route.query} /> : <Away />;
+    case "screens":
+      return role === "admin" ? <ScreensPage query={route.query} /> : <Away />;
     case "people":
       return role === "admin" ? <PeoplePage /> : <Away />;
     case "missing":
