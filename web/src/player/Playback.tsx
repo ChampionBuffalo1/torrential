@@ -32,6 +32,7 @@ import { Button } from "../ui/Button";
 import { ControlButton } from "../ui/ControlButton";
 import { PlayerActions } from "./actions";
 import { attended } from "./autoplay";
+import { watchBeats } from "./beats";
 import {
   Buffering,
   Ended,
@@ -368,6 +369,12 @@ function Stage({
       now();
     };
   }, [element, video, duration, unsaved, remember]);
+  // What the admin's live view shows of this tab: its state now, where it is, and closed as the player goes.
+  const beatVideo = shown.video ?? id;
+  useEffect(
+    () => watchBeats(element, { video: beatVideo, tab, duration: () => timeline.current.duration || null }),
+    [element, tab, beatVideo],
+  );
   useEffect(() => {
     if (!resumeNotice) return;
     const timer = setTimeout(() => setResumeNotice(false), 8000);

@@ -38,6 +38,7 @@
 //   POST /api/title/play     PlayTitle                     NDJSON stream of PlayMessage
 //   POST /api/watched        Position                      Saved
 //   POST /api/played         Beat                          {}, counts the watch time of a link play or of any play in incognito, and keeps no position
+//   POST /api/playing        PlayBeat                      {}, a web player's live state, position and close, for the admin's live view
 //   POST /api/watched/forget Forget                        {}
 //   POST /api/library        { title, saved }              { saved: boolean }
 //   GET  /api/home                                         Home
@@ -132,6 +133,7 @@ import type {
   Decoding,
   People,
   Person,
+  PlayBeat,
   PlayInfo,
   Playback,
   PlayingLine,
@@ -598,6 +600,17 @@ export function played(beat: Omit<Beat, "incognito">): Promise<void> {
     keepalive: true,
   };
   return request<object>("/api/played", init).then(() => {});
+}
+
+/** A web player's live state, position and close, for the admin's live view. Kept alive past the page. */
+export function playing(beat: Omit<PlayBeat, "incognito">): Promise<void> {
+  const init = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...beat, incognito: incognitoSession() }),
+    keepalive: true,
+  };
+  return request<object>("/api/playing", init).then(() => {});
 }
 
 /**
