@@ -305,9 +305,12 @@ function FilmFacts({ page }: { page: Title }) {
         </section>
       )}
       {showTrailers && (
-        <div className="min-w-0 flex-[0_1_32.5rem]">
+        <section aria-labelledby="trailer" className="flex min-w-0 flex-[0_1_32.5rem] flex-col gap-5">
+          <h2 id="trailer" className="text-lg leading-[normal] font-semibold text-ink">
+            Trailer
+          </h2>
           <TrailerCard id={page.id} name={page.name} trailers={page.trailers} size="large" />
-        </div>
+        </section>
       )}
     </div>
   );

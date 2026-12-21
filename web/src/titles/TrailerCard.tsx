@@ -49,7 +49,7 @@ export function TrailerCard({ id, name, trailers, size }: Props) {
   const box = "relative block aspect-video w-full overflow-hidden rounded-xl bg-raised text-ink";
 
   return (
-    <section aria-label={`${name} trailer`}>
+    <div>
       {active ? (
         <iframe
           ref={frame}
@@ -67,6 +67,6 @@ export function TrailerCard({ id, name, trailers, size }: Props) {
       ) : (
         <div className={box}>{still}</div>
       )}
-    </section>
+    </div>
   );
 }
