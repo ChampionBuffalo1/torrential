@@ -2973,6 +2973,7 @@ async fn explore_and_trending_answer_offline_when_lookups_are_off_or_the_catalog
         online: false,
         endpoint: None,
         imdb_endpoint: None,
+        anilist_endpoint: None,
         cache_dir: Some(dir.path().to_path_buf()),
     };
     let catalog = Arc::new(catalog_port::Live::new(&off).unwrap());
@@ -2992,6 +2993,7 @@ async fn explore_and_trending_answer_offline_when_lookups_are_off_or_the_catalog
         online: true,
         endpoint: Some("http://127.0.0.1:9".into()),
         imdb_endpoint: None,
+        anilist_endpoint: None,
         cache_dir: None,
     };
     let failing = Arc::new(catalog_port::Live::new(&failing).unwrap());
