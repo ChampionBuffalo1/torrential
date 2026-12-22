@@ -76,10 +76,10 @@ pub(super) struct PlayPage {
 }
 
 /// `GET /api/admin/plays`.
-pub(super) fn plays(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
+pub(super) async fn plays(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let now = torrential_core::time::now();
     let asked = asked(request, now)?;
-    let page = ctx.titles.play_log.page(&asked)?;
+    let page = ctx.titles.play_log.page(&asked).await?;
     let people: HashMap<UserId, String> =
         ctx.accounts.users(now)?.into_iter().map(|(user, _)| (user.id, user.name)).collect();
     value(page_reply(page, &people))
