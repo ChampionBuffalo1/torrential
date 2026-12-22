@@ -179,7 +179,7 @@ The engine serves Prometheus metrics on an internal listener at `http://127.0.0.
 
 ## Settings
 
-`torrential setup` shows the screen and language torrential found on your computer and lets you change the screen, size limit, playback formats and updates. Set everything else in one YAML file:
+`torrential setup` shows the screen and language torrential found on your computer and lets you change the screen, size limit, playback formats and updates. Film and show details come from Cinemeta and IMDb. An anime's other names, such as its romaji title, come from AniList, so releases named that way are found. Set everything else in one YAML file:
 
 | System | Where the file is |
 |---|---|
