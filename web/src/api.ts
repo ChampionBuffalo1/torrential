@@ -64,8 +64,11 @@
 //   POST /api/admin/users/sign-out  SignOut                Ended, with every session of theirs ended
 //   GET  /api/admin/sessions?person=                       OpenSessions, the open sessions, last seen first, everyone's or one person's
 //   POST /api/admin/sessions/end    EndSession             Ended, with that session ended
-//   GET  /api/admin/watch-time?range=7d|30d|90d|year&offset=&person=   WatchTime, of one person or everyone, days and hours `offset` minutes east of UTC
-//   GET  /api/admin/activity?person=&range=&offset=&before=&limit=   Activity, everyone's figures and Last activity: each person's latest, or one person's in the range from `before`
+//   GET  /api/admin/live                                  LiveStreams, every live stream, troubled first and then latest started
+//   GET  /api/admin/alerts                                Alerts, the wrong-password alerts that need a look
+//   POST /api/admin/alerts/dismiss  DismissAlert           Alerts, with that alert hidden
+//   GET  /api/admin/watching?range=24h|7d|30d|90d&offset=  WatchReport, hours, days or weeks `offset` minutes east of UTC
+//   GET  /api/admin/plays?range=&offset=&q=&limit=&cursor= PlayPage, newest first
 //
 // The engine:
 //
@@ -80,8 +83,8 @@
 //   POST /api/cast/control     { tv?, ...CastAction }       { cast: Cast }
 
 import type {
-  Activity,
   AddPerson,
+  Alerts,
   AttemptEvent,
   AudioTrack,
   Beat,
@@ -102,6 +105,7 @@ import type {
   Container,
   Continue,
   Country,
+  DismissAlert,
   EpisodeInfo,
   Error,
   Ended,
@@ -109,6 +113,7 @@ import type {
   ErrorCode,
   Event,
   ExploreOptions,
+  FailedWhy,
   FfmpegMessage,
   Features,
   FilePieces,
@@ -120,6 +125,9 @@ import type {
   HomeTrending,
   Job,
   Kind,
+  LiveState,
+  LiveStream,
+  LiveStreams,
   MediaInfo,
   Me,
   NewPassword,
@@ -134,8 +142,12 @@ import type {
   People,
   Person,
   PlayBeat,
+  PlayEnd,
   PlayInfo,
+  PlayPage,
+  PlayRow,
   Playback,
+  PlayedTitle,
   PlayingLine,
   PlayTitle,
   Position,
@@ -174,15 +186,18 @@ import type {
   VideoTrack,
   Viewer,
   Watched,
-  WatchTime,
+  WatchReport,
+  WrongPasswords,
 } from "./wire";
 import { THUMBNAIL_EVERY } from "./wire";
 import type { ExploreFilter } from "./explore/query";
 import { exploreSearch } from "./explore/query";
+import type { AnalyticsRange } from "./admin/analytics/ranges";
 import { incognitoSession } from "./lib/incognito";
 import { isLinkMode } from "./lib/linkMode";
 
 export type {
+  Alerts,
   AudioTrack,
   Cast,
   CastAction,
@@ -200,9 +215,11 @@ export type {
   Container,
   Continue,
   Country,
+  DismissAlert,
   EpisodeInfo,
   ErrorCode,
   ExploreOptions,
+  FailedWhy,
   FfmpegMessage,
   Features,
   FilePieces,
@@ -213,6 +230,9 @@ export type {
   HomeTrending,
   Job,
   Kind,
+  LiveState,
+  LiveStream,
+  LiveStreams,
   MediaInfo,
   Me,
   NewPassword,
@@ -225,8 +245,13 @@ export type {
   Decoding,
   People,
   Person,
+  PlayBeat,
+  PlayEnd,
   PlayInfo,
+  PlayPage,
+  PlayRow,
   Playback,
+  PlayedTitle,
   PlayTitle,
   Progress,
   Quality,
@@ -256,7 +281,8 @@ export type {
   VideoTrack,
   Viewer,
   Watched,
-  WatchTime,
+  WatchReport,
+  WrongPasswords,
 };
 
 /** A failed request's error: the engine's, or one this app names when the engine cannot answer. */
@@ -514,15 +540,40 @@ export function change(action: "pause" | "resume" | "remove", refs: string[]): P
  * engine opens and when it is lost; the browser reconnects by itself. Returns a function that stops following.
  */
 export function watchJobs(onEvent: (event: JobEvent) => void, onConnection?: (connected: boolean) => void): () => void {
-  const source = new EventSource("/api/events");
-  source.onmessage = (message) => onEvent(JSON.parse(message.data) as JobEvent);
-  source.onopen = () => onConnection?.(true);
-  source.onerror = () => {
-    onConnection?.(false);
-    // The browser gives up on a stream the engine refused, which it does once the session ends.
-    if (source.readyState === EventSource.CLOSED) void fetch("/api/me").then(leaveIfSignedOut, () => {});
+  let source: EventSource | null = null;
+  const open = () => {
+    if (source) return;
+    const stream = new EventSource("/api/events");
+    source = stream;
+    stream.onmessage = (message) => onEvent(JSON.parse(message.data) as JobEvent);
+    stream.onopen = () => onConnection?.(true);
+    stream.onerror = () => {
+      onConnection?.(false);
+      // The browser gives up on a stream the engine refused, which it does once the session ends.
+      if (stream.readyState === EventSource.CLOSED) {
+        if (source === stream) source = null;
+        void fetch("/api/me").then(leaveIfSignedOut, () => {});
+      }
+    };
   };
-  return () => source.close();
+  const close = () => {
+    source?.close();
+    source = null;
+  };
+  // A page kept for Back leaves the stream open unless it is closed as the page goes, holding a
+  // connection of the engine's limit; open it again if the browser restores the page.
+  const left = () => close();
+  const returned = (event: PageTransitionEvent) => {
+    if (event.persisted) open();
+  };
+  addEventListener("pagehide", left);
+  addEventListener("pageshow", returned);
+  open();
+  return () => {
+    removeEventListener("pagehide", left);
+    removeEventListener("pageshow", returned);
+    close();
+  };
 }
 
 export function titles(query: string, signal?: AbortSignal): Promise<TitleSearch> {
@@ -686,29 +737,38 @@ export function people(signal?: AbortSignal): Promise<People> {
   return request<People>("/api/admin/users", { signal });
 }
 
-/** The Activity page's rolling range, ending now: a day a bar for 7 and 30 days, a week for 90, a month for a year. */
-export type Range = "7d" | "30d" | "90d" | "year";
+/** The live streams of everyone, troubled first and then latest started. */
+export function live(signal?: AbortSignal): Promise<LiveStreams> {
+  return request<LiveStreams>("/api/admin/live", { signal });
+}
 
-/** `range` in this browser's days, `offset` minutes east of UTC, and `person` unless it is everyone. */
-function rangeQuery(range: Range, person: string | null): URLSearchParams {
+/** The wrong-password alerts that need an admin's look. */
+export function alerts(signal?: AbortSignal): Promise<Alerts> {
+  return request<Alerts>("/api/admin/alerts", { signal });
+}
+
+/** Hides one alert, answering with what still needs a look. */
+export function dismissAlert(id: string): Promise<Alerts> {
+  const body: DismissAlert = { id };
+  return post<Alerts>("/api/admin/alerts/dismiss", body);
+}
+
+/** Watch time in `range`, by this browser's hours, days or weeks. */
+export function watching(range: AnalyticsRange, signal?: AbortSignal): Promise<WatchReport> {
   const query = new URLSearchParams({ range, offset: String(-new Date().getTimezoneOffset()) });
-  if (person !== null) query.set("person", person);
-  return query;
+  return request<WatchReport>(`/api/admin/watching?${query}`, { signal });
 }
 
-/** Watch time in `range`, by this browser's days, weeks and hours, of `person` or of everyone. */
-export function watchTime(range: Range, person: string | null, signal?: AbortSignal): Promise<WatchTime> {
-  return request<WatchTime>(`/api/admin/watch-time?${rangeQuery(range, person)}`, { signal });
-}
-
-/** Everyone's figures over `range`, and each person's latest, or what `person` did in it from `before`. */
-export function activity(
-  { person, range, before }: { person: string | null; range: Range; before?: number },
+/** Plays in `range`, newest first. `q` searches titles and people; `limit` is 25 unless given. */
+export function plays(
+  { range, q = "", limit, cursor }: { range: AnalyticsRange; q?: string; limit?: number; cursor?: string | null },
   signal?: AbortSignal,
-): Promise<Activity> {
-  const query = rangeQuery(range, person);
-  if (before !== undefined) query.set("before", String(before));
-  return request<Activity>(`/api/admin/activity?${query}`, { signal });
+): Promise<PlayPage> {
+  const query = new URLSearchParams({ range, offset: String(-new Date().getTimezoneOffset()) });
+  if (q) query.set("q", q);
+  if (limit !== undefined) query.set("limit", String(limit));
+  if (cursor) query.set("cursor", cursor);
+  return request<PlayPage>(`/api/admin/plays?${query}`, { signal });
 }
 
 export function addPerson(person: AddPerson): Promise<People> {
@@ -738,9 +798,9 @@ export function rename(name: string, to: string): Promise<People> {
 }
 
 /** The sessions still open, the last seen first: `person`'s, or everyone's. */
-export function sessions(person: string | null): Promise<OpenSessions> {
+export function sessions(person: string | null, signal?: AbortSignal): Promise<OpenSessions> {
   const query = person === null ? "" : `?${new URLSearchParams({ person })}`;
-  return request<OpenSessions>(`/api/admin/sessions${query}`);
+  return request<OpenSessions>(`/api/admin/sessions${query}`, { signal });
 }
 
 export function endSession(session: string): Promise<Ended> {

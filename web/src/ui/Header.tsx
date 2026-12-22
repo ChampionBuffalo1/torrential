@@ -226,8 +226,8 @@ export function Header({
             {admin && (
               <Link
                 href="/admin"
-                aria-label="Activity"
-                title="Activity"
+                aria-label="Analytics"
+                title="Analytics"
                 aria-current={current === "admin" ? "page" : undefined}
                 className={item}
               >

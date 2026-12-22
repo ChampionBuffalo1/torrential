@@ -5,6 +5,7 @@ import { sentence } from "../lib/format";
 import { initial, personColor } from "../lib/people";
 import { forgetHistory } from "../lib/storage";
 import { isBack } from "../lib/tv";
+import { Link } from "../router";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { PasswordForm } from "./PasswordForm";
@@ -169,6 +170,11 @@ export function AccountMenu() {
           >
             Clear my history
           </button>
+          {user.role === "admin" && (
+            <Link href="/admin/people" role="menuitem" onClick={() => setOpen(false)} className={`${item} text-soft`}>
+              People
+            </Link>
+          )}
           <button
             type="button"
             role="menuitem"
