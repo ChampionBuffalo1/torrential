@@ -550,21 +550,14 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &Loca
         languages,
         title: None,
         videos: group.iter().map(|(_, o)| &o.videos).find(|videos| !videos.is_empty()).cloned().unwrap_or_default(),
-        item: group
-            .iter()
-            .all(|(_, o)| o.item.is_some())
-            .then(|| {
-                // Prefer a sighting whose file list came, else the first.
-                group
-                    .iter()
-                    .filter_map(|(_, o)| o.item.as_ref())
-                    .find(|item| item.listed)
-                    .or_else(|| group.first().and_then(|(_, o)| o.item.as_ref()))
-            })
-            .flatten()
-            .cloned(),
+        item: archive_only_item(group),
         locator_target,
     }
+}
+
+fn archive_only_item(group: &[Sighting<'_>]) -> Option<Item> {
+    let items: Option<Vec<&Item>> = group.iter().map(|(_, o)| o.item.as_ref()).collect();
+    items?.into_iter().max_by_key(|item| item.listed).cloned()
 }
 
 fn combined_hash(group: &[Sighting<'_>], locators: &LocatorCache) -> Option<InfoHash> {
