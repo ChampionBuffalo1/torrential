@@ -200,6 +200,7 @@ async fn play_title(
         video,
         pin,
         replace: None,
+        leaving: None,
         player: Player::External,
         plays: Plays::ANY,
         to: to.clone(),
@@ -212,8 +213,8 @@ async fn play_title(
         Outcome::Failed { error, tried } if tried.is_empty() => return Err(error),
         Outcome::Failed { error, tried } => return Err(error.with_details(Details::Tried(tried))),
     };
-    let Played { name, video, release, job: id, file, resume_at, tried } = played;
-    let title = Box::new(TitlePlayed { video, name, release, tried, resume_at });
+    let Played { name, video, release, job: id, file, resume_at, hears, tried } = played;
+    let title = Box::new(TitlePlayed { video, name, release, tried, resume_at, hears });
     let mut jobs = ctx.owner.ask(|reply| Command::Status { refs: vec![id.to_hex()], reply }).await?;
     let job = jobs.pop().ok_or_else(|| Error::new(ErrorCode::NotFound, "the download that played is gone"))?;
     match to {

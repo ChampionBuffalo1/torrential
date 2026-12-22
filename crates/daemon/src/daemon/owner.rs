@@ -213,6 +213,7 @@ pub enum Command {
     Played { id: TorrentId, reply: Reply<()> },
     Prefetched { id: TorrentId, reply: Reply<bool> },
     Trickled { id: TorrentId, reply: Reply<bool> },
+    LetGo { id: TorrentId },
     Release { hold: Hold, reply: Reply<()> },
     Metadata { target: MetaTarget, deadline: Instant, reply: Reply<FilesInfo> },
     Cache { metainfo: Metainfo },
@@ -485,6 +486,7 @@ impl Owner {
             Command::Trickled { id, reply } => {
                 let _ = reply.send(Ok(self.trickled(id)));
             }
+            Command::LetGo { id } => self.tending.left(id),
             Command::Release { hold, reply } => {
                 self.release(hold);
                 let _ = reply.send(Ok(()));

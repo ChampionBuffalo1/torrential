@@ -58,6 +58,7 @@ fn release(id: ReleaseId, name: &str) -> Release {
         info_url: None,
         span: None,
         swarm: None,
+        spoken: None,
         failed: None,
         seeds: Vec::new(),
         live: None,

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::error::{Skip, SourceReport};
 use crate::id::ReleaseId;
+use crate::language::Spoken;
 use crate::profile::Profile;
 use crate::quality::Quality;
 use crate::title::{Span, Wanted};
@@ -38,6 +39,9 @@ pub struct Release {
     /// How likely its swarm is to send data now. Only in a title's sources.
     #[serde(default)]
     pub swarm: Option<Swarm>,
+    /// What its name says of its audio. Only in a title's sources.
+    #[serde(default)]
+    pub spoken: Option<Spoken>,
     /// Why it did not start when a play here last tried it, if that was lately. Only in a title's
     /// sources, which put it last.
     #[serde(default)]
@@ -136,6 +140,9 @@ pub(crate) struct ReleaseWire<'a> {
     #[cfg_attr(feature = "ts", ts(optional))]
     swarm: Option<Swarm>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Spoken>", optional))]
+    spoken: &'a Option<Spoken>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Skip>", optional))]
     failed: &'a Option<Skip>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -169,6 +176,7 @@ impl Serialize for Release {
             info_url,
             span,
             swarm,
+            spoken,
             failed,
             seeds,
             live,
@@ -191,6 +199,7 @@ impl Serialize for Release {
             info_url,
             span: *span,
             swarm: *swarm,
+            spoken,
             failed,
             seeds,
             live: *live,
@@ -369,6 +378,7 @@ mod tests {
             info_url: None,
             span: None,
             swarm: None,
+            spoken: None,
             failed: None,
             seeds: Vec::new(),
             live: None,
@@ -460,6 +470,7 @@ mod tests {
             absolute: None,
             aliases: Vec::new(),
             anime: false,
+            languages: Vec::new(),
         });
         let json = serde_json::to_value(&sources).unwrap();
         assert_eq!(

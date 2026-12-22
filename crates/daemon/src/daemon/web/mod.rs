@@ -146,7 +146,7 @@ pub async fn answer(conn: &mut Connection<'_>, request: &Request, route: &str, a
 }
 
 async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Result<Value, Error> {
-    if matches!(route, "tvs" | "cast" | "cast/control") && !ctx.casts.enabled() {
+    if matches!(route, "tvs" | "cast" | "cast/switch" | "cast/control") && !ctx.casts.enabled() {
         return Err(super::cast::disabled());
     }
     let owner = &ctx.owner;
@@ -173,6 +173,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Get, "tvs") => value(ctx.casts.list()?),
         (Method::Post, "tvs") => cast::search(ctx, body(request)?).await,
         (Method::Post, "cast") => cast::start(ctx, body(request)?, person(ctx, asker)?).await,
+        (Method::Post, "cast/switch") => cast::switch(ctx, body(request)?).await,
         (Method::Post, "cast/control") => cast::control(ctx, body(request)?).await,
         (Method::Post, "play") => value(play::play(ctx, body(request)?, &person(ctx, asker)?).await?),
         (Method::Get, "titles") => titles::search(ctx, request).await,

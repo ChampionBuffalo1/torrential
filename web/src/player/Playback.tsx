@@ -12,9 +12,21 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { artUrl, type MediaInfo, mediaErrorCode, type PlayInfo, played, type TorrentFile } from "../api";
+import {
+  type ApiError,
+  artUrl,
+  type AudioTrack,
+  type MediaInfo,
+  mediaErrorCode,
+  type PlayInfo,
+  played,
+  type Release,
+  type TorrentFile,
+} from "../api";
 import { useFeatures } from "../lib/account";
 import { clock } from "../lib/format";
+import { languageCode } from "../lib/language";
+import { sourceName } from "../lib/release";
 import {
   preferences,
   savePreferences,
@@ -31,6 +43,7 @@ import { SAVE_EVERY_MS } from "../wire";
 import { Button } from "../ui/Button";
 import { ControlButton } from "../ui/ControlButton";
 import { PlayerActions } from "./actions";
+import { defaultAudio } from "./audio";
 import { attended } from "./autoplay";
 import { watchBeats } from "./beats";
 import {
@@ -55,11 +68,13 @@ import { FeedbackLayer } from "./FeedbackLayer";
 import { FeedbackStore } from "./feedback";
 import { FilesPanel } from "./FilesPanel";
 import { type Command, command } from "./keys";
-import { defaultAudio, plan } from "./plan";
+import type { SearchState } from "../search/useSearch";
+import { plan, startingAudio } from "./plan";
 import { SeekBar } from "./SeekBar";
 import { audioLabel, offsetText, Settings, type SettingsPage } from "./Settings";
 import { Shortcuts } from "./Shortcuts";
 import { fitting, type Part, useSegments, useSkipping } from "./skip";
+import { SourcesPanel } from "./SourcesPanel";
 import { DirectSource, HlsSource, type Source, type SourceState } from "./source";
 import { Unsaved } from "./saving";
 import { Stats } from "./Stats";
@@ -126,6 +141,29 @@ export interface Shown {
   overlay: ReactNode;
   /** Another source is being found, which the overlay says, so the wait says nothing about this one's swarm. */
   replacing: boolean;
+  /** The languages to hear it in, best first. */
+  hears: string[];
+  /** The person paused the source before this one, so this one waits for them. */
+  held: boolean;
+  /** Leaves a switch to another source, which Back does before it leaves the player. Null when none is under way. */
+  cancel: (() => void) | null;
+  /** Hears that this source cannot go on. */
+  onStuck: ((error: ApiError) => void) | null;
+}
+
+/** The sources a title's player can switch to. */
+export interface Sources {
+  state: SearchState;
+  current: Release;
+  /** The IDs a list may give it. */
+  playing: string[];
+  /** The ID of the source being switched to. */
+  switching: string | null;
+  /** The list opens, so the sources are to be found. */
+  onOpen: () => void;
+  onChoose: (release: Release) => void;
+  /** The person chose the audio track in this language, which the next source keeps to. */
+  onLanguage: (code: string) => void;
 }
 
 export interface PlaybackProps {
@@ -135,6 +173,8 @@ export interface PlaybackProps {
   onReload: () => void;
   onBack: () => void;
   shown: Shown;
+  /** Null for a file of a torrent. */
+  sources: Sources | null;
 }
 
 /** Safari on iPhone fills the screen only with its own player, which this opens. */
@@ -149,7 +189,9 @@ function turnSideways(video: HTMLVideoElement): void {
 
 /** Whether the player fills the screen, and the way to switch, or null where the browser has none. */
 function useFullscreen(target: RefObject<HTMLElement | null>, video: HTMLVideoElement): [boolean, (() => void) | null] {
-  const [active, setActive] = useState(false);
+  const [active, setActive] = useState(
+    () => document.fullscreenElement !== null && document.fullscreenElement === target.current,
+  );
   useEffect(() => {
     const changed = () => setActive(document.fullscreenElement === target.current);
     document.addEventListener("fullscreenchange", changed);
@@ -195,7 +237,9 @@ function useAwake(): [boolean, () => void, () => void] {
 
 /**
  * The player once the engine has said what is in the file: the picture, and everything drawn over
- * it. Memoized, because the page above renders with every report of the download's progress.
+ * it. Another source of the same video takes over the same element, which keeps the screen full and
+ * the browser's leave to play sound. Memoized, because the page above renders with every report of
+ * the download's progress.
  */
 export const Playback = memo(function Playback(props: PlaybackProps) {
   const frame = useRef<HTMLDivElement>(null);
@@ -208,7 +252,9 @@ export const Playback = memo(function Playback(props: PlaybackProps) {
         poster={props.shown.poster ?? undefined}
         className="absolute inset-0 size-full"
       />
-      {element && <Stage element={element} frame={frame} {...props} />}
+      {element && (
+        <Stage key={`${props.play.id}:${props.play.video.index}`} element={element} frame={frame} {...props} />
+      )}
     </div>
   );
 });
@@ -221,6 +267,7 @@ function Stage({
   onReload,
   onBack,
   shown,
+  sources,
 }: PlaybackProps & { element: HTMLVideoElement; frame: RefObject<HTMLDivElement | null> }) {
   const { cast: castEnabled } = useFeatures();
   const { id, video: file } = play;
@@ -252,8 +299,14 @@ function Stage({
     [element, feedback, scrub],
   );
 
-  const [audio, setAudio] = useState<number | null>(null);
+  const [audio, setAudio] = useState<number | null>(() => startingAudio(media, shown.hears));
   const [switchingAudio, setSwitchingAudio] = useState(false);
+  const hear = (track: AudioTrack) => {
+    setAudio(track.stream);
+    const language = languageCode(track.language);
+    if (language) sources?.onLanguage(language);
+    feedback.note(`Audio: ${audioLabel(track)}`);
+  };
   const [directWorks, setDirectWorks] = useState(true);
   const how = useMemo(() => plan(media, audio, directWorks), [media, audio, directWorks]);
   const heard = audio ?? defaultAudio(media.audio)?.stream ?? null;
@@ -268,6 +321,8 @@ function Stage({
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   /** The browser refused to start without a click. */
   const [needsClick, setNeedsClick] = useState(false);
+  /** The source waits for the person, who paused the one before it. */
+  const held = useRef(shown.held);
   const howKind = how.kind;
   const videoMode = how.kind === "hls" ? how.video : null;
   const player = how.kind === "hls" ? how.player : null;
@@ -296,10 +351,14 @@ function Stage({
     element.volume = remembered.volume;
     element.muted = remembered.muted;
     element.defaultPlaybackRate = element.playbackRate = remembered.speed;
-    element.play().then(
-      () => setNeedsClick(false),
-      (refused: DOMException) => setNeedsClick(refused.name === "NotAllowedError"),
-    );
+    if (held.current) setNeedsClick(true);
+    else {
+      element.play().then(
+        () => setNeedsClick(false),
+        (refused: DOMException) => setNeedsClick(refused.name === "NotAllowedError"),
+      );
+    }
+    held.current = false;
     source.current = made;
     return () => {
       source.current = null;
@@ -319,15 +378,19 @@ function Stage({
     document.addEventListener("visibilitychange", back);
     return () => document.removeEventListener("visibilitychange", back);
   }, [failure, retry]);
+  /** The browser said it reads this file and does not, and the engine can repackage it. */
+  const convertible =
+    howKind === "direct" && converts && [mediaErrorCode(3), mediaErrorCode(4)].some((code) => code === failure?.code);
   useEffect(() => {
-    if (
-      failure &&
-      howKind === "direct" &&
-      converts &&
-      [mediaErrorCode(3), mediaErrorCode(4)].some((code) => code === failure.code)
-    )
-      setDirectWorks(false);
-  }, [failure, howKind, converts]);
+    if (!convertible) return;
+    setDirectWorks(false);
+    // The failure was the file's own. Kept, it would count against the repackaged one before that starts.
+    setSourceState({ kind: "streaming" });
+  }, [convertible]);
+  const { onStuck } = shown;
+  useEffect(() => {
+    if (failure && !convertible) onStuck?.(failure);
+  }, [failure, convertible, onStuck]);
 
   // Where playback is, remembered for the next visit while it plays here. The engine keeps a title's place for the
   // screen that started or resumed it last, and counts watch time from these saves.
@@ -372,7 +435,13 @@ function Stage({
   // What the admin's live view shows of this tab: its state now, where it is, and closed as the player goes.
   const beatVideo = shown.video ?? id;
   useEffect(
-    () => watchBeats(element, { video: beatVideo, tab, duration: () => timeline.current.duration || null }),
+    () =>
+      watchBeats(element, {
+        video: beatVideo,
+        tab,
+        position: () => lastTime.current,
+        duration: () => timeline.current.duration || null,
+      }),
     [element, tab, beatVideo],
   );
   useEffect(() => {
@@ -460,12 +529,13 @@ function Stage({
   // What is open over the picture.
   const [menu, setMenu] = useState<SettingsPage[]>([]);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const [sheet, setSheet] = useState(false);
   const [stats, setStats] = useState(false);
   /** The pointer rests on the controls, which keeps them shown. */
   const [onControls, setOnControls] = useState(false);
   const covered = useRef(false);
-  covered.current = menu.length > 0 || filesOpen;
+  covered.current = menu.length > 0 || filesOpen || sourcesOpen;
   const closeMenu = useCallback(() => {
     const root = frame.current?.querySelector("[data-menu-root]");
     const within = root?.contains(document.activeElement);
@@ -474,6 +544,19 @@ function Stage({
     if (within) opener?.focus();
   }, [frame]);
   const openMenu = useCallback((page: "subtitles" | "main") => setMenu((path) => (path[0] === page ? [] : [page])), []);
+
+  const openSources = useCallback(() => {
+    setMenu([]);
+    sources?.onOpen();
+    setSourcesOpen(true);
+  }, [sources]);
+
+  // A remote goes back to the settings, which opened the list, once the bars it covered take focus again.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (opened.current && !sourcesOpen && isTv()) frame.current?.querySelector<HTMLElement>("[data-settings]")?.focus();
+    opened.current = sourcesOpen;
+  }, [sourcesOpen, frame]);
 
   const { next, previous, videos } = shown;
   const goNext = next?.go ?? null;
@@ -539,10 +622,11 @@ function Stage({
         case "audio": {
           if (media.audio.length < 2) return feedback.note("This video has one audio track");
           const now = media.audio.findIndex((option) => option.stream === heard);
-          const pick = media.audio[(now + 1) % media.audio.length]!;
-          setAudio(pick.stream);
-          return feedback.note(`Audio: ${audioLabel(pick)}`);
+          return hear(media.audio[(now + 1) % media.audio.length]!);
         }
+        case "sources":
+          if (!sources) return feedback.note("Only films and episodes have other sources");
+          return sourcesOpen ? setSourcesOpen(false) : openSources();
         case "stats":
           return setStats((open) => !open);
         case "episodes":
@@ -558,6 +642,8 @@ function Stage({
           if (sheet) return setSheet(false);
           if (menu.length) return closeMenu();
           if (filesOpen) return setFilesOpen(false);
+          if (sourcesOpen) return setSourcesOpen(false);
+          if (shown.cancel) return shown.cancel();
           return onBack();
       }
     },
@@ -582,6 +668,10 @@ function Stage({
       sheet,
       menu.length,
       filesOpen,
+      sources,
+      sourcesOpen,
+      openSources,
+      shown.cancel,
       closeMenu,
       onBack,
     ],
@@ -634,7 +724,7 @@ function Stage({
     else actions.toggle(true);
   };
   const clicked = (count: number, mouse: boolean) => {
-    if (covered.current) return count === 1 ? (closeMenu(), setFilesOpen(false)) : undefined;
+    if (covered.current) return count === 1 ? (closeMenu(), setFilesOpen(false), setSourcesOpen(false)) : undefined;
     if (!mouse) return;
     const waitingClick = click.current !== undefined;
     clearTimeout(click.current);
@@ -656,10 +746,11 @@ function Stage({
   const blocked = how.kind === "blocked" ? how.reason : null;
   const stuck = failure !== null || blocked !== null;
   const starting = !stuck && !started && waiting;
-  const showControls = !stuck && !starting && (awake || onControls || paused || menu.length > 0 || scrubbing);
+  const showControls =
+    !stuck && !starting && (awake || onControls || paused || menu.length > 0 || sourcesOpen || scrubbing);
   const hidden = showControls || stuck || starting ? undefined : "";
-  /** The shortcuts dialog, or on a TV the files panel, covers the bars, so a remote cannot reach them. */
-  const overlaid = sheet || (filesOpen && isTv());
+  /** The shortcuts dialog, or on a TV a panel, covers the bars, so a remote cannot reach them. */
+  const overlaid = sheet || ((filesOpen || sourcesOpen) && isTv());
   const offered = nextUp && upNext && goNext && !dismissed && !ended && !stuck && !starting;
   const skipShown =
     !offered && !ended && !stuck && !starting && (skipping.skipped !== null || skipping.offered !== null);
@@ -760,11 +851,21 @@ function Stage({
         )}
 
         {shown.overlay}
-        {failure && <Problem title="The video stopped" error={failure} onRetry={retry} onBack={onBack} back={back} />}
+        {failure && (
+          <Problem
+            title="The video stopped"
+            error={failure}
+            onSources={sources && openSources}
+            onRetry={retry}
+            onBack={onBack}
+            back={back}
+          />
+        )}
         {blocked === "ffmpeg" && (
           <Problem
             title="This file needs ffmpeg"
             fix={/mac/i.test(navigator.userAgent) ? "brew install ffmpeg" : "sudo apt install ffmpeg"}
+            onSources={sources && openSources}
             onRetry={onReload}
             onBack={onBack}
             back={back}
@@ -776,7 +877,13 @@ function Stage({
           </Problem>
         )}
         {blocked === "browser" && (
-          <Problem title="This browser cannot play the video" onRetry={onReload} onBack={onBack} back={back}>
+          <Problem
+            title="This browser cannot play the video"
+            onSources={sources && openSources}
+            onRetry={onReload}
+            onBack={onBack}
+            back={back}
+          >
             <p className="text-sm text-pretty text-soft">
               It has no decoder for {media.video?.codec.toUpperCase() ?? "this format"}. Try another browser.
             </p>
@@ -882,10 +989,9 @@ function Stage({
                   onStyle={restyle}
                   audioTracks={media.audio}
                   audio={heard}
-                  onAudio={(stream) => {
-                    setAudio(stream);
-                    feedback.note(`Audio: ${audioLabel(media.audio.find((option) => option.stream === stream)!)}`);
-                  }}
+                  onAudio={(stream) => hear(media.audio.find((option) => option.stream === stream)!)}
+                  source={sources && sourceName(sources.current)}
+                  onSources={openSources}
                   speed={speed}
                   onSpeed={actions.setSpeed}
                   skip={skipMode}
@@ -928,6 +1034,19 @@ function Stage({
           ) : (
             <FilesPanel id={id} videos={videos} current={file.index} onClose={() => setFilesOpen(false)} />
           ))}
+        {sources && sourcesOpen && (
+          <SourcesPanel
+            state={sources.state}
+            current={sources.current}
+            playing={sources.playing}
+            switching={sources.switching}
+            onChoose={(release) => {
+              setSourcesOpen(false);
+              sources.onChoose(release);
+            }}
+            onClose={() => setSourcesOpen(false)}
+          />
+        )}
         {sheet && <Shortcuts episodes={shown.kind !== "torrent"} onClose={() => setSheet(false)} />}
       </div>
     </PlayerContext>

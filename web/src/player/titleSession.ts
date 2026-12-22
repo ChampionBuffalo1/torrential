@@ -44,6 +44,8 @@ export interface Started {
   play: PlayInfo;
   /** Seconds to start at, or null for the beginning. */
   resumeAt: number | null;
+  /** The languages its audio should be in, best first, by ISO 639 code. Empty when they are not known. */
+  hears: string[];
 }
 
 /** The steps between asking for a title and having something to play. Once it fails, `progress.passed` holds the sources tried. */
@@ -98,7 +100,7 @@ const CUT_OFF: ApiError = {
  * no longer wants the source it is trying.
  */
 export async function attempt(
-  request: { video: string; source?: string; replace?: string },
+  request: { video: string; source?: string; replace?: string; leaving?: string },
   signal: AbortSignal,
   onStep: (attempt: Attempt) => void,
 ): Promise<{ started: Started; attempt: Attempt } | { error: ApiError; tried: Passed[]; attempt: Attempt }> {
@@ -114,6 +116,7 @@ export async function attempt(
           release: message.release,
           play: message.play,
           resumeAt: message.resume_at,
+          hears: message.hears,
         };
         outcome = { started, attempt: { ...now, named: { ...now.named, [message.release.id]: message.release } } };
       } else if (message.type === "failed") {
@@ -144,5 +147,6 @@ export function useTitleSession(video: string, source: string | null): TitleSess
       return { started: ended.started, progress: ended.attempt };
     },
     [video, source],
+    (started) => started.hears,
   );
 }

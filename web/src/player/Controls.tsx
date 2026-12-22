@@ -151,6 +151,7 @@ export function Controls(props: Props) {
           </ControlButton>
           <ControlButton
             label="Settings"
+            data-settings=""
             aria-haspopup="menu"
             aria-expanded={menu === "main"}
             onClick={() => props.onMenu("main")}

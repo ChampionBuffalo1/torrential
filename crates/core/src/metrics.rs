@@ -106,6 +106,8 @@ pub const TITLE_SEARCH_DURATION_SECONDS: &str = "torrential_title_search_duratio
 pub const TITLE_SEARCH_PROVIDER_TOTAL: &str = "torrential_title_search_provider_total";
 pub const TITLE_BY_PERSON_DURATION_SECONDS: &str = "torrential_title_by_person_duration_seconds";
 pub const TITLE_BY_PERSON_DROPPED_TOTAL: &str = "torrential_title_by_person_dropped_total";
+pub const TITLE_LANGUAGES_DURATION_SECONDS: &str = "torrential_title_languages_duration_seconds";
+pub const TITLE_LANGUAGES_CACHE_TOTAL: &str = "torrential_title_languages_cache_total";
 
 // Engine, downloads, storage, owner queues.
 pub const JOB_FAILURES_TOTAL: &str = "torrential_job_failures_total";
@@ -893,6 +895,20 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "Series dropped from a credited person's list by reason.",
         labels: &["reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: TITLE_LANGUAGES_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Wikidata original-language lookup durations in seconds.",
+        labels: &["outcome"],
+        buckets: SEARCH_BUCKETS,
+    },
+    Metric {
+        name: TITLE_LANGUAGES_CACHE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Original-language cache lookups by event.",
+        labels: &["event"],
         buckets: &[],
     },
     // Engine, downloads, storage, owner queues.
@@ -3076,6 +3092,42 @@ impl TitleByPersonOutcome {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleLanguagesOutcome {
+    Ok,
+    Empty,
+    Failed,
+    Malformed,
+}
+
+impl TitleLanguagesOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Empty => "empty",
+            Self::Failed => "failed",
+            Self::Malformed => "malformed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TitleLanguagesCacheEvent {
+    Hit,
+    Miss,
+    Stale,
+}
+
+impl TitleLanguagesCacheEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Miss => "miss",
+            Self::Stale => "stale",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TitleByPersonDroppedReason {
     NotCredited,
     Short,
@@ -3262,6 +3314,14 @@ pub fn title_by_person_duration(outcome: TitleByPersonOutcome, secs: f64) {
 
 pub fn title_by_person_dropped(reason: TitleByPersonDroppedReason) {
     metrics::counter!(TITLE_BY_PERSON_DROPPED_TOTAL, "reason" => reason.as_str()).increment(1);
+}
+
+pub fn title_languages_duration(outcome: TitleLanguagesOutcome, secs: f64) {
+    metrics::histogram!(TITLE_LANGUAGES_DURATION_SECONDS, "outcome" => outcome.as_str()).record(secs);
+}
+
+pub fn title_languages_cache(event: TitleLanguagesCacheEvent) {
+    metrics::counter!(TITLE_LANGUAGES_CACHE_TOTAL, "event" => event.as_str()).increment(1);
 }
 
 // Engine, downloads, storage, owner queues.
@@ -3929,6 +3989,7 @@ pub enum CastOperation {
     Play,
     Poll,
     Control,
+    Switch,
     Seek,
     Send,
 }
@@ -3941,6 +4002,7 @@ impl CastOperation {
             Self::Play => "play",
             Self::Poll => "poll",
             Self::Control => "control",
+            Self::Switch => "switch",
             Self::Seek => "seek",
             Self::Send => "send",
         }

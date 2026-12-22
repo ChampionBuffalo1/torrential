@@ -50,7 +50,18 @@ why: string,
  */
 rejected?: boolean, };
 
-export type Release = { id: string, name: string, size: number | null, seeders: number | null, leechers: number | null, published: number | null, category: Category | null, quality: Quality, flags: Array<Flag>, sources: Array<string>, magnet: string | null, torrent_url: string | null, info_url: string | null, span?: string, swarm?: Swarm, failed?: Skip, seeds?: Array<SeedCount>, live?: Live, mismatch?: string, demoted?: Demoted, };
+export type Spoken = {
+/**
+ * The languages it marks. Empty when it marks none, which says nothing of what it is in.
+ */
+languages: Array<string>,
+/**
+ * It says it has audio in several languages, as `Dual Audio` and `MULTi` do, which may be more
+ * than it marks.
+ */
+several: boolean, };
+
+export type Release = { id: string, name: string, size: number | null, seeders: number | null, leechers: number | null, published: number | null, category: Category | null, quality: Quality, flags: Array<Flag>, sources: Array<string>, magnet: string | null, torrent_url: string | null, info_url: string | null, span?: string, swarm?: Swarm, spoken?: Spoken, failed?: Skip, seeds?: Array<SeedCount>, live?: Live, mismatch?: string, demoted?: Demoted, };
 
 export type SourceOutcome = { "outcome": "ok", results: number, } | { "outcome": "cached", results: number, } | { "outcome": "timeout" } | { "outcome": "http", status: number, } | { "outcome": "connect", reason: string, } | { "outcome": "bad_response", reason: string, } | { "outcome": "irrelevant" };
 
@@ -408,7 +419,16 @@ volume: number | null,
 /**
  * Unix seconds.
  */
-started_at: number, } & ({ "state": "finding" } | { "state": "loading" } | { "state": "playing" } | { "state": "paused" } | { "state": "ended", error: Error | null, });
+started_at: number,
+/**
+ * The source the person is switching to, from when they choose it until the TV plays it. The
+ * TV plays the source before it until the new one is found.
+ */
+switching: string | null,
+/**
+ * Why the last switch did not happen, until the next one. The TV plays the source before it.
+ */
+switch_error: Error | null, } & ({ "state": "finding" } | { "state": "loading" } | { "state": "playing" } | { "state": "paused" } | { "state": "ended", error: Error | null, });
 
 export type TvList = { tvs: Array<Tv>, casts: Array<Cast>, };
 
@@ -543,11 +563,19 @@ source?: string,
  */
 replace?: string,
 /**
+ * The download the person switches away from to `source`, which stops once the new one plays.
+ */
+leaving?: string,
+/**
  * The incognito session that plays it, whose end deletes a download this starts.
  */
 incognito?: string, };
 
-export type PlayingLine = { "type": "playing", video: string, release: Release, play: PlayInfo, resume_at: number | null, };
+export type PlayingLine = { "type": "playing", video: string, release: Release, play: PlayInfo, resume_at: number | null,
+/**
+ * The languages its audio should be in, best first. Empty when they are not known.
+ */
+hears: Array<string>, };
 
 export type Position = { video: string,
 /**
@@ -1005,6 +1033,17 @@ tab: string, state: LiveState | "closed", position: number, duration: number | n
  * The incognito session that plays it.
  */
 incognito: string | null, };
+
+export type CastSwitch = {
+/**
+ * A TV's ID. Without it, the only cast playing.
+ */
+tv?: string,
+/**
+ * The source of the film or episode to play in place of the one that plays. Without it, a
+ * switch under way is given up.
+ */
+source?: string, };
 
 /** Hex digits every screen shows of an ID. */
 export const SHORT_ID = 6;

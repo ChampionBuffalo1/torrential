@@ -116,6 +116,7 @@ impl Server {
             endpoint: Some(self.base.clone()),
             imdb_endpoint: Some(format!("{}/imdb", self.base)),
             anilist_endpoint: None,
+            wikidata_endpoint: None,
             cache_dir: dir.map(Path::to_path_buf),
         };
         Catalog::new(&config).unwrap().allow_plain_http_from(&self.base).unwrap()
@@ -905,6 +906,7 @@ async fn catalog_client_follows_allowed_redirects_and_refuses_others_and_oversiz
         endpoint: Some(server.base.clone()),
         imdb_endpoint: None,
         anilist_endpoint: None,
+        wikidata_endpoint: None,
         cache_dir: None,
     })
     .unwrap();

@@ -9,7 +9,7 @@ use ts_rs::{Config, TS};
 use super::accounts::{Features, Me, NewPassword, SignIn, User};
 use super::activity::{Activity, Kind as ActivityKind, Person as ActivityPerson, Row as ActivityRow};
 use super::alerts::{Alert as WrongPasswords, Alerts, DismissAlert};
-use super::cast::Start;
+use super::cast::{Start, Switch};
 use super::live::{LiveState, LiveStream, LiveStreams, PlayedTitle};
 use super::online::{Listed, Named, Online};
 use super::play::Playing;
@@ -112,6 +112,7 @@ fn declarations(cfg: &Config) -> Vec<String> {
         PlayRow::decl(cfg),
         PlayPage::decl(cfg),
         PlayBeat::decl(cfg),
+        Switch::decl(cfg),
     ]);
     all
 }

@@ -9,6 +9,7 @@
 mod anilist;
 mod browse;
 mod cinemeta;
+mod wikidata;
 
 pub use self::browse::{
     BrowseRequest, GENRES, OLDEST_YEAR, SERIES_OLDEST_YEAR, canonical_genre, current_year, genres, year_options,
@@ -25,11 +26,12 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use torrential_core::metrics::{
     self, CacheKind, CacheOperation, CatalogAsset, CinemetaCatalog, CinemetaEndpoint, CinemetaOutcome, TitleArtKind,
-    TitleArtOutcome, TitleByPersonDroppedReason, TitleByPersonOutcome, TitleDetailsCacheEvent, TitleSearchOutcome,
-    TitleSearchProvider, TitleSearchProviderOutcome,
+    TitleArtOutcome, TitleByPersonDroppedReason, TitleByPersonOutcome, TitleDetailsCacheEvent,
+    TitleLanguagesCacheEvent, TitleLanguagesOutcome, TitleSearchOutcome, TitleSearchProvider,
+    TitleSearchProviderOutcome,
 };
 use torrential_core::title::normalized;
-use torrential_core::{ArtKind, Error, ErrorCode, Kind, TitleCard, TitleDetails, TitleId};
+use torrential_core::{ArtKind, Error, ErrorCode, Kind, Language, TitleCard, TitleDetails, TitleId};
 use url::{Host, Origin, Url};
 
 use self::browse::CATALOG_CONCURRENCY;
@@ -50,6 +52,16 @@ const NO_ALIASES_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const ALIASES_BUDGET: u64 = 1 << 20;
 /// The genre Cinemeta gives every anime. Only such a title is looked up on AniList.
 const ANIMATION: &str = "Animation";
+const WIKIDATA: &str = "https://www.wikidata.org/w/api.php";
+/// Wikidata turns away a program that does not name itself and say where it is from.
+const WIKIDATA_AGENT: &str =
+    concat!("torrential/", env!("CARGO_PKG_VERSION"), " (https://github.com/nexxeln/torrential)");
+const LARGEST_LANGUAGES: usize = 64 << 10;
+/// How long a title's languages stay fresh, and how long it is before one Wikidata does not know
+/// is asked for again.
+const LANGUAGES_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const NO_LANGUAGES_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+const LANGUAGES_BUDGET: u64 = 1 << 20;
 const LOOKUP_WITHIN: Duration = Duration::from_secs(8);
 const LARGEST_LISTING: usize = 1 << 20;
 /// A long-running series lists thousands of episodes.
@@ -88,13 +100,23 @@ pub struct CatalogConfig {
     pub imdb_endpoint: Option<String>,
     /// Where AniList is asked for an anime's other names. `None` is https://graphql.anilist.co.
     pub anilist_endpoint: Option<String>,
+    /// Where Wikidata is asked for a title's languages. `None` is
+    /// https://www.wikidata.org/w/api.php.
+    pub wikidata_endpoint: Option<String>,
     /// Where details and pictures are kept. `None` keeps them in memory.
     pub cache_dir: Option<PathBuf>,
 }
 
 impl Default for CatalogConfig {
     fn default() -> Self {
-        Self { online: true, endpoint: None, imdb_endpoint: None, anilist_endpoint: None, cache_dir: None }
+        Self {
+            online: true,
+            endpoint: None,
+            imdb_endpoint: None,
+            anilist_endpoint: None,
+            wikidata_endpoint: None,
+            cache_dir: None,
+        }
     }
 }
 
@@ -179,6 +201,9 @@ pub struct Catalog {
     cinemeta: Url,
     imdb: Url,
     anilist: Url,
+    wikidata: Url,
+    /// Names the program, as Wikidata asks.
+    named: Http,
     online: bool,
     store: Arc<Store>,
     /// The kind and picture addresses of each title recent searches or listings named.
@@ -261,6 +286,9 @@ impl Catalog {
             imdb: endpoint(config.imdb_endpoint.as_deref().unwrap_or(imdb::BASE), "IMDb")?,
             anilist: Url::parse(config.anilist_endpoint.as_deref().unwrap_or(ANILIST))
                 .map_err(|e| Error::new(ErrorCode::Usage, format!("the AniList endpoint is not a URL: {e}")))?,
+            wikidata: Url::parse(config.wikidata_endpoint.as_deref().unwrap_or(WIKIDATA))
+                .map_err(|e| Error::new(ErrorCode::Usage, format!("the Wikidata endpoint is not a URL: {e}")))?,
+            named: Http::named(WIKIDATA_AGENT).map_err(no_client)?,
             online: config.online,
             store: Arc::new(Store::new(config.cache_dir.clone())),
             listed: Mutex::default(),
@@ -466,6 +494,74 @@ impl Catalog {
             self.store.trim(store::ALIASES, ALIASES_BUDGET).await;
         }
         names
+    }
+
+    /// The languages the title `details` describes was made in, as Wikidata has them. Waits at most
+    /// `within`, so a play never fails or waits long for them. Of a title in English and other
+    /// languages it is English when the title is from an English-speaking country, and the others
+    /// when it is not. When Wikidata does not know or answer, a title from an English-speaking
+    /// country is in English, and any other's languages are empty. Kept for 30 days, and a title
+    /// Wikidata does not know is asked for again after a day. Turned off, only what is kept
+    /// answers.
+    pub async fn languages(&self, details: &TitleDetails, within: Duration) -> Vec<Language> {
+        let english = !details.countries.is_empty();
+        let known = self.known_languages(&details.card.id, within).await;
+        match known.iter().find(|language| language.is_english()) {
+            Some(spoken) if english || known.len() == 1 => vec![*spoken],
+            Some(_) => known.into_iter().filter(|language| !language.is_english()).collect(),
+            None if known.is_empty() && english => Language::from_locale("en").into_iter().collect(),
+            None => known,
+        }
+    }
+
+    async fn known_languages(&self, id: &TitleId, within: Duration) -> Vec<Language> {
+        let name = format!("{}/{id}.json", store::LANGUAGES);
+        let kept = self.store.get(&name).await;
+        let read = kept.as_ref().and_then(|kept| serde_json::from_slice::<Vec<Language>>(&kept.bytes).ok());
+        if let (Some(kept), Some(languages)) = (&kept, &read)
+            && kept.age() < if languages.is_empty() { NO_LANGUAGES_FOR } else { LANGUAGES_FOR }
+        {
+            metrics::title_languages_cache(TitleLanguagesCacheEvent::Hit);
+            return languages.clone();
+        }
+        let had = read.is_some();
+        let stale = read.unwrap_or_default();
+        let unanswered = if had { TitleLanguagesCacheEvent::Stale } else { TitleLanguagesCacheEvent::Miss };
+        if !self.online {
+            metrics::title_languages_cache(unanswered);
+            return stale;
+        }
+        let started = Instant::now();
+        let answer = self.ask_languages(id, started + within).await;
+        let outcome = match &answer {
+            Ok(languages) if languages.is_empty() => TitleLanguagesOutcome::Empty,
+            Ok(_) => TitleLanguagesOutcome::Ok,
+            Err(outcome) => *outcome,
+        };
+        metrics::title_languages_duration(outcome, started.elapsed().as_secs_f64());
+        let Ok(languages) = answer else {
+            metrics::title_languages_cache(unanswered);
+            return stale;
+        };
+        metrics::title_languages_cache(TitleLanguagesCacheEvent::Miss);
+        if let Ok(bytes) = serde_json::to_vec(&languages) {
+            self.store.put(&name, &bytes).await;
+            self.store.trim(store::LANGUAGES, LANGUAGES_BUDGET).await;
+        }
+        languages
+    }
+
+    /// Fails when Wikidata does not answer by `deadline`, or not in a form this reads.
+    async fn ask_languages(&self, id: &TitleId, deadline: Instant) -> Result<Vec<Language>, TitleLanguagesOutcome> {
+        let ask = async |question: &[(&str, String)]| {
+            let mut url = self.wikidata.clone();
+            url.query_pairs_mut().extend_pairs(question);
+            self.named.get(&url, LARGEST_LANGUAGES, deadline).await.map_err(|_| TitleLanguagesOutcome::Failed)
+        };
+        let found = wikidata::item(&ask(&wikidata::item_question(id)).await?);
+        let Some(item) = found.map_err(|_| TitleLanguagesOutcome::Malformed)? else { return Ok(Vec::new()) };
+        let languages = wikidata::languages(&ask(&wikidata::languages_question(&item)).await?);
+        languages.map_err(|_| TitleLanguagesOutcome::Malformed)
     }
 
     /// From disk while fresh, a film for 30 days and a series for 1 day. A stale copy answers
