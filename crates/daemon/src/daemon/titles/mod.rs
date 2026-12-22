@@ -135,7 +135,7 @@ impl Titles {
     /// that holds it comes after the top of `ranked`. A release that failed lately goes last, with
     /// why, and one whose files differ from its listing goes after those that do not. Of the
     /// downloads, the one `user` last watched it from leads, so a source they switched to plays the
-    /// next time too. Releases ranked below the top rarely play better, so neither shows them.
+    /// next time too, even when its files differ from its listing. Releases ranked below the top rarely play better, so neither shows them.
     pub fn line(
         &self,
         jobs: &[Job],
@@ -160,6 +160,7 @@ impl Titles {
             last.is_some_and(|last| last == ReleaseId::Torrent(job.id) || found_as == Some(last))
         };
         let (watched_last, others): (Vec<&Job>, Vec<&Job>) = jobs.iter().partition(|job| watched_last(job));
+        let proven: HashSet<ReleaseId> = watched_last.iter().map(|job| ReleaseId::Torrent(job.id)).collect();
         let mut found_as = HashSet::new();
         let held: Vec<Release> = watched_last
             .into_iter()
@@ -183,7 +184,10 @@ impl Titles {
                 ..release
             })
             .collect();
-        line.sort_by_key(|release| (release.failed.is_some(), release.mismatch.is_some(), !reused(release)));
+        line.sort_by_key(|release| {
+            let differs = release.mismatch.is_some() && !proven.contains(&release.id);
+            (release.failed.is_some(), differs, !reused(release))
+        });
         line
     }
 
