@@ -12,6 +12,8 @@ use torrential_core::metrics::{self, CacheKind, CacheOperation};
 
 /// The folder of each title's details, kept as Cinemeta answered them.
 pub const TITLES: &str = "titles";
+/// The folder of each anime's other names, as a JSON list.
+pub const ALIASES: &str = "aliases";
 /// The folder of pictures, and of the misses remembered for a day.
 pub const PICTURES: &str = "pictures";
 /// The folder of Cinemeta catalog source pages.

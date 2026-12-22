@@ -2199,6 +2199,10 @@ impl CatalogPort for Unanswered {
         Box::pin(std::future::pending())
     }
 
+    fn anime<'a>(&'a self, _: &'a TitleDetails) -> BoxFuture<'a, Option<Vec<String>>> {
+        Box::pin(std::future::pending())
+    }
+
     fn art<'a>(&'a self, _: &'a TitleId, _: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {
         Box::pin(std::future::pending())
     }
@@ -2589,7 +2593,8 @@ async fn the_web_app_and_the_socket_read_the_same_title_page() {
 #[tokio::test(flavor = "multi_thread")]
 async fn with_title_lookups_off_title_search_says_so_and_torrent_search_still_works() {
     use torrential_search::catalog::CatalogConfig;
-    let off = CatalogConfig { online: false, endpoint: None, imdb_endpoint: None, cache_dir: None };
+    let off =
+        CatalogConfig { online: false, endpoint: None, imdb_endpoint: None, anilist_endpoint: None, cache_dir: None };
     let catalog = std::sync::Arc::new(super::super::titles::catalog_port::Live::new(&off).unwrap());
     let h = Harness::with_titles(catalog);
     assert_eq!(get(&h, "/api/titles?q=night").await, (200, json!({ "titles": [], "offline": true })));
@@ -2979,6 +2984,7 @@ async fn explore_and_trending_answer_offline_when_lookups_are_off_or_the_catalog
         online: false,
         endpoint: None,
         imdb_endpoint: None,
+        anilist_endpoint: None,
         cache_dir: Some(dir.path().to_path_buf()),
     };
     let catalog = Arc::new(catalog_port::Live::new(&off).unwrap());
@@ -2998,6 +3004,7 @@ async fn explore_and_trending_answer_offline_when_lookups_are_off_or_the_catalog
         online: true,
         endpoint: Some("http://127.0.0.1:9".into()),
         imdb_endpoint: None,
+        anilist_endpoint: None,
         cache_dir: None,
     };
     let failing = Arc::new(catalog_port::Live::new(&failing).unwrap());

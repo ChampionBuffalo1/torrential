@@ -457,6 +457,9 @@ mod tests {
             runtime: None,
             season_episodes: None,
             countries: Default::default(),
+            absolute: None,
+            aliases: Vec::new(),
+            anime: false,
         });
         let json = serde_json::to_value(&sources).unwrap();
         assert_eq!(

@@ -30,6 +30,9 @@ pub trait CatalogPort: Send + Sync {
     fn namesakes<'a>(&'a self, card: &'a TitleCard) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>>;
     /// The series `name` is credited on as a writer or director, other than `not`.
     fn by_person<'a>(&'a self, name: &'a str, not: &'a TitleId) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>>;
+    /// The other names the releases of an anime go by, such as its romaji title. `None` for any
+    /// other title, and when they cannot be looked up.
+    fn anime<'a>(&'a self, details: &'a TitleDetails) -> BoxFuture<'a, Option<Vec<String>>>;
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>>;
     fn picture_address<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Option<Url>, Error>>;
     fn browse<'a>(&'a self, request: &'a BrowseRequest) -> BoxFuture<'a, Result<CatalogPage, Error>>;
@@ -66,6 +69,10 @@ impl CatalogPort for Live {
 
     fn by_person<'a>(&'a self, name: &'a str, not: &'a TitleId) -> BoxFuture<'a, Result<Vec<TitleCard>, Error>> {
         Box::pin(self.0.by_person(name, not))
+    }
+
+    fn anime<'a>(&'a self, details: &'a TitleDetails) -> BoxFuture<'a, Option<Vec<String>>> {
+        Box::pin(self.0.anime(details))
     }
 
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {
@@ -395,6 +402,10 @@ impl CatalogPort for Fake {
         }
         let cards = self.searched(cards);
         Box::pin(async move { cards })
+    }
+
+    fn anime<'a>(&'a self, _: &'a TitleDetails) -> BoxFuture<'a, Option<Vec<String>>> {
+        Box::pin(async { None })
     }
 
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {

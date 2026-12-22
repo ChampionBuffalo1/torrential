@@ -16,7 +16,7 @@ use torrential_core::metrics::{
     Trigger,
 };
 use torrential_core::text::sanitize;
-use torrential_core::title::Span;
+use torrential_core::title::{Span, absolute};
 use torrential_core::{
     AttemptEvent, Check, Error, ErrorCode, InfoHash, Job, JobStatus, Live, LocatorId, Opens, Player, Plays, Quality,
     Release, ReleaseId, Skip, SourceOutcome, SourceReport, Swarm, TitleLink, TorrentId, Tried, VideoRef,
@@ -942,7 +942,8 @@ impl Trial<'_> {
             return Err(Skip::Stalled.into());
         }
         let remux = ctx.media.ffmpeg.converts();
-        let playable = video_of(&metainfo, title.video.episode, ask.plays, remux)?;
+        let number = title.video.episode.and_then(|episode| absolute(&title.details, episode));
+        let playable = video_of(&metainfo, title.video.episode, number, ask.plays, remux)?;
         let size = metainfo.files[playable.video as usize].size;
         let head = walk.beside.map(|_| prefetch::head_bytes(size, title.details.runtime_min));
         if let (Some((current, file)), Some(head), Source::Download(id)) = (walk.beside, head, &source) {
@@ -1114,11 +1115,21 @@ fn seconds(elapsed: Duration) -> u32 {
 }
 
 /// The file of the film, or of `episode` in a pack, and its subtitles, or why none plays on a
-/// screen that `plays` them. A torrent that holds only sample clips holds no video.
-fn video_of(metainfo: &Metainfo, episode: Option<Episode>, plays: Plays, remux: bool) -> Result<Playable, Box<Skip>> {
+/// screen that `plays` them. A torrent that holds only sample clips holds no video. `number` is
+/// the episode's counted from the series' first, which finds it in a pack that counts so when no
+/// file names its season and episode.
+fn video_of(
+    metainfo: &Metainfo,
+    episode: Option<Episode>,
+    number: Option<u32>,
+    plays: Plays,
+    remux: bool,
+) -> Result<Playable, Box<Skip>> {
     let listing = metainfo.listing();
+    let torrent = sanitize(&metainfo.name);
     let playable = match episode {
-        Some(episode) => stream::episode(&listing, &sanitize(&metainfo.name), episode),
+        Some(episode) => stream::episode(&listing, &torrent, episode)
+            .or_else(|| stream::counted(&listing, &torrent, episode, number?)),
         None => stream::pick(&listing, plays),
     };
     let playable = playable.filter(|p| !stream::is_sample(&listing[p.video as usize].path)).ok_or(Skip::NoVideo)?;
@@ -1344,7 +1355,7 @@ mod tests {
         let disc = torrent("Night DVD", &[("NIGHT.iso", 900), ("readme.txt", 9)]);
         let samples = torrent("Night", &[("Sample/Night.sample.mp4", 90), ("sample-night.mkv", 80)]);
         let episode = |season, episode| Some(Episode { season, episode });
-        let read = |m: &Metainfo, e, remux| video_of(m, e, Plays::BROWSER, remux).map(|p| (p.video, p.subtitles));
+        let read = |m: &Metainfo, e, remux| video_of(m, e, None, Plays::BROWSER, remux).map(|p| (p.video, p.subtitles));
         let table = [
             (read(&film, None, false), Ok((0, vec![1]))),
             (read(&pack, episode(1, 2), false), Ok((1, vec![2]))),

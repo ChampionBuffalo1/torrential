@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use sha1::{Digest, Sha1};
 use torrential_core::error::Details;
-use torrential_core::title::{Namesakes, Wanted};
+use torrential_core::title::{Namesakes, Span, Wanted};
 use torrential_core::{
     Arch, Demoted, Error, ErrorCode, Flag, InfoHash, Language, Live, LocatorId, Profile, Quality, Release, ReleaseId,
     Resolution, SearchQuery, SearchResult, SeedCount, SourceOutcome, SourceReport, Swarm, TorrentId,
@@ -624,7 +624,12 @@ fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg, counted: b
     let uncountable = counted && c.hash.is_none() && !c.lawful;
     let trusted = c.verified || c.network_down;
     let swarm = fitted_swarm(c.release.live, c.release.seeders, c.lawful, uncountable, trusted)?;
-    let bitrate = rank::bitrate(c.release.size, reading.span, wanted);
+    // A batch that counts its episodes says how many it holds, which may be a few of a season.
+    let batch = reading.counted.filter(|_| matches!(reading.span, Span::Season(_) | Span::Complete));
+    let bitrate = match batch {
+        Some((first, last)) => rank::per_episode(c.release.size, last - first + 1, wanted),
+        None => rank::bitrate(c.release.size, reading.span, wanted),
+    };
     if bitrate.is_some_and(|mbps| mbps < FAKE_MBPS) {
         return None;
     }
