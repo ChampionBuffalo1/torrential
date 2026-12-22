@@ -23,12 +23,12 @@ export function StreamRow({ stream }: { stream: LiveStream }) {
     <tr>
       <th
         scope="row"
-        className={`${CELL.live} text-[14px] leading-[1.45] font-medium text-ink max-sm:col-start-1 max-sm:row-start-2 max-sm:text-[13px] max-sm:font-normal max-sm:text-soft`}
+        className={`${CELL.live} min-w-0 wrap-anywhere text-[14px] leading-[1.45] font-medium text-ink max-sm:col-start-1 max-sm:row-start-2 max-sm:text-[13px] max-sm:font-normal max-sm:text-soft`}
       >
         {person}
       </th>
       <td
-        className={`${CELL.live} text-[14px] leading-[1.45] max-sm:col-start-1 max-sm:col-end-3 max-sm:row-start-1 max-sm:overflow-hidden max-sm:pr-3 max-sm:text-[15px] max-sm:text-ellipsis max-sm:whitespace-nowrap`}
+        className={`${CELL.live} wrap-anywhere text-[14px] leading-[1.45] max-sm:col-start-1 max-sm:col-end-3 max-sm:row-start-1 max-sm:min-w-0 max-sm:overflow-hidden max-sm:pr-3 max-sm:text-[15px] max-sm:text-ellipsis max-sm:whitespace-nowrap max-[389px]:overflow-visible! max-[389px]:whitespace-normal!`}
       >
         <span className="text-ink max-sm:font-medium">{title}</span>
         {detail !== null && (
@@ -94,7 +94,7 @@ export function StreamRow({ stream }: { stream: LiveStream }) {
         {watchedLine(stream.position, stream.duration)}
       </td>
       <td
-        className={`${CELL.live} text-[14px] leading-[1.45] max-sm:col-start-2 max-sm:row-start-2 max-sm:overflow-hidden max-sm:pr-3 max-sm:text-[13px] max-sm:text-ellipsis max-sm:whitespace-nowrap max-sm:text-pencil max-sm:before:mx-[6px] max-sm:before:content-['·']`}
+        className={`${CELL.live} wrap-anywhere text-[14px] leading-[1.45] max-sm:col-start-2 max-sm:row-start-2 max-sm:min-w-0 max-sm:pr-3 max-sm:text-[13px] max-sm:text-pencil max-sm:before:mx-[6px] max-sm:before:content-['·']`}
       >
         {screen}
       </td>

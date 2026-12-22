@@ -37,20 +37,14 @@ export function PlayRow({ play, started }: { play: Play; started: "time" | "when
               fallback={<span aria-hidden="true" className="block size-full bg-white/8" />}
             />
           </span>
-          <div className="min-w-0 max-sm:[grid-area:1/2/2/5] max-sm:pl-3">
-            <div className="font-medium text-ink max-sm:overflow-hidden max-sm:text-ellipsis max-sm:whitespace-nowrap">
-              {play.what.name}
-            </div>
-            {play.what.detail && (
-              <div className="text-[13px] text-pencil max-sm:overflow-hidden max-sm:text-ellipsis max-sm:whitespace-nowrap">
-                {play.what.detail}
-              </div>
-            )}
+          <div className="min-w-0 wrap-anywhere max-sm:[grid-area:1/2/2/5] max-sm:pl-3">
+            <div className="font-medium text-ink">{play.what.name}</div>
+            {play.what.detail && <div className="text-[13px] text-pencil">{play.what.detail}</div>}
           </div>
         </div>
       </th>
       <td
-        className={`${CELL.played} text-ink max-sm:[grid-area:2/2] max-sm:pl-3! max-sm:text-[13px]! max-sm:text-soft!`}
+        className={`${CELL.played} wrap-anywhere text-ink max-sm:[grid-area:2/2] max-sm:min-w-0 max-sm:pl-3! max-sm:text-[13px]! max-sm:text-soft!`}
       >
         {play.person}
       </td>
@@ -72,7 +66,7 @@ export function PlayRow({ play, started }: { play: Play; started: "time" | "when
       <td className={`${CELL.played} text-right max-sm:contents`}>
         <div className="max-sm:[grid-area:2/4] max-sm:text-right max-sm:text-[13px]">{when}</div>
         {play.screen && (
-          <div className="text-[12px] text-pencil max-sm:[grid-area:2/3] max-sm:mr-0! max-sm:mt-0! max-sm:mb-0! max-sm:overflow-hidden max-sm:text-ellipsis max-sm:whitespace-nowrap max-sm:pr-2.5 max-sm:text-left max-sm:text-[13px]! max-sm:before:mx-1.5 max-sm:before:content-['·']">
+          <div className="wrap-anywhere text-[12px] text-pencil max-sm:[grid-area:2/3] max-sm:mr-0! max-sm:mt-0! max-sm:mb-0! max-sm:min-w-0 max-sm:overflow-hidden max-sm:pr-2.5 max-sm:text-left max-sm:text-[13px]! max-sm:text-ellipsis max-sm:whitespace-nowrap max-sm:before:mx-1.5 max-sm:before:content-['·'] max-[389px]:overflow-visible! max-[389px]:whitespace-normal!">
             {play.screen}
           </div>
         )}

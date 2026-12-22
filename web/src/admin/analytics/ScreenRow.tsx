@@ -21,7 +21,7 @@ export function ScreenRow({ session, onSignOut }: { session: OpenSession; onSign
         {lastSeen(session.seen_at)}
       </td>
       <td
-        className={`${CELL.screens} [font-family:ui-monospace,Menlo,monospace] text-[12px] text-pencil max-sm:col-start-2 max-sm:row-start-3 max-sm:text-right`}
+        className={`${CELL.screens} wrap-anywhere [font-family:ui-monospace,Menlo,monospace] text-[12px] text-pencil max-sm:col-start-2 max-sm:row-start-3 max-sm:text-right`}
       >
         {session.ip ?? "—"}
       </td>

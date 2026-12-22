@@ -294,12 +294,6 @@ export const CELL: Record<TableVariant, string> = {
   screens: "border-t border-white/[0.07] py-1.5 pr-4 last:pr-0 max-sm:border-0 max-sm:p-0",
 };
 
-const WIDTH: Record<TableVariant, string> = {
-  live: "sm:min-w-[860px]",
-  played: "sm:min-w-[640px]",
-  screens: "sm:min-w-[720px]",
-};
-
 const STACK: Record<TableVariant, string> = {
   live: `max-sm:block max-sm:min-w-0 [&_thead]:max-sm:hidden [&_tbody]:max-sm:block
     [&_tbody_tr]:max-sm:grid [&_tbody_tr]:max-sm:items-center [&_tbody_tr]:max-sm:grid-cols-[auto_1fr_auto] [&_tbody_tr]:max-sm:gap-y-[3px] [&_tbody_tr]:max-sm:py-3.5
@@ -334,7 +328,7 @@ export function RowTable({
     <div className="no-scrollbar overflow-x-auto">
       <table
         aria-label={label}
-        className={`w-full border-separate border-spacing-0 text-left tabular-nums ${WIDTH[variant]} ${STACK[variant]} [&_tbody_tr:hover_td]:bg-white/[0.025] [&_tbody_tr:hover_th]:bg-white/[0.025]`}
+        className={`w-full border-separate border-spacing-0 text-left tabular-nums ${STACK[variant]} [&_tbody_tr:hover_td]:bg-white/[0.025] [&_tbody_tr:hover_th]:bg-white/[0.025]`}
       >
         <thead className="max-sm:hidden">
           <tr>

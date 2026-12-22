@@ -539,15 +539,40 @@ export function change(action: "pause" | "resume" | "remove", refs: string[]): P
  * engine opens and when it is lost; the browser reconnects by itself. Returns a function that stops following.
  */
 export function watchJobs(onEvent: (event: JobEvent) => void, onConnection?: (connected: boolean) => void): () => void {
-  const source = new EventSource("/api/events");
-  source.onmessage = (message) => onEvent(JSON.parse(message.data) as JobEvent);
-  source.onopen = () => onConnection?.(true);
-  source.onerror = () => {
-    onConnection?.(false);
-    // The browser gives up on a stream the engine refused, which it does once the session ends.
-    if (source.readyState === EventSource.CLOSED) void fetch("/api/me").then(leaveIfSignedOut, () => {});
+  let source: EventSource | null = null;
+  const open = () => {
+    if (source) return;
+    const stream = new EventSource("/api/events");
+    source = stream;
+    stream.onmessage = (message) => onEvent(JSON.parse(message.data) as JobEvent);
+    stream.onopen = () => onConnection?.(true);
+    stream.onerror = () => {
+      onConnection?.(false);
+      // The browser gives up on a stream the engine refused, which it does once the session ends.
+      if (stream.readyState === EventSource.CLOSED) {
+        if (source === stream) source = null;
+        void fetch("/api/me").then(leaveIfSignedOut, () => {});
+      }
+    };
   };
-  return () => source.close();
+  const close = () => {
+    source?.close();
+    source = null;
+  };
+  // A page kept for Back leaves the stream open unless it is closed as the page goes, holding a
+  // connection of the engine's limit; open it again if the browser restores the page.
+  const left = () => close();
+  const returned = (event: PageTransitionEvent) => {
+    if (event.persisted) open();
+  };
+  addEventListener("pagehide", left);
+  addEventListener("pageshow", returned);
+  open();
+  return () => {
+    removeEventListener("pagehide", left);
+    removeEventListener("pageshow", returned);
+    close();
+  };
 }
 
 export function titles(query: string, signal?: AbortSignal): Promise<TitleSearch> {

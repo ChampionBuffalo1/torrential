@@ -22,6 +22,13 @@ import {
   TITLES,
 } from "./words";
 
+const RESTORE_SEARCH = "playedSearch";
+
+function remembersSearch(): boolean {
+  const state = history.state;
+  return Boolean(state?.inApp || state?.[RESTORE_SEARCH]);
+}
+
 function dayStart(unixSeconds: number): number {
   const at = new Date(unixSeconds * 1000);
   return new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime() / 1000;
@@ -29,7 +36,11 @@ function dayStart(unixSeconds: number): number {
 
 export function PlayedPage({ range, query }: { range: AnalyticsRange; query: string }) {
   useEffect(() => setTitle(TITLES.whatWasPlayed, true), []);
-  const [text, setText] = useState(() => (history.state?.inApp ? query : ""));
+  const [text, setText] = useState(() => (remembersSearch() ? query : ""));
+  useEffect(() => {
+    if (history.state?.[RESTORE_SEARCH]) return;
+    history.replaceState({ ...(history.state ?? {}), [RESTORE_SEARCH]: true }, "", location.href);
+  }, []);
   const committed = useRef(query);
   const edited = useRef(false);
   useEffect(() => {

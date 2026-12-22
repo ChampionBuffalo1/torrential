@@ -92,7 +92,7 @@ export function Chart({ range, report }: { range: AnalyticsRange; report: WatchD
                   }}
                   onBlur={() => setFocused(null)}
                   onKeyDown={(event) => move(event, index)}
-                  className={`flex min-w-0 flex-1 items-end justify-center outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-action ${pad}`}
+                  className={`flex min-w-0 flex-1 items-end justify-center outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-[-2px] focus-visible:outline-action ${pad}`}
                 >
                   <span
                     aria-hidden="true"
