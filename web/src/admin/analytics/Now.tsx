@@ -30,10 +30,10 @@ function Loading() {
   );
 }
 
-export function Now({ live }: { live: Live }) {
+export function Now({ live, refresh }: { live: Live; refresh: number }) {
   const signOuts = useSignOuts();
-  const sessionsAnswer = useAnswer((signal) => sessions(null, signal), [], signOuts);
-  const watchAnswer = useAnswer((signal) => watching("24h", signal), []);
+  const sessionsAnswer = useAnswer((signal) => sessions(null, signal), [], signOuts + refresh);
+  const watchAnswer = useAnswer((signal) => watching("24h", signal), [], refresh);
 
   const { streams } = live;
   if (streams === null) {

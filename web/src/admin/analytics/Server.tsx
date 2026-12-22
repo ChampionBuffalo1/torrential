@@ -174,9 +174,9 @@ function Loading({ open }: { open: boolean }) {
   );
 }
 
-function ServerData({ open, onRetry }: { open: boolean; onRetry: () => void }) {
+function ServerData({ open, refresh, onRetry }: { open: boolean; refresh: number; onRetry: () => void }) {
   const { jobs: all } = useJobs();
-  const [shared, problem] = useStorage();
+  const [shared, problem] = useStorage(refresh);
   if (problem && !shared) {
     return (
       <div className="mt-1 flex flex-wrap items-center gap-3">
@@ -198,7 +198,7 @@ function ServerData({ open, onRetry }: { open: boolean; onRetry: () => void }) {
   );
 }
 
-export function Server() {
+export function Server({ refresh }: { refresh: number }) {
   const [open, setOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [nearRef, near] = useNear();
@@ -215,7 +215,7 @@ export function Server() {
         }}
       />
       {near ? (
-        <ServerData key={attempt} open={open} onRetry={() => setAttempt((n) => n + 1)} />
+        <ServerData key={attempt} open={open} refresh={refresh} onRetry={() => setAttempt((n) => n + 1)} />
       ) : (
         <Loading open={open} />
       )}

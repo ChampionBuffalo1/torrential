@@ -67,6 +67,7 @@ export const TABLES = {
 export const ACTIONS = {
   seeMore: "See more",
   seeLess: "See less",
+  refresh: "Refresh",
   dismiss: "Dismiss",
   tryAgain: "Try again",
   resetPassword: "Reset password",

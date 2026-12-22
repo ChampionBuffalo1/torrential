@@ -73,22 +73,27 @@ function AlertRow({
   );
 }
 
+/** Names one alert. Its ID is the person's, so a later alert about them differs only in `last`. */
+function alertKey(alert: WrongPasswords): string {
+  return `${alert.id}:${alert.last}`;
+}
+
 /** The wrong-password alerts, or nothing at all while there are none. */
-export function NeedsALook() {
+export function NeedsALook({ refresh }: { refresh: number }) {
   const [reload, setReload] = useState(0);
-  const { value, problem } = useAnswer((signal) => alerts(signal), [], reload);
+  const { value, problem } = useAnswer((signal) => alerts(signal), [], reload + refresh);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const [resetting, setResetting] = useState<WrongPasswords | null>(null);
   const { busy, error, run } = useChange();
 
-  const hide = (id: string) => setHidden((current) => new Set(current).add(id));
-  const dismiss = (id: string) =>
+  const hide = (alert: WrongPasswords) => setHidden((current) => new Set(current).add(alertKey(alert)));
+  const dismiss = (alert: WrongPasswords) =>
     run(async () => {
-      await dismissAlert(id);
-      hide(id);
+      await dismissAlert(alert.id);
+      hide(alert);
     });
 
-  const list = value?.wrong_passwords.filter((alert) => !hidden.has(alert.id)) ?? [];
+  const list = value?.wrong_passwords.filter((alert) => !hidden.has(alertKey(alert))) ?? [];
   const failed = problem !== null && value === null;
 
   return (
@@ -110,7 +115,7 @@ export function NeedsALook() {
                   alert={alert}
                   busy={busy}
                   onReset={() => setResetting(alert)}
-                  onDismiss={() => dismiss(alert.id)}
+                  onDismiss={() => dismiss(alert)}
                 />
               ))}
             </>
@@ -119,7 +124,7 @@ export function NeedsALook() {
       )}
       {/* Outside the section: it still shows the new password once the last alert is gone. */}
       {resetting !== null && (
-        <ResetDialog name={resetting.person} onClose={() => setResetting(null)} onDone={() => hide(resetting.id)} />
+        <ResetDialog name={resetting.person} onClose={() => setResetting(null)} onDone={() => hide(resetting)} />
       )}
     </>
   );

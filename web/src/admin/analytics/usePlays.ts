@@ -43,7 +43,11 @@ export type PlaysAction =
   | { type: "moreFailed"; key: string; error: ApiError };
 
 export function playsReducer(state: PlaysState, action: PlaysAction): PlaysState {
-  if (action.type === "start") return initialPlaysState(action.key);
+  if (action.type === "start") {
+    // Asking again for the plays on screen keeps them there until the answer comes.
+    if (action.key === state.key && state.status === "ready") return { ...state, loadingMore: false, moreError: null };
+    return initialPlaysState(action.key);
+  }
   if (action.key !== state.key) return state;
   switch (action.type) {
     case "ready":
@@ -88,6 +92,8 @@ export interface UsePlaysOptions {
   limit?: number;
   /** False until the section is within reach, as on the overview. */
   enabled?: boolean;
+  /** Asks again when it changes. */
+  refresh?: number;
 }
 
 export interface PlaysController {
@@ -106,6 +112,7 @@ export function usePlays({
   query = "",
   limit = PLAY_PAGE_SIZE,
   enabled = true,
+  refresh = 0,
 }: UsePlaysOptions): PlaysController {
   const key = keyOf(range, query, limit);
   const [attempt, setAttempt] = useState(0);
@@ -153,7 +160,7 @@ export function usePlays({
       moreBusy.current = false;
       sequence.current += 1;
     };
-  }, [key, attempt, enabled]);
+  }, [key, attempt, enabled, refresh]);
 
   const askMore = useCallback((force: boolean) => {
     const current = shownRef.current;

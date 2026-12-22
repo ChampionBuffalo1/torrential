@@ -9,9 +9,9 @@ import { RANGE_OPTIONS, type AnalyticsRange } from "./ranges";
 import { ACTIONS, NOTHING_WATCHED, RANGE_LABEL, TITLES, WATCH_TIME_OFF } from "./words";
 
 /** The watch report for `range`, asked for by both Watching and Most watched. */
-export function useWatching(range: AnalyticsRange) {
+export function useWatching(range: AnalyticsRange, refresh: number) {
   const [attempt, setAttempt] = useState(0);
-  const answer = useAnswer((signal) => watching(range, signal), [range], attempt);
+  const answer = useAnswer((signal) => watching(range, signal), [range], attempt + refresh);
   return { ...answer, again: () => setAttempt((count) => count + 1) };
 }
 
@@ -27,8 +27,16 @@ export function Failed({ problem, again }: { problem: ApiError; again: () => voi
   );
 }
 
-export function Watching({ range, onRange }: { range: AnalyticsRange; onRange: (range: AnalyticsRange) => void }) {
-  const { value: report, problem, again } = useWatching(range);
+export function Watching({
+  range,
+  onRange,
+  refresh,
+}: {
+  range: AnalyticsRange;
+  onRange: (range: AnalyticsRange) => void;
+  refresh: number;
+}) {
+  const { value: report, problem, again } = useWatching(range, refresh);
   return (
     <div>
       <SectionHeading id="watch-h" title={TITLES.watching} className="mb-[18px] max-sm:gap-y-2.5">

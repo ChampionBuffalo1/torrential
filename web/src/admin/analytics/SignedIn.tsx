@@ -31,8 +31,8 @@ function Loading() {
   );
 }
 
-export function SignedIn() {
-  const { value, problem, retry } = useSignedIn();
+export function SignedIn({ refresh }: { refresh: number }) {
+  const { value, problem, retry } = useSignedIn(refresh);
   const { ask, dialog } = useSignOut();
   const heading = (
     <SectionHeading
