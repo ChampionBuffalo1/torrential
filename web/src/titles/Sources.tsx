@@ -2,6 +2,7 @@ import { ChevronRightIcon } from "@heroicons/react/16/solid";
 import { useEffect, useRef, useState } from "react";
 import { sources } from "../api";
 import { count, list, sentence } from "../lib/format";
+import { languageChosen } from "../lib/release";
 import { viewer } from "../player/plan";
 import { playPath } from "../router";
 import { ResultRow } from "../search/ResultRow";
@@ -84,6 +85,7 @@ export function Sources({ video, label, kind, open: opened }: Props) {
                   href={playPath(video, release.id)}
                   pick={at === 0}
                   failed={release.failed && skipText(release.failed)}
+                  languageChosen={languageChosen(result)}
                 />
               ))}
             </ol>
