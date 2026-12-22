@@ -36,6 +36,7 @@ export function wrongPasswords(n: number): string {
 
 export const TITLES = {
   analytics: "Analytics",
+  people: "People",
   needsALook: "Needs a look",
   playingNow: "Playing now",
   watching: "Watching",
@@ -67,6 +68,7 @@ export const TABLES = {
 export const ACTIONS = {
   seeMore: "See more",
   seeLess: "See less",
+  refresh: "Refresh",
   dismiss: "Dismiss",
   tryAgain: "Try again",
   resetPassword: "Reset password",
@@ -191,8 +193,6 @@ export function alertDetail(alert: Pick<WrongPasswords, "first" | "last" | "from
   return `${when}${source ? ` ${source}` : ""}, ${outcome}`;
 }
 
-export const NOTHING_UNUSUAL = "Nothing unusual about who is signed in";
-
 export function resetPasswordAction(person: string): string {
   return `Reset ${person}${APOSTROPHE}s password`;
 }
@@ -297,6 +297,7 @@ export function allPlaysShown(total: number): string {
 export const LOADING_PLAYS = "Loading plays";
 export const NOTHING_PLAYED = "Nothing was played";
 export const NO_PLAYS_MATCH = "No plays match";
+export const NOTHING_PLAYING = "Nothing is playing";
 export const NO_STREAMS_MATCH = "No streams match";
 export const NO_SCREENS_MATCH = "No screens match";
 export const NO_ONE_SIGNED_IN = "No one is signed in";

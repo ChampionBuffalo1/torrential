@@ -36,9 +36,9 @@ export function useSignOuts(): number {
 
 /**
  * The open sessions, last seen first, and how many people have an account. `retry` asks again,
- * and so does a sign-out.
+ * and so does a sign-out or a change of `refresh`.
  */
-export function useSignedIn(): Answer<SignedInData> & { retry: () => void } {
+export function useSignedIn(refresh = 0): Answer<SignedInData> & { retry: () => void } {
   const signOuts = useSignOuts();
   const [retries, setRetries] = useState(0);
   const answer = useAnswer(
@@ -47,7 +47,7 @@ export function useSignedIn(): Answer<SignedInData> & { retry: () => void } {
       return { sessions: open.sessions, people: everyone.users.length };
     },
     [],
-    signOuts + retries,
+    signOuts + retries + refresh,
   );
   return { ...answer, retry: () => setRetries((count) => count + 1) };
 }

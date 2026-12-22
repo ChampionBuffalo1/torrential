@@ -224,37 +224,7 @@ function PersonActions({ person, you, open }: { person: Person; you: boolean; op
   );
 }
 
-function SignInElsewhere({ reach }: { reach: People["reach"] }) {
-  return (
-    <section
-      aria-labelledby="sign-in-elsewhere"
-      className="flex flex-wrap items-center gap-5 rounded-xl border border-rule bg-raised p-4"
-    >
-      {reach && (
-        <img
-          src={`data:image/svg+xml,${encodeURIComponent(reach.qr_svg)}`}
-          alt={`QR code of ${reach.address}`}
-          className="size-32 rounded-lg"
-        />
-      )}
-      <div className="flex max-w-[52ch] flex-col gap-1">
-        <h2 id="sign-in-elsewhere" className="text-sm font-medium text-ink">
-          Sign in from another device
-        </h2>
-        {reach ? (
-          <p className="text-sm text-pretty">
-            Open <span className="font-mono break-all text-ink select-all">{reach.address}</span> on a phone, TV or
-            computer, or scan the code, and sign in with the username and password you gave them.
-          </p>
-        ) : (
-          <p className="text-sm text-pretty">This computer has no address another device can reach yet.</p>
-        )}
-      </div>
-    </section>
-  );
-}
-
-/** Account management: add, reset and remove people, and where another device signs in. */
+/** Account management: add, reset and remove people. */
 export function PeoplePage() {
   const user = useUser();
   const [everyone, setEveryone] = useState<People | null>(null);
@@ -324,20 +294,11 @@ export function PeoplePage() {
           </div>
           <Problem problem={problem} />
           {everyone && (
-            <>
-              <div className={CARD}>
-                <Table label="People" columns={columns} rows={users} keyOf={(person) => person.id} />
-              </div>
-              <p className="text-sm text-pretty text-pencil">
-                Each person keeps their own history.{" "}
-                {everyone.max === null
-                  ? "Downloads all go to one folder, with no limit."
-                  : `Downloads all go to one folder and count against the ${bytes(everyone.max)} shared limit.`}
-              </p>
-            </>
+            <div className={CARD}>
+              <Table label="People" columns={columns} rows={users} keyOf={(person) => person.id} />
+            </div>
           )}
         </section>
-        {everyone && <SignInElsewhere reach={everyone.reach} />}
       </main>
       {open?.dialog === "add" && <AddDialog onClose={close} onDone={setEveryone} />}
       {open?.dialog === "reset" && <ResetDialog name={open.person.name} onClose={close} onDone={setEveryone} />}

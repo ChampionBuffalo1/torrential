@@ -7,9 +7,17 @@ import { useNear } from "./useNear";
 import { OVERVIEW_PLAYS, usePlays } from "./usePlays";
 import { ACTIONS, NOTHING_PLAYED, PLAYS_RANGE_LABEL, SEE_MORE_PLAYED, TABLES, TITLES } from "./words";
 
-export function WhatWasPlayed({ range, onRange }: { range: AnalyticsRange; onRange: (range: AnalyticsRange) => void }) {
+export function WhatWasPlayed({
+  range,
+  onRange,
+  refresh,
+}: {
+  range: AnalyticsRange;
+  onRange: (range: AnalyticsRange) => void;
+  refresh: number;
+}) {
   const [nearRef, near] = useNear(400);
-  const { state, retry } = usePlays({ range, limit: OVERVIEW_PLAYS, enabled: near });
+  const { state, retry } = usePlays({ range, limit: OVERVIEW_PLAYS, enabled: near, refresh });
   return (
     <div ref={nearRef} className="text-sm leading-[1.45]">
       <SectionHeading

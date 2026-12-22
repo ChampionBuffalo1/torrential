@@ -102,9 +102,10 @@ const GROWING_EVERY = 5000;
 
 /**
  * The plays folder, read once the first list of downloads arrives, again when a listed one comes, goes or
- * changes state, and every few seconds while one of them is moving. The last read stays until the next one answers.
+ * changes state, and every few seconds while one of them is moving. The last read stays until the next one answers. A change of
+ * `again` reads it again too.
  */
-export function useStorage(): [Storage | null, ApiError | null] {
+export function useStorage(again = 0): [Storage | null, ApiError | null] {
   const { link, jobs: all } = useJobs();
   const [shared, setShared] = useState<Storage | null>(null);
   const [problem, setProblem] = useState<ApiError | null>(null);
@@ -128,7 +129,7 @@ export function useStorage(): [Storage | null, ApiError | null] {
       clearInterval(every);
       stop();
     };
-  }, [arrived, changes, growing]);
+  }, [arrived, changes, growing, again]);
   return [shared, problem];
 }
 

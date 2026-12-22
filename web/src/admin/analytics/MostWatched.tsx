@@ -56,8 +56,8 @@ function LoadingList() {
   );
 }
 
-export function MostWatched({ range }: { range: AnalyticsRange }) {
-  const { value: report, problem, again } = useWatching(range);
+export function MostWatched({ range, refresh }: { range: AnalyticsRange; refresh: number }) {
+  const { value: report, problem, again } = useWatching(range, refresh);
   if (report?.tracking === "off") return null;
   return (
     <>

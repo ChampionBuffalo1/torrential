@@ -21,7 +21,6 @@ import {
   loadFailed,
   liveSummary,
   mostSpaceUser,
-  NOTHING_UNUSUAL,
   notPlayedDetail,
   PAUSED_MARK,
   playTime,
@@ -126,7 +125,6 @@ test("a wrong-password row says when, where and whether they got in", () => {
   expect(alertDetail({ ...alert, from: null })).toBe("3:02 to 3:47 am, none worked");
   expect(resetPasswordAction("Theo")).toBe("Reset Theo’s password");
   expect(resetPasswordTitle("Theo")).toBe("Reset Theo’s password?");
-  expect(NOTHING_UNUSUAL).toBe("Nothing unusual about who is signed in");
 });
 
 test("a play's row says how it ended, with the reason or its buffering", () => {
