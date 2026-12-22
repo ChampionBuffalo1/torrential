@@ -36,6 +36,7 @@ export function wrongPasswords(n: number): string {
 
 export const TITLES = {
   analytics: "Analytics",
+  people: "People",
   needsALook: "Needs a look",
   playingNow: "Playing now",
   watching: "Watching",

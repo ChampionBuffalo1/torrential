@@ -1,8 +1,8 @@
-import { ArrowPathIcon } from "@heroicons/react/20/solid";
+import { ArrowPathIcon, UsersIcon } from "@heroicons/react/20/solid";
 import { useEffect, useState } from "react";
 import { setTitle } from "../../lib/brand";
-import { analyticsPath, navigate } from "../../router";
-import { Button } from "../../ui/Button";
+import { analyticsPath, Link, navigate } from "../../router";
+import { Button, buttonClass } from "../../ui/Button";
 import { Header } from "../../ui/Header";
 import { MostWatched } from "./MostWatched";
 import { NeedsALook } from "./NeedsALook";
@@ -19,7 +19,7 @@ import { ACTIONS, TITLES } from "./words";
 /** Asks for the whole page again. The icon turns once for each press. */
 function Refresh({ count, onClick }: { count: number; onClick: () => void }) {
   return (
-    <Button onClick={onClick} aria-label={ACTIONS.refresh} className="mt-1.5 shrink-0">
+    <Button onClick={onClick} aria-label={ACTIONS.refresh} className="shrink-0">
       <ArrowPathIcon
         key={count}
         aria-hidden="true"
@@ -49,7 +49,13 @@ export function AnalyticsPage({ range, plays }: { range: AnalyticsRange; plays: 
           <div className="min-w-0 flex-1">
             <Now live={live} refresh={refresh} />
           </div>
-          <Refresh count={refresh} onClick={refreshAll} />
+          <div className="mt-1.5 flex shrink-0 gap-2">
+            <Link href="/admin/people" aria-label={TITLES.people} className={buttonClass({})}>
+              <UsersIcon aria-hidden="true" className="size-4 fill-current" />
+              <span className="max-sm:hidden">{TITLES.people}</span>
+            </Link>
+            <Refresh count={refresh} onClick={refreshAll} />
+          </div>
         </section>
         <NeedsALook refresh={refresh} />
         <section aria-labelledby="playing-h">
