@@ -372,7 +372,13 @@ function Stage({
   // What the admin's live view shows of this tab: its state now, where it is, and closed as the player goes.
   const beatVideo = shown.video ?? id;
   useEffect(
-    () => watchBeats(element, { video: beatVideo, tab, duration: () => timeline.current.duration || null }),
+    () =>
+      watchBeats(element, {
+        video: beatVideo,
+        tab,
+        position: () => lastTime.current,
+        duration: () => timeline.current.duration || null,
+      }),
     [element, tab, beatVideo],
   );
   useEffect(() => {

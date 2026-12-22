@@ -28,6 +28,8 @@ export interface BeatSource {
   video: string;
   /** A word this tab made up for the video it plays. */
   tab: string;
+  /** Seconds, as the resume place has it. The element's own time is back at 0 once its source goes. */
+  position: () => number;
   /** Seconds, or null until known. */
   duration: () => number | null;
 }
@@ -74,7 +76,7 @@ export function watchBeats(element: HTMLVideoElement, source: BeatSource): () =>
       video: source.video,
       tab: source.tab,
       state,
-      position: Number.isFinite(element.currentTime) ? element.currentTime : 0,
+      position: source.position(),
       duration: source.duration(),
     }).catch(() => {});
   };
