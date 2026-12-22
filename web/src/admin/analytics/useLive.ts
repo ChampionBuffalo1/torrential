@@ -11,7 +11,7 @@ export type Live = {
   again: () => void;
 };
 
-/** Every live stream, refreshed every 10 s while the page is visible. */
+/** Every live stream, refreshed every 60 s while the page is visible. */
 export function useLive(): Live {
   const { value, problem, again } = usePolled(live, []);
   return { streams: value?.streams ?? null, problem, again };
