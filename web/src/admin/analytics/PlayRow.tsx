@@ -1,7 +1,7 @@
 import { artUrl, type PlayRow as Play } from "../../api";
 import { Picture } from "../../titles/Picture";
 import { Skeleton } from "../../ui/Skeleton";
-import { Bar, CELL, type TableColumn } from "./parts";
+import { Bar, CELL, TitleLink, type TableColumn } from "./parts";
 import { COLUMNS, playWords, startedWhen, timeOfDay } from "./words";
 
 export const PLAYED_COLUMNS: TableColumn[] = [
@@ -28,17 +28,26 @@ export function PlayRow({ play, started }: { play: Play; started: "time" | "when
   return (
     <tr>
       <th scope="row" className={`${CELL.played} font-normal max-sm:contents`}>
-        <div className="flex items-center gap-[14px] max-sm:contents">
-          <span className="block h-[41px] w-[72px] flex-none overflow-hidden rounded-[6px] max-sm:[grid-area:1/1/3/2] max-sm:h-[50px] max-sm:w-[88px]">
+        <div className="group/title flex items-center gap-[14px] max-sm:contents">
+          <TitleLink
+            title={play.what.title}
+            decorative
+            className="block h-[41px] w-[72px] flex-none overflow-hidden rounded-[6px] max-sm:[grid-area:1/1/3/2] max-sm:h-[50px] max-sm:w-[88px]"
+          >
             <Picture
               src={play.what.title ? artUrl(play.what.title, "background") : null}
               alt=""
               className="size-full object-cover"
               fallback={<span aria-hidden="true" className="block size-full bg-white/8" />}
             />
-          </span>
+          </TitleLink>
           <div className="min-w-0 wrap-anywhere max-sm:[grid-area:1/2/2/5] max-sm:pl-3">
-            <div className="font-medium text-ink">{play.what.name}</div>
+            <TitleLink
+              title={play.what.title}
+              className={`font-medium text-ink ${play.what.title ? "group-hover/title:underline" : ""}`}
+            >
+              {play.what.name}
+            </TitleLink>
             {play.what.detail && <div className="text-[13px] text-pencil">{play.what.detail}</div>}
           </div>
         </div>

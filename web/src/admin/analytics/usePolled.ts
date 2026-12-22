@@ -11,7 +11,7 @@ export type Polled<T> = {
 };
 
 /** How often live streams are refreshed while the page is visible. */
-export const POLL_EVERY = 10_000;
+export const POLL_EVERY = 60_000;
 
 /**
  * Asks with `ask` at once, then every `everyMs` while the page is visible, and again as soon as it
