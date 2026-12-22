@@ -17,19 +17,20 @@ export function PlayingNow() {
       <SectionHeading id="playing-h" title={TITLES.playingNow} more={more} />
       {streams === null ? (
         problem !== null ? (
-          <LiveProblem problem={problem} onRetry={again} />
+          <div className="h-[238px] max-sm:h-[428px]">
+            <LiveProblem problem={problem} onRetry={again} />
+          </div>
         ) : (
           <Skeleton className="h-[238px] w-full max-sm:h-[428px]" />
         )
+      ) : streams.length === 0 ? (
+        <div className="h-[238px] max-sm:h-[428px]">
+          <p className="m-0 border-t border-white/8 py-[13px] text-[14px] leading-[1.45] text-pencil">
+            {NO_STREAMS_MATCH}
+          </p>
+        </div>
       ) : (
-        <>
-          <StreamTable label={TABLES.playingNow} streams={streams.slice(0, 5)} />
-          {streams.length === 0 && (
-            <p className="m-0 border-t border-white/8 py-[13px] text-[14px] leading-[1.45] text-pencil">
-              {NO_STREAMS_MATCH}
-            </p>
-          )}
-        </>
+        <StreamTable label={TABLES.playingNow} streams={streams.slice(0, 5)} />
       )}
     </>
   );
