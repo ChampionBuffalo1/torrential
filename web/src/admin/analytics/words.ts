@@ -224,14 +224,14 @@ function stallsWord(stalls: number): string {
 export type PlayWords = { title: string; detail: string; tone: "error" | "warn" | "ink" };
 
 /** The outcome and detail of a logged play, in its row's order and words. */
-export function playWords(play: Pick<PlayRow, "watched" | "duration" | "stalls" | "end">): PlayWords {
+export function playWords(play: Pick<PlayRow, "watched" | "position" | "duration" | "stalls" | "end">): PlayWords {
   if (play.end.how === "failed") {
     return { title: "Never started", detail: FAILED_WHY[play.end.why], tone: "error" };
   }
-  if (play.end.how === "stopped" && (play.duration === null || play.watched < play.duration / 2)) {
+  if (play.end.how === "stopped" && (play.duration === null || play.position < play.duration / 2)) {
     const of = play.duration === null ? "" : `of ${playTime(play.duration)}`;
     return {
-      title: `Stopped at ${playTime(play.watched)}`,
+      title: `Stopped at ${playTime(play.position)}`,
       detail: [of, stallsWord(play.stalls)].filter(Boolean).join(", "),
       tone: "warn",
     };

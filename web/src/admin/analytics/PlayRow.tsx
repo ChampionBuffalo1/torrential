@@ -18,7 +18,7 @@ function fraction(play: Play): number {
   if (play.end.how === "failed") return 0;
   if (play.end.how === "finished") return 1;
   if (play.duration === null) return 0;
-  return Math.min(1, Math.max(0, play.watched / play.duration));
+  return Math.min(1, Math.max(0, play.position / play.duration));
 }
 
 /** One logged play in the Played table, on the overview and on `/admin/played`. */

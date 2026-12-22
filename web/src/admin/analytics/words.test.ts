@@ -137,34 +137,66 @@ test("a play's row says how it ended, with the reason or its buffering", () => {
     network: "The server was offline",
     other: "It could not be played",
   });
-  expect(playWords({ watched: 0, duration: null, stalls: 0, end: { how: "failed", why: "no_peers" } })).toEqual({
+  const failed = {
+    watched: 0,
+    position: 0,
+    duration: null,
+    stalls: 0,
+    end: { how: "failed", why: "no_peers" },
+  } as const;
+  expect(playWords(failed)).toEqual({
     title: "Never started",
     detail: "No source had enough peers",
     tone: "error",
   });
-  expect(playWords({ watched: 3 * 60, duration: 2 * 3600 + 46 * 60, stalls: 4, end: { how: "stopped" } })).toEqual({
+  const film = 2 * 3600 + 46 * 60;
+  expect(playWords({ watched: 3 * 60, position: 3 * 60, duration: film, stalls: 4, end: { how: "stopped" } })).toEqual({
     title: "Stopped at 3 min",
     detail: "of 2 h 46 m, buffered 4 times",
     tone: "warn",
   });
-  expect(playWords({ watched: 4 * 60, duration: 49 * 60, stalls: 0, end: { how: "stopped" } })).toEqual({
+  expect(
+    playWords({ watched: 4 * 60, position: 4 * 60, duration: 49 * 60, stalls: 0, end: { how: "stopped" } }),
+  ).toEqual({
     title: "Stopped at 4 min",
     detail: "of 49 min, played smoothly",
     tone: "warn",
   });
-  expect(playWords({ watched: 51 * 60, duration: 58 * 60, stalls: 0, end: { how: "stopped" } })).toEqual({
+  expect(
+    playWords({ watched: 51 * 60, position: 51 * 60, duration: 58 * 60, stalls: 0, end: { how: "stopped" } }),
+  ).toEqual({
     title: "51 min",
     detail: "of 58 min",
     tone: "ink",
   });
-  expect(playWords({ watched: 21 * 60, duration: 21 * 60, stalls: 0, end: { how: "finished" } })).toEqual({
+  expect(
+    playWords({ watched: 21 * 60, position: 21 * 60, duration: 21 * 60, stalls: 0, end: { how: "finished" } }),
+  ).toEqual({
     title: "21 min",
     detail: "Finished",
     tone: "ink",
   });
-  expect(playWords({ watched: 24 * 60, duration: null, stalls: 0, end: { how: "stopped" } })).toEqual({
+  expect(
+    playWords({ watched: 24 * 60, position: 24 * 60, duration: null, stalls: 0, end: { how: "stopped" } }),
+  ).toEqual({
     title: "Stopped at 24 min",
     detail: "played smoothly",
+    tone: "warn",
+  });
+});
+
+test("a resumed play is judged by where it stopped, not by how long it was watched", () => {
+  const resumed = {
+    watched: 10 * 60,
+    position: 100 * 60,
+    duration: 2 * 3600,
+    stalls: 0,
+    end: { how: "stopped" },
+  } as const;
+  expect(playWords(resumed)).toEqual({ title: "10 min", detail: "of 2 h", tone: "ink" });
+  expect(playWords({ ...resumed, position: 40 * 60 })).toEqual({
+    title: "Stopped at 40 min",
+    detail: "of 2 h, played smoothly",
     tone: "warn",
   });
 });
