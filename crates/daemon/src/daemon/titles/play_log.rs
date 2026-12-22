@@ -233,6 +233,90 @@ struct Record {
     last_playing: bool,
 }
 
+/// A changed play as the flush found it, written without the state lock.
+struct Saved {
+    key: u64,
+    id: Option<i64>,
+    dropped: bool,
+    user: UserId,
+    kind: &'static str,
+    video: String,
+    name: Option<String>,
+    detail: Option<String>,
+    screen: Option<String>,
+    started_at: i64,
+    seen_at: i64,
+    watched: f64,
+    position: f64,
+    duration: Option<f64>,
+    stalls: u32,
+    ended: End,
+}
+
+/// Writes `saved` in one transaction. Answers the id of each play it inserted, in order.
+fn write_rows(conn: &mut Connection, path: &std::path::Path, saved: &[Saved]) -> Result<Vec<Option<i64>>, Error> {
+    let fail = |e| sql_error(path, e);
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(fail)?;
+    let mut ids = Vec::with_capacity(saved.len());
+    {
+        let mut insert = tx.prepare(INSERT).map_err(fail)?;
+        let mut update = tx.prepare(UPDATE).map_err(fail)?;
+        let mut delete = tx.prepare("DELETE FROM play_log WHERE id = ?1").map_err(fail)?;
+        for row in saved {
+            let (ended, why) = end_columns(row.ended);
+            let id = match (row.dropped, row.id) {
+                (true, Some(id)) => {
+                    delete.execute([id]).map_err(fail)?;
+                    None
+                }
+                (true, None) => None,
+                (false, Some(id)) => {
+                    update
+                        .execute(params![
+                            row.name.as_deref(),
+                            row.detail.as_deref(),
+                            row.screen.as_deref(),
+                            row.seen_at,
+                            row.watched,
+                            row.position,
+                            row.duration,
+                            row.stalls as i64,
+                            ended,
+                            why,
+                            id,
+                        ])
+                        .map_err(fail)?;
+                    None
+                }
+                (false, None) => {
+                    insert
+                        .execute(params![
+                            &row.user,
+                            row.kind,
+                            row.video,
+                            row.name.as_deref(),
+                            row.detail.as_deref(),
+                            row.screen.as_deref(),
+                            row.started_at,
+                            row.seen_at,
+                            row.watched,
+                            row.position,
+                            row.duration,
+                            row.stalls as i64,
+                            ended,
+                            why,
+                        ])
+                        .map_err(fail)?;
+                    Some(tx.last_insert_rowid())
+                }
+            };
+            ids.push(id);
+        }
+    }
+    tx.commit().map_err(fail)?;
+    Ok(ids)
+}
+
 #[derive(Default)]
 struct Inner {
     live: HashMap<(UserId, Screen), Live>,
@@ -307,11 +391,72 @@ impl Inner {
                 What::Title(video) if record.name.is_none() && seen_titles.insert(video.clone()) => {
                     videos.push(video.clone());
                 }
-                What::Link(id) if seen_links.insert(*id) => links.push(*id),
+                What::Link(id) if record.name.is_none() && seen_links.insert(*id) => links.push(*id),
                 _ => {}
             }
         }
         (videos, links)
+    }
+
+    /// Names the plays the lookup answered for, then copies out every changed play and marks it
+    /// saved. A flush that fails marks them changed again.
+    fn take_dirty(&mut self, looked_up: bool, names: &LookedUp) -> Result<Vec<Saved>, Error> {
+        if looked_up {
+            for record in self.records.values_mut() {
+                match &record.what {
+                    What::Title(video) if record.name.is_none() => {
+                        let text = names.titles.get(video).cloned().unwrap_or_else(|| video.to_string());
+                        let (name, detail) = split_title_name(video, &text);
+                        record.name = Some(name);
+                        record.detail = detail;
+                        record.dirty = true;
+                    }
+                    What::Link(id) => {
+                        if let Some(name) = names.links.get(id)
+                            && record.name.as_deref() != Some(name)
+                        {
+                            record.name = Some(name.clone());
+                            record.dirty = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let live: HashSet<u64> = self.live.values().filter_map(|live| live.record).collect();
+        let mut saved = Vec::new();
+        for (key, record) in &self.records {
+            if !record.dirty {
+                continue;
+            }
+            let (kind, video) = what_columns(&record.what)?;
+            saved.push(Saved {
+                key: *key,
+                id: record.id,
+                dropped: !live.contains(key)
+                    && record.watched < DROPPED_BELOW
+                    && !matches!(record.ended, End::Failed(_)),
+                user: record.user.clone(),
+                kind,
+                video,
+                name: record.name.clone(),
+                detail: record.detail.clone(),
+                screen: record.screen_name.clone(),
+                started_at: record.started_at,
+                seen_at: record.seen_at,
+                watched: record.watched,
+                position: record.position,
+                duration: record.duration,
+                stalls: record.stalls,
+                ended: record.ended,
+            });
+        }
+        for row in &saved {
+            if let Some(record) = self.records.get_mut(&row.key) {
+                record.dirty = false;
+            }
+        }
+        Ok(saved)
     }
 
     fn matching_record(&self, user: &UserId, screen: &Screen, what: &What, now: f64) -> Option<u64> {
@@ -469,6 +614,9 @@ impl Inner {
         let logged = telemetry.watch_time && !matches!(heard.what, What::Incognito);
 
         if heard.state == State::Closed {
+            if self.live.get(&key).is_some_and(|live| live.what != heard.what) {
+                return;
+            }
             if let Some(live) = self.live.remove(&key) {
                 if let Some(record_key) = live.record {
                     if let Some(record) = self.records.get_mut(&record_key) {
@@ -783,12 +931,18 @@ impl PlayLog {
         streams
     }
 
-    pub fn page(&self, asked: &Asked) -> Result<Page, Error> {
+    /// Saves the plays that ended, then reads a page of them. Plays still open are left out: they
+    /// show under Playing now.
+    pub async fn page(&self, asked: &Asked) -> Result<Page, Error> {
         if !self.telemetry.watch_time {
             let totals = asked.before.is_none().then(Totals::default);
             return Ok(Page { plays: Vec::new(), next: None, totals });
         }
-        self.flush()?;
+        record_play_log(PlayLogOperation::Flush, self.flush_away().await)?;
+        self.read_page(asked)
+    }
+
+    fn read_page(&self, asked: &Asked) -> Result<Page, Error> {
         let query = asked.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
         let pattern = query.map(like_pattern);
         let limit = asked.limit.clamp(1, 100);
@@ -802,7 +956,7 @@ impl PlayLog {
              p.watched, p.position, p.duration, p.stalls, p.ended, p.why FROM play_log p",
         );
         sql.push_str(join);
-        sql.push_str(" WHERE p.started_at >= ?");
+        sql.push_str(" WHERE p.started_at >= ? AND p.ended != 'open'");
         append_search(&mut sql, &mut args, pattern.as_deref());
         if let Some(cursor) = asked.before {
             sql.push_str(" AND (p.started_at < ? OR (p.started_at = ? AND p.id < ?))");
@@ -834,7 +988,7 @@ impl PlayLog {
                  json_group_array(DISTINCT p.user) FROM play_log p",
             );
             day_sql.push_str(join);
-            day_sql.push_str(" WHERE p.started_at >= ?");
+            day_sql.push_str(" WHERE p.started_at >= ? AND p.ended != 'open'");
             append_search(&mut day_sql, &mut day_args, pattern.as_deref());
             day_sql.push_str(" GROUP BY day_start ORDER BY day_start DESC");
             let mut stmt = conn.prepare(&day_sql).map_err(fail)?;
@@ -869,16 +1023,23 @@ impl PlayLog {
         let fail = |e| sql_error(&self.path, e);
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(fail)?;
-        let rows: Vec<(i64, f64, Option<f64>)> = {
-            let mut stmt =
-                tx.prepare("SELECT id, position, duration FROM play_log WHERE ended = 'open'").map_err(fail)?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(fail)?;
+        let rows: Vec<(i64, f64, f64, Option<f64>)> = {
+            let mut stmt = tx
+                .prepare("SELECT id, watched, position, duration FROM play_log WHERE ended = 'open'")
+                .map_err(fail)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(fail)?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(fail)?
         };
         let mut ends = Vec::new();
         {
             let mut update = tx.prepare("UPDATE play_log SET ended = ?1 WHERE id = ?2").map_err(fail)?;
-            for (id, position, duration) in rows {
+            let mut delete = tx.prepare("DELETE FROM play_log WHERE id = ?1").map_err(fail)?;
+            for (id, watched, position, duration) in rows {
+                if watched < DROPPED_BELOW {
+                    delete.execute([id]).map_err(fail)?;
+                    ends.push(PlayLogEnd::Dropped);
+                    continue;
+                }
                 let end = ended_at(position, duration);
                 let (ended, _) = end_columns(end);
                 update.execute(params![ended, id]).map_err(fail)?;
@@ -932,126 +1093,46 @@ impl PlayLog {
         self.finish_flush(looked_up, found)
     }
 
+    /// Writes the changed plays. The connection is held from the snapshot until the new ids are
+    /// back, so flushes run one at a time, while beats only wait for the snapshot.
     fn finish_flush(&self, looked_up: bool, names: LookedUp) -> Result<(), Error> {
-        let mut inner = self.state();
-        if looked_up {
-            for record in inner.records.values_mut() {
-                match &record.what {
-                    What::Title(video) => {
-                        if record.name.is_some() {
-                            continue;
-                        }
-                        let text = names.titles.get(video).cloned().unwrap_or_else(|| video.to_string());
-                        let (name, detail) = split_title_name(video, &text);
-                        record.name = Some(name);
-                        record.detail = detail;
-                        record.dirty = true;
-                    }
-                    What::Link(id) => {
-                        if let Some(name) = names.links.get(id)
-                            && record.name.as_deref() != Some(name)
-                        {
-                            record.name = Some(name.clone());
-                            record.dirty = true;
-                        }
-                    }
-                    What::Incognito => {}
-                }
-            }
-        }
-        if !inner.records.values().any(|record| record.dirty) {
+        let mut conn = self.conn();
+        let saved = self.state().take_dirty(looked_up, &names)?;
+        if saved.is_empty() {
             return Ok(());
         }
+        let written = write_rows(&mut conn, &self.path, &saved);
+        let mut inner = self.state();
+        let ids = match written {
+            Ok(ids) => ids,
+            Err(error) => {
+                for row in &saved {
+                    if let Some(record) = inner.records.get_mut(&row.key) {
+                        record.dirty = true;
+                    }
+                }
+                return Err(error);
+            }
+        };
         let live: HashSet<u64> = inner.live.values().filter_map(|live| live.record).collect();
-        let fail = |e| sql_error(&self.path, e);
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(fail)?;
-        let mut inserted = Vec::new();
-        let mut updated = Vec::new();
-        let mut dropped = Vec::new();
-        let mut ends = Vec::new();
-        {
-            let mut insert = tx.prepare(INSERT).map_err(fail)?;
-            let mut update = tx.prepare(UPDATE).map_err(fail)?;
-            let mut delete = tx.prepare("DELETE FROM play_log WHERE id = ?1").map_err(fail)?;
-            for (key, record) in inner.records.iter() {
-                if !record.dirty {
-                    continue;
+        for (row, id) in saved.iter().zip(ids) {
+            let Some(record) = inner.records.get_mut(&row.key) else { continue };
+            if row.dropped {
+                record.id = None;
+                if !record.dirty && !live.contains(&row.key) {
+                    inner.records.remove(&row.key);
                 }
-                if !live.contains(key) && record.watched < DROPPED_BELOW && !matches!(record.ended, End::Failed(_)) {
-                    if let Some(id) = record.id {
-                        delete.execute([id]).map_err(fail)?;
-                    }
-                    dropped.push(*key);
-                    ends.push(PlayLogEnd::Dropped);
-                    continue;
-                }
-                let (kind, video) = what_columns(&record.what)?;
-                let (ended, why) = end_columns(record.ended);
-                match record.id {
-                    Some(id) => {
-                        update
-                            .execute(params![
-                                record.name.as_deref(),
-                                record.detail.as_deref(),
-                                record.screen_name.as_deref(),
-                                record.seen_at,
-                                record.watched,
-                                record.position,
-                                record.duration,
-                                record.stalls as i64,
-                                ended,
-                                why,
-                                id,
-                            ])
-                            .map_err(fail)?;
-                        updated.push(*key);
-                    }
-                    None => {
-                        insert
-                            .execute(params![
-                                &record.user,
-                                kind,
-                                video,
-                                record.name.as_deref(),
-                                record.detail.as_deref(),
-                                record.screen_name.as_deref(),
-                                record.started_at,
-                                record.seen_at,
-                                record.watched,
-                                record.position,
-                                record.duration,
-                                record.stalls as i64,
-                                ended,
-                                why,
-                            ])
-                            .map_err(fail)?;
-                        inserted.push((*key, tx.last_insert_rowid()));
-                    }
-                }
-                if let Some(end) = row_end(record.ended) {
-                    ends.push(end);
-                }
-            }
-        }
-        tx.commit().map_err(fail)?;
-        for (key, id) in inserted {
-            if let Some(record) = inner.records.get_mut(&key) {
+            } else if let Some(id) = id {
                 record.id = Some(id);
-                record.dirty = false;
             }
-        }
-        for key in updated {
-            if let Some(record) = inner.records.get_mut(&key) {
-                record.dirty = false;
-            }
-        }
-        for key in dropped {
-            inner.records.remove(&key);
         }
         drop(inner);
-        for end in ends {
-            metrics::play_log_row(end);
+        drop(conn);
+        for row in &saved {
+            let end = if row.dropped { Some(PlayLogEnd::Dropped) } else { row_end(row.ended) };
+            if let Some(end) = end {
+                metrics::play_log_row(end);
+            }
         }
         Ok(())
     }
@@ -1360,13 +1441,17 @@ mod tests {
         }
 
         fn page(&self, asked: &Asked) -> Page {
-            self.log.page(asked).unwrap()
+            read(&self.log, asked)
         }
 
         fn rows(&self) -> Vec<Play> {
             self.flush().unwrap();
-            self.log.page(&Asked { from: 0, offset: 0, q: None, limit: 100, before: None }).unwrap().plays
+            read(&self.log, &asked()).plays
         }
+    }
+
+    fn read(log: &PlayLog, asked: &Asked) -> Page {
+        block_on(log.page(asked)).unwrap()
     }
 
     fn namer(known: &[(&str, &str)]) -> Box<dyn Fn(Vec<VideoRef>) -> HashMap<VideoRef, String> + Send + Sync> {
@@ -1515,7 +1600,7 @@ mod tests {
         fake.hear("ada", "buffer", video.clone(), State::Buffering, 0.0);
         fake.beat(5.0, "buffer", video.clone(), State::Buffering, 0.0);
         fake.flush().unwrap();
-        assert!(fake.log.page(&asked()).unwrap().plays.is_empty(), "buffering alone logs nothing");
+        assert!(fake.rows().is_empty(), "buffering alone logs nothing");
 
         fake.advance(0.0);
         fake.hear("ada", "short", video.clone(), State::Playing, 0.0);
@@ -1573,29 +1658,28 @@ mod tests {
         fake.beat(5.0, "a", film("tt0063350"), State::Playing, 505.0);
         fake.hear("ada", "b", film("tt0100258"), State::Playing, 999.0);
         fake.log.flush().unwrap();
-        assert!(fake.rows()[0].ended == End::Open);
+        assert!(fake.rows().is_empty(), "plays still open are not listed");
         let dir = fake.dir;
         let db = crate::daemon::db::connect(&dir.path().join("state.db")).unwrap();
         let reopened = PlayLog::open(&db, Telemetry::default()).unwrap();
-        let plays = reopened.page(&asked()).unwrap().plays;
-        let first = plays
-            .iter()
-            .find(|play| play.screen.as_deref() == Some("Firefox on Linux") && play.watched == 5.0)
-            .unwrap();
-        assert_eq!(first.ended, End::Stopped);
-        assert_eq!(first.position, 505.0);
+        let plays = read(&reopened, &asked()).plays;
+        assert_eq!(plays.len(), 1, "the open play under 5 s is dropped: {plays:#?}");
+        assert_eq!(plays[0].ended, End::Stopped);
+        assert_eq!((plays[0].watched, plays[0].position), (5.0, 505.0));
     }
 
     #[test]
     fn recovery_finishes_a_play_left_in_its_credits_and_is_idempotent() {
         let fake = Fake::new(Telemetry::default());
+        fake.hear_with("ada", "a", film("tt0063350"), State::Playing, 990.0, Some(1000.0));
+        fake.advance(5.0);
         fake.hear_with("ada", "a", film("tt0063350"), State::Playing, 995.0, Some(1000.0));
         fake.log.flush().unwrap();
         let dir = fake.dir;
         let db = crate::daemon::db::connect(&dir.path().join("state.db")).unwrap();
         let reopened = PlayLog::open(&db, Telemetry::default()).unwrap();
         reopened.recover().unwrap();
-        let plays = reopened.page(&asked()).unwrap().plays;
+        let plays = read(&reopened, &asked()).plays;
         assert_eq!(plays.len(), 1);
         assert_eq!(plays[0].ended, End::Finished);
         assert_eq!(plays[0].position, 995.0);
@@ -1711,7 +1795,14 @@ mod tests {
         log.flush().unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1, "a second flush reuses the stored names");
 
-        let plays = log.page(&asked()).unwrap().plays;
+        *now.lock().unwrap() += 5.0;
+        for (tab, what) in [("a", film("tt0063350")), ("b", episode("tt9999901:1:2"))] {
+            for state in [State::Playing, State::Closed] {
+                let heard = Heard { what: what.clone(), state, position: 5.0, duration: Some(1000.0) };
+                log.hear(&ada, &Screen::Tab(tab.into()), Some("Firefox on Linux"), heard);
+            }
+        }
+        let plays = read(&log, &asked()).plays;
         let film_play = plays.iter().find(|play| play.what == film("tt0063350")).unwrap();
         assert_eq!(film_play.name.as_deref(), Some("Night of the Living Dead"));
         assert_eq!(film_play.detail.as_deref(), Some("1968"));
@@ -1736,9 +1827,8 @@ mod tests {
             FailedWhy::NoPeers,
         );
 
-        let search = |q: &str| {
-            fake.log.page(&Asked { from: 0, offset: 0, q: Some(q.into()), limit: 100, before: None }).unwrap()
-        };
+        let search =
+            |q: &str| read(&fake.log, &Asked { from: 0, offset: 0, q: Some(q.into()), limit: 100, before: None });
         assert_eq!(search("LIVING").plays.len(), 1);
         assert_eq!(search("harbor").plays.len(), 1);
         assert_eq!(search("1968").plays.len(), 1);
@@ -1830,23 +1920,50 @@ mod tests {
         assert_eq!(play.what, link());
         assert_eq!(play.name, None, "no download name yet");
 
-        let search = |q: &str| {
-            fake.log.page(&Asked { from: 0, offset: 0, q: Some(q.into()), limit: 100, before: None }).unwrap()
-        };
+        let search =
+            |q: &str| read(&fake.log, &Asked { from: 0, offset: 0, q: Some(q.into()), limit: 100, before: None });
         *name.lock().unwrap() = Some("Film.mp4".into());
         let found = search("Film.mp4");
         assert_eq!(found.plays.len(), 1);
         assert_eq!(found.plays[0].name.as_deref(), Some("Film.mp4"));
 
-        *name.lock().unwrap() = Some("Film 2026.mp4".into());
-        let renamed = search("Film 2026");
-        assert_eq!(renamed.plays.len(), 1);
-        assert_eq!(renamed.plays[0].name.as_deref(), Some("Film 2026.mp4"));
-        assert!(search("Film.mp4").plays.is_empty(), "the old name no longer matches");
-
         *name.lock().unwrap() = None;
-        let kept = search("Film 2026");
-        assert_eq!(kept.plays[0].name.as_deref(), Some("Film 2026.mp4"), "a removed download keeps its name");
+        let kept = search("Film.mp4");
+        assert_eq!(kept.plays[0].name.as_deref(), Some("Film.mp4"), "a named play is not asked about again");
+    }
+
+    #[test]
+    fn a_play_still_open_is_not_listed_until_it_closes() {
+        let fake = Fake::new(Telemetry::default());
+        let video = film("tt0063350");
+        fake.hear("ada", "a", video.clone(), State::Playing, 0.0);
+        fake.beat(10.0, "a", video.clone(), State::Playing, 10.0);
+        let open = fake.page(&asked());
+        assert!(open.plays.is_empty(), "a live play shows under Playing now only");
+        assert_eq!(open.totals.unwrap().plays, 0);
+
+        fake.beat(5.0, "a", video, State::Closed, 15.0);
+        let closed = fake.page(&asked());
+        assert_eq!(closed.plays.len(), 1);
+        assert_eq!(closed.plays[0].ended, End::Stopped);
+        assert_eq!(closed.totals.unwrap().plays, 1);
+    }
+
+    #[test]
+    fn a_closed_beat_for_another_video_leaves_the_stream_playing() {
+        let fake = Fake::new(Telemetry::default());
+        let first = episode("tt9999901:1:1");
+        let second = episode("tt9999901:1:2");
+        fake.hear("ada", "a", second.clone(), State::Playing, 0.0);
+        fake.beat(10.0, "a", second.clone(), State::Playing, 10.0);
+        fake.beat(0.0, "a", first, State::Closed, 900.0);
+        let streams = fake.log.live();
+        assert_eq!(streams.len(), 1);
+        assert_eq!((streams[0].what.clone(), streams[0].position), (Some(second.clone()), 10.0));
+
+        fake.beat(5.0, "a", second, State::Closed, 15.0);
+        let play = one(&fake);
+        assert_eq!((play.position, play.ended), (15.0, End::Stopped));
     }
 
     #[test]
@@ -1905,7 +2022,7 @@ mod tests {
         let log = PlayLog::open(&db, Telemetry::default()).unwrap();
         let asked = Asked { from: 0, offset: -300, q: None, limit: 25, before: None };
         let started = std::time::Instant::now();
-        let page = log.page(&asked).unwrap();
+        let page = read(&log, &asked);
         let elapsed = started.elapsed();
         assert_eq!(page.plays.len(), 25);
         assert_eq!(page.totals.as_ref().unwrap().plays, 100_000);
