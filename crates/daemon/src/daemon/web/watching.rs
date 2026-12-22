@@ -219,14 +219,12 @@ fn title_of(row: &Hour) -> Option<(&str, WatchKind)> {
 }
 
 /// Names each of `top`: its title ID, as a film, resolves to the catalog's name for it.
-fn name(ctx: &Ctx, top: &mut [WatchTop]) {
+async fn name(ctx: &Ctx, top: &mut [WatchTop]) {
     let videos: Vec<VideoRef> = top.iter().filter_map(|title| title.title.as_deref()?.parse().ok()).collect();
     if videos.is_empty() {
         return;
     }
-    // The route table calls this handler synchronously, as A1 stubbed it; blocking in place keeps
-    // the multi-threaded runtime's other tasks running while the catalog answers.
-    let names = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(ctx.titles.names(videos)));
+    let names = ctx.titles.names(videos).await;
     for title in top {
         let Some(id) = title.title.as_deref() else { continue };
         let Ok(video) = id.parse::<VideoRef>() else { continue };
@@ -237,7 +235,7 @@ fn name(ctx: &Ctx, top: &mut [WatchTop]) {
 }
 
 /// `GET /api/admin/watching`.
-pub(super) fn report(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
+pub(super) async fn report(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let watch_time = &ctx.titles.watch_time;
     if !watch_time.on() {
         return value(WatchReport::Off);
@@ -246,7 +244,7 @@ pub(super) fn report(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let rows = watch_time.rows(window.before(), window.end)?;
     let mut report = summarize(&window, &rows);
     if let WatchReport::On { top, .. } = &mut report {
-        name(ctx, top);
+        name(ctx, top).await;
     }
     value(report)
 }

@@ -2094,16 +2094,18 @@ async fn a_link_play_takes_its_downloads_name_and_is_searchable_by_it() {
         "Content-Type: application/json",
         "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
     ];
-    let body = json!({
-        "video": film.info_hash.id().to_hex(),
-        "tab": "link",
-        "state": "playing",
-        "position": 0.0,
-        "duration": 1000.0,
-        "incognito": null,
-    })
-    .to_string();
-    let (status, _, body) = fetch(&h, "POST", "/api/playing", &headers, &body).await;
+    let beat = |state: &str, position: f64| {
+        json!({
+            "video": film.info_hash.id().to_hex(),
+            "tab": "link",
+            "state": state,
+            "position": position,
+            "duration": 1000.0,
+            "incognito": null,
+        })
+        .to_string()
+    };
+    let (status, _, body) = fetch(&h, "POST", "/api/playing", &headers, &beat("playing", 0.0)).await;
     assert_eq!((status, serde_json::from_slice::<Value>(&body).unwrap()), (200, json!({})));
 
     let (status, live) = get(&h, "/api/admin/live").await;
@@ -2113,6 +2115,15 @@ async fn a_link_play_takes_its_downloads_name_and_is_searchable_by_it() {
         json!({ "title": null, "name": "Film.mp4", "detail": null }),
         "admin/live names the link play by its download"
     );
+    let (_, open) = get(&h, "/api/admin/plays").await;
+    assert_eq!(open["plays"], json!([]), "a play still open is listed only under admin/live");
+
+    // Enough real time playing for the play to count as watched, so the flush keeps it.
+    tokio::time::sleep(Duration::from_millis(5_500)).await;
+    for (state, position) in [("playing", 5.0), ("closed", 5.0)] {
+        let (status, _, _) = fetch(&h, "POST", "/api/playing", &headers, &beat(state, position)).await;
+        assert_eq!(status, 200);
+    }
 
     let (status, found) = get(&h, "/api/admin/plays?q=Film.mp4").await;
     assert_eq!(status, 200);

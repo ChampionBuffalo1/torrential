@@ -87,9 +87,8 @@ pub(super) async fn live(ctx: &Ctx) -> Result<Value, Error> {
     };
     let job_names: HashMap<TorrentId, String> =
         jobs.into_iter().filter_map(|job| job.name.map(|name| (job.id, name))).collect();
-    let mut rows: Vec<LiveStream> =
+    let rows: Vec<LiveStream> =
         streams.into_iter().filter_map(|stream| row(stream, &people, &details, &job_names)).collect();
-    rows.sort_by(|a, b| priority(a.state).cmp(&priority(b.state)).then_with(|| b.since.cmp(&a.since)));
     value(LiveStreams { streams: rows })
 }
 
@@ -112,7 +111,8 @@ fn row(
     let (person, what, screen) = if hidden(&stream) {
         (None, None, None)
     } else {
-        let person = stream.user.as_ref().and_then(|user| people.get(user).cloned());
+        // A person deleted while watching is gone, not private.
+        let person = Some(people.get(stream.user.as_ref()?)?.clone());
         let what = match &stream.what {
             Some(What::Title(video)) => Some(played_title(video, details.get(&video.title))),
             Some(What::Link(id)) => Some(PlayedTitle {
@@ -134,14 +134,6 @@ fn row(
         duration: stream.duration,
         screen,
     })
-}
-
-fn priority(state: LiveState) -> u8 {
-    match state {
-        LiveState::Buffering => 0,
-        LiveState::Playing => 1,
-        LiveState::Paused => 2,
-    }
 }
 
 fn played_title(video: &VideoRef, details: Option<&TitleDetails>) -> PlayedTitle {
