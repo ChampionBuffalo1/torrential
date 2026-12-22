@@ -2139,3 +2139,40 @@ fn archive_org_items_of_a_film_not_in_the_public_domain_can_rank_with_the_rest_o
     );
     assert_eq!(ranked(ArchiveOrg::Off), ["Avengers Endgame (2019) 1080p BRRip x264 -YTS"]);
 }
+
+#[test]
+fn archive_org_items_still_count_when_a_titles_queries_both_return_them() {
+    let film = item(0xa5, "Avengers Endgame 2019", &["opensource_movies"], Some(181));
+    let mut unlisted = item(0xa7, "Avengers Endgame (2019)", &["opensource_movies"], None);
+    unlisted.item.as_mut().unwrap().listed = false;
+    let listed = item(0xa7, "Avengers Endgame (2019)", &["opensource_movies"], None);
+    let yts = video(0xa6, "Avengers Endgame (2019) 1080p BRRip x264 -YTS", Some(822), 3 * GB);
+    let runs = [
+        fresh(&archive(), vec![film.clone(), unlisted]),
+        fresh(&archive(), vec![film, listed]),
+        fresh(&knaben(), vec![yts]),
+    ];
+    let query = for_title(&endgame(), Profile::default());
+    let ranked = |archive_org| {
+        let terms = Terms::parse(&query.text);
+        let (result, _, _) =
+            assemble(&query, Profile::default(), &terms, &runs, 0, &Checks::off(), archive_org).unwrap();
+        result.releases
+    };
+
+    let last = ranked(ArchiveOrg::Last);
+    assert_eq!(last[0].name, "Avengers Endgame (2019) 1080p BRRip x264 -YTS");
+    assert_eq!(last[0].demoted, None);
+    let demoted = |name: &str| {
+        last.iter().find(|r| r.name == name).unwrap().demoted.as_ref().map(|d| (d.why.as_str(), d.rejected))
+    };
+    assert_eq!(
+        demoted("Avengers Endgame 2019"),
+        Some(("archive.org: not in the public domain, so it ranks after the torrents", false))
+    );
+    assert_eq!(demoted("Avengers Endgame (2019)"), Some(("archive.org: it holds no video file", true)));
+
+    let off = ranked(ArchiveOrg::Off);
+    let names: Vec<&str> = off.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Avengers Endgame (2019) 1080p BRRip x264 -YTS"]);
+}

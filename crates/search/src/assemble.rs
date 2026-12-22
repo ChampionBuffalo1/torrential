@@ -550,10 +550,19 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &Loca
         languages,
         title: None,
         videos: group.iter().map(|(_, o)| &o.videos).find(|videos| !videos.is_empty()).cloned().unwrap_or_default(),
-        item: match group {
-            [(_, only)] => only.item.clone(),
-            _ => None,
-        },
+        item: group
+            .iter()
+            .all(|(_, o)| o.item.is_some())
+            .then(|| {
+                // Prefer a sighting whose file list came, else the first.
+                group
+                    .iter()
+                    .filter_map(|(_, o)| o.item.as_ref())
+                    .find(|item| item.listed)
+                    .or_else(|| group.first().and_then(|(_, o)| o.item.as_ref()))
+            })
+            .flatten()
+            .cloned(),
         locator_target,
     }
 }
