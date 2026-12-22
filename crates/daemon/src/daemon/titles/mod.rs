@@ -413,7 +413,7 @@ pub(super) async fn sources(ctx: &Ctx, video: VideoRef, user: Option<&UserId>) -
         }
     }
     let demoted: Vec<Release> = result.releases.iter().filter(|r| r.demoted.is_some()).cloned().collect();
-    result.releases = ctx.titles.line(&jobs, &title.video, result.releases, Player::External, ffmpeg);
+    result.releases = ctx.titles.line(&jobs, &title.video, result.releases, Player::External, ffmpeg, user);
     // Listed after the line even when ranked below its top, so the list says why each went last.
     for release in demoted {
         if !result.releases.iter().any(|listed| listed.id == release.id) {
