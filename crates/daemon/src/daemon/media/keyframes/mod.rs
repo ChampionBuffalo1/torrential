@@ -2,9 +2,9 @@
 //! tables and AVI's indexes. With the picture copied, HLS segments can start only at keyframes, so
 //! each reader gives the times ffmpeg gives those frames with `-copyts`: the file's own clock.
 //!
-//! A file with no index read here, or one that cannot be trusted, has no list, and its picture is
-//! encoded instead. Every read is bounded, and the reads are few, as each may wait for the torrent
-//! to fetch its pieces.
+//! A file with no index read here, or one that cannot be trusted, has no list, and is
+//! scanned by `media/scan.rs` instead. Every read is bounded, and the reads are few, as each may
+//! wait for the torrent to fetch its pieces.
 
 mod avi;
 mod matroska;
@@ -69,7 +69,7 @@ fn kind(head: &[u8]) -> Option<Kind> {
 
 /// `times` ascending, without values that are not numbers and without repeats, or `None` when
 /// nothing is left. Indexes may list a keyframe twice, once per track position or fragment.
-fn tidy(mut times: Vec<f64>) -> Option<Vec<f64>> {
+pub(super) fn tidy(mut times: Vec<f64>) -> Option<Vec<f64>> {
     times.retain(|time| time.is_finite());
     times.sort_by(f64::total_cmp);
     let mut kept: Vec<f64> = Vec::with_capacity(times.len());

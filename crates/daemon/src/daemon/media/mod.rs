@@ -5,6 +5,7 @@
 pub mod ffmpeg;
 pub mod hls;
 pub mod keyframes;
+pub mod scan;
 pub mod thumbnail;
 pub mod tracks;
 
@@ -59,6 +60,7 @@ pub struct State {
     probes: Mutex<Kept<(TorrentId, u32), Arc<Media>>>,
     /// Keyframe times by file, `None` for a file without an index this engine reads.
     keyframes: Mutex<Kept<(TorrentId, u32), Option<Arc<[f64]>>>>,
+    pub scans: scan::Scans,
     /// Thumbnails, by file and the start of the seconds each stands for.
     thumbnails: Mutex<Kept<(TorrentId, u32, u32), Made>>,
     thumbnailing: tokio::sync::Semaphore,
@@ -69,12 +71,13 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(ffmpeg: Ffmpeg) -> Self {
+    pub fn new(ffmpeg: Ffmpeg, scans: scan::Scans) -> Self {
         hls::forget(ffmpeg.state().join("hls"));
         Self {
             ffmpeg,
             probes: Mutex::new(Kept::new(PROBES_KEPT)),
             keyframes: Mutex::new(Kept::new(KEYFRAMES_KEPT)),
+            scans,
             thumbnails: Mutex::new(Kept::new(thumbnail::KEPT)),
             thumbnailing: tokio::sync::Semaphore::new(thumbnail::AT_ONCE),
             paces: Mutex::default(),

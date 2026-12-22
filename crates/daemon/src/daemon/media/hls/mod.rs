@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -24,9 +24,10 @@ use torrential_core::{Error, ErrorCode, TorrentId};
 
 use super::super::ctx::Ctx;
 use super::super::gate::CastGrant;
-use super::super::owner::Command;
+use super::super::owner::{Command, StreamFile};
 use super::super::playing::Open;
 use super::ffmpeg::{self, Encoder, Pacing, Picture};
+use super::scan::Scanned;
 use super::tracks::Audio;
 use super::{Kept, Media};
 use crate::log::log;
@@ -55,7 +56,7 @@ const LEAD: f64 = 0.5;
 /// Seconds before a segment's start an encoding audio run begins: a few AAC frames.
 const AUDIO_LEAD: f64 = 0.1;
 /// Keyframes of a copied picture at most this far apart. Wider, and a segment runs longer than a
-/// player buffers ahead, so the picture is encoded instead.
+/// player buffers ahead, so the picture is not copied.
 const WIDEST_GAP: f64 = 120.0;
 /// What an encoded picture claims to be before its init says: H.264 High at level 4.0.
 const H264: &str = "avc1.640028";
@@ -217,6 +218,7 @@ struct Source {
     picture: Picture,
     pacing: Pacing,
     duration: f64,
+    offset: f64,
     segments: Segments,
     starts: Arc<[f64]>,
 }
@@ -312,8 +314,8 @@ impl Plays {
             inner.pictures.get(&asked.play)
         };
         let began = Instant::now();
-        let program = match ctx.media.ffmpeg.now() {
-            Ok(tools) => tools.ffmpeg,
+        let tools = match ctx.media.ffmpeg.now() {
+            Ok(tools) => tools,
             Err(error) => {
                 metrics::hls_play_open(HlsPlayOpenOutcome::ProbeFailed);
                 return Err(error);
@@ -355,18 +357,16 @@ impl Plays {
                 .with_hint("the file's header is likely wrong, so the web player cannot stream it"));
         }
         let key = &asked.play;
-        let (picture, segments, why) = match layout(ctx, asked, had, duration).await {
+        let layout = match layout(ctx, asked, had, duration, &file, video.stream, &tools.ffprobe).await {
             Ok(layout) => layout,
             Err(error) => {
-                let outcome = if error.code == ErrorCode::NotFound {
-                    HlsPlayOpenOutcome::Ended
-                } else {
-                    HlsPlayOpenOutcome::KeyframeError
-                };
-                metrics::hls_play_open(outcome);
+                log(&format!("hls {key} play: refused: {}", error.message));
                 return Err(error);
             }
         };
+        let Layout { picture, segments, why, scanned } = layout;
+        let offset = if scanned { media.start } else { 0.0 };
+        let program = tools.ffmpeg;
         let open = match ctx.playing.open() {
             Ok(open) => open,
             Err(error) => {
@@ -421,7 +421,7 @@ impl Plays {
         }
         let starts: Arc<[f64]> = segments.starts().into();
         let source =
-            Source { key: key.clone(), name, program, url, media, picture, pacing, duration, segments, starts };
+            Source { key: key.clone(), name, program, url, media, picture, pacing, duration, offset, segments, starts };
         let play = Play {
             id,
             index,
@@ -460,18 +460,38 @@ impl Inner {
     }
 }
 
+struct Layout {
+    picture: Picture,
+    segments: Segments,
+    why: String,
+    scanned: bool,
+}
+
 /// How the play's picture is made, its segments, and why, for the log. The picture is copied when
-/// the browser decodes it and the file's index gives keyframes close enough together. A play made
+/// the browser decodes it and its keyframes are known and close enough together. A play made
 /// again keeps the picture it had.
 async fn layout(
     ctx: &Ctx,
     asked: &Asked,
     had: Option<Picture>,
     duration: f64,
-) -> Result<(Picture, Segments, String), Error> {
+    file: &StreamFile,
+    stream: u32,
+    ffprobe: &Path,
+) -> Result<Layout, Error> {
+    let refused = |outcome: HlsPlayOpenOutcome, error: Error| {
+        metrics::hls_play_open(outcome);
+        error
+    };
+    let name = super::name(file);
     let encoded = |reason: HlsPictureReason, why: String| {
         metrics::hls_picture(HlsPicture::H264, reason);
-        Ok((Picture::H264, Segments::every_target(duration), why))
+        Ok(Layout { picture: Picture::H264, segments: Segments::every_target(duration), why, scanned: false })
+    };
+    let not_ready = |reason: HlsPictureReason, message: String, hint: &str| {
+        metrics::hls_picture(HlsPicture::Refused, reason);
+        let error = Error::new(ErrorCode::Interrupted, message).with_hint(hint);
+        Err(refused(HlsPlayOpenOutcome::KeyframesNotReady, error))
     };
     if asked.picture == Picture::H264 {
         return encoded(HlsPictureReason::BrowserH264, "the browser does not decode the file's own".to_string());
@@ -479,22 +499,45 @@ async fn layout(
     if had == Some(Picture::H264) {
         return encoded(HlsPictureReason::IdleH264, "as before the play was idle".to_string());
     }
-    let keyframes = match super::keyframes(ctx, asked.id, asked.index).await {
-        Ok(Some(keyframes)) => keyframes,
+    let (keyframes, reason) = match super::keyframes(ctx, asked.id, asked.index).await {
+        Ok(Some(keyframes)) => (keyframes, HlsPictureReason::KeyframesIndex),
+        Ok(None) if file.complete => {
+            let scanned = ctx.media.scans.keyframes(ffprobe, asked.id, asked.index, stream, file).await;
+            match scanned.map_err(|error| refused(HlsPlayOpenOutcome::KeyframeError, error))? {
+                Scanned::Found(keyframes) => (keyframes, HlsPictureReason::KeyframesScanned),
+                Scanned::Unusable if had.is_none() => {
+                    let why = "it has no keyframe index, and ffprobe found no usable keyframes".to_string();
+                    return encoded(HlsPictureReason::NoIndex, why);
+                }
+                Scanned::Running if had.is_none() => {
+                    return not_ready(
+                        HlsPictureReason::ScanRunning,
+                        format!("{name} is not ready to play yet: the engine is still finding its keyframes"),
+                        "try again in a minute; each file needs this only once",
+                    );
+                }
+                Scanned::Unusable | Scanned::Running => return Err(refused(HlsPlayOpenOutcome::Ended, ended())),
+            }
+        }
         Ok(None) if had.is_none() => {
-            return encoded(HlsPictureReason::NoIndex, "the file has no keyframe index the engine reads".to_string());
+            return not_ready(
+                HlsPictureReason::NotDownloaded,
+                format!("{name} is not ready to play yet: it has no keyframe index, so it must download whole first"),
+                "try again once the download is done",
+            );
         }
         Err(e) if had.is_none() => return encoded(HlsPictureReason::KeyframeTimeout, e.message),
         // The player has the copied picture's init, which no encoded segment fits.
-        Ok(None) | Err(_) => return Err(ended()),
+        Ok(None) | Err(_) => return Err(refused(HlsPlayOpenOutcome::Ended, ended())),
     };
     let gap = segments::widest_gap(&keyframes, duration);
     if gap > WIDEST_GAP && had.is_none() {
         return encoded(HlsPictureReason::GapWide, format!("its keyframes are up to {gap:.0} s apart"));
     }
-    metrics::hls_picture(HlsPicture::Copy, HlsPictureReason::KeyframesIndex);
+    metrics::hls_picture(HlsPicture::Copy, reason);
     let why = format!("{} keyframes, at most {gap:.1} s apart", keyframes.len());
-    Ok((Picture::Copy, Segments::at_keyframes(&keyframes, duration), why))
+    let scanned = reason == HlsPictureReason::KeyframesScanned;
+    Ok(Layout { picture: Picture::Copy, segments: Segments::at_keyframes(&keyframes, duration), why, scanned })
 }
 
 /// Where a play begins: `t`, or 0 when it is not a time. One begun at the very end starts in its
@@ -694,6 +737,7 @@ impl Rendering {
                 let video = source.media.video.as_ref().ok_or_else(|| Error::internal("a play lost its picture"))?;
                 let from = if n == 0 { 0.0 } else { (at - LEAD).max(0.0) };
                 let cuts = &source.starts[n as usize..];
+                let from = (from - source.offset).max(0.0);
                 ffmpeg::hls_video(&source.url, video, from, cuts, source.picture, Encoder::of_host(), source.pacing)
             }
             Rendition::Audio(stream) => {
@@ -701,7 +745,8 @@ impl Rendering {
                     .media
                     .audio_track(Some(stream))
                     .ok_or_else(|| Error::internal(format!("a play lost audio track {stream}")))?;
-                ffmpeg::hls_audio(&source.url, track, audio_from(track, at, n))
+                let from = (audio_from(track, at, n) - source.offset).max(0.0);
+                ffmpeg::hls_audio(&source.url, track, from)
             }
         };
         let prefix = self.prefix(source);

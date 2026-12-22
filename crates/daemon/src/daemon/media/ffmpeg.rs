@@ -66,6 +66,13 @@ pub fn thumbnail(path: &Path, t: f64) -> Vec<String> {
     args
 }
 
+pub fn packets(path: &Path, stream: u32) -> Vec<String> {
+    let input = format!("file:{}", path.display());
+    let mut args = strings(&["-v", "error", "-select_streams", &stream.to_string()]);
+    args.extend(strings(&["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", &input]));
+    args
+}
+
 /// Whether the ffmpeg that printed `version` for `-version` can pace its reading with a burst,
 /// which ffmpeg 6.1 and later can. A build from ffmpeg's main branch names no release, and is newer.
 pub fn paces(version: &str) -> bool {

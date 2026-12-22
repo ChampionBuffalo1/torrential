@@ -14,6 +14,24 @@ pub fn interrupt(pid: u32) {
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
 }
 
+#[cfg(unix)]
+pub fn lowest_priority(command: &mut tokio::process::Command) {
+    unsafe {
+        command.pre_exec(|| {
+            libc::nice(19);
+            #[cfg(target_os = "linux")]
+            libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
+            Ok(())
+        });
+    }
+}
+
+#[cfg(windows)]
+pub fn lowest_priority(command: &mut tokio::process::Command) {
+    const IDLE_PRIORITY_CLASS: u32 = 0x40;
+    command.creation_flags(IDLE_PRIORITY_CLASS);
+}
+
 /// Waits until this process is asked to stop: SIGTERM, or Ctrl-C in its terminal.
 #[cfg(unix)]
 pub async fn asked_to_stop() {

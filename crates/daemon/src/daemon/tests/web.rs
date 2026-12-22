@@ -1441,6 +1441,151 @@ async fn a_matroska_film_plays_from_any_second_with_its_own_timestamps() {
     );
 }
 
+#[cfg(unix)]
+const NO_INDEX: &str = r#"{"streams":[
+    {"index":0,"codec_name":"h264","profile":"High","codec_type":"video","width":1728,"height":720,
+     "pix_fmt":"yuv420p","level":40,"avg_frame_rate":"24/1","extradata_size":37},
+    {"index":1,"codec_name":"aac","codec_type":"audio","channels":2,"sample_rate":"48000"}
+  ],"format":{"format_name":"mpegts","start_time":"1.500000","duration":"5400.0"}}"#;
+
+#[cfg(unix)]
+fn without_index(h: &Harness, packets: &str) -> StandIns {
+    let tools = StandIns::install(h, NO_INDEX, &writes_hls(h, "", ""));
+    std::fs::write(tools.dir.join("packets.csv"), packets).unwrap();
+    let dir = tools.dir.display();
+    let script = format!(
+        "#!/bin/sh\necho \"ffprobe $*\" >> '{dir}/calls'\n\
+         case \"$*\" in *packet=*) nice > '{dir}/nice'; cat '{dir}/packets.csv';; *) cat '{dir}/probe.json';; esac\n"
+    );
+    std::fs::write(tools.dir.join("ffprobe"), script).unwrap();
+    tools
+}
+
+#[cfg(unix)]
+async fn playing_blank(h: &Harness, n: u8, size: u64) -> String {
+    let film = torrent(n, "film", &[("film.ts", size)]);
+    h.swarm.publish(film.clone());
+    let (status, playing) = post(h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    assert_eq!(status, 200, "{playing}");
+    let folder = h.play_folder(&film).join("film");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::File::create(folder.join("film.ts")).unwrap().set_len(size).unwrap();
+    film.info_hash.id().to_hex()
+}
+
+#[cfg(unix)]
+fn scans(tools: &StandIns) -> Vec<String> {
+    tools.calls().into_iter().filter(|call| call.contains("packet=")).collect()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_without_an_index_is_scanned_once_and_its_picture_copied() {
+    let h = Harness::new();
+    let packets: String = every_four().iter().map(|t| format!("{t:.6},K__\n{:.6},___\n", t + 0.04)).collect();
+    let tools = without_index(&h, &packets);
+    h.swarm.set_rate(100 * GIB);
+    let id = playing_blank(&h, 71, 4_000_000).await;
+    h.until("done", |jobs| jobs[0].status.name() == "done").await;
+
+    let base = format!("/api/stream/{id}/0/copy/{PLAY}");
+    let (status, _, main) = fetch(&h, "GET", &format!("{base}/index.m3u8?t=3000.5"), &[], "").await;
+    let main = String::from_utf8(main).unwrap();
+    assert_eq!(status, 200, "{main}");
+    assert!(main.contains(",CODECS=\"avc1.640028,"), "{main}");
+    let (status, _, segment) = fetch(&h, "GET", &format!("{base}/video/750.m4s"), &[], "").await;
+    assert_eq!((status, &segment[4..8]), (200, &b"moof"[..]), "{}", String::from_utf8_lossy(&segment));
+    let run = &runs(&tools)[0];
+    assert!(run.contains(" -c:v copy "), "{run}");
+    assert!(run.contains(" -ss 2998.000 "), "ffmpeg adds the file's start of 1.5 s to a seek: {run}");
+    let scan = scans(&tools);
+    assert_eq!(scan.len(), 1, "{scan:?}");
+    assert!(
+        scan[0]
+            .starts_with("ffprobe -v error -select_streams 0 -show_entries packet=pts_time,flags -of csv=p=0 file:/"),
+        "{scan:?}"
+    );
+
+    assert_eq!(std::fs::read_to_string(tools.dir.join("nice")).unwrap().trim(), "19");
+
+    let h = h.crash_and_restart().await;
+    let again = format!("/api/stream/{id}/0/copy/play-0002/index.m3u8");
+    let (status, _, main) = fetch(&h, "GET", &again, &[], "").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&main));
+    assert_eq!(scans(&tools).len(), 1, "a restarted engine remembers the scan");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_whose_keyframe_times_go_back_is_encoded() {
+    let h = Harness::new();
+    let tools = without_index(&h, "0.0,K__\n4.0,K__\n0.0,K__\n");
+    h.swarm.set_rate(100 * GIB);
+    let id = playing_blank(&h, 72, 4_000_000).await;
+    h.until("done", |jobs| jobs[0].status.name() == "done").await;
+    let (status, _, segment) = fetch(&h, "GET", &format!("/api/stream/{id}/0/copy/{PLAY}/video/0.m4s"), &[], "").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&segment));
+    assert!(runs(&tools)[0].contains(" -force_key_frames "), "{:?}", runs(&tools));
+    assert_eq!(scans(&tools).len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_without_an_index_waits_for_its_download() {
+    let h = Harness::new();
+    let tools = without_index(&h, "0.0,K__\n");
+    h.swarm.set_rate(GIB / 20);
+    let id = playing_blank(&h, 73, 4 * GIB).await;
+    let refused = get(&h, &format!("/api/stream/{id}/0/copy/{PLAY}/index.m3u8")).await;
+    assert_eq!(
+        error(&refused),
+        (
+            503,
+            "interrupted",
+            "film.ts is not ready to play yet: it has no keyframe index, so it must download whole first"
+        )
+    );
+    assert_eq!((scans(&tools).len(), runs(&tools).len()), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an ffmpeg on the PATH that encodes H.264; run it with --ignored"]
+async fn a_transport_stream_named_mp4_is_copied_and_resumes_at_its_keyframes() {
+    let h = Harness::new();
+    let tools = Tools::find(&crate::env::Env::from_process());
+    let made = std::process::Command::new(tools.ffmpeg.as_ref().unwrap())
+        .current_dir(h.dir.path())
+        .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=60"])
+        .args(["-f", "lavfi", "-i", "sine=r=48000:d=60", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2"])
+        .args(["-pix_fmt", "yuv420p", "-g", "72", "-sc_threshold", "0", "-c:a", "aac", "-f", "mpegts", "made.ts"])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let bytes = std::fs::read(h.dir.path().join("made.ts")).unwrap();
+    *h.outside.tools.lock().unwrap() = tools;
+    h.swarm.set_rate(100 * GIB);
+    let film = torrent(74, "film", &[("film.mp4", bytes.len() as u64)]);
+    h.swarm.publish(film.clone());
+    post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    let folder = h.play_folder(&film).join("film");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("film.mp4"), &bytes).unwrap();
+    h.until("done", |jobs| jobs[0].status.name() == "done").await;
+
+    let base = format!("/api/stream/{}/0/copy/{PLAY}", film.info_hash.id().to_hex());
+    let (status, _, main) = fetch(&h, "GET", &format!("{base}/index.m3u8?t=32"), &[], "").await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&main));
+    for rendition in ["video", "audio/1"] {
+        let (status, _, init) = fetch(&h, "GET", &format!("{base}/{rendition}/init.mp4"), &[], "").await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&init));
+        for n in [5, 2, 0] {
+            let (status, _, segment) = fetch(&h, "GET", &format!("{base}/{rendition}/{n}.m4s"), &[], "").await;
+            assert_eq!(status, 200, "{rendition} {n}: {}", String::from_utf8_lossy(&segment));
+            assert_eq!(&segment[4..8], b"moof");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_video_without_subtitles_gets_them_from_online_sources() {
     use torrential_core::title::Title;
