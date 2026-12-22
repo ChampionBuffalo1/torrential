@@ -2,6 +2,7 @@ import { artUrl } from "../../api";
 import { Blank, Picture } from "../../titles/Picture";
 import { Skeleton } from "../../ui/Skeleton";
 import type { WatchData } from "./chart.parts";
+import { TitleLink } from "./parts";
 import { Failed, useWatching } from "./Watching";
 import type { AnalyticsRange } from "./ranges";
 import { hoursTime, NOTHING_WATCHED, people, rangeLast, TITLES } from "./words";
@@ -17,20 +18,26 @@ function TopList({ top }: { top: WatchData["top"] }) {
   return (
     <ol className={LIST}>
       {top.map((item) => (
-        <li key={item.title ?? item.name} className={ITEM}>
-          <div className={ART}>
-            <Picture
-              src={item.title === null ? null : artUrl(item.title, "background")}
-              alt=""
-              className="size-full object-cover"
-              fallback={<Blank kind={item.kind} />}
-            />
-          </div>
-          <div className={WORDS}>
-            <div className="font-medium text-ink max-sm:col-span-2">{item.name}</div>
-            <div className="text-[13px] tabular-nums">{hoursTime(item.hours)}</div>
-            <div className="text-[13px] text-pencil">{people(item.people)}</div>
-          </div>
+        <li key={item.title ?? item.name} className="max-sm:flex-none max-sm:snap-start">
+          <TitleLink title={item.title} className={`group/title rounded-lg ${ITEM}`}>
+            <div className={ART}>
+              <Picture
+                src={item.title === null ? null : artUrl(item.title, "background")}
+                alt=""
+                className="size-full object-cover"
+                fallback={<Blank kind={item.kind} />}
+              />
+            </div>
+            <div className={WORDS}>
+              <div
+                className={`font-medium text-ink max-sm:col-span-2 ${item.title ? "group-hover/title:underline" : ""}`}
+              >
+                {item.name}
+              </div>
+              <div className="text-[13px] tabular-nums">{hoursTime(item.hours)}</div>
+              <div className="text-[13px] text-pencil">{people(item.people)}</div>
+            </div>
+          </TitleLink>
         </li>
       ))}
     </ol>

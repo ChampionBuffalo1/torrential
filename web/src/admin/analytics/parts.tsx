@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { ApiError } from "../../api";
-import { Link } from "../../router";
+import { Link, titlePath } from "../../router";
 import { ACTIONS, actionFailed, loadFailed, plays as playCount, STATE_FILTER_LABEL, stateTab, TITLES } from "./words";
 import { type PlayKind } from "./ranges";
 
@@ -256,6 +256,27 @@ export function Problem({
       {(doing ? actionFailed : loadFailed)(what, problem.message)}
       {problem.hint && <span className="text-pencil"> {problem.hint}</span>}
     </p>
+  );
+}
+
+/** Links its content to the title's page. A link play or a private session has no page, so it stays plain. */
+export function TitleLink({
+  title,
+  decorative = false,
+  className = "",
+  children,
+}: {
+  title: string | null | undefined;
+  /** For artwork beside a link with the title's name: clickable, but skipped by Tab and screen readers. */
+  decorative?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  if (!title) return <span className={className}>{children}</span>;
+  return (
+    <Link href={titlePath(title)} className={className} {...(decorative ? { tabIndex: -1, "aria-hidden": true } : {})}>
+      {children}
+    </Link>
   );
 }
 

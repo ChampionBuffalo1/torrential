@@ -1,6 +1,6 @@
 import type { ApiError, LiveStream } from "../../api";
 import { Button } from "../../ui/Button";
-import { Bar, CELL, Problem, RowTable, type TableColumn } from "./parts";
+import { Bar, CELL, Problem, RowTable, TitleLink, type TableColumn } from "./parts";
 import { ACTIONS, COLUMNS, stateMark, streamText, watchedLine } from "./words";
 
 const LIVE_COLUMNS: TableColumn[] = [
@@ -30,7 +30,12 @@ export function StreamRow({ stream }: { stream: LiveStream }) {
       <td
         className={`${CELL.live} wrap-anywhere text-[14px] leading-[1.45] max-sm:col-start-1 max-sm:col-end-3 max-sm:row-start-1 max-sm:min-w-0 max-sm:overflow-hidden max-sm:pr-3 max-sm:text-[15px] max-sm:text-ellipsis max-sm:whitespace-nowrap max-[389px]:overflow-visible! max-[389px]:whitespace-normal!`}
       >
-        <span className="text-ink max-sm:font-medium">{title}</span>
+        <TitleLink
+          title={stream.what?.title}
+          className={`text-ink max-sm:font-medium ${stream.what?.title ? "hover:underline" : ""}`}
+        >
+          {title}
+        </TitleLink>
         {detail !== null && (
           <>
             {" "}
