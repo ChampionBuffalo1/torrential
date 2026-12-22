@@ -2,12 +2,12 @@ import { playingPath } from "../../router";
 import { Skeleton } from "../../ui/Skeleton";
 import { SectionHeading } from "./parts";
 import { LiveProblem, StreamTable } from "./StreamRow";
-import { useLive } from "./useLive";
+import type { Live } from "./useLive";
 import { NO_STREAMS_MATCH, SEE_MORE_LIVE, TABLES, TITLES } from "./words";
 
 /** The overview's five busiest live streams. */
-export function PlayingNow() {
-  const { streams, problem, again } = useLive();
+export function PlayingNow({ live }: { live: Live }) {
+  const { streams, problem, again } = live;
   const more =
     streams !== null && streams.length > 5
       ? { kind: "link" as const, href: playingPath(), label: SEE_MORE_LIVE }

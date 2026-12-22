@@ -1,11 +1,11 @@
 import { Fragment } from "react";
-import { live, sessions, watching } from "../../api";
+import { sessions, watching } from "../../api";
 import { useAnswer } from "../../lib/useLatest";
 import { Button } from "../../ui/Button";
 import { Skeleton } from "../../ui/Skeleton";
 import type { LiveStream } from "../../wire";
 import { Problem } from "./parts";
-import { usePolled } from "./usePolled";
+import type { Live } from "./useLive";
 import { useSignOuts } from "./useSignOut";
 import { ACTIONS, liveLine, screensSignedIn, watchedToday, watchingHeading } from "./words";
 
@@ -30,19 +30,18 @@ function Loading() {
   );
 }
 
-export function Now() {
+export function Now({ live }: { live: Live }) {
   const signOuts = useSignOuts();
-  const liveAnswer = usePolled((signal) => live(signal), []);
   const sessionsAnswer = useAnswer((signal) => sessions(null, signal), [], signOuts);
   const watchAnswer = useAnswer((signal) => watching("24h", signal), []);
 
-  const streams = liveAnswer.value?.streams ?? null;
+  const { streams } = live;
   if (streams === null) {
-    if (liveAnswer.problem === null) return <Loading />;
+    if (live.problem === null) return <Loading />;
     return (
       <div id="now" className="flex flex-col items-start gap-3">
-        <Problem problem={liveAnswer.problem} what="who is watching" />
-        <Button onClick={liveAnswer.again}>{ACTIONS.tryAgain}</Button>
+        <Problem problem={live.problem} what="who is watching" />
+        <Button onClick={live.again}>{ACTIONS.tryAgain}</Button>
       </div>
     );
   }
