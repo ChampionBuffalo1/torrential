@@ -1,13 +1,6 @@
-import { StrictMode, useEffect, useLayoutEffect, useRef } from "react";
+import { lazy, StrictMode, Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { AnalyticsPage } from "./admin/analytics/AnalyticsPage";
-import { PlayedPage } from "./admin/analytics/PlayedPage";
-import { PlayingPage } from "./admin/analytics/PlayingPage";
-import { ScreensPage } from "./admin/analytics/ScreensPage";
-import { PeoplePage } from "./admin/PeoplePage";
 import { CastBar } from "./cast/CastBar";
-import { DownloadsPage } from "./downloads/DownloadsPage";
-import { ExplorePage } from "./explore/ExplorePage";
 import { Home } from "./home/Home";
 import "./index.css";
 import { loadAccount, useAccount, useUser } from "./lib/account";
@@ -16,13 +9,23 @@ import { loadCatalog, retryCatalog, useCatalog } from "./lib/catalog";
 import { useJobs } from "./lib/jobs";
 import { useRemote } from "./lib/remote";
 import { isTv } from "./lib/tv";
-import { Player, playerKey } from "./player/Player";
-import { TitlePlayer } from "./player/TitlePlayer";
+import { playerKey } from "./player/links";
 import { homePath, Link, navigate, useRoute } from "./router";
-import { SearchPage } from "./search/SearchPage";
-import { TitlePage } from "./titles/TitlePage";
 import { Button } from "./ui/Button";
 import { ChoosePassword } from "./ui/PasswordForm";
+import { Spinner } from "./ui/Spinner";
+
+const AnalyticsPage = lazy(() => import("./admin/analytics/AnalyticsPage").then((m) => ({ default: m.AnalyticsPage })));
+const PlayedPage = lazy(() => import("./admin/analytics/PlayedPage").then((m) => ({ default: m.PlayedPage })));
+const PlayingPage = lazy(() => import("./admin/analytics/PlayingPage").then((m) => ({ default: m.PlayingPage })));
+const ScreensPage = lazy(() => import("./admin/analytics/ScreensPage").then((m) => ({ default: m.ScreensPage })));
+const PeoplePage = lazy(() => import("./admin/PeoplePage").then((m) => ({ default: m.PeoplePage })));
+const DownloadsPage = lazy(() => import("./downloads/DownloadsPage").then((m) => ({ default: m.DownloadsPage })));
+const ExplorePage = lazy(() => import("./explore/ExplorePage").then((m) => ({ default: m.ExplorePage })));
+const Player = lazy(() => import("./player/Player").then((m) => ({ default: m.Player })));
+const TitlePlayer = lazy(() => import("./player/TitlePlayer").then((m) => ({ default: m.TitlePlayer })));
+const SearchPage = lazy(() => import("./search/SearchPage").then((m) => ({ default: m.SearchPage })));
+const TitlePage = lazy(() => import("./titles/TitlePage").then((m) => ({ default: m.TitlePage })));
 
 /** Takes a viewer from an admin's page to search before the page draws. */
 function Away() {
@@ -104,7 +107,15 @@ function Signed() {
       if (account.user.must_change) return <ChoosePassword />;
       return (
         <>
-          <App />
+          <Suspense
+            fallback={
+              <main className="shell flex min-h-dvh items-center justify-center">
+                <Spinner />
+              </main>
+            }
+          >
+            <App />
+          </Suspense>
           {account.features.cast && <CastBar />}
         </>
       );

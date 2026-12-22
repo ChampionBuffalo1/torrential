@@ -20,6 +20,7 @@ import { forgetPosition, position, savePosition } from "../lib/storage";
 import { goBack, homePath, Link, navigate, watchPath } from "../router";
 import { Button } from "../ui/Button";
 import { WORTH_SAVING } from "../wire";
+import { linkTarget, rememberLink } from "./links";
 import {
   FfmpegReadout,
   PlayingReadout,
@@ -38,14 +39,6 @@ import { useSession } from "./session";
 
 const INFOHASH = /^[0-9a-f]{40}$/;
 const SUBTITLE_FILE = /\.(srt|ass|ssa|vtt|sub|idx)$/i;
-
-/** The link each download ID in the address bar stands for. Kept in memory only. */
-const linkOf = new Map<string, string>();
-
-/** Stays the same when a link in the address bar gives way to its download ID, so the play goes on. */
-export function playerKey(ref: string, file: number | null): string {
-  return `${linkOf.get(ref) ?? ref}:${file}`;
-}
 
 interface Props {
   /** A release or download ID, magnet link, infohash, or .torrent URL. */
@@ -75,7 +68,7 @@ function useListing(target: string | null, attempt: number): Listing {
 
 /** The player page: finds the torrent's files, asks which video when it holds several, then plays. */
 export function Player({ target: ref, file, choose }: Props) {
-  const target = linkOf.get(ref) ?? ref;
+  const target = linkTarget(ref);
   const link = useMemo(() => parseLink(target), [target]);
   const [attempt, setAttempt] = useState(0);
   const listing = useListing(file === null ? target : null, attempt);
@@ -335,7 +328,7 @@ function TorrentPlayer({ shown, target, link, file, onBack }: TorrentPlayerProps
   // The download's ID takes the link's place in the address bar, so the link stays in no history entry.
   useEffect(() => {
     if (!play || !link || play.id === shown) return;
-    linkOf.set(play.id, target);
+    rememberLink(play.id, target);
     navigate(watchPath(play.id, file ?? undefined), { replace: true });
   }, [play, link, shown, target, file]);
 
