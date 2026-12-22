@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Release } from "../api";
-import { readable, seedCount, seedSources } from "./release";
+import type { Release, SearchResult } from "../api";
+import { languageChosen, readable, seedCount, seedSources } from "./release";
 
 describe("readable", () => {
   test("a scene name reads as its title over its tags", () => {
@@ -68,5 +68,29 @@ describe("seeds", () => {
     expect(seedSources(release({ live: { from: "trackers", seeders: 1, leechers: 0 } }))).toBe(
       "1 live from its trackers\n1105 by kickasstorrents\n1 by apibay",
     );
+  });
+});
+
+describe("languageChosen", () => {
+  const result = (query: unknown): SearchResult => ({
+    query,
+    releases: [],
+    total: 0,
+    hidden_adult: 0,
+    sources: [],
+    elapsed_ms: 0,
+  });
+
+  test("a language preference is reported when set", () => {
+    expect(languageChosen(result({ profile: { preferences: { language: "ml" } } }))).toBe(true);
+  });
+
+  test("no language preference is reported when unset", () => {
+    expect(languageChosen(result({ profile: { preferences: {} } }))).toBe(false);
+    expect(languageChosen(result({}))).toBe(false);
+  });
+
+  test("a null result has no language preference", () => {
+    expect(languageChosen(null)).toBe(false);
   });
 });

@@ -620,6 +620,9 @@ fn fitted(
     }
     let reading = wanted.fit(&c.release.name)?;
     if let Some(item) = &c.item {
+        if wanted.year.is_some_and(|year| year > LAST_LAPSED) {
+            c.release.flags.remove(&Flag::PublicDomain);
+        }
         let public = c.release.flags.contains(&Flag::PublicDomain);
         if !public && archive_org == ArchiveOrg::Off {
             return None;
@@ -703,6 +706,8 @@ fn set_saturation(c: &mut Candidate, buckets: &SaturationBuckets, remember: bool
     title.saturation = saturation;
 }
 
+/// US works published up to 1989 could lapse into the public domain for lack of a copyright notice, and newer ones do not.
+const LAST_LAPSED: u16 = 1989;
 /// Words in an archive.org item's name that say it is about the title, not the title.
 const ABOUT: [&[&str]; 9] = [
     &["interview"],

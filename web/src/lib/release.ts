@@ -1,4 +1,4 @@
-import type { Release, Resolution } from "../api";
+import type { Release, Resolution, SearchResult } from "../api";
 import { bytes } from "./format";
 import { languageName } from "./language";
 
@@ -44,6 +44,17 @@ export function spokenIn({ spoken }: Pick<Release, "spoken">): string | null {
   const names = spoken.languages.map(languageName);
   if (names.length === 0) return "Several languages";
   return names.join(", ") + (spoken.several && names.length === 1 ? " and more" : "");
+}
+
+export function languageChosen(result: SearchResult | null): boolean {
+  const query = result?.query;
+  if (typeof query !== "object" || query === null) return false;
+  const profile = (query as { profile?: unknown }).profile;
+  if (typeof profile !== "object" || profile === null) return false;
+  const preferences = (profile as { preferences?: unknown }).preferences;
+  if (typeof preferences !== "object" || preferences === null) return false;
+  const language = (preferences as { language?: unknown }).language;
+  return typeof language === "string" && language.length > 0;
 }
 
 /** What tells one source of a title from another in a few words: `Malayalam · 1080p`, or its size when its name says neither. */

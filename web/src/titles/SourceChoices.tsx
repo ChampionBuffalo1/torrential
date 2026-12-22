@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { Release } from "../api";
 import { bytes, count, list, sentence } from "../lib/format";
-import { RESOLUTIONS, spokenIn } from "../lib/release";
+import { languageChosen, readable, RESOLUTIONS, spokenIn } from "../lib/release";
 import type { SearchState } from "../search/useSearch";
 import { Spinner } from "../ui/Spinner";
 import { skipText } from "./words";
@@ -27,6 +27,7 @@ interface Props {
 /** A film's or an episode's sources as a list to choose from, in a panel that is open. Focus starts on the one that plays. */
 export function SourceChoices({ state, current, playing, switching, onChoose }: Props) {
   const releases = choices(state, current, playing);
+  const preferred = languageChosen(state.kind === "searching" || state.kind === "done" ? state.result : null);
   const first = useRef<HTMLButtonElement>(null);
   const some = releases.length > 0;
   useEffect(() => {
@@ -46,7 +47,7 @@ export function SourceChoices({ state, current, playing, switching, onChoose }: 
               onClick={() => onChoose(release)}
               className="flex w-full items-start gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-white/10 focus-visible:bg-white/10 aria-current:bg-white/10 pointer-coarse:py-3"
             >
-              <Choice release={release} playing={playing.includes(release.id)} />
+              <Choice release={release} playing={playing.includes(release.id)} languageChosen={preferred} />
               {release.id === switching && <Spinner className="mt-0.5 size-4 shrink-0 text-soft" />}
             </button>
           </li>
@@ -62,9 +63,11 @@ export function SourceChoices({ state, current, playing, switching, onChoose }: 
   );
 }
 
-function Choice({ release, playing }: { release: Release; playing: boolean }) {
+function Choice({ release, playing, languageChosen }: { release: Release; playing: boolean; languageChosen: boolean }) {
   const { quality, size, seeders, failed } = release;
   const spoken = spokenIn(release);
+  const unstated = !spoken && languageChosen && release.spoken != null;
+  const shown = spoken ?? (unstated ? "Language not stated" : null);
   const picture = [
     quality.resolution && RESOLUTIONS[quality.resolution],
     quality.hdr && "HDR",
@@ -82,7 +85,8 @@ function Choice({ release, playing }: { release: Release; playing: boolean }) {
         {spoken}
         {spoken && picture.length > 0 && " · "}
         {picture.join(" · ")}
-        {!spoken && <span className="font-normal text-soft">{picture.length > 0 && " · "}Language not stated</span>}
+        {unstated && <span className="font-normal text-soft">{picture.length > 0 && " · "}Language not stated</span>}
+        {!shown && picture.length === 0 && readable(release.name).title}
       </div>
       <div className="text-xs text-pretty text-soft tabular-nums">{facts.join(" · ")}</div>
       <div className="truncate text-xs text-pencil" title={release.name}>

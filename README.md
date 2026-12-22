@@ -222,7 +222,7 @@ cast:
 | `ffmpeg.fetch` | `false` | `false` stops the engine from downloading ffmpeg when none is installed and a file needs converting. Default: `true`. |
 | `sources.disabled` | `[nyaa, apibay]` | Sources that are never searched. Built-in names: `archive.org`, `knaben`, `apibay`, `nyaa`. A Torznab indexer's or a Prowlarr tracker's name works too. Default: none. |
 | `sources.live_checks` | `5` | How many top results get their seed count checked live, with their trackers and the DHT. `0` ranks by the indexers' counts alone. Default: `5`. |
-| `sources.archive_org` | `last` | Where archive.org's uploads of a film that isn't in the public domain rank: `on` (alongside the torrents), `last` (after every other source) or `off`. Default: `last`. |
+| `sources.archive_org` | `last` | Where archive.org's uploads of a film that isn't in the public domain rank: `on` (alongside the torrents), `last` (after every other source) or `off`. A public-domain licence is only believed for films up to 1989. Default: `last`. |
 | `sources.torznab[].name` | `prowlarr` | The indexer's name in results, in `torrential indexers`, and in `sources.disabled`. An indexer named like a built-in source, such as `knaben`, replaces that source. |
 | `sources.torznab[].url` | `http://localhost:9696/1/api` | The indexer's Torznab address, from Prowlarr, Jackett or any Torznab feed. `torrential indexers add` fills this in. |
 | `sources.torznab[].api_key` | `0123abcd…` | The indexer's API key, stored in this file. |

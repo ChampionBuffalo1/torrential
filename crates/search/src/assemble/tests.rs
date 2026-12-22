@@ -2189,6 +2189,41 @@ fn archive_org_items_still_count_when_a_titles_queries_both_return_them() {
     assert_eq!(names, ["Avengers Endgame (2019) 1080p BRRip x264 -YTS"]);
 }
 
+#[test]
+fn archive_org_public_domain_is_not_believed_for_films_after_1989() {
+    let yts = video(0xa6, "Avengers Endgame (2019) 1080p BRRip x264 -YTS", Some(822), 3 * GB);
+    let query = for_title(&endgame(), Profile::default());
+    let runs = [
+        fresh(&archive(), public(vec![item(0xa5, "Avengers Endgame 2019", &["opensource_movies"], Some(181))])),
+        fresh(&knaben(), vec![yts]),
+    ];
+    let (result, _, _) =
+        assemble(&query, Profile::default(), &Terms::parse(&query.text), &runs, 0, &Checks::off(), ArchiveOrg::Last)
+            .unwrap();
+    let yts_at =
+        result.releases.iter().position(|r| r.name == "Avengers Endgame (2019) 1080p BRRip x264 -YTS").unwrap();
+    let film = result.releases.iter().find(|r| r.name == "Avengers Endgame 2019").unwrap();
+    assert!(result.releases.iter().position(|r| r.id == film.id).unwrap() > yts_at);
+    assert_eq!(
+        film.demoted.as_ref().map(|d| (d.why.as_str(), d.rejected)),
+        Some(("archive.org: not in the public domain, so it ranks after the torrents", false))
+    );
+    assert!(!film.flags.contains(&Flag::PublicDomain));
+
+    let wanted = night(Namesakes::Leading, 1968);
+    let query = for_title(&wanted, Profile::default());
+    let runs = [fresh(
+        &archive(),
+        public(vec![item(0xb5, "Night of the Living Dead (1968)", &["opensource_movies"], Some(96))]),
+    )];
+    let (result, _, _) =
+        assemble(&query, Profile::default(), &Terms::parse(&query.text), &runs, 0, &Checks::off(), ArchiveOrg::Last)
+            .unwrap();
+    let film = result.releases.iter().find(|r| r.name == "Night of the Living Dead (1968)").unwrap();
+    assert_eq!(film.demoted, None);
+    assert!(film.flags.contains(&Flag::PublicDomain));
+}
+
 /// The releases a play tries, best first, for a film made in `language`, or several joined by a +, with names from real
 /// listings whose title is replaced. Each comes with its seeders, and `None` is archive.org's.
 fn in_play_order<'a>(language: &str, chosen: Option<&str>, releases: &[(&'a str, Option<u32>)]) -> Vec<&'a str> {
