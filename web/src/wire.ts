@@ -924,6 +924,88 @@ ref?: string, file?: number, subtitle?: number, start_at?: number, };
 
 export type Branding = { name: string | null, favicon: string | null, icon: string | null, };
 
+export type LiveState = "playing" | "buffering" | "paused";
+
+export type PlayedTitle = { title: string | null, name: string, detail: string | null, };
+
+export type LiveStream = { id: string,
+/**
+ * Null in incognito, and so are `what` and `screen`.
+ */
+person: string | null, what: PlayedTitle | null, state: LiveState,
+/**
+ * When it entered `state`.
+ */
+since: number, position: number,
+/**
+ * Null until the player knows.
+ */
+duration: number | null, screen: string | null, };
+
+export type LiveStreams = { streams: Array<LiveStream>, };
+
+export type WrongPasswords = { id: string, person: string, count: number, first: number, last: number,
+/**
+ * The address most of them came from.
+ */
+from: string | null,
+/**
+ * They came from more than one address.
+ */
+several: boolean,
+/**
+ * One of these addresses signed in as this person afterwards.
+ */
+got_in: boolean, };
+
+export type Alerts = { wrong_passwords: Array<WrongPasswords>, };
+
+export type DismissAlert = { id: string, };
+
+export type WatchReport = { "tracking": "off" } | { "tracking": "on",
+/**
+ * Hours for 24h, days for 7d and 30d, weeks for 90d. Oldest first, zeros included.
+ */
+buckets: Array<{ start: number, hours: number, }>, hours: number,
+/**
+ * Percent against the same span before it, or null when that span has none.
+ */
+change: number | null,
+/**
+ * Hours since local midnight, whatever the range.
+ */
+today: number, top: Array<{ title: string | null, kind: "film" | "series", name: string, hours: number, people: number, }>, };
+
+export type FailedWhy = "no_source" | "no_peers" | "disk_full" | "network" | "other";
+
+export type PlayEnd = { "how": "finished" } | { "how": "stopped" } | { "how": "failed", why: FailedWhy, };
+
+export type PlayRow = { id: string, person: string, what: PlayedTitle, screen: string | null, started_at: number, watched: number, position: number, duration: number | null,
+/**
+ * How many times it stopped to buffer after it started.
+ */
+stalls: number, end: PlayEnd, };
+
+export type PlayPage = { plays: Array<PlayRow>,
+/**
+ * Pass back as `cursor` for the next page. Null at the end. Opaque.
+ */
+next: string | null, totals: { plays: number, people: number, days: Array<{ start: number, plays: number, }>, } | null, };
+
+export type PlayBeat = {
+/**
+ * A `VideoRef` such as `tt11280740:2:5`, or the infohash of a link play.
+ */
+video: string,
+/**
+ * A word the tab made up for the video it plays.
+ */
+tab: string, state: LiveState | "closed", position: number, duration: number | null,
+/**
+ * The incognito session that plays it.
+ */
+incognito: string | null, };
+
 /** Hex digits every screen shows of an ID. */
 export const SHORT_ID = 6;
 

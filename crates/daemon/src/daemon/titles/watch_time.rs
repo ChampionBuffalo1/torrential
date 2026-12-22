@@ -97,11 +97,11 @@ impl WatchTime {
         let Some(last) = unsaved.last.insert((user.clone(), screen.clone()), Beat { at, position, playing }) else {
             return;
         };
-        let (wall, moved) = (at - last.at, position - last.position);
-        if last.playing && playing && moved > 0.0 && moved <= 2.5 * wall {
+        let seconds = watched_between(last.at, last.position, last.playing, at, position, playing);
+        if seconds > 0.0 {
             let hour = (at / 3600.0).floor() as i64 * 3600;
             let counted = &mut unsaved.seconds.entry((user.clone(), hour, video)).or_insert((kind, 0.0)).1;
-            *counted += wall.min(2.0 * SAVE_EVERY.as_secs_f64());
+            *counted += seconds;
         }
     }
 
@@ -206,6 +206,25 @@ impl WatchTime {
                 |r| r.get(0),
             )
             .map_err(|e| sql_error(&self.path, e))
+    }
+}
+
+/// The seconds between two beats that count as watching: both must play and the video must move
+/// forward by more than nothing and at most 2.5 times the time between them, up to twice
+/// `SAVE_EVERY`. So pauses, buffering, seeks and a tab that slept count nothing.
+pub(super) fn watched_between(
+    last_at: f64,
+    last_position: f64,
+    last_playing: bool,
+    at: f64,
+    position: f64,
+    playing: bool,
+) -> f64 {
+    let (wall, moved) = (at - last_at, position - last_position);
+    if last_playing && playing && moved > 0.0 && moved <= 2.5 * wall {
+        wall.min(2.0 * SAVE_EVERY.as_secs_f64())
+    } else {
+        0.0
     }
 }
 

@@ -7,6 +7,7 @@ mod screen;
 #[cfg(test)]
 mod tests;
 pub(crate) mod turnstile;
+pub(crate) mod wrong_passwords;
 
 pub(crate) use limits::Tries;
 pub(crate) use screen::screen;
@@ -154,6 +155,7 @@ pub(crate) struct Accounts {
     hashing: Arc<Semaphore>,
     /// Counts ended sessions, so a connection can end once its session does.
     ended: watch::Sender<u64>,
+    wrong_passwords: Arc<wrong_passwords::WrongPasswords>,
 }
 
 impl Accounts {
@@ -164,7 +166,12 @@ impl Accounts {
             limits: Mutex::default(),
             hashing: Arc::new(Semaphore::new(HASHES)),
             ended: watch::Sender::new(0),
+            wrong_passwords: Arc::new(wrong_passwords::WrongPasswords::open(db)?),
         })
+    }
+
+    pub(crate) fn wrong_passwords(&self) -> Arc<wrong_passwords::WrongPasswords> {
+        self.wrong_passwords.clone()
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -329,7 +336,12 @@ impl Accounts {
                 params![hash, now, must_change, id],
             )
             .map_err(|e| self.fail(e))?;
-        if changed == 0 { Err(gone()) } else { Ok(()) }
+        if changed == 0 {
+            Err(gone())
+        } else {
+            self.wrong_passwords.clear(id);
+            Ok(())
+        }
     }
 
     /// Keeps the password the admin set for `id`, so they are not asked to choose their own.
@@ -470,6 +482,7 @@ impl Accounts {
             Some((user, _)) if right => user,
             _ => {
                 metrics::auth_event(AuthEvent::BadLogin);
+                self.wrong_passwords.wrong(stored.as_ref().map(|(user, _)| &user.id), from, now);
                 let reason = if stored.is_some() { "wrong password" } else { "no such user" };
                 log(&format!("refused a sign-in for {name:?} from {from}: {reason}"));
                 if let Some(wait) = self.limits().wrong(name, now) {
@@ -487,6 +500,7 @@ impl Accounts {
                 .map_err(|e| self.fail(e))?;
         }
         let opened = self.start(&user, remember, agent, from, now)?;
+        self.wrong_passwords.got_in(&user.id, from, now);
         metrics::auth_event(AuthEvent::LoginOk);
         Ok(opened)
     }
