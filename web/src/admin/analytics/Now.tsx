@@ -51,7 +51,7 @@ export function Now({ live }: { live: Live }) {
   const signedIn = sessionsAnswer.value?.sessions.length ?? null;
   const watch = watchAnswer.value;
 
-  const parts = [liveLine(buffering, paused)];
+  const parts = streams.length > 0 ? [liveLine(buffering, paused)] : [];
   if (signedIn !== null) parts.push(screensSignedIn(signedIn));
   if (watch?.tracking === "on") parts.push(watchedToday(watch.today));
 
@@ -63,7 +63,7 @@ export function Now({ live }: { live: Live }) {
       >
         {watchingHeading(peopleWatching(streams))}
       </h1>
-      <p className="mt-2.5 mb-0 flex flex-wrap gap-x-2 gap-y-0.5 text-sm leading-[1.45] tabular-nums text-soft max-sm:block">
+      <p className="mt-2.5 mb-0 flex min-h-[1.45em] flex-wrap gap-x-2 gap-y-0.5 text-sm leading-[1.45] tabular-nums text-soft max-sm:block">
         {parts.map((part, at) => (
           <Fragment key={part}>
             {at > 0 && (

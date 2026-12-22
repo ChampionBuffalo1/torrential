@@ -30,7 +30,7 @@ export function Chart({ range, report }: { range: AnalyticsRange; report: WatchD
   const active = raw !== null && raw < buckets.length ? raw : null;
   const current = active === null ? null : (buckets[active] ?? null);
   const title = chartAria(report.hours, report.change, range);
-  const pad = range === "24h" || range === "30d" ? "px-[1.5px]" : "px-[5px]";
+  const pad = range === "24h" || range === "30d" ? "px-[1.5px] sm:px-1" : "px-1";
   const tv = isTv();
   const big = current === null ? hoursTime(report.hours) : hoursTime(current.hours);
   const small =
@@ -96,7 +96,7 @@ export function Chart({ range, report }: { range: AnalyticsRange; report: WatchD
                 >
                   <span
                     aria-hidden="true"
-                    className={`w-full max-w-[28px] rounded-t-[4px] bg-action ${dim}`}
+                    className={`w-full rounded-t-[4px] bg-action ${dim}`}
                     style={{ height: `${(bucket.hours / limit) * 100}%` }}
                   />
                 </span>

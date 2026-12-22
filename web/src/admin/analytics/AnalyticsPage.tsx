@@ -26,9 +26,7 @@ export function AnalyticsPage({ range, plays }: { range: AnalyticsRange; plays: 
         <section aria-labelledby="now" className="pt-9 max-sm:pt-6">
           <Now live={live} />
         </section>
-        <section id="look" aria-labelledby="look-h">
-          <NeedsALook />
-        </section>
+        <NeedsALook />
         <section aria-labelledby="playing-h">
           <PlayingNow live={live} />
         </section>

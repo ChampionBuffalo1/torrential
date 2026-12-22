@@ -5,28 +5,8 @@ import type { WrongPasswords } from "../../wire";
 import { ResetDialog } from "../ResetPassword";
 import { useChange } from "../../ui/Actions";
 import { Button } from "../../ui/Button";
-import { Skeleton } from "../../ui/Skeleton";
 import { Problem, SectionHeading } from "./parts";
-import { ACTIONS, alertDetail, alertTitle, NOTHING_UNUSUAL, resetPasswordAction, TITLES } from "./words";
-
-function CheckMark() {
-  return (
-    <svg
-      aria-hidden="true"
-      width="18"
-      height="18"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.8}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="size-[18px] flex-none text-action"
-    >
-      <path d="M3 8.5 6.3 11.7 13 4.8" />
-    </svg>
-  );
-}
+import { ACTIONS, alertDetail, alertTitle, resetPasswordAction, TITLES } from "./words";
 
 function WarningMark() {
   return (
@@ -93,6 +73,7 @@ function AlertRow({
   );
 }
 
+/** The wrong-password alerts, or nothing at all while there are none. */
 export function NeedsALook() {
   const [reload, setReload] = useState(0);
   const { value, problem } = useAnswer((signal) => alerts(signal), [], reload);
@@ -107,51 +88,36 @@ export function NeedsALook() {
       hide(id);
     });
 
-  const list = value?.wrong_passwords.filter((alert) => !hidden.has(alert.id)) ?? null;
+  const list = value?.wrong_passwords.filter((alert) => !hidden.has(alert.id)) ?? [];
+  const failed = problem !== null && value === null;
 
   return (
     <>
-      <SectionHeading id="look-h" title={TITLES.needsALook} />
-      {problem !== null && value === null ? (
-        <div className="flex flex-wrap items-center gap-4 border-t border-white/[0.08] py-[13px]">
-          <Problem problem={problem} what="alerts" />
-          <Button onClick={() => setReload((count) => count + 1)}>{ACTIONS.tryAgain}</Button>
-        </div>
-      ) : list === null ? (
-        <div aria-hidden="true">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-white/[0.08] py-[13px]">
-            <div className="flex min-w-0 flex-[1_1_300px] gap-3">
-              <Skeleton className="mt-px size-[18px] flex-none rounded-full" />
-              <div className="min-w-0 flex-1">
-                <Skeleton className="h-5 w-72 max-w-full" />
-                <Skeleton className="hidden h-5 w-56 max-w-full max-sm:block" />
-              </div>
+      {(failed || list.length > 0) && (
+        <section id="look" aria-labelledby="look-h">
+          <SectionHeading id="look-h" title={TITLES.needsALook} />
+          {failed ? (
+            <div className="flex flex-wrap items-center gap-4 border-t border-white/[0.08] py-[13px]">
+              <Problem problem={problem} what="alerts" />
+              <Button onClick={() => setReload((count) => count + 1)}>{ACTIONS.tryAgain}</Button>
             </div>
-            <div className="ml-[30px] flex gap-1.5 max-sm:ml-0 max-sm:w-full">
-              <Skeleton className="h-[34px] w-44 rounded-lg max-sm:h-11 max-sm:flex-1" />
-              <Skeleton className="h-[34px] w-28 rounded-lg max-sm:h-11 max-sm:flex-1" />
-            </div>
-          </div>
-        </div>
-      ) : list.length === 0 ? (
-        <p className="m-0 flex items-center gap-3 border-t border-white/[0.08] py-[13px] text-sm leading-[1.45]">
-          <CheckMark />
-          <span className="text-ink">{NOTHING_UNUSUAL}</span>
-        </p>
-      ) : (
-        <>
-          {error !== null && <Problem problem={error} what="dismiss the alert" doing />}
-          {list.map((alert) => (
-            <AlertRow
-              key={alert.id}
-              alert={alert}
-              busy={busy}
-              onReset={() => setResetting(alert)}
-              onDismiss={() => dismiss(alert.id)}
-            />
-          ))}
-        </>
+          ) : (
+            <>
+              {error !== null && <Problem problem={error} what="dismiss the alert" doing />}
+              {list.map((alert) => (
+                <AlertRow
+                  key={alert.id}
+                  alert={alert}
+                  busy={busy}
+                  onReset={() => setResetting(alert)}
+                  onDismiss={() => dismiss(alert.id)}
+                />
+              ))}
+            </>
+          )}
+        </section>
       )}
+      {/* Outside the section: it still shows the new password once the last alert is gone. */}
       {resetting !== null && (
         <ResetDialog name={resetting.person} onClose={() => setResetting(null)} onDone={() => hide(resetting.id)} />
       )}
