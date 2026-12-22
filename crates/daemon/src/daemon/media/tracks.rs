@@ -13,6 +13,8 @@ pub struct Media {
     /// Seconds.
     pub duration: Option<f64>,
     pub container: String,
+    #[serde(skip)]
+    pub start: f64,
     pub video: Option<Video>,
     pub audio: Vec<Audio>,
     pub subtitles: Vec<Subtitle>,
@@ -107,6 +109,7 @@ struct Marked {
 #[serde(default)]
 struct Format {
     format_name: String,
+    start_time: Option<String>,
     duration: Option<String>,
 }
 
@@ -201,6 +204,7 @@ impl Media {
             .collect();
         let container = container(&probe.format.format_name, name, video.as_ref(), &audio);
         let direct = direct(&container, video.as_ref(), audio.first());
+        let start = probe.format.start_time.and_then(|t| t.parse::<f64>().ok()).filter(|t| t.is_finite());
         let duration = probe.format.duration.and_then(|d| d.parse::<f64>().ok()).filter(|d| *d > 0.0);
         let seconds = |time: &Option<String>| time.as_deref().and_then(|time| time.parse::<f64>().ok());
         let mut chapters: Vec<Chapter> = probe
@@ -212,7 +216,17 @@ impl Media {
             .filter(|chapter| chapter.end > chapter.start)
             .collect();
         chapters.sort_by(|a, b| a.start.total_cmp(&b.start));
-        Ok(Media { duration, container, video, audio, subtitles, direct, ffmpeg: Readiness::Ready, chapters })
+        Ok(Media {
+            duration,
+            container,
+            start: start.unwrap_or(0.0),
+            video,
+            audio,
+            subtitles,
+            direct,
+            ffmpeg: Readiness::Ready,
+            chapters,
+        })
     }
 
     /// What the file's name and header say when ffprobe is not installed.
@@ -223,6 +237,7 @@ impl Media {
         Media {
             duration,
             container,
+            start: 0.0,
             video: None,
             audio: Vec::new(),
             subtitles: Vec::new(),

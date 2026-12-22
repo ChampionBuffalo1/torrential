@@ -137,6 +137,10 @@ pub const HLS_PLAY_OPEN_TOTAL: &str = "torrential_hls_play_open_total";
 pub const HLS_PLAY_FAILURES_TOTAL: &str = "torrential_hls_play_failures_total";
 pub const MEDIA_PROBE_DURATION_SECONDS: &str = "torrential_media_probe_duration_seconds";
 pub const HLS_PICTURE_TOTAL: &str = "torrential_hls_picture_total";
+pub const KEYFRAME_SCANS_TOTAL: &str = "torrential_keyframe_scans_total";
+pub const KEYFRAME_SCAN_DURATION_SECONDS: &str = "torrential_keyframe_scan_duration_seconds";
+pub const KEYFRAME_SCAN_QUEUE_SECONDS: &str = "torrential_keyframe_scan_queue_seconds";
+pub const KEYFRAME_SCAN_UNTIMED_TOTAL: &str = "torrential_keyframe_scan_untimed_total";
 pub const THUMBNAIL_REQUESTS_TOTAL: &str = "torrential_thumbnail_requests_total";
 pub const SUBTITLE_CONVERSION_DURATION_SECONDS: &str = "torrential_subtitle_conversion_duration_seconds";
 pub const PLAYER_PROBLEMS_TOTAL: &str = "torrential_player_problems_total";
@@ -158,6 +162,7 @@ const STREAM_LEAD_BUCKETS: &[f64] =
     &[0.0, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0, 300.0, 600.0];
 const STREAM_WAIT_BUCKETS: &[f64] = &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0];
 const HLS_RUN_BUCKETS: &[f64] = &[0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0];
+const SCAN_BUCKETS: &[f64] = &[0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0];
 const HLS_START_BUCKETS: &[f64] = &[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 15.0, 20.0, 30.0, 60.0];
 const HTTP_BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0];
 const BYTES_BUCKETS: &[f64] = &[1024.0, 4096.0, 16384.0, 65536.0, 262144.0, 524288.0, 1048576.0, 4194304.0, 8388608.0];
@@ -1073,6 +1078,34 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "HLS picture choices by picture and reason.",
         labels: &["picture", "reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: KEYFRAME_SCANS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Keyframe scans with ffprobe, and scans answered from the cache, by outcome.",
+        labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: KEYFRAME_SCAN_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Keyframe scan durations in seconds.",
+        labels: &["outcome"],
+        buckets: SCAN_BUCKETS,
+    },
+    Metric {
+        name: KEYFRAME_SCAN_QUEUE_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time a keyframe scan waited for the one before it, in seconds.",
+        labels: &[],
+        buckets: SCAN_BUCKETS,
+    },
+    Metric {
+        name: KEYFRAME_SCAN_UNTIMED_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Keyframes a scan dropped because they had no usable time.",
+        labels: &[],
         buckets: &[],
     },
     Metric {
@@ -3648,6 +3681,7 @@ pub enum HlsPlayOpenOutcome {
     InvalidDuration,
     TooLong,
     KeyframeError,
+    KeyframesNotReady,
     CapacityBusy,
     Ended,
     Other,
@@ -3663,6 +3697,7 @@ impl HlsPlayOpenOutcome {
             Self::InvalidDuration => "invalid_duration",
             Self::TooLong => "too_long",
             Self::KeyframeError => "keyframe_error",
+            Self::KeyframesNotReady => "keyframes_not_ready",
             Self::CapacityBusy => "capacity_busy",
             Self::Ended => "ended",
             Self::Other => "other",
@@ -3727,6 +3762,7 @@ impl MediaProbeOutcome {
 pub enum HlsPicture {
     Copy,
     H264,
+    Refused,
 }
 
 impl HlsPicture {
@@ -3734,6 +3770,7 @@ impl HlsPicture {
         match self {
             Self::Copy => "copy",
             Self::H264 => "h264",
+            Self::Refused => "refused",
         }
     }
 }
@@ -3743,8 +3780,11 @@ pub enum HlsPictureReason {
     BrowserH264,
     IdleH264,
     KeyframesIndex,
+    KeyframesScanned,
     GapWide,
     NoIndex,
+    NotDownloaded,
+    ScanRunning,
     KeyframeTimeout,
 }
 
@@ -3754,9 +3794,35 @@ impl HlsPictureReason {
             Self::BrowserH264 => "browser_h264",
             Self::IdleH264 => "idle_h264",
             Self::KeyframesIndex => "keyframes_index",
+            Self::KeyframesScanned => "keyframes_scanned",
             Self::GapWide => "gap_wide",
             Self::NoIndex => "no_index",
+            Self::NotDownloaded => "not_downloaded",
+            Self::ScanRunning => "scan_running",
             Self::KeyframeTimeout => "keyframe_timeout",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyframeScanOutcome {
+    Ok,
+    CacheHit,
+    NoKeyframes,
+    Backwards,
+    Failed,
+    Timeout,
+}
+
+impl KeyframeScanOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::CacheHit => "cache_hit",
+            Self::NoKeyframes => "no_keyframes",
+            Self::Backwards => "backwards",
+            Self::Failed => "failed",
+            Self::Timeout => "timeout",
         }
     }
 }
@@ -3951,6 +4017,22 @@ pub fn hls_picture(picture: HlsPicture, reason: HlsPictureReason) {
         "reason" => reason.as_str()
     )
     .increment(1);
+}
+
+pub fn keyframe_scan(outcome: KeyframeScanOutcome) {
+    metrics::counter!(KEYFRAME_SCANS_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn keyframe_scan_duration(outcome: KeyframeScanOutcome, secs: f64) {
+    metrics::histogram!(KEYFRAME_SCAN_DURATION_SECONDS, "outcome" => outcome.as_str()).record(secs);
+}
+
+pub fn keyframe_scan_queue(secs: f64) {
+    metrics::histogram!(KEYFRAME_SCAN_QUEUE_SECONDS).record(secs);
+}
+
+pub fn keyframe_scan_untimed(count: u64) {
+    metrics::counter!(KEYFRAME_SCAN_UNTIMED_TOTAL).increment(count);
 }
 
 pub fn thumbnail_request(outcome: ThumbnailOutcome) {

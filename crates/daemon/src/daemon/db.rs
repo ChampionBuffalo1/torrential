@@ -239,6 +239,17 @@ CREATE TABLE dismissed_alerts (
     at INTEGER NOT NULL
 ) STRICT;
 "#,
+    r#"
+CREATE TABLE keyframes (
+    job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    file INTEGER NOT NULL,
+    stream INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    times BLOB NOT NULL,
+    PRIMARY KEY (job, file)
+) STRICT;
+"#,
 ];
 
 /// How long a statement waits for another connection's lock before it fails.
