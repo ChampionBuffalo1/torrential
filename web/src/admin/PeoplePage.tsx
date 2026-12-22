@@ -294,17 +294,9 @@ export function PeoplePage() {
           </div>
           <Problem problem={problem} />
           {everyone && (
-            <>
-              <div className={CARD}>
-                <Table label="People" columns={columns} rows={users} keyOf={(person) => person.id} />
-              </div>
-              <p className="text-sm text-pretty text-pencil">
-                Each person keeps their own history.{" "}
-                {everyone.max === null
-                  ? "Downloads all go to one folder, with no limit."
-                  : `Downloads all go to one folder and count against the ${bytes(everyone.max)} shared limit.`}
-              </p>
-            </>
+            <div className={CARD}>
+              <Table label="People" columns={columns} rows={users} keyOf={(person) => person.id} />
+            </div>
           )}
         </section>
       </main>
