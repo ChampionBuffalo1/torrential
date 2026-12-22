@@ -19,6 +19,8 @@ export type Command =
   /** Seconds later. Negative is earlier. */
   | { kind: "subtitleDelay"; seconds: number }
   | { kind: "audio" }
+  /** The list of other sources to switch to. */
+  | { kind: "sources" }
   | { kind: "stats" }
   /** Opens or closes the list of episodes, or of the torrent's videos. */
   | { kind: "episodes" }
@@ -46,6 +48,7 @@ export const shortcuts = (episodes: boolean): { title: string; keys: Key[] }[] =
       { keys: "Page Up  Page Down", does: "Previous or next chapter" },
       { keys: "S", does: "Skip the intro, recap or credits" },
       { keys: "P  N", does: episodes ? "Previous or next episode" : "Previous or next video in the torrent" },
+      { keys: "O", does: "Switch to another source" },
     ],
   },
   {
@@ -82,6 +85,7 @@ const LETTERS: Record<string, Command | ((shift: boolean) => Command)> = {
   i: { kind: "stats" },
   e: { kind: "episodes" },
   s: { kind: "skip" },
+  o: { kind: "sources" },
   n: { kind: "file", direction: 1 },
   p: { kind: "file", direction: -1 },
   g: (shift) => ({ kind: "subtitleDelay", seconds: shift ? -0.5 : -0.1 }),

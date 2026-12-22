@@ -1,7 +1,7 @@
 //! Films and series: their details, pictures, and what to search for to find one.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use torrential_core::catalog::Country;
 use torrential_core::catalog::Episode;
@@ -10,7 +10,9 @@ use torrential_core::metrics::{
     self, CatalogBrowseOutcome, CatalogBrowseSort, CatalogValidation, TitleArtKind, TitleArtOutcome,
 };
 use torrential_core::title::normalized;
-use torrential_core::{Art, ArtKind, EpisodeInfo, Error, ErrorCode, Kind, Season, TitleCard, TitleDetails, TitleId};
+use torrential_core::{
+    Art, ArtKind, EpisodeInfo, Error, ErrorCode, Kind, Language, Season, TitleCard, TitleDetails, TitleId,
+};
 use torrential_search::catalog::{BrowseRequest, Catalog, CatalogConfig, ImageFormat, Picture};
 use url::Url;
 
@@ -33,6 +35,9 @@ pub trait CatalogPort: Send + Sync {
     /// The other names the releases of an anime go by, such as its romaji title. `None` for any
     /// other title, and when they cannot be looked up.
     fn anime<'a>(&'a self, details: &'a TitleDetails) -> BoxFuture<'a, Option<Vec<String>>>;
+    /// The languages a title was made in, looked up for at most `within`. Empty when they are not
+    /// known.
+    fn languages<'a>(&'a self, details: &'a TitleDetails, within: Duration) -> BoxFuture<'a, Vec<Language>>;
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>>;
     fn picture_address<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Option<Url>, Error>>;
     fn browse<'a>(&'a self, request: &'a BrowseRequest) -> BoxFuture<'a, Result<CatalogPage, Error>>;
@@ -73,6 +78,10 @@ impl CatalogPort for Live {
 
     fn anime<'a>(&'a self, details: &'a TitleDetails) -> BoxFuture<'a, Option<Vec<String>>> {
         Box::pin(self.0.anime(details))
+    }
+
+    fn languages<'a>(&'a self, details: &'a TitleDetails, within: Duration) -> BoxFuture<'a, Vec<Language>> {
+        Box::pin(self.0.languages(details, within))
     }
 
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {
@@ -408,6 +417,11 @@ impl CatalogPort for Fake {
         Box::pin(async { None })
     }
 
+    /// Every title it has is in English.
+    fn languages<'a>(&'a self, _: &'a TitleDetails, _: Duration) -> BoxFuture<'a, Vec<Language>> {
+        Box::pin(async { Language::of("English").into_iter().collect() })
+    }
+
     fn art<'a>(&'a self, id: &'a TitleId, kind: ArtKind) -> BoxFuture<'a, Result<Picture, Error>> {
         let found = self.find(id).and_then(|t| {
             has_picture(t, kind)
@@ -452,8 +466,6 @@ impl CatalogPort for Fake {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use torrential_core::title::{Namesakes, Wanted};
 
     use super::*;

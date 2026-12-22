@@ -1,14 +1,13 @@
 import { ArrowUpIcon, ClipboardDocumentCheckIcon, ClipboardDocumentIcon } from "@heroicons/react/16/solid";
 import { useEffect, useRef, useState } from "react";
-import type { Codec, Flag, Release, Resolution } from "../api";
+import type { Codec, Flag, Release } from "../api";
 import { age, bytes } from "../lib/format";
-import { isVideo, readable, type SeedKind, seedCount, seedSources } from "../lib/release";
+import { isVideo, readable, RESOLUTIONS, type SeedKind, seedCount, seedSources, spokenIn } from "../lib/release";
 import { isTv } from "../lib/tv";
 import { Link, watchPath } from "../router";
 import { Chip } from "../ui/Chip";
 import { SHORT_ID } from "../wire";
 
-export const RESOLUTIONS: Record<Resolution, string> = { sd: "SD", "720p": "720p", "1080p": "1080p", "2160p": "4K" };
 export const CODECS: Record<Codec, string> = { h264: "H.264", hevc: "HEVC", av1: "AV1" };
 const FLAGS: Record<Flag, { label: string; tone: "good" | "bad" | "plain"; title: string }> = {
   official: { label: "Official", tone: "good", title: "Published by the project that made it" },
@@ -95,6 +94,11 @@ export function ResultRow({ release, selected = false, copied = false, onPoint, 
           {release.mismatch && (
             <Chip tone="bad" title={`Ranked lower: ${release.mismatch}`}>
               Files differ
+            </Chip>
+          )}
+          {release.spoken && (
+            <Chip title="The languages of its audio, as its name says">
+              {spokenIn(release) ?? "Language not stated"}
             </Chip>
           )}
           {quality.resolution && <Chip>{RESOLUTIONS[quality.resolution]}</Chip>}

@@ -673,6 +673,8 @@ interface ProblemProps {
   children?: ReactNode;
   /** The command that fixes it, shown to copy. */
   fix?: string;
+  /** Opens the list of other sources, for a title that has them. */
+  onSources?: (() => void) | null;
   /** Another way out, under the fix. */
   note?: ReactNode;
   /** A button between Try again and the way back. */
@@ -691,6 +693,7 @@ export function Problem({
   fix,
   note,
   also,
+  onSources,
   onRetry,
   onBack,
   back = "Back to search",
@@ -717,6 +720,7 @@ export function Problem({
           Try again
         </Button>
         {also}
+        {onSources && <Button onClick={onSources}>Other sources</Button>}
         <Button onClick={onBack}>{back}</Button>
       </div>
     </div>

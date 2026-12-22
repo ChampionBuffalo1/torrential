@@ -372,10 +372,10 @@ function TorrentPlayer({ shown, target, link, file, onBack }: TorrentPlayerProps
 }
 
 /** A file of a torrent in the player: named by its release, moving through the torrent's videos, and keeping its place in this browser. */
-function TorrentPlayback(props: Omit<PlaybackProps, "shown">) {
+function TorrentPlayback(props: Omit<PlaybackProps, "shown" | "sources">) {
   const { play } = props;
   const shown = useMemo(() => torrentShown(play), [play]);
-  return <Playback {...props} shown={shown} />;
+  return <Playback {...props} shown={shown} sources={null} />;
 }
 
 function torrentShown(play: PlayInfo): Shown {
@@ -404,6 +404,10 @@ function torrentShown(play: PlayInfo): Shown {
     poster: null,
     overlay: null,
     replacing: false,
+    hears: [],
+    held: false,
+    cancel: null,
+    onStuck: null,
   };
 }
 

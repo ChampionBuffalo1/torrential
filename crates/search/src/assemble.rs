@@ -6,7 +6,7 @@ use torrential_core::error::Details;
 use torrential_core::title::{Namesakes, Span, Wanted};
 use torrential_core::{
     Arch, Demoted, Error, ErrorCode, Flag, InfoHash, Language, Live, LocatorId, Profile, Quality, Release, ReleaseId,
-    Resolution, SearchQuery, SearchResult, SeedCount, SourceOutcome, SourceReport, Swarm, TorrentId,
+    Resolution, SearchQuery, SearchResult, SeedCount, SourceOutcome, SourceReport, Spoken, Swarm, TorrentId,
 };
 
 use crate::classify;
@@ -281,7 +281,7 @@ pub(crate) struct Candidate {
     pub(crate) quality: Quality,
     pub(crate) resolution: Option<Resolution>,
     pub(crate) arches: Vec<Arch>,
-    pub(crate) languages: Vec<Language>,
+    pub(crate) spoken: Spoken,
     /// Set only in a title's search, for a release of the wanted title.
     pub(crate) title: Option<TitleFit>,
     /// The video files its catalog lists, in a title's search.
@@ -298,6 +298,7 @@ pub(crate) struct TitleFit {
     pub(crate) swarm: Swarm,
     /// Bitrate-scaled swarm bucket.
     pub(crate) saturation: Saturation,
+    pub(crate) audio: rank::Audio,
     /// Other titles share the name and this release names no year.
     pub(crate) undated: bool,
     /// Mbit/s per film or episode. `None` when the size or the runtime is unknown.
@@ -508,7 +509,7 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &Loca
     let extra = classify::is_extra(&name, terms);
     let resolution = quality.resolution.filter(|r| !extra && !rank::is_too_small(size, *r));
     let arches = Arch::named_in(&name);
-    let languages = Language::named_in(&name, terms.words());
+    let spoken = Spoken::named_in(&name, terms.words());
     Candidate {
         hash,
         private_url: link.filter(|(_, secret, ..)| *secret).map(|(.., source)| source.clone()),
@@ -530,6 +531,7 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &Loca
             info_url: info.map(|(.., url)| url.to_string()),
             span: None,
             swarm: None,
+            spoken: None,
             failed: None,
             seeds,
             live: None,
@@ -547,7 +549,7 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &Loca
         quality,
         resolution,
         arches,
-        languages,
+        spoken,
         title: None,
         videos: group.iter().map(|(_, o)| &o.videos).find(|videos| !videos.is_empty()).cloned().unwrap_or_default(),
         item: archive_only_item(group),
@@ -590,7 +592,7 @@ fn filter(
                 && q.max_size.is_none_or(|max| r.size.is_some_and(|s| s <= max))
         })
         .filter_map(|c| match &q.wanted {
-            Some(wanted) => fitted(c, wanted, archive_org, counted),
+            Some(wanted) => fitted(c, wanted, archive_org, counted, q.profile.preferences.language),
             None => Some(c),
         })
         .filter(|c| {
@@ -606,7 +608,13 @@ fn filter(
 /// extra such as its trailer, when its swarm is known to be dead, when its bitrate says it is a
 /// fake, or when it is an archive.org item `archive_org` leaves out. Without a hash it cannot be
 /// counted, so once the search has `counted` swarms it ranks as unknown.
-fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg, counted: bool) -> Option<Candidate> {
+fn fitted(
+    mut c: Candidate,
+    wanted: &Wanted,
+    archive_org: ArchiveOrg,
+    counted: bool,
+    chosen: Option<Language>,
+) -> Option<Candidate> {
     if c.extra {
         return None;
     }
@@ -637,9 +645,11 @@ fn fitted(mut c: Candidate, wanted: &Wanted, archive_org: ArchiveOrg, counted: b
     }
     c.release.span = Some(reading.span);
     c.release.swarm = Some(swarm);
+    c.release.spoken = Some(c.spoken.clone());
     c.title = Some(TitleFit {
         swarm,
         saturation: Saturation::Fair,
+        audio: rank::audio(&c.spoken, &wanted.languages, chosen),
         undated: wanted.namesakes == Namesakes::Leading && reading.year.is_none(),
         mbps: bitrate,
         other_words: wanted.other_words(&c.release.name),

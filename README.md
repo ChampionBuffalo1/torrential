@@ -77,7 +77,7 @@ Open to the internet, the sign-in page can also have [Cloudflare Turnstile](http
 torrential web
 ```
 
-Search for a film or show and press Play. A title page has its synopsis, cast, episodes by season, Sources, Save and Play on TV. torrential picks a source for your screen and language, moves to the next if it does not start, and gives the playing title bandwidth first. Plays go in a folder capped at 20 GiB, with the oldest removed first; removing a download deletes its files (`torrential rm --delete` moves them to the Trash instead).
+Search for a film or show and press Play. A title page has its synopsis, cast, episodes by season, Sources, Save and Play on TV. torrential picks a source for your screen in the language the title was made in, moves to the next if it does not start, and gives the playing title bandwidth first. To change the source while you watch, on this screen or on a TV, choose Switch source: the new one goes on from the same place. Plays go in a folder capped at 20 GiB, with the oldest removed first; removing a download deletes its files (`torrential rm --delete` moves them to the Trash instead).
 
 When an episode nears its end, Up next plays the next one; `E` lists the episodes and `S` skips recaps, intros and credits. Set `plays.prefetch_next` to fetch the next episode's start early. Subtitles come from the torrent, the video, or OpenSubtitles, and Audio in the settings switches tracks while keeping your place. `?` lists every player shortcut. torrential converts MKV and surround sound with ffmpeg when needed.
 
@@ -179,7 +179,7 @@ The engine serves Prometheus metrics on an internal listener at `http://127.0.0.
 
 ## Settings
 
-`torrential setup` shows the screen and language torrential found on your computer and lets you change the screen, size limit, playback formats and updates. Set everything else in one YAML file:
+`torrential setup` shows the screen torrential found on your computer and lets you change the screen, size limit, playback formats, language and updates. Films and shows play in the language they were made in, which Wikidata is asked for by the title's IMDb ID. To always get another one when a source has it, run `torrential setup --language hindi`. Set everything else in one YAML file:
 
 | System | Where the file is |
 |---|---|

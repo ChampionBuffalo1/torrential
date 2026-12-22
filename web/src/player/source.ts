@@ -140,7 +140,7 @@ export function audioTrackOf(tracks: readonly { url: string }[], stream: number)
 }
 
 /** The engine keeps one ffmpeg for each play, named by the player. */
-function playId(): string {
+export function playId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }

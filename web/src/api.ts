@@ -80,6 +80,7 @@
 //   GET  /api/tvs                                          TvList, as known now
 //   POST /api/tvs              { fresh? }                  TvList, after a search of the home network
 //   POST /api/cast             CastStart                   { cast: Cast }, at once
+//   POST /api/cast/switch      { tv?, source? }             { cast: Cast }, at once
 //   POST /api/cast/control     { tv?, ...CastAction }       { cast: Cast }
 
 import type {
@@ -606,8 +607,10 @@ export async function* sources(
   video: string,
   viewer?: Promise<Viewer>,
   signal?: AbortSignal,
+  tv?: string,
 ): AsyncGenerator<SearchMessage> {
   const params = new URLSearchParams({ video });
+  if (tv) params.set("tv", tv);
   const measured = await viewer;
   if (measured) {
     const { decoders, ...screen } = measured;
@@ -833,6 +836,11 @@ export function findTvs(fresh = false): Promise<TvList> {
 
 export function startCast(start: CastStart): Promise<Cast> {
   return post<{ cast: Cast }>("/api/cast", start).then((body) => body.cast);
+}
+
+/** Plays another source of what a TV plays, from where it is. Without one, gives up a switch under way. */
+export function switchCast(tv: string, source: string | null): Promise<Cast> {
+  return post<{ cast: Cast }>("/api/cast/switch", { tv, source: source ?? undefined }).then((body) => body.cast);
 }
 
 export function controlCast(tv: string, action: CastAction): Promise<Cast> {
