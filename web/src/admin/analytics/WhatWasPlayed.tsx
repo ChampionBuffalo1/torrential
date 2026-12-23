@@ -3,6 +3,7 @@ import { Button } from "../../ui/Button";
 import { PLAYED_COLUMNS, GhostRows, PlayRow } from "./PlayRow";
 import { Problem, RangeControl, RowTable, SectionHeading } from "./parts";
 import { RANGE_OPTIONS, type AnalyticsRange } from "./ranges";
+import { useDeletePlay } from "./useDeletePlay";
 import { useNear } from "./useNear";
 import { OVERVIEW_PLAYS, usePlays } from "./usePlays";
 import { ACTIONS, NOTHING_PLAYED, PLAYS_RANGE_LABEL, SEE_MORE_PLAYED, TABLES, TITLES } from "./words";
@@ -17,7 +18,12 @@ export function WhatWasPlayed({
   refresh: number;
 }) {
   const [nearRef, near] = useNear(400);
-  const { state, retry } = usePlays({ range, limit: OVERVIEW_PLAYS, enabled: near, refresh });
+  const { state, retry, deleted } = usePlays({ range, limit: OVERVIEW_PLAYS, enabled: near, refresh });
+  const { ask, dialog } = useDeletePlay((id) => {
+    deleted(id);
+    // Brings in the play that takes the freed row.
+    retry();
+  });
   return (
     <div ref={nearRef} className="text-sm leading-[1.45]">
       <SectionHeading
@@ -44,7 +50,9 @@ export function WhatWasPlayed({
         <>
           <RowTable label={TABLES.whatWasPlayed} variant="played" columns={PLAYED_COLUMNS}>
             {state.status === "ready" ? (
-              state.plays.slice(0, OVERVIEW_PLAYS).map((play) => <PlayRow key={play.id} play={play} started="when" />)
+              state.plays
+                .slice(0, OVERVIEW_PLAYS)
+                .map((play) => <PlayRow key={play.id} play={play} started="when" onDelete={ask} />)
             ) : (
               <GhostRows count={OVERVIEW_PLAYS} />
             )}
@@ -54,6 +62,7 @@ export function WhatWasPlayed({
           )}
         </>
       )}
+      {dialog}
     </div>
   );
 }

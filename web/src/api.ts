@@ -69,6 +69,7 @@
 //   POST /api/admin/alerts/dismiss  DismissAlert           Alerts, with that alert hidden
 //   GET  /api/admin/watching?range=24h|7d|30d|90d&offset=  WatchReport, hours, days or weeks `offset` minutes east of UTC
 //   GET  /api/admin/plays?range=&offset=&q=&limit=&cursor= PlayPage, newest first
+//   POST /api/admin/plays/delete    DeletePlay             {}, with that entry of the play log deleted
 //
 // The engine:
 //
@@ -106,6 +107,7 @@ import type {
   Container,
   Continue,
   Country,
+  DeletePlay,
   DismissAlert,
   EpisodeInfo,
   Error,
@@ -772,6 +774,12 @@ export function plays(
   if (limit !== undefined) query.set("limit", String(limit));
   if (cursor) query.set("cursor", cursor);
   return request<PlayPage>(`/api/admin/plays?${query}`, { signal });
+}
+
+/** Deletes an entry of the play log: every play of that video by that person. */
+export async function deletePlay(id: string): Promise<void> {
+  const body: DeletePlay = { id };
+  await post("/api/admin/plays/delete", body);
 }
 
 export function addPerson(person: AddPerson): Promise<People> {

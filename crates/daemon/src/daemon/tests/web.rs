@@ -2141,6 +2141,7 @@ async fn a_viewer_is_refused_every_admin_route_and_no_one_else_sees_their_incogn
         ("POST", "/api/remove", refs),
         ("GET", "/api/admin/live", String::new()),
         ("GET", "/api/admin/plays", String::new()),
+        ("POST", "/api/admin/plays/delete", json!({ "id": "1" }).to_string()),
         ("GET", "/api/admin/watching", String::new()),
         ("GET", "/api/admin/alerts", String::new()),
         ("POST", "/api/admin/alerts/dismiss", json!({ "id": "ada" }).to_string()),
@@ -2225,6 +2226,10 @@ async fn a_play_reported_through_playing_buffering_and_closed_shows_live_and_in_
     assert_eq!(plays["totals"]["plays"], json!(1));
     assert_eq!(plays["totals"]["people"], json!(1));
     assert_eq!(plays["totals"]["days"].as_array().unwrap().len(), 1);
+
+    assert_eq!(post(&h, "/api/admin/plays/delete", json!({ "id": "x" })).await.0, 400);
+    assert_eq!(post(&h, "/api/admin/plays/delete", json!({ "id": row["id"] })).await, (200, json!({})));
+    assert_eq!(get(&h, "/api/admin/plays").await.1["plays"], json!([]));
 }
 
 /// A link play is named by its download in both admin live and the play log, and search finds it

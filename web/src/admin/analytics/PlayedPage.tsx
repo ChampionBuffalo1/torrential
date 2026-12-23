@@ -6,6 +6,7 @@ import { Header } from "../../ui/Header";
 import { GhostRows, PLAYED_COLUMNS, PlayRow } from "./PlayRow";
 import { BackLink, DayHeading, Problem, RangeControl, RowTable, SearchBox } from "./parts";
 import { RANGE_OPTIONS, type AnalyticsRange } from "./ranges";
+import { useDeletePlay } from "./useDeletePlay";
 import { PLAYS_DEBOUNCE_MS, PLAY_PAGE_SIZE, usePlays } from "./usePlays";
 import {
   ACTIONS,
@@ -60,7 +61,8 @@ export function PlayedPage({ range, query }: { range: AnalyticsRange; query: str
     return () => clearTimeout(timer);
   });
 
-  const { state, loadMore, retry, retryMore } = usePlays({ range, query, limit: PLAY_PAGE_SIZE });
+  const { state, loadMore, retry, retryMore, deleted } = usePlays({ range, query, limit: PLAY_PAGE_SIZE });
+  const { ask, dialog } = useDeletePlay(deleted);
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (state.status !== "ready" || state.next === null || state.loadingMore || state.moreError !== null) return;
@@ -95,7 +97,7 @@ export function PlayedPage({ range, query }: { range: AnalyticsRange; query: str
         rows.push(<DayHeading key={`day-${day}`} day={dayHeading(day)} plays={dayCounts.get(day) ?? 0} />);
         lastDay = day;
       }
-      rows.push(<PlayRow key={play.id} play={play} started="time" />);
+      rows.push(<PlayRow key={play.id} play={play} started="time" onDelete={ask} />);
     }
     if (state.next !== null && state.moreError === null) {
       rows.push(<GhostRows key="more" count={4} />);
@@ -199,6 +201,7 @@ export function PlayedPage({ range, query }: { range: AnalyticsRange; query: str
             <div ref={sentinel} aria-hidden="true" className="h-px w-full" />
           </section>
         </div>
+        {dialog}
       </main>
     </div>
   );

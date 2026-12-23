@@ -226,7 +226,7 @@ export function DayHeading({ day, plays }: { day: string; plays: number }) {
   return (
     <tr className="max-sm:py-2.5 max-sm:pb-3">
       <th
-        colSpan={4}
+        colSpan={5}
         scope="colgroup"
         className="pt-5 pb-2 text-left text-[13px] font-semibold text-ink max-sm:col-span-full max-sm:pt-2.5 max-sm:text-[15px]"
       >

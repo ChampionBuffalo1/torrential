@@ -14,7 +14,7 @@ use super::live::{LiveState, LiveStream, LiveStreams, PlayedTitle};
 use super::online::{Listed, Named, Online};
 use super::play::Playing;
 use super::playing::PlayBeat;
-use super::plays::{PlayEnd, PlayPage, PlayRow};
+use super::plays::{DeletePlay, PlayEnd, PlayPage, PlayRow};
 use super::segments::{Segment, Segments};
 use super::sessions::{EndSession, Ended, Network, OpenSession, OpenSessions};
 use super::storage::{Share, Storage};
@@ -111,6 +111,7 @@ fn declarations(cfg: &Config) -> Vec<String> {
         PlayEnd::decl(cfg),
         PlayRow::decl(cfg),
         PlayPage::decl(cfg),
+        DeletePlay::decl(cfg),
         PlayBeat::decl(cfg),
         Switch::decl(cfg),
     ]);

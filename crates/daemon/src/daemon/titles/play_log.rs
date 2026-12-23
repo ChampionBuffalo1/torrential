@@ -44,6 +44,10 @@ const UPDATE: &str = "UPDATE play_log SET name = ?1, detail = ?2, screen = ?3, s
 /// Groups the plays that share an entry on a page.
 const ONE_ENTRY: &str = " GROUP BY p.user, p.kind, p.video, p.ended = 'failed'";
 
+const DELETE_ENTRY: &str = "DELETE FROM play_log WHERE ended != 'open' \
+    AND (user, kind, video, ended = 'failed') = \
+    (SELECT user, kind, video, ended = 'failed' FROM play_log WHERE id = ?1) RETURNING id";
+
 /// What a beat or a play was of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
@@ -1021,6 +1025,33 @@ impl PlayLog {
         Ok(Page { plays, next, totals })
     }
 
+    /// Deletes the entry a page listed under `id`: every ended play that shares it, however old.
+    /// An entry already gone is no error.
+    pub async fn delete(&self, id: i64) -> Result<(), Error> {
+        record_play_log(PlayLogOperation::Flush, self.flush_away().await)?;
+        record_play_log(PlayLogOperation::Delete, self.delete_entry(id))
+    }
+
+    fn delete_entry(&self, id: i64) -> Result<(), Error> {
+        let fail = |e| sql_error(&self.path, e);
+        let conn = self.conn();
+        let gone: HashSet<i64> = {
+            let mut stmt = conn.prepare(DELETE_ENTRY).map_err(fail)?;
+            let rows = stmt.query_map([id], |r| r.get(0)).map_err(fail)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(fail)?
+        };
+        // Watching on must start a new play, since an update of a deleted row saves nothing.
+        self.state().records.retain(|_, record| {
+            if !record.id.is_some_and(|id| gone.contains(&id)) {
+                return true;
+            }
+            record.id = None;
+            record.dirty = true;
+            record.ended == End::Open
+        });
+        Ok(())
+    }
+
     pub fn recover(&self) -> Result<(), Error> {
         record_play_log(PlayLogOperation::Recover, self.recover_open())
     }
@@ -1528,6 +1559,38 @@ mod tests {
         fake.beat(0.0, "a", film("tt0063350"), State::Closed, 5.0);
         assert!(fake.log.live().is_empty(), "Closed removes it at once");
         assert_eq!(one(&fake).ended, End::Stopped);
+    }
+
+    #[test]
+    fn deleting_an_entry_takes_all_its_plays_and_watching_on_logs_a_new_one() {
+        let fake = Fake::new(Telemetry::default());
+        let video = film("tt0063350");
+        let watch = |user: &str, what: &What| {
+            fake.hear(user, "a", what.clone(), State::Playing, 0.0);
+            fake.advance(10.0);
+            fake.hear(user, "a", what.clone(), State::Playing, 10.0);
+            fake.hear(user, "a", what.clone(), State::Closed, 10.0);
+        };
+        watch("ada", &video);
+        fake.advance(31.0 * 60.0);
+        watch("ada", &video);
+        watch("ada", &film("tt0100258"));
+        watch("bo", &video);
+        fake.log.never_started(&UserId::from("ada"), &"tt0063350".parse().unwrap(), None, FailedWhy::NoPeers);
+        assert_eq!(fake.rows().len(), 5);
+
+        let entry = |play: &Play| play.user == UserId::from("ada") && play.what == video && play.ended == End::Stopped;
+        let id = fake.page(&asked()).plays.iter().find(|play| entry(play)).unwrap().id;
+        block_on(fake.log.delete(id)).unwrap();
+        let left = fake.rows();
+        assert_eq!(left.len(), 3, "the other title, the other person and the failure stay");
+        assert!(!left.iter().any(entry));
+        block_on(fake.log.delete(id)).unwrap();
+        assert_eq!(fake.rows().len(), 3, "deleting it again changes nothing");
+
+        watch("ada", &video);
+        let again = fake.rows().into_iter().find(entry).expect("watching on is logged");
+        assert_eq!(again.watched, 10.0, "without the time that was deleted");
     }
 
     #[test]

@@ -1352,6 +1352,7 @@ pub(crate) fn classify_route(path: &str) -> HttpRouteClass {
                 "storage" => HttpRouteClass::Storage,
                 "admin/live" => HttpRouteClass::AdminLive,
                 "admin/plays" => HttpRouteClass::AdminPlays,
+                "admin/plays/delete" => HttpRouteClass::AdminPlaysDelete,
                 "admin/watching" => HttpRouteClass::AdminWatching,
                 "admin/alerts" | "admin/alerts/dismiss" => HttpRouteClass::AdminAlerts,
                 rest if rest.starts_with("admin/") => HttpRouteClass::Admin,
@@ -1790,6 +1791,7 @@ mod tests {
         assert_eq!(classify_route("/api/playing"), HttpRouteClass::PlayBeat);
         assert_eq!(classify_route("/api/admin/live"), HttpRouteClass::AdminLive);
         assert_eq!(classify_route("/api/admin/plays"), HttpRouteClass::AdminPlays);
+        assert_eq!(classify_route("/api/admin/plays/delete"), HttpRouteClass::AdminPlaysDelete);
         assert_eq!(classify_route("/api/admin/watching"), HttpRouteClass::AdminWatching);
         assert_eq!(classify_route("/api/admin/alerts"), HttpRouteClass::AdminAlerts);
         assert_eq!(classify_route("/api/admin/alerts/dismiss"), HttpRouteClass::AdminAlerts);
