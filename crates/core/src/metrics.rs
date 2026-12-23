@@ -1042,7 +1042,7 @@ pub const METRICS: &[Metric] = &[
     Metric {
         name: PLAY_LOG_TOTAL,
         kind: MetricKind::Counter,
-        help: "Play log flush, clean and recovery outcomes.",
+        help: "Play log flush, clean, recovery and delete outcomes.",
         labels: &["operation", "outcome"],
         buckets: &[],
     },
@@ -2260,6 +2260,7 @@ pub enum HttpRouteClass {
     Admin,
     AdminLive,
     AdminPlays,
+    AdminPlaysDelete,
     AdminWatching,
     AdminAlerts,
     PlayBeat,
@@ -2297,6 +2298,7 @@ impl HttpRouteClass {
             Self::Admin => "admin",
             Self::AdminLive => "admin_live",
             Self::AdminPlays => "admin_plays",
+            Self::AdminPlaysDelete => "admin_plays_delete",
             Self::AdminWatching => "admin_watching",
             Self::AdminAlerts => "admin_alerts",
             Self::PlayBeat => "play_beat",
@@ -3471,6 +3473,7 @@ pub enum PlayLogOperation {
     Flush,
     Clean,
     Recover,
+    Delete,
 }
 
 impl PlayLogOperation {
@@ -3479,6 +3482,7 @@ impl PlayLogOperation {
             Self::Flush => "flush",
             Self::Clean => "clean",
             Self::Recover => "recover",
+            Self::Delete => "delete",
         }
     }
 }

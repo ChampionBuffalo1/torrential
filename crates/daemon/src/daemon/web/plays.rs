@@ -1,8 +1,9 @@
-//! `GET /api/admin/plays`: the play log, newest first, for the admin page's What was played.
+//! `GET /api/admin/plays` and `POST /api/admin/plays/delete`: the play log, newest first, for the
+//! admin page's What was played.
 
 use std::collections::HashMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use torrential_core::{Error, ErrorCode};
 
@@ -75,6 +76,14 @@ pub(super) struct PlayPage {
     totals: Option<PlayTotals>,
 }
 
+/// The body of `POST /api/admin/plays/delete`.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(super) struct DeletePlay {
+    /// The `id` of a `PlayRow`.
+    id: String,
+}
+
 /// `GET /api/admin/plays`.
 pub(super) async fn plays(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let now = torrential_core::time::now();
@@ -83,6 +92,13 @@ pub(super) async fn plays(ctx: &Ctx, request: &Request) -> Result<Value, Error> 
     let people: HashMap<UserId, String> =
         ctx.accounts.users(now)?.into_iter().map(|(user, _)| (user.id, user.name)).collect();
     value(page_reply(page, &people))
+}
+
+/// `POST /api/admin/plays/delete`: deletes one entry of the play log.
+pub(super) async fn delete(ctx: &Ctx, request: DeletePlay) -> Result<Value, Error> {
+    let id = request.id.parse().map_err(|_| Error::new(ErrorCode::Usage, "the id is not one of a play"))?;
+    ctx.titles.play_log.delete(id).await?;
+    Ok(serde_json::json!({}))
 }
 
 fn asked(request: &Request, now: i64) -> Result<Asked, Error> {

@@ -1,14 +1,16 @@
+import { TrashIcon } from "@heroicons/react/20/solid";
 import { artUrl, type PlayRow as Play } from "../../api";
 import { Picture } from "../../titles/Picture";
 import { Skeleton } from "../../ui/Skeleton";
 import { Bar, CELL, TitleLink, type TableColumn } from "./parts";
-import { COLUMNS, playWords, startedWhen, timeOfDay } from "./words";
+import { ACTIONS, COLUMNS, deletePlayLabel, playWords, startedWhen, timeOfDay } from "./words";
 
 export const PLAYED_COLUMNS: TableColumn[] = [
-  { label: COLUMNS.title, width: "44%" },
+  { label: COLUMNS.title, width: "40%" },
   { label: COLUMNS.person, width: "11%" },
-  { label: COLUMNS.watched, width: "25%" },
+  { label: COLUMNS.watched, width: "24%" },
   { label: COLUMNS.started, width: "20%", align: "right" },
+  { label: COLUMNS.delete, width: "5%", align: "right" },
 ];
 
 const TONE = { error: "text-error", warn: "text-warn", ink: "text-ink" } as const;
@@ -22,7 +24,15 @@ function fraction(play: Play): number {
 }
 
 /** One logged play in the Played table, on the overview and on `/admin/played`. */
-export function PlayRow({ play, started }: { play: Play; started: "time" | "when" }) {
+export function PlayRow({
+  play,
+  started,
+  onDelete,
+}: {
+  play: Play;
+  started: "time" | "when";
+  onDelete: (play: Play) => void;
+}) {
   const words = playWords(play);
   const when = started === "when" ? startedWhen(play.started_at) : timeOfDay(play.started_at);
   return (
@@ -41,7 +51,7 @@ export function PlayRow({ play, started }: { play: Play; started: "time" | "when
               fallback={<span aria-hidden="true" className="block size-full bg-white/8" />}
             />
           </TitleLink>
-          <div className="min-w-0 wrap-anywhere max-sm:[grid-area:1/2/2/5] max-sm:pl-3">
+          <div className="min-w-0 wrap-anywhere max-sm:[grid-area:1/2/2/4] max-sm:pl-3">
             <TitleLink
               title={play.what.title}
               className={`font-medium text-ink ${play.what.title ? "group-hover/title:underline" : ""}`}
@@ -79,6 +89,17 @@ export function PlayRow({ play, started }: { play: Play; started: "time" | "when
             {play.screen}
           </div>
         )}
+      </td>
+      <td className={`${CELL.played} text-right max-sm:[grid-area:1/4] max-sm:self-start`}>
+        <button
+          type="button"
+          aria-label={deletePlayLabel(play)}
+          title={ACTIONS.delete}
+          onClick={() => onDelete(play)}
+          className="inline-grid size-8 place-items-center rounded-md text-pencil hover:text-error pointer-coarse:size-11"
+        >
+          <TrashIcon aria-hidden="true" className="size-4 fill-current" />
+        </button>
       </td>
     </tr>
   );
@@ -124,6 +145,7 @@ function GhostRow({ at }: { at: number }) {
         <Skeleton className="ml-auto h-[13px] w-[62px] rounded-[4px]! bg-white/8! max-sm:[grid-area:2/4] max-sm:ml-auto!" />
         <Skeleton className="mt-2 ml-auto h-[10px] w-[104px] rounded-[4px]! bg-white/8! max-sm:[grid-area:2/3] max-sm:mr-0! max-sm:mb-0! max-sm:ml-3! max-sm:mt-0! max-sm:w-[114px]! max-sm:pr-2.5" />
       </td>
+      <td className={`${CELL.played} max-sm:hidden`} />
     </tr>
   );
 }

@@ -165,6 +165,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Get, "admin/activity") => activity::activity(ctx, request).await,
         (Method::Get, "admin/live") => live::live(ctx).await,
         (Method::Get, "admin/plays") => plays::plays(ctx, request).await,
+        (Method::Post, "admin/plays/delete") => plays::delete(ctx, body(request)?).await,
         (Method::Get, "admin/watching") => watching::report(ctx, request).await,
         (Method::Get, "admin/alerts") => alerts::alerts(ctx),
         (Method::Post, "admin/alerts/dismiss") => alerts::dismiss(ctx, body(request)?),

@@ -1020,6 +1020,12 @@ export type PlayPage = { plays: Array<PlayRow>,
  */
 next: string | null, totals: { plays: number, people: number, days: Array<{ start: number, plays: number, }>, } | null, };
 
+export type DeletePlay = {
+/**
+ * The `id` of a `PlayRow`.
+ */
+id: string, };
+
 export type PlayBeat = {
 /**
  * A `VideoRef` such as `tt11280740:2:5`, or the infohash of a link play.

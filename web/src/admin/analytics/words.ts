@@ -56,6 +56,7 @@ export const COLUMNS = {
   lastSeen: "Last seen",
   address: "Address",
   signOut: "Sign out",
+  delete: "Delete",
 } as const;
 
 export const TABLES = {
@@ -70,6 +71,7 @@ export const ACTIONS = {
   seeLess: "See less",
   refresh: "Refresh",
   dismiss: "Dismiss",
+  delete: "Delete",
   tryAgain: "Try again",
   resetPassword: "Reset password",
   signOut: "Sign out",
@@ -372,6 +374,25 @@ export function signOutTitle(person: string, screen: string | null): string {
 export function signOutWords(person: string, screen: string | null, here: boolean): string {
   if (here) return "This is the browser you are using, so you sign in again after.";
   return `${person} signs in again to use ${screen ?? "that browser"}. Their other sessions stay open.`;
+}
+
+type Deleted = Pick<PlayRow, "person" | "what" | "end">;
+
+function whatPlayed({ what }: Deleted): string {
+  return what.detail ? `${what.name} (${what.detail})` : what.name;
+}
+
+export function deletePlayLabel(play: Deleted): string {
+  return `Delete ${whatPlayed(play)}, played by ${play.person}`;
+}
+
+export function deletePlayTitle(play: Deleted): string {
+  return `Delete ${whatPlayed(play)}?`;
+}
+
+export function deletePlayWords(play: Deleted): string {
+  const which = play.end.how === "failed" ? "failed play" : "play";
+  return `This deletes every ${which} of it by ${play.person} from What was played, older ones too. It cannot be undone. Watch time and their place in the video stay.`;
 }
 
 export const WATCH_TIME_OFF = "Watch time is off";

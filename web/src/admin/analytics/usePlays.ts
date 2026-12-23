@@ -40,7 +40,8 @@ export type PlaysAction =
   | { type: "failed"; key: string; error: ApiError }
   | { type: "more"; key: string }
   | { type: "moreReady"; key: string; page: PlayPage }
-  | { type: "moreFailed"; key: string; error: ApiError };
+  | { type: "moreFailed"; key: string; error: ApiError }
+  | { type: "deleted"; key: string; id: string };
 
 export function playsReducer(state: PlaysState, action: PlaysAction): PlaysState {
   if (action.type === "start") {
@@ -79,7 +80,33 @@ export function playsReducer(state: PlaysState, action: PlaysAction): PlaysState
     case "moreFailed":
       if (state.status !== "ready") return state;
       return { ...state, loadingMore: false, moreError: action.error };
+    case "deleted":
+      return without(state, action.id);
   }
+}
+
+const DAY = 86_400;
+
+/** Takes a deleted play off the list, and out of the totals above it. */
+function without(state: PlaysState, id: string): PlaysState {
+  const gone = state.plays.find((play) => play.id === id);
+  if (!gone) return state;
+  const plays = state.plays.filter((play) => play !== gone);
+  const { totals } = state;
+  if (totals === null) return { ...state, plays };
+  // Until every play is loaded, the person may have others further down.
+  const lastOfTheirs = state.next === null && !plays.some((play) => play.person === gone.person);
+  return {
+    ...state,
+    plays,
+    totals: {
+      plays: totals.plays - 1,
+      people: totals.people - (lastOfTheirs ? 1 : 0),
+      days: totals.days.map((day) =>
+        gone.started_at >= day.start && gone.started_at < day.start + DAY ? { ...day, plays: day.plays - 1 } : day,
+      ),
+    },
+  };
 }
 
 function keyOf(range: AnalyticsRange, query: string, limit: number): string {
@@ -101,6 +128,8 @@ export interface PlaysController {
   loadMore: () => void;
   retry: () => void;
   retryMore: () => void;
+  /** Takes a play that was deleted off the list. */
+  deleted: (id: string) => void;
 }
 
 /**
@@ -198,5 +227,6 @@ export function usePlays({
   const loadMore = useCallback(() => askMore(false), [askMore]);
   const retryMore = useCallback(() => askMore(true), [askMore]);
   const retry = useCallback(() => setAttempt((count) => count + 1), []);
-  return { state: shown, loadMore, retry, retryMore };
+  const deleted = useCallback((id: string) => dispatch({ type: "deleted", key: latestKey.current, id }), []);
+  return { state: shown, loadMore, retry, retryMore, deleted };
 }
