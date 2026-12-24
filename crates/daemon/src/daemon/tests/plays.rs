@@ -1,5 +1,6 @@
 //! Where plays download, how they leave the plays folder, and what `rm` deletes.
 
+use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
@@ -17,7 +18,7 @@ use super::super::fake;
 use super::super::owner::Command;
 use super::super::owner::deleter::TrashPause;
 use super::super::store::{Store, Tombstone};
-use super::titles::{PATIENT, night, night_with};
+use super::titles::{PATIENT, listed, night, night_with};
 use super::web::{get, magnet_link, post};
 use super::{Gate, Harness, MIB, Outside, Player, ROOMY, prefix, torrent, written};
 use crate::config::Exposure;
@@ -445,7 +446,7 @@ async fn saving_a_title_while_its_play_leaves_does_not_stop_it_on_a_server() {
     let gate =
         Gate::holding(|event| matches!(event, EngineEvent::Removed { id } if *id == TorrentId::from_bytes([0xa4; 20])));
     let (h, night) = night_with(Outside {
-        plays_max: 200 * MIB,
+        plays_max: 2 * GIB,
         gate: Some(gate.clone()),
         timing: PATIENT,
         exposure: Exposure { server: true, ..Exposure::default() },
@@ -455,6 +456,7 @@ async fn saving_a_title_while_its_play_leaves_does_not_stop_it_on_a_server() {
     h.play_title("tt0063350", Some(&night[3]), None).await;
     let folder = h.play_folder(&night[3]);
     written(&folder.join("night_of_the_living_dead/night_of_the_living_dead.mp4"), MIB);
+    h.until("the title's play has bytes", |jobs| jobs.len() == 1 && jobs[0].progress.verified > 0).await;
     gate.close();
     h.play_web(&torrent(0x51, "film", &[("film.mp4", 2 * GIB)])).await;
     gate.until_held(1).await;
@@ -810,6 +812,98 @@ async fn a_play_too_large_to_get_is_refused_before_any_play_leaves_for_it() {
     assert_eq!((status, &body["error"]["code"]), (413, &json!("too_large")), "{body}");
     assert_eq!(names(&h).await, named(&["older"]));
     assert!(h.play_folder(&older).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_over_the_plays_limit_is_refused_on_a_server_and_older_plays_stay() {
+    let outside = Outside {
+        plays_max: 40 * GIB,
+        exposure: Exposure { server: true, ..Exposure::default() },
+        ..Outside::default()
+    };
+    let h = Harness::with_outside(fake::Search::new(vec![]), outside);
+    h.swarm.set_rate(100 * GIB);
+    let older = torrent(0xd5, "older", &[("older.mp4", 2 * GIB)]);
+    h.play_web(&older).await;
+    h.until("older is done", |jobs| jobs[0].status.name() == "done").await;
+
+    let huge = torrent(0xd6, "huge", &[("huge.mkv", 60 * GIB)]);
+    h.swarm.publish(huge.clone());
+    let (status, body) = post(&h, "/api/play", json!({ "ref": magnet_link(&huge) })).await;
+    assert_eq!(
+        (status, &body["error"]["code"], &body["error"]["message"], &body["error"]["hint"]),
+        (
+            413,
+            &json!("too_large"),
+            &json!("this needs 60.0 GiB, over the 40 GiB this server keeps for plays"),
+            &json!("choose a smaller source"),
+        ),
+        "{body}"
+    );
+    assert_eq!(names(&h).await, named(&["older"]));
+    assert!(h.play_folder(&older).exists());
+    assert!(!h.play_folder(&huge).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_episode_of_a_pack_over_the_limit_plays_on_a_server() {
+    let outside = Outside {
+        plays_max: 4 * GIB,
+        exposure: Exposure { server: true, ..Exposure::default() },
+        ..Outside::default()
+    };
+    let h = Harness::with_outside(fake::Search::new(vec![]), outside);
+    h.swarm.set_rate(100 * GIB);
+    let pack = torrent(
+        0xd7,
+        "Harbor.Lights.S01",
+        &[
+            ("Harbor.Lights.S01E01.mp4", 2 * GIB),
+            ("Harbor.Lights.S01E02.mp4", 2 * GIB),
+            ("Harbor.Lights.S01E03.mp4", 2 * GIB),
+        ],
+    );
+    h.swarm.publish(pack.clone());
+    let (status, body) = post(&h, "/api/play", json!({ "ref": magnet_link(&pack), "file": 2 })).await;
+    assert_eq!(
+        (status, &body["video"]["path"], &body["job"]["place"]),
+        (200, &json!("Harbor.Lights.S01E03.mp4"), &json!("plays")),
+        "{body}"
+    );
+    assert_eq!(names(&h).await, named(&["Harbor.Lights.S01"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_play_on_a_server_skips_an_oversized_source_and_plays_the_next() {
+    let large = torrent(
+        0xa3,
+        "Night.of.the.Living.Dead.1968.1080p.WEB.x264",
+        &[("Night.1968.1080p.x264.mp4", 3 * GIB), ("Night.1968.1080p.x264.srt", 50_000)],
+    );
+    let small = torrent(
+        0xa4,
+        "night_of_the_living_dead",
+        &[("night_of_the_living_dead.mp4", 700 * MIB), ("night_of_the_living_dead.srt", 50_000)],
+    );
+    let catalog = vec![listed(&large, "knaben", Some(40)), listed(&small, "knaben", Some(40))];
+    let search = fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new());
+    let outside = Outside {
+        plays_max: GIB,
+        timing: PATIENT,
+        exposure: Exposure { server: true, ..Exposure::default() },
+        ..Outside::default()
+    };
+    let h = Harness::with_outside(search, outside);
+    h.swarm.publish(large.clone());
+    h.swarm.publish(small.clone());
+    h.swarm.set_rate(GIB);
+    let steps = h.play_title("tt0063350", None, None).await;
+    let skipped = steps
+        .iter()
+        .find(|step| step.starts_with("skipped a3a3a3"))
+        .unwrap_or_else(|| panic!("a3 is not skipped: {steps:?}"));
+    assert!(skipped.contains("this needs 3.0 GiB, over the 1 GiB this server keeps for plays"), "{steps:?}");
+    assert_eq!(steps.last().map(String::as_str), Some("playing tt0063350 a4a4a4 file 0 at null"));
 }
 
 // It shuts a folder with permission bits, which Windows does not have.

@@ -132,6 +132,17 @@ pub fn check_size(selected: u64, cap: Cap, job: Option<TorrentId>) -> Result<(),
     })
 }
 
+pub fn check_plays_max(selected: u64, max: u64) -> Result<(), Error> {
+    if selected <= max {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorCode::TooLarge,
+        format!("this needs {}, over the {} this server keeps for plays", format_size(selected), format_limit(max)),
+    )
+    .with_hint("choose a smaller source"))
+}
+
 pub fn check_conflicts(plan: &Plan) -> Result<(), Error> {
     let dir = plan.destination.parent().unwrap_or(&plan.destination);
     check_links(&plan.links, dir, None)?;
@@ -303,6 +314,13 @@ mod tests {
         );
         let flagged = check_size(2_254_911_385, Cap::new(Some(GIB), Some(2_000_000_000)), None).unwrap_err();
         assert_eq!(flagged.message, "the selection is 2.1 GiB, over the 1 GiB cap");
+    }
+
+    #[test]
+    fn a_play_at_the_plays_limit_fits_and_one_byte_more_is_refused() {
+        assert_eq!(check_plays_max(2 * GIB, 2 * GIB), Ok(()));
+        let err = check_plays_max(2 * GIB + 1, 2 * GIB).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TooLarge);
     }
 
     // Windows makes links only for an administrator or in Developer Mode.
