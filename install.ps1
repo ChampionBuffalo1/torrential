@@ -1,5 +1,5 @@
 # Installs torrential for this user and starts its engine:
-#   irm https://raw.githubusercontent.com/nexxeln/torrential/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/ChampionBuffalo1/torrential/main/install.ps1 | iex
 # TORRENTIAL_VERSION picks a release, such as v0.6.0. TORRENTIAL_INSTALL_DIR picks the folder.
 # TORRENTIAL_DOWNLOAD_URL takes the place of the release's download folder, for a test.
 
@@ -8,7 +8,7 @@
   # Invoke-WebRequest downloads far faster without its progress bar.
   $ProgressPreference = 'SilentlyContinue'
 
-  $repo = 'nexxeln/torrential'
+  $repo = 'ChampionBuffalo1/torrential'
   $target = 'x86_64-pc-windows-msvc'
   $dir = if ($env:TORRENTIAL_INSTALL_DIR) { $env:TORRENTIAL_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\torrential' }
   $version = if ($env:TORRENTIAL_VERSION) { $env:TORRENTIAL_VERSION } else { 'latest' }
