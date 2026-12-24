@@ -836,19 +836,15 @@ async fn a_title_play_on_a_server_skips_an_oversized_source_and_plays_the_next()
     let large = torrent(
         0xa3,
         "Night.of.the.Living.Dead.1968.1080p.WEB.x264",
-        &[("Night.1968.1080p.mp4", 3 * GIB), ("Night.1968.1080p.srt", 50_000)],
+        &[("Night.1968.1080p.x264.mp4", 3 * GIB), ("Night.1968.1080p.x264.srt", 50_000)],
     );
     let small = torrent(
         0xa4,
         "night_of_the_living_dead",
         &[("night_of_the_living_dead.mp4", 700 * MIB), ("night_of_the_living_dead.srt", 50_000)],
     );
-    let catalog = vec![listed(&large, "knaben", Some(40)), listed(&small, "archive.org", None)];
-    let search = fake::Search::scripted(
-        catalog,
-        vec![fake::Source::answers("knaben", 0), fake::Source::answers("archive.org", 0)],
-        BTreeMap::new(),
-    );
+    let catalog = vec![listed(&large, "knaben", Some(40)), listed(&small, "knaben", Some(40))];
+    let search = fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new());
     let outside = Outside {
         plays_max: GIB,
         timing: PATIENT,
