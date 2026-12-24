@@ -662,7 +662,7 @@ mod tests {
         let night = video("tt0063350");
         titles.failed(release(2).id, &night, Skip::NoVideo);
         titles.failed(release(40).id, &night, Skip::NoData { waited_s: 30 });
-        titles.failed(release(1).id, &video("tt0100258"), Skip::NoVideo);
+        titles.failed(release(1).id, &video("tt0032138"), Skip::NoVideo);
         titles.failed(release(3).id, &night, Skip::NoVideo);
         titles.plays(release(3).id, &night);
         let jobs = [job(3, None), job(40, Some(film))];
