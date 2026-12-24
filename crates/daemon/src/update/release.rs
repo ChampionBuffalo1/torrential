@@ -20,7 +20,7 @@ use crate::wire::{self, Access, Client};
 
 use super::{Archive, Checked, Version, tag_version, target};
 
-const RELEASES: &str = "https://github.com/nexxeln/torrential/releases";
+const RELEASES: &str = "https://github.com/ChampionBuffalo1/torrential/releases";
 /// Names the container image torrential runs from, which the Dockerfile sets. A newer image
 /// updates it, so it never looks for releases itself.
 const IMAGE: &str = "TORRENTIAL_IMAGE";
@@ -256,7 +256,7 @@ pub(crate) fn installed(env: &Env) -> Result<(PathBuf, &'static str), Error> {
             ErrorCode::NotFound,
             format!("there is no prebuilt torrential for {} {}", std::env::consts::OS, std::env::consts::ARCH),
         )
-        .with_hint("build it from source: https://github.com/nexxeln/torrential#install"));
+        .with_hint("build it from source: https://github.com/ChampionBuffalo1/torrential#install"));
     };
     let exe = env.installed()?;
     if exe.starts_with("/nix/store") {
@@ -556,7 +556,7 @@ mod tests {
     fn a_test_engine_looks_for_releases_only_where_the_test_points_it() {
         let base = |pairs: &[(&str, &str)]| Releases::from_env(&Env::from_pairs(pairs.iter().copied())).map(|r| r.base);
         let local = (hooks::RELEASES, "http://127.0.0.1:8080/");
-        let github = Some("https://github.com/nexxeln/torrential/releases");
+        let github = Some("https://github.com/ChampionBuffalo1/torrential/releases");
         assert_eq!(base(&[]).as_deref(), github);
         assert_eq!(base(&[local]).as_deref(), github, "only a test process reads it");
         assert_eq!(base(&[(hooks::NETWORK, "loopback")]), None);

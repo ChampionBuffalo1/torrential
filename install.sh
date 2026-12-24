@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-repo=nexxeln/torrential
+repo=ChampionBuffalo1/torrential
 dir=${TORRENTIAL_INSTALL_DIR:-$HOME/.local/bin}
 version=${TORRENTIAL_VERSION:-latest}
 
