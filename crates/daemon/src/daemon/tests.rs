@@ -151,7 +151,12 @@ fn config(dir: &std::path::Path, outside: &Outside) -> OwnerConfig {
         save_resume_every: Duration::from_millis(100),
         stall_after: STALL,
         writes_stop_within: WRITES_STOP_WITHIN,
-        plays: Plays { root: dir.join("plays"), max: outside.plays_max, idle_after: outside.idle_after },
+        plays: Plays {
+            root: dir.join("plays"),
+            max: outside.plays_max,
+            idle_after: outside.idle_after,
+            keep_saved: !outside.exposure.server,
+        },
         trash: Trash::At(dir.join("trash")),
         deletion_pause: Duration::ZERO,
         trash_pause: outside.trash_pause.clone(),

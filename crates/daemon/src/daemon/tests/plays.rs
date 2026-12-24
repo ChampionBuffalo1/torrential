@@ -20,6 +20,7 @@ use super::super::store::{Store, Tombstone};
 use super::titles::{PATIENT, night, night_with};
 use super::web::{get, magnet_link, post};
 use super::{Gate, Harness, MIB, Outside, Player, ROOMY, prefix, torrent, written};
+use crate::config::Exposure;
 use crate::disk::reserve;
 
 impl Harness {
@@ -60,6 +61,15 @@ fn named(names: &[&str]) -> Vec<String> {
 
 async fn names(h: &Harness) -> Vec<String> {
     h.named_states().await.into_iter().map(|(name, _)| name).collect()
+}
+
+async fn saved(h: &Harness) -> Vec<String> {
+    get(h, "/api/home").await.1["saved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|card| card["id"].as_str().unwrap().to_string())
+        .collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -182,6 +192,32 @@ async fn the_play_watched_longest_ago_leaves_once_the_plays_folder_is_over_its_l
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_saved_titles_finished_play_counts_towards_the_limit_and_leaves_when_watched_longest_ago_on_a_server() {
+    let (h, night) = night_with(Outside {
+        plays_max: 2 * GIB,
+        timing: PATIENT,
+        exposure: Exposure { server: true, ..Exposure::default() },
+        ..Outside::default()
+    });
+    h.swarm.set_rate(100 * GIB);
+    assert_eq!(post(&h, "/api/library", json!({ "title": "tt0063350", "saved": true })).await.0, 200);
+    h.play_title("tt0063350", Some(&night[3]), None).await;
+    h.until("the saved title's play is done", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
+
+    let (other, newer) = (torrent(0xe4, "other", &[("other.mp4", GIB)]), torrent(0xe5, "newer", &[("newer.mp4", GIB)]));
+    h.play_web(&other).await;
+    h.until("the other play is done", |jobs| jobs.len() == 2 && jobs.iter().all(|job| job.status.name() == "done"))
+        .await;
+
+    h.play_web(&newer).await;
+    h.until("the saved title's play leaves", |jobs| jobs.len() == 2).await;
+    h.until("the newer play is done", |jobs| jobs.iter().all(|job| job.status.name() == "done")).await;
+    assert_eq!(h.named_states().await, [("other".to_string(), "done"), ("newer".to_string(), "done")]);
+    assert!(!h.play_folder(&night[3]).exists());
+    assert_eq!(saved(&h).await, ["tt0063350".to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_play_no_one_streams_pauses_and_streaming_it_again_resumes_it_but_a_saved_titles_play_goes_on() {
     let (h, night) = night_with(Outside { idle_after: Duration::from_secs(1), timing: PATIENT, ..Outside::default() });
     h.swarm.set_rate(20 * MIB);
@@ -209,6 +245,23 @@ async fn a_play_no_one_streams_pauses_and_streaming_it_again_resumes_it_but_a_sa
 
     let _watching = stream(Player::connect(&h).await, path);
     h.until("streaming the film again resumes it", |jobs| jobs[1].status.name() == "downloading").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_titles_play_pauses_when_no_one_streams_it_on_a_server() {
+    let (h, night) = night_with(Outside {
+        idle_after: Duration::from_secs(1),
+        timing: PATIENT,
+        exposure: Exposure { server: true, ..Exposure::default() },
+        ..Outside::default()
+    });
+    h.swarm.set_rate(20 * MIB);
+    post(&h, "/api/library", json!({ "title": "tt0063350", "saved": true })).await;
+    h.play_title("tt0063350", Some(&night[3]), None).await;
+    h.until("no one streams the saved title's play, so it pauses", |jobs| {
+        jobs.len() == 1 && jobs[0].status.name() == "paused"
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -385,6 +438,35 @@ async fn saving_a_title_while_its_play_leaves_the_plays_folder_keeps_the_play_an
     kept.sort();
     assert_eq!(kept, named(&["film", "night_of_the_living_dead"]));
     assert!(folder.join("night_of_the_living_dead/night_of_the_living_dead.mp4").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_a_title_while_its_play_leaves_does_not_stop_it_on_a_server() {
+    let gate =
+        Gate::holding(|event| matches!(event, EngineEvent::Removed { id } if *id == TorrentId::from_bytes([0xa4; 20])));
+    let (h, night) = night_with(Outside {
+        plays_max: 200 * MIB,
+        gate: Some(gate.clone()),
+        timing: PATIENT,
+        exposure: Exposure { server: true, ..Exposure::default() },
+        ..Outside::default()
+    });
+    h.swarm.set_rate(100 * MIB);
+    h.play_title("tt0063350", Some(&night[3]), None).await;
+    let folder = h.play_folder(&night[3]);
+    written(&folder.join("night_of_the_living_dead/night_of_the_living_dead.mp4"), MIB);
+    gate.close();
+    h.play_web(&torrent(0x51, "film", &[("film.mp4", 2 * GIB)])).await;
+    gate.until_held(1).await;
+
+    assert_eq!(
+        post(&h, "/api/library", json!({ "title": "tt0063350", "saved": true })).await,
+        (200, json!({ "saved": true }))
+    );
+    gate.open();
+    h.until("the saved title's play leaves", |jobs| jobs.len() == 1 && jobs[0].name.as_deref() == Some("film")).await;
+    assert!(!folder.exists());
+    assert_eq!(saved(&h).await, ["tt0063350".to_string()]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
