@@ -444,6 +444,7 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             root: paths.plays(),
             max: settings.plays_max.0,
             idle_after: plays_idle(test, settings.plays_idle_after),
+            saved_stay: !settings.exposure.server,
         },
         trash: trash(env, paths),
         deletion_pause: pause(hooks::DELETION_PAUSE),
