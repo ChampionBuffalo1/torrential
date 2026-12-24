@@ -1,9 +1,15 @@
 use std::collections::BTreeMap;
 
+use serde_json::json;
+
+use crate::config::Exposure;
 use crate::daemon::admission::GIB;
 use crate::daemon::fake;
 use crate::daemon::metrics as engine_metrics;
 use crate::daemon::tests::Harness;
+use crate::disk::reserve;
+
+use super::{MIB, Outside, ROOMY, torrent};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_title_play_renders_its_metrics_without_sensitive_labels() {
@@ -26,6 +32,45 @@ async fn a_title_play_renders_its_metrics_without_sensitive_labels() {
     for sensitive in [film.name.as_str(), hash.as_str(), "magnet:", "Night of the Living Dead", "tt0063350"] {
         assert!(!text.contains(sensitive), "leaked {sensitive:?} in:\n{text}");
     }
+}
+
+fn refusal_count(text: &str, reason: &str) -> f64 {
+    let prefix = format!("{}{{reason=\"{reason}\"}} ", torrential_core::metrics::PLAYS_REFUSALS_TOTAL);
+    text.lines().find_map(|line| line.strip_prefix(&prefix)).map_or(0.0, |value| value.parse().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plays_refused_for_want_of_storage_are_counted_by_reason() {
+    let handle = (*engine_metrics::handle().expect("a metrics recorder")).clone();
+    let outside = Outside {
+        plays_max: 40 * GIB,
+        exposure: Exposure { server: true, ..Exposure::default() },
+        ..Outside::default()
+    };
+    let h = Harness::with_outside(fake::Search::new(vec![]), outside);
+    h.swarm.set_rate(100 * GIB);
+
+    let accepted = torrent(0xc1, "accepted", &[("accepted.mp4", MIB)]);
+    h.swarm.publish(accepted.clone());
+    let (status, body) = super::web::post(&h, "/api/play", json!({ "ref": super::web::magnet_link(&accepted) })).await;
+    assert_eq!(status, 200, "{body}");
+    let text = handle.render();
+    assert_eq!((refusal_count(&text, "over_cap"), refusal_count(&text, "disk_full")), (0.0, 0.0), "{text}");
+
+    let huge = torrent(0xc2, "huge", &[("huge.mp4", 60 * GIB)]);
+    h.swarm.publish(huge.clone());
+    let (status, body) = super::web::post(&h, "/api/play", json!({ "ref": super::web::magnet_link(&huge) })).await;
+    assert_eq!((status, &body["error"]["code"]), (413, &json!("too_large")), "{body}");
+    let text = handle.render();
+    assert_eq!((refusal_count(&text, "over_cap"), refusal_count(&text, "disk_full")), (1.0, 0.0), "{text}");
+
+    h.disk.set_free(reserve(ROOMY.total) + GIB);
+    let big = torrent(0xc3, "big", &[("big.mp4", 4 * GIB)]);
+    h.swarm.publish(big.clone());
+    let (status, body) = super::web::post(&h, "/api/play", json!({ "ref": super::web::magnet_link(&big) })).await;
+    assert_eq!((status, &body["error"]["code"]), (507, &json!("disk_full")), "{body}");
+    let text = handle.render();
+    assert_eq!((refusal_count(&text, "over_cap"), refusal_count(&text, "disk_full")), (1.0, 1.0), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
