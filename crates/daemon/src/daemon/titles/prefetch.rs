@@ -301,7 +301,8 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
         to: Destination::Plays,
         hidden: seed.hidden,
         user: Some(user.clone()),
-        held_only: !prefetch.search,
+        // A pack on screen that holds the next episode plays it, so no other source is fetched.
+        held_only: !prefetch.search || seed.span.covers(Some(next)),
     };
     let played = match attempt::prefetch(&ctx, ask, (seed.job, seed.file)).await {
         Outcome::Played(played) => *played,

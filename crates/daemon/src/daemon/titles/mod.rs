@@ -30,8 +30,10 @@ use super::owner::Command;
 use super::shelf::Shelf;
 use catalog_port::CatalogPort;
 
-/// How long a release that failed stays at the back of the line.
+/// How long a release whose files will not do stays at the back of a video's line.
 const FAILED_FOR: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long one whose peers were slow does, since they may be back any minute.
+const SLOW_FOR: Duration = Duration::from_secs(10 * 60);
 /// Ranked releases a play looks at. The rest rarely play better than these.
 pub const MOST_CONSIDERED: usize = 12;
 /// A play waits this long at most for the languages its title was made in, and goes on without
@@ -53,9 +55,9 @@ pub struct Titles {
     pub play_log: Arc<play_log::PlayLog>,
     pub timing: Timing,
     pub prefetch: Arc<prefetch::Prefetch>,
-    /// When each release last failed to play, and why. In memory, so a restart gives every one a
-    /// chance.
-    failed: Mutex<HashMap<ReleaseId, (Instant, Skip)>>,
+    /// When each release last failed to play each video, and why. In memory, so a restart gives
+    /// every one a chance.
+    failed: Mutex<HashMap<(ReleaseId, VideoRef), (Instant, Skip)>>,
     /// How each release whose file list came differs from its listing, or `None` when it does
     /// not.
     contents: Mutex<HashMap<ReleaseId, Option<String>>>,
@@ -118,8 +120,14 @@ impl Titles {
         }
     }
 
-    fn failed(&self, release: ReleaseId, why: Skip) {
-        self.failed.lock().unwrap_or_else(PoisonError::into_inner).insert(release, (Instant::now(), why));
+    fn failed(&self, release: ReleaseId, video: &VideoRef, why: Skip) {
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        failed.insert((release, video.clone()), (Instant::now(), why));
+    }
+
+    /// Forgets that `release` failed to play `video`, for it plays now.
+    fn plays(&self, release: ReleaseId, video: &VideoRef) {
+        self.failed.lock().unwrap_or_else(PoisonError::into_inner).remove(&(release, video.clone()));
     }
 
     /// Notes how `release`'s files, now known, differ from its listing.
@@ -147,7 +155,8 @@ impl Titles {
     ) -> Vec<Release> {
         let here: BTreeSet<TorrentId> = jobs.iter().map(|job| job.id).collect();
         let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-        let failed_lately = |id: &ReleaseId| failed.get(id).filter(|(at, _)| at.elapsed() < FAILED_FOR);
+        let failed_lately =
+            |id: &ReleaseId| failed.get(&(*id, video.clone())).filter(|(at, why)| at.elapsed() < sits_out(why));
         let contents = self.contents.lock().unwrap_or_else(PoisonError::into_inner);
         let reused = |release: &Release| {
             matches!(release.id, ReleaseId::Torrent(id) if here.contains(&id))
@@ -277,6 +286,13 @@ impl Titles {
         let original = self.catalog.languages(&title.details, LANGUAGES_AT_ONCE).await;
         let chosen = preferences.language;
         chosen.into_iter().chain(original.into_iter().filter(|language| chosen != Some(*language))).collect()
+    }
+}
+
+fn sits_out(why: &Skip) -> Duration {
+    match why {
+        Skip::NoFileList { .. } | Skip::NoData { .. } | Skip::Stalled => SLOW_FOR,
+        _ => FAILED_FOR,
     }
 }
 
@@ -541,8 +557,12 @@ mod tests {
             waiting_for: None,
             unlisted: false,
         };
-        titles.failed(release(2).id, Skip::NoVideo);
-        titles.failed(release(40).id, Skip::NoData { waited_s: 30 });
+        let night = video("tt0063350");
+        titles.failed(release(2).id, &night, Skip::NoVideo);
+        titles.failed(release(40).id, &night, Skip::NoData { waited_s: 30 });
+        titles.failed(release(1).id, &video("tt0100258"), Skip::NoVideo);
+        titles.failed(release(3).id, &night, Skip::NoVideo);
+        titles.plays(release(3).id, &night);
         let jobs = [job(3, None), job(40, Some(film))];
         let line = |jobs: &[Job], video: &str, ranked: &[u8]| -> Vec<(u8, Option<Skip>)> {
             let ranked = ranked.iter().map(|n| release(*n)).collect();

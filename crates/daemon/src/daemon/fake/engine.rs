@@ -426,7 +426,8 @@ impl engine_port::Engine for Engine {
             let landing = t.landing().expect("the file list and the selection are known");
             let done = landing.verified >= size;
             if stats_due || done {
-                let down_rate = if done { 0 } else { rate };
+                let nothing_left = landing.missing.pieces == landing.missing.unavailable;
+                let down_rate = if done || nothing_left { 0 } else { rate };
                 let (verified, piece_map, missing) = (landing.verified, landing.piece_map, Some(landing.missing));
                 let stats = Stats { verified, piece_map, missing, down_rate, up_rate: 0, peers: 3, seeds: 2 };
                 self.events.push_back(EngineEvent::Stats { id, stats });

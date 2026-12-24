@@ -1536,6 +1536,46 @@ async fn a_held_pack_warms_the_next_episode_with_prefetch_off_and_plays_it_witho
     assert_eq!(h.search.searches(), 1, "the next episode played from the pack without a search");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_that_sends_data_gets_longer_for_its_first_piece() {
+    let film = torrent(0xc6, "Night.of.the.Living.Dead.1968.1080p.WEB.x264", &[("Night.1968.1080p.mp4", GIB)]);
+    let timing = Timing { file_list: TIMING.budget, first_bytes: Duration::from_secs(1), ..TIMING };
+    let search = fake::Search::scripted(
+        vec![listed(&film, "knaben", Some(40))],
+        vec![fake::Source::answers("knaben", 0)],
+        BTreeMap::new(),
+    );
+    let h = Harness::with_outside(search, Outside { timing, ..Outside::default() });
+    h.swarm.publish(film.clone());
+    // A piece is 1 MiB, so the first takes two seconds.
+    h.swarm.set_rate(MIB / 2);
+    assert_eq!(h.play_title("tt0063350", None, None).await.last().unwrap(), "playing tt0063350 c6c6c6 file 0 at null");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pack_played_again_still_leads_for_the_next_episode() {
+    let pack = |n: u8, group: &str| {
+        let name = format!("Harbor.Lights.S01.1080p.WEB.x264-{group}");
+        let file = |e: u32| format!("Harbor.Lights.S01E0{e}.1080p.WEB.x264-{group}.mp4");
+        torrent(n, &name, &[(&file(1), 128 * MIB), (&file(2), 128 * MIB)])
+    };
+    let (first, second) = (pack(0xb3, "ONE"), pack(0xb4, "TWO"));
+    let catalog = vec![listed(&first, "knaben", Some(40)), listed(&second, "knaben", Some(30))];
+    let h = Harness::with_outside(
+        fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
+        Outside { timing: PATIENT, ..Outside::default() },
+    );
+    h.swarm.publish(first.clone());
+    h.swarm.publish(second.clone());
+    h.swarm.set_rate(100 * GIB);
+    for (pin, id) in [(&first, "b3b3b3"), (&second, "b4b4b4"), (&first, "b3b3b3")] {
+        let steps = h.play_title("tt9999901:1:1", Some(pin), None).await;
+        assert_eq!(steps.last().unwrap(), &format!("playing tt9999901:1:1 {id} file 0 at null"));
+    }
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 b3b3b3 file 1 at null");
+}
+
 /// Slows the fake swarm to a stop just after the next file's head and tail are here, so it does
 /// not finish and leave the engine before the prefetch looks.
 fn freeze_next(

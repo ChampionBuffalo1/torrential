@@ -1179,6 +1179,10 @@ impl Owner {
         }
         let job = &self.jobs[&id];
         if matches!(job.record.intent, Intent::Paused | Intent::Failed { .. }) {
+            // Else a prefetch of a play idle for long is paused again at once.
+            if prefetch {
+                self.watched_now(id);
+            }
             self.resume(Some(&[id]))?;
         }
         if let Some(play) = title {

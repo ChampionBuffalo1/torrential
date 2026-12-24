@@ -43,6 +43,9 @@ pub const RACED: usize = 3;
 const ANSWER_WITHIN: Duration = Duration::from_millis(100);
 /// How often a trial looks for the first bytes of its video.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
+/// How many times as long as a silent source one that sends data gets for its first piece, which
+/// a season pack may make 16 MiB large.
+const ARRIVING: u32 = 3;
 /// How long a title's search runs before a strong swarm from any index may go first. The quick
 /// indexes have answered by then, and a lawful catalog among them would lead.
 const STRONG_AFTER: Duration = Duration::from_millis(2500);
@@ -297,10 +300,6 @@ async fn walk_started(
 ) -> Outcome {
     let budget = if beside.is_some() { prefetch::BUDGET } else { ctx.titles.timing.budget };
     let end = TokioInstant::now() + budget;
-    if let Some(id) = ask.replace {
-        ctx.titles.failed(ReleaseId::Torrent(id), Skip::Stalled);
-        ctx.search.forget_live(ReleaseId::Torrent(id));
-    }
     let resolve_started = TokioInstant::now();
     let title = match ctx.titles.resolve(&ask.video, torrential_core::time::now(), ask.user.as_ref()).await {
         Ok(title) => title,
@@ -310,6 +309,10 @@ async fn walk_started(
         }
     };
     play.record_phase(Phase::Catalog, resolve_started.elapsed());
+    if let Some(id) = ask.replace {
+        ctx.titles.failed(ReleaseId::Torrent(id), &title.video, Skip::Stalled);
+        ctx.search.forget_live(ReleaseId::Torrent(id));
+    }
     if beside.is_none()
         && let Some(user) = &ask.user
     {
@@ -756,6 +759,9 @@ impl Walk<'_, '_> {
                     return Some(ended(report, Outcome::Failed { error, tried: std::mem::take(&mut self.tried) }));
                 }
                 metrics::title_play_attempt(AttemptResult::Played, AttemptReason::None);
+                ctx.titles.plays(release.id, &self.title.video);
+                ctx.titles.plays(ReleaseId::Torrent(id), &self.title.video);
+                log(&format!("{} plays from {}", self.title.name(), sanitize(&release.name)));
                 trial.hold = None;
                 let video = self.title.video.clone();
                 if let Some(user) = user.filter(|_| !prefetch)
@@ -786,7 +792,8 @@ impl Walk<'_, '_> {
                 let reason = *reason;
                 metrics::title_play_attempt(AttemptResult::Skipped, skip_reason(&reason));
                 trial.give_up().await;
-                ctx.titles.failed(release.id, reason.clone());
+                log(&format!("{} does not play from {}: {reason}", self.title.name(), sanitize(&release.name)));
+                ctx.titles.failed(release.id, &self.title.video, reason.clone());
                 ctx.search.forget_live(release.id);
                 report(AttemptEvent::Skipped { release: release.id, reason: reason.clone() });
                 self.tried.push(Tried { release: release.id, reason });
@@ -952,7 +959,10 @@ impl Trial<'_> {
             Err(error) if error.code != ErrorCode::MetadataTimeout => return Err(Skip::Failed { error }.into()),
             Err(_) => return Err(Skip::NoFileList { waited_s: seconds(asked.elapsed()) }.into()),
         };
-        ctx.titles.listed(release, &metainfo, title.video.episode);
+        // A download here is listed at the size of its chosen files, not of its torrent.
+        let here = matches!(release.id, ReleaseId::Torrent(id) if walk.here.contains(&id));
+        let listing = Release { size: release.size.filter(|_| !here), ..release.clone() };
+        ctx.titles.listed(&listing, &metainfo, title.video.episode);
         // A release found by its .torrent link names no torrent until the file is read.
         if let Some(stalled) = ask.replace
             && download_of(ctx, &source).await == Some(stalled)
@@ -1014,11 +1024,10 @@ impl Trial<'_> {
 
         report(AttemptEvent::Check { check: Check::FirstBytes });
         let begun = TokioInstant::now();
-        let within = match head {
-            Some(_) => timing.first_bytes,
-            None => timing.first_bytes.min(end.saturating_duration_since(begun)),
-        };
-        let (mut unheld, mut looked) = (Duration::ZERO, begun);
+        let left = if head.is_some() { Duration::MAX } else { end.saturating_duration_since(begun) };
+        let quiet = timing.first_bytes.min(left);
+        let most = (timing.first_bytes * ARRIVING).min(left);
+        let (mut unheld, mut silent, mut looked) = (Duration::ZERO, Duration::ZERO, begun);
         let mut look = tokio::time::interval(LOOK_EVERY);
         loop {
             look.tick().await;
@@ -1027,6 +1036,7 @@ impl Trial<'_> {
             looked = TokioInstant::now();
             if head.is_none() || !ctx.owner.ask(|reply| Command::Trickled { id, reply }).await.unwrap_or(false) {
                 unheld += tick;
+                silent += tick;
             }
             let now = match ctx.owner.ask(|reply| Command::Status { refs: vec![id.to_hex()], reply }).await {
                 Ok(mut jobs) if !jobs.is_empty() => jobs.remove(0),
@@ -1036,6 +1046,10 @@ impl Trial<'_> {
                 }
                 Err(error) => return Err(Skip::Failed { error }.into()),
             };
+            if now.progress.down_rate > 0 {
+                silent = Duration::ZERO;
+            }
+            let within = if silent < quiet { most } else { unheld };
             let bytes = ctx
                 .engine
                 .ask(move |e| e.file_progress(id))
