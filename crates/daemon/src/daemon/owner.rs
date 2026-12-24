@@ -854,10 +854,10 @@ impl Owner {
         let cap = Cap::new(max_size, setup_max_size);
         let plan = metainfo.as_ref().map(|m| self.plan(m, &selection, &dir)).transpose()?;
         if let (Some(plan), Some(metainfo)) = (&plan, metainfo.as_deref()) {
-            admission::check_size(plan.selected_size, cap, None)?;
             if matches!(home, Home::Plays(_)) && self.config.plays.refuse_oversized {
                 admission::check_plays_max(plan.selected_size, self.config.plays.max)?;
             }
+            admission::check_size(plan.selected_size, cap, None)?;
             if !dry_run {
                 admission::check_conflicts(plan)?;
                 self.check_claims(id, metainfo, &dir, &plan.wanted, None)?;

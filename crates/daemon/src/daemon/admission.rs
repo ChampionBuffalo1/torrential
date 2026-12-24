@@ -316,6 +316,13 @@ mod tests {
         assert_eq!(flagged.message, "the selection is 2.1 GiB, over the 1 GiB cap");
     }
 
+    #[test]
+    fn a_play_at_the_plays_limit_fits_and_one_byte_more_is_refused() {
+        assert_eq!(check_plays_max(2 * GIB, 2 * GIB), Ok(()));
+        let err = check_plays_max(2 * GIB + 1, 2 * GIB).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TooLarge);
+    }
+
     // Windows makes links only for an administrator or in Developer Mode.
     #[cfg(unix)]
     #[test]
