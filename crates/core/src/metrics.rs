@@ -116,6 +116,7 @@ pub const DISK_AVAILABLE_BYTES: &str = "torrential_disk_available_bytes";
 pub const PLAYS_USED_BYTES: &str = "torrential_plays_used_bytes";
 pub const PLAYS_MAX_BYTES: &str = "torrential_plays_max_bytes";
 pub const PLAYS_EVICTIONS_TOTAL: &str = "torrential_plays_evictions_total";
+pub const PLAYS_REFUSALS_TOTAL: &str = "torrential_plays_refusals_total";
 pub const DELETIONS_TOTAL: &str = "torrential_deletions_total";
 pub const OWNER_COMMANDS_PENDING: &str = "torrential_owner_commands_pending";
 pub const OWNER_EVENTS_PENDING: &str = "torrential_owner_events_pending";
@@ -951,6 +952,13 @@ pub const METRICS: &[Metric] = &[
         name: PLAYS_EVICTIONS_TOTAL,
         kind: MetricKind::Counter,
         help: "Plays evicted from the plays folder or kept instead, by reason.",
+        labels: &["reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: PLAYS_REFUSALS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Plays refused for want of storage, by reason.",
         labels: &["reason"],
         buckets: &[],
     },
@@ -3388,6 +3396,21 @@ impl PlaysEvictionReason {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlaysRefusalReason {
+    OverCap,
+    DiskFull,
+}
+
+impl PlaysRefusalReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OverCap => "over_cap",
+            Self::DiskFull => "disk_full",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DeletionOutcome {
     Done,
     Refused,
@@ -3662,6 +3685,10 @@ pub fn plays_space(used_bytes: u64, max_bytes: u64) {
 
 pub fn plays_eviction(reason: PlaysEvictionReason) {
     metrics::counter!(PLAYS_EVICTIONS_TOTAL, "reason" => reason.as_str()).increment(1);
+}
+
+pub fn plays_refusal(reason: PlaysRefusalReason) {
+    metrics::counter!(PLAYS_REFUSALS_TOTAL, "reason" => reason.as_str()).increment(1);
 }
 
 pub fn deletion(outcome: DeletionOutcome) {

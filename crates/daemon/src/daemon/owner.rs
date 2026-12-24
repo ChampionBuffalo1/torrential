@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc, oneshot};
-use torrential_core::metrics;
+use torrential_core::metrics::{self, PlaysRefusalReason};
 use torrential_core::protocol::{Change, ChangeResult, GetOutcome, GetReply, MetadataSource};
 use torrential_core::time::now;
 use torrential_core::{
@@ -860,7 +860,8 @@ impl Owner {
         let plan = metainfo.as_ref().map(|m| self.plan(m, &selection, &dir)).transpose()?;
         if let (Some(plan), Some(metainfo)) = (&plan, metainfo.as_deref()) {
             if matches!(home, Home::Plays(_)) && self.config.plays.refuse_oversized {
-                admission::check_plays_max(plan.selected_size, self.config.plays.max)?;
+                admission::check_plays_max(plan.selected_size, self.config.plays.max)
+                    .inspect_err(|_| metrics::plays_refusal(PlaysRefusalReason::OverCap))?;
             }
             admission::check_size(plan.selected_size, cap, None)?;
             if !dry_run {
@@ -880,7 +881,12 @@ impl Owner {
                 self.reclaimable(space, &leaving),
                 plan.needed(0),
                 self.others_remaining(space.device, id, &leaving),
-            )?;
+            )
+            .inspect_err(|_| {
+                if matches!(home, Home::Plays(_)) {
+                    metrics::plays_refusal(PlaysRefusalReason::DiskFull);
+                }
+            })?;
             self.send_away(leaving);
         }
         let record = JobRecord {
