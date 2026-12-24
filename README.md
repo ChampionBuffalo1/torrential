@@ -211,7 +211,7 @@ cast:
 | Name | Example | Description |
 |---|---|---|
 | `downloads.dir` | `~/Downloads/torrents` | Where `torrential get` saves finished files. Default: a `torrential` folder in Downloads. |
-| `plays.max` | `50GiB` | How much space plays may take up. When it's full, the plays watched longest ago are removed first. `none` keeps every play. On a server, a saved title's download counts too; without `server`, saved titles' downloads stay and do not count. Default: `20GiB`. |
+| `plays.max` | `50GiB` | How much space plays may take up. When it's full, the plays watched longest ago are removed first. `none` keeps every play. Default: `20GiB`. |
 | `plays.prefetch_next` | `90%` | Starts downloading a show's next episode once this much of the current one has played, from `1%` to `99%`. Only its first seconds and its end come, so the next episode starts at once; the rest downloads as it plays. `off` waits until the next episode is played, apart from a season pack you already hold. Default: `off`. |
 | `plays.up_next_before` | `90s` | How long before an episode ends the Up next card shows, or from the credits when they start earlier. Default: `60s`. |
 | `plays.idle_after` | `2m` | How long a play keeps downloading after no one is streaming it. It pauses then, and resumes when someone plays it again. Default: `10m`. |
@@ -238,7 +238,7 @@ cast:
 | `torrent.first_bytes_wait` | `1m` | How long a play waits for a source's first video bytes once it starts downloading. Default: `30s`. |
 | `torrent.play_wait` | `5m` | How long a play goes on trying sources before it gives up. Default: `3m`. |
 | `torrent.tries` | `8` | How many sources a play tries, best first, before it gives up: 1 to 12. Default: `6`. |
-| `server` | `true` | `true` makes the engine listen on the network even before any account exists. `install.sh --server` sets this. On a server, a saved title is only a bookmark: its download counts towards `plays.max`, can be removed, and downloads again when played. Default: `false`. |
+| `server` | `true` | `true` makes the engine listen on the network even before any account exists. `install.sh --server` sets this. Default: `false`. |
 | `cast.enabled` | `false` | Turns off TV discovery and every TV-casting flow, including `torrential tv`. Local playback and ffmpeg still work. It does not change `preferences.screen` or the TV-browser layout. Default: `true`. |
 | `public_address` | `https://tv.example.com` | The `http://` or `https://` address, with no path, that people use to reach the server, such as a domain behind Caddy or a tailnet name with a port. Takes a list, such as `[https://tv.example.com, https://watch.example.org]`, for more than one; links name the first. |
 | `trusted_proxies` | `[172.17.0.1, 10.0.0.0/8]` | IP addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` header is trusted. Loopback is always trusted. Default: none. |
