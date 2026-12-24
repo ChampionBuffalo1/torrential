@@ -13,6 +13,20 @@ use super::db::{Db, sql_error};
 
 const WATCHED: &str = "SELECT video, position, duration, release, updated_at FROM watched";
 
+/// What everyone's next plays of a season play from.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SeasonSource {
+    pub season: u32,
+    pub release: ReleaseId,
+    /// Its download, which may be gone.
+    pub job: TorrentId,
+    pub name: String,
+    /// It holds more than one episode.
+    pub pack: bool,
+    /// How many plays in a row it failed.
+    pub misses: u32,
+}
+
 /// Watch positions and the library, on a connection of its own to the engine's database. The
 /// owner saves and unsaves titles through it, so a save is ordered with what the owner does to
 /// their plays.
@@ -170,6 +184,41 @@ impl Shelf {
     pub fn unsave_title(&self, user: &UserId, title: &TitleId) -> Result<(), Error> {
         self.conn()
             .execute("DELETE FROM library WHERE user = ?1 AND title = ?2", params![user, title.as_str()])
+            .map(drop)
+            .map_err(|e| self.fail(e))
+    }
+
+    /// What `season` of `title` plays from, or else the source last chosen for another of its
+    /// seasons.
+    pub fn season_source(&self, title: &TitleId, season: u32) -> Result<Option<SeasonSource>, Error> {
+        let row = self
+            .conn()
+            .query_row(
+                "SELECT release, job, name, pack, misses, season FROM season_sources WHERE title = ?1 \
+                 ORDER BY season = ?2 DESC, chosen_at DESC, rowid DESC LIMIT 1",
+                params![title.as_str(), season],
+                |r| {
+                    let (release, job): (String, String) = (r.get(0)?, r.get(1)?);
+                    Ok((release, job, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                },
+            )
+            .optional()
+            .map_err(|e| self.fail(e))?;
+        let Some((release, job, name, pack, misses, season)) = row else { return Ok(None) };
+        let release =
+            serde_json::from_value(serde_json::Value::String(release)).map_err(|_| self.unreadable("season source"))?;
+        let job = job.parse().map_err(|_| self.unreadable("season source"))?;
+        Ok(Some(SeasonSource { season, release, job, name, pack, misses }))
+    }
+
+    pub fn set_season_source(&self, title: &TitleId, source: &SeasonSource, now: i64) -> Result<(), Error> {
+        let SeasonSource { season, release, job, name, pack, misses } = source;
+        self.conn()
+            .execute(
+                "INSERT OR REPLACE INTO season_sources (title, season, release, job, name, pack, misses, chosen_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![title.as_str(), season, release.to_ref(), job.to_hex(), name, pack, misses, now],
+            )
             .map(drop)
             .map_err(|e| self.fail(e))
     }

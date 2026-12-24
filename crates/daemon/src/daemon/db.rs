@@ -250,6 +250,19 @@ CREATE TABLE keyframes (
     PRIMARY KEY (job, file)
 ) STRICT;
 "#,
+    r#"
+CREATE TABLE season_sources (
+    title TEXT NOT NULL,
+    season INTEGER NOT NULL,
+    release TEXT NOT NULL,              -- the release it was found as
+    job TEXT NOT NULL,                  -- the download it plays from, which may be gone
+    name TEXT NOT NULL,
+    pack INTEGER NOT NULL CHECK (pack IN (0, 1)),
+    misses INTEGER NOT NULL DEFAULT 0,  -- plays in a row it failed
+    chosen_at INTEGER NOT NULL,
+    PRIMARY KEY (title, season)
+) STRICT;
+"#,
 ];
 
 /// How long a statement waits for another connection's lock before it fails.

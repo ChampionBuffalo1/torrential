@@ -1576,6 +1576,30 @@ async fn a_pack_played_again_still_leads_for_the_next_episode() {
     assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 b3b3b3 file 1 at null");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_source_picked_for_one_episode_plays_the_next_ones() {
+    let pack = |n: u8, group: &str| {
+        let name = format!("Harbor.Lights.S01.1080p.WEB.x264-{group}");
+        let file = |e: u32| format!("Harbor.Lights.S01E0{e}.1080p.WEB.x264-{group}.mp4");
+        torrent(n, &name, &[(&file(1), 128 * MIB), (&file(2), 128 * MIB)])
+    };
+    let (first, second) = (pack(0xb5, "ONE"), pack(0xb6, "TWO"));
+    let catalog = vec![listed(&first, "knaben", Some(40)), listed(&second, "knaben", Some(30))];
+    let h = Harness::with_outside(
+        fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
+        Outside { timing: PATIENT, ..Outside::default() },
+    );
+    h.swarm.publish(first.clone());
+    h.swarm.publish(second.clone());
+    h.swarm.set_rate(100 * GIB);
+    for (pin, id) in [(&first, "b5b5b5"), (&second, "b6b6b6")] {
+        let steps = h.play_title("tt9999901:1:1", Some(pin), None).await;
+        assert_eq!(steps.last().unwrap(), &format!("playing tt9999901:1:1 {id} file 0 at null"));
+    }
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 b6b6b6 file 1 at null", "both packs are here");
+}
+
 /// Slows the fake swarm to a stop just after the next file's head and tail are here, so it does
 /// not finish and leave the engine before the prefetch looks.
 fn freeze_next(

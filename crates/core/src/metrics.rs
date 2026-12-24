@@ -126,6 +126,7 @@ pub const DISK_REACH_UNREACHABLE: &str = "torrential_disk_reach_unreachable";
 pub const DISK_REACH_EVENTS_TOTAL: &str = "torrential_disk_reach_events_total";
 pub const WATCH_TIME_FLUSH_TOTAL: &str = "torrential_watch_time_flush_total";
 pub const PREFETCH_TOTAL: &str = "torrential_prefetch_total";
+pub const SEASON_SOURCE_TOTAL: &str = "torrential_season_source_total";
 pub const UPDATE_EVENTS_TOTAL: &str = "torrential_update_events_total";
 pub const INDEXER_PROBE_TOTAL: &str = "torrential_indexer_probe_total";
 // Play log and admin analytics.
@@ -1022,6 +1023,13 @@ pub const METRICS: &[Metric] = &[
         name: PREFETCH_TOTAL,
         kind: MetricKind::Counter,
         help: "Next episode prefetch outcomes.",
+        labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: SEASON_SOURCE_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Episodes played, by what became of the source their season plays from.",
         labels: &["outcome"],
         buckets: &[],
     },
@@ -3579,6 +3587,33 @@ impl WrongPasswordOutcome {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeasonSourceOutcome {
+    /// The season had none, so it plays from this one.
+    First,
+    Kept,
+    /// Someone picked another.
+    Picked,
+    /// It failed, and plays next time still.
+    Missed,
+    Replaced,
+    /// Another played though it did not fail.
+    Passed,
+}
+
+impl SeasonSourceOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Kept => "kept",
+            Self::Picked => "picked",
+            Self::Missed => "missed",
+            Self::Replaced => "replaced",
+            Self::Passed => "passed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PrefetchOutcome {
     Ready,
     Failed,
@@ -3746,6 +3781,10 @@ pub fn wrong_password(outcome: WrongPasswordOutcome) {
 
 pub fn prefetch(outcome: PrefetchOutcome) {
     metrics::counter!(PREFETCH_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn season_source(outcome: SeasonSourceOutcome) {
+    metrics::counter!(SEASON_SOURCE_TOTAL, "outcome" => outcome.as_str()).increment(1);
 }
 
 pub fn update_event(event: UpdateEvent) {

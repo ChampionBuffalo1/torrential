@@ -31,6 +31,7 @@ use super::super::metainfo::Metainfo;
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, FilesInfo, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
 use super::super::search_port::{CheckPriority, CheckState, CheckStates, Progress};
+use super::super::shelf::SeasonSource;
 use super::prefetch::{self, Seed};
 use super::{Resolved, contents};
 use crate::log::log;
@@ -774,6 +775,33 @@ impl Walk<'_, '_> {
                     let seed =
                         Seed { player: ask.player, plays: ask.plays, hidden: ask.hidden.clone(), job: id, file, span };
                     ctx.titles.prefetch.seed(user, &video, seed);
+                }
+                if !prefetch
+                    && matches!(self.ask.to, Destination::Plays)
+                    && self.ask.hidden.incognito.is_none()
+                    && let Some(episode) = video.episode
+                {
+                    let played = SeasonSource {
+                        season: episode.season,
+                        release: release.id,
+                        job: id,
+                        name: release.name.clone(),
+                        pack: !matches!(release.span, None | Some(Span::Episode(_))),
+                        misses: 0,
+                    };
+                    ctx.titles.settle(&video, played, self.ask.pin.is_some(), self.here, |source| {
+                        self.ask.replace == Some(source.job)
+                            || self.tried.iter().any(|t| {
+                                (t.release == source.release || t.release == ReleaseId::Torrent(source.job))
+                                    && matches!(
+                                        t.reason,
+                                        Skip::NoFileList { .. }
+                                            | Skip::NoData { .. }
+                                            | Skip::Stalled
+                                            | Skip::Failed { .. }
+                                    )
+                            })
+                    });
                 }
                 let resume_at = resume_at(ctx, user, &video);
                 let hears = ctx.titles.hears(self.title, (ctx.preferences)()).await;

@@ -15,25 +15,29 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use torrential_core::catalog::Episode;
+use torrential_core::metrics::{self, SeasonSourceOutcome};
 use torrential_core::protocol::{Continue, Home, TitlePage, TitleSources};
 use torrential_core::title::{Wanted, season_episodes, title_name};
 use torrential_core::watching::{next, play_target};
 use torrential_core::{
     Category, EpisodeInfo, Error, ErrorCode, HexPrefix, Job, Kind, Language, Next, Player, Preferences, Profile,
-    Quality, Release, ReleaseId, SearchQuery, Skip, Spoken, TitleDetails, TitleId, TorrentId, VideoRef,
+    Quality, Release, ReleaseId, SearchQuery, Skip, Spoken, Swarm, TitleDetails, TitleId, TorrentId, VideoRef,
 };
 
 use super::accounts::UserId;
 use super::ctx::Ctx;
 use super::downloads::search;
 use super::owner::Command;
-use super::shelf::Shelf;
+use super::shelf::{SeasonSource, Shelf};
+use crate::log::log;
 use catalog_port::CatalogPort;
 
 /// How long a release whose files will not do stays at the back of a video's line.
 const FAILED_FOR: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long one whose peers were slow does, since they may be back any minute.
 const SLOW_FOR: Duration = Duration::from_secs(10 * 60);
+/// Plays in a row a season's source fails before another takes over.
+const MISSES: u32 = 2;
 /// Ranked releases a play looks at. The rest rarely play better than these.
 pub const MOST_CONSIDERED: usize = 12;
 /// A play waits this long at most for the languages its title was made in, and goes on without
@@ -130,6 +134,49 @@ impl Titles {
         self.failed.lock().unwrap_or_else(PoisonError::into_inner).remove(&(release, video.clone()));
     }
 
+    /// `video` plays from `played`: settles what everyone's next plays of its season play from. A
+    /// source someone `picked` takes over at once. One a play fell back to takes over only from a
+    /// single episode, from a download not `here` any more, or from one that has now failed
+    /// [`MISSES`] plays in a row, as `failed` says of this one.
+    fn settle(
+        &self,
+        video: &VideoRef,
+        played: SeasonSource,
+        picked: bool,
+        here: &BTreeSet<TorrentId>,
+        failed: impl Fn(&SeasonSource) -> bool,
+    ) {
+        let settled = self.shelf.season_source(&video.title, played.season).and_then(|now| {
+            let (source, outcome) = match now.filter(|now| now.season == played.season) {
+                None => (Some(played), SeasonSourceOutcome::First),
+                Some(now) if now.job == played.job => {
+                    (Some(SeasonSource { misses: 0, ..now }), SeasonSourceOutcome::Kept)
+                }
+                Some(_) if picked => (Some(played), SeasonSourceOutcome::Picked),
+                Some(now) => {
+                    let misses = now.misses + u32::from(failed(&now));
+                    if !now.pack || !here.contains(&now.job) || misses >= MISSES {
+                        (Some(played), SeasonSourceOutcome::Replaced)
+                    } else if misses > now.misses {
+                        (Some(SeasonSource { misses, ..now }), SeasonSourceOutcome::Missed)
+                    } else {
+                        (None, SeasonSourceOutcome::Passed)
+                    }
+                }
+            };
+            metrics::season_source(outcome);
+            let Some(source) = source else { return Ok(()) };
+            if !matches!(outcome, SeasonSourceOutcome::Kept | SeasonSourceOutcome::Missed) {
+                let name = torrential_core::text::sanitize(&source.name);
+                log(&format!("season {} of {} plays from {name} from now on", source.season, video.title));
+            }
+            self.shelf.set_season_source(&video.title, &source, torrential_core::time::now())
+        });
+        if let Err(error) = settled {
+            log(&format!("cannot note what {video} plays from: {}", error.message));
+        }
+    }
+
     /// Notes how `release`'s files, now known, differ from its listing.
     pub fn listed(&self, release: &Release, metainfo: &super::metainfo::Metainfo, episode: Option<Episode>) {
         let mismatch = contents::mismatch(&release.name, release.size, metainfo, episode);
@@ -143,7 +190,9 @@ impl Titles {
     /// that holds it comes after the top of `ranked`. A release that failed lately goes last, with
     /// why, and one whose files differ from its listing goes after those that do not. Of the
     /// downloads, the one `user` last watched it from leads, so a source they switched to plays the
-    /// next time too, even when its files differ from its listing. Releases ranked below the top rarely play better, so neither shows them.
+    /// next time too, even when its files differ from its listing. What the season plays from comes
+    /// next, and releases of its quality lead the rest. Releases ranked below the top rarely play
+    /// better, so neither shows them.
     pub fn line(
         &self,
         jobs: &[Job],
@@ -170,6 +219,22 @@ impl Titles {
         };
         let (watched_last, others): (Vec<&Job>, Vec<&Job>) = jobs.iter().partition(|job| watched_last(job));
         let proven: HashSet<ReleaseId> = watched_last.iter().map(|job| ReleaseId::Torrent(job.id)).collect();
+        let source = video.episode.and_then(|episode| {
+            self.shelf.season_source(&video.title, episode.season).unwrap_or_else(|error| {
+                log(&format!("cannot tell what {video} plays from: {}", error.message));
+                None
+            })
+        });
+        let shared = |id: &ReleaseId| {
+            source.as_ref().is_some_and(|source| *id == source.release || *id == ReleaseId::Torrent(source.job))
+        };
+        let alike = |release: &Release| {
+            let source = source.as_ref().filter(|_| {
+                matches!(release.swarm, Some(Swarm::Strong | Swarm::Fair))
+                    && player.reuses(Quality::parse(&release.name), ffmpeg)
+            });
+            source.map_or(Alike::No, |source| Alike::of(&source.name, &release.name))
+        };
         let mut found_as = HashSet::new();
         let held: Vec<Release> = watched_last
             .into_iter()
@@ -184,7 +249,14 @@ impl Titles {
         let mut seen = HashSet::new();
         let mut line: Vec<Release> = first
             .into_iter()
-            .chain(ranked.into_iter().take(MOST_CONSIDERED).filter(|release| !found_as.contains(&release.id)))
+            .chain(
+                ranked
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(rank, release)| *rank < MOST_CONSIDERED || shared(&release.id))
+                    .map(|(_, release)| release)
+                    .filter(|release| !found_as.contains(&release.id)),
+            )
             .chain(other)
             .filter(|release| seen.insert(release.id))
             .map(|release| Release {
@@ -194,8 +266,9 @@ impl Titles {
             })
             .collect();
         line.sort_by_key(|release| {
-            let differs = release.mismatch.is_some() && !proven.contains(&release.id);
-            (release.failed.is_some(), differs, !reused(release))
+            let (proven, shared) = (proven.contains(&release.id), shared(&release.id));
+            let differs = release.mismatch.is_some() && !proven && !shared;
+            (release.failed.is_some(), differs, !reused(release), !proven, !shared, alike(release))
         });
         line
     }
@@ -287,6 +360,35 @@ impl Titles {
         let chosen = preferences.language;
         chosen.into_iter().chain(original.into_iter().filter(|language| chosen != Some(*language))).collect()
     }
+}
+
+/// How near a release's quality is to that of the one its season plays from, the nearest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Alike {
+    /// The same resolution and range, from the same group.
+    Group,
+    Quality,
+    No,
+}
+
+impl Alike {
+    fn of(source: &str, release: &str) -> Alike {
+        let (wanted, found) = (Quality::parse(source), Quality::parse(release));
+        if wanted.resolution.is_none() || (wanted.resolution, wanted.hdr) != (found.resolution, found.hdr) {
+            return Alike::No;
+        }
+        match (group(source), group(release)) {
+            (Some(wanted), Some(found)) if wanted.eq_ignore_ascii_case(found) => Alike::Group,
+            _ => Alike::Quality,
+        }
+    }
+}
+
+/// The group that made a release, which its name ends with, as in `Show.S01.1080p.WEB.x264-GROUP`.
+fn group(name: &str) -> Option<&str> {
+    let (_, end) = name.rsplit_once('-')?;
+    let end = end.split(|c: char| !c.is_alphanumeric()).next()?;
+    Some(end).filter(|group| !group.is_empty())
 }
 
 fn sits_out(why: &Skip) -> Duration {
@@ -581,6 +683,46 @@ mod tests {
         let top: Vec<(u8, Option<Skip>)> =
             [1].into_iter().chain(3..=12).map(fine).chain([(2, Some(Skip::NoVideo))]).collect();
         assert_eq!(line(&[], "tt0063350", &many), top);
+    }
+
+    #[test]
+    fn a_season_leaves_its_pack_when_someone_picks_another_or_it_fails_twice_in_a_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let titles = titles(&dir);
+        let here: BTreeSet<TorrentId> = (1..=9).map(|n| TorrentId::from_bytes([n; 20])).collect();
+        let play = |video_ref: &str, n: u8, pack: bool, picked: bool, failed: bool| {
+            let video = video(video_ref);
+            let season = video.episode.unwrap().season;
+            let job = TorrentId::from_bytes([n; 20]);
+            let release = ReleaseId::Torrent(job);
+            let played = SeasonSource { season, release, job, name: format!("release {n}"), pack, misses: 0 };
+            titles.settle(&video, played, picked, &here, |_| failed);
+            titles.shelf.season_source(&video.title, season).unwrap().unwrap().name
+        };
+        assert_eq!(play("tt9999901:1:1", 1, false, false, false), "release 1");
+        assert_eq!(play("tt9999901:1:2", 2, true, false, false), "release 2", "a pack follows a single episode");
+        assert_eq!(play("tt9999901:1:3", 3, true, false, false), "release 2", "it did not fail");
+        assert_eq!(play("tt9999901:1:3", 3, true, false, true), "release 2", "it failed once");
+        assert_eq!(play("tt9999901:1:4", 2, true, false, false), "release 2", "and played since");
+        assert_eq!(play("tt9999901:1:5", 3, true, false, true), "release 2");
+        assert_eq!(play("tt9999901:1:6", 3, true, false, true), "release 3", "twice in a row");
+        assert_eq!(play("tt9999901:2:1", 5, true, false, false), "release 5", "another season has its own");
+        assert_eq!(play("tt9999901:1:7", 3, true, false, false), "release 3");
+        assert_eq!(play("tt9999901:1:7", 4, false, true, false), "release 4", "someone picked it");
+        play("tt9999901:1:8", 20, true, true, false);
+        assert_eq!(play("tt9999901:1:9", 6, true, false, false), "release 6", "20 is not here any more");
+    }
+
+    #[test]
+    fn an_episode_its_season_source_lacks_plays_in_the_same_quality_and_from_the_same_group() {
+        let of = |release: &str| Alike::of("Harbor.Lights.S01E01.1080p.WEB.x264-ONE", release);
+        assert_eq!(of("Harbor.Lights.S01E02.1080p.WEB.x264-one"), Alike::Group);
+        assert_eq!(of("Harbor.Lights.S01E02.1080p.WEB.x264-ONE[site]"), Alike::Group);
+        assert_eq!(of("Harbor.Lights.S01E02.1080p.WEB.x264-TWO"), Alike::Quality);
+        assert_eq!(of("Harbor.Lights.S01E02.720p.WEB.x264-ONE"), Alike::No);
+        assert_eq!(of("Harbor.Lights.S01E02.1080p.HDR10.WEB.x265-ONE"), Alike::No);
+        assert_eq!(Alike::of("Harbor Lights", "Harbor Lights"), Alike::No, "neither names its quality");
+        assert!(Alike::Group < Alike::Quality && Alike::Quality < Alike::No);
     }
 
     #[test]
