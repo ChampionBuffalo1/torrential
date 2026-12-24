@@ -843,8 +843,12 @@ async fn a_title_play_on_a_server_skips_an_oversized_source_and_plays_the_next()
         "night_of_the_living_dead",
         &[("night_of_the_living_dead.mp4", 700 * MIB), ("night_of_the_living_dead.srt", 50_000)],
     );
-    let catalog = vec![listed(&large, "knaben", Some(40)), listed(&small, "knaben", Some(40))];
-    let search = fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new());
+    let catalog = vec![listed(&large, "knaben", Some(40)), listed(&small, "archive.org", None)];
+    let search = fake::Search::scripted(
+        catalog,
+        vec![fake::Source::answers("knaben", 0), fake::Source::answers("archive.org", 0)],
+        BTreeMap::new(),
+    );
     let outside = Outside {
         plays_max: GIB,
         timing: PATIENT,
@@ -856,7 +860,10 @@ async fn a_title_play_on_a_server_skips_an_oversized_source_and_plays_the_next()
     h.swarm.publish(small.clone());
     h.swarm.set_rate(GIB);
     let steps = h.play_title("tt0063350", None, None).await;
-    let skipped = steps.iter().find(|step| step.starts_with("skipped a3a3a3")).expect("a3 is skipped");
+    let skipped = steps
+        .iter()
+        .find(|step| step.starts_with("skipped a3a3a3"))
+        .unwrap_or_else(|| panic!("a3 is not skipped: {steps:?}"));
     assert!(skipped.contains("this needs 3.0 GiB, over the 1 GiB this server keeps for plays"), "{steps:?}");
     assert_eq!(steps.last().map(String::as_str), Some("playing tt0063350 a4a4a4 file 0 at null"));
 }
