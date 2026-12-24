@@ -131,6 +131,10 @@ impl Folder {
     }
 
     /// Removes the file or link `name`.
+    pub fn punch(&self, _name: &OsStr, _bytes: std::ops::Range<u64>) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     pub fn remove_file(&self, name: &OsStr) -> io::Result<()> {
         let path = self.at(name)?;
         match std::fs::remove_file(&path) {

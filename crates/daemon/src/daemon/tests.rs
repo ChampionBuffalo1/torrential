@@ -158,6 +158,7 @@ fn config(dir: &std::path::Path, outside: &Outside) -> OwnerConfig {
             keep_saved: !outside.exposure.server,
             refuse_oversized: outside.exposure.server,
         },
+        trim: fake::trim,
         trash: Trash::At(dir.join("trash")),
         deletion_pause: Duration::ZERO,
         trash_pause: outside.trash_pause.clone(),

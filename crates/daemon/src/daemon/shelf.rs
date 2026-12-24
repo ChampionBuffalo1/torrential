@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use torrential_core::catalog::Episode;
 use torrential_core::{Error, ErrorCode, Kind, ReleaseId, TitleCard, TitleId, TorrentId, VideoRef, Watched};
 
 use super::accounts::UserId;
@@ -81,6 +82,18 @@ impl Shelf {
             conn.execute("DELETE FROM watched WHERE user = ?1 AND video = ?2", params![user, video.to_string()])
         };
         done.map(drop).map_err(|e| self.fail(e))
+    }
+
+    /// The episodes of `title` that everyone who started them finished, each with when someone last
+    /// watched it.
+    pub fn finished(&self, title: &TitleId) -> Result<BTreeMap<Episode, i64>, Error> {
+        let mut episodes = BTreeMap::<Episode, Option<i64>>::new();
+        for watched in self.read(&format!("{WATCHED} WHERE title = ?1 ORDER BY updated_at"), [title.as_str()])? {
+            let Some(episode) = watched.video.episode else { continue };
+            let last = episodes.entry(episode).or_insert(Some(watched.at));
+            *last = last.filter(|_| watched.finished()).map(|_| watched.at);
+        }
+        Ok(episodes.into_iter().filter_map(|(episode, at)| Some((episode, at?))).collect())
     }
 
     /// Every film or episode of `title` with a position, the most recently watched last. Of two
@@ -353,6 +366,19 @@ mod tests {
         assert_eq!(rows(series.clone()), [("tt9999901:1:1".into(), 120.5, 20), ("tt9999901:1:2".into(), 30.0, 30)]);
         assert_eq!((series[0].duration, series[0].release.as_ref()), (Some(2640.0), Some(&release)));
         assert_eq!(rows(shelf.watched(&ada(), &"tt0100258".parse().unwrap()).unwrap()), []);
+    }
+
+    #[test]
+    fn an_episode_is_finished_once_everyone_who_started_it_finished_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf(&dir);
+        let whole = Some(2640.0);
+        shelf.watch(&ada(), &at("tt9999901:1:1", 2640.0, whole, 10)).unwrap();
+        shelf.watch(&bo(), &at("tt9999901:1:1", 2630.0, whole, 20)).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:2", 2640.0, whole, 40)).unwrap();
+        shelf.watch(&bo(), &at("tt9999901:1:2", 60.0, whole, 30)).unwrap();
+        let finished = shelf.finished(&"tt9999901".parse().unwrap()).unwrap();
+        assert_eq!(finished.into_iter().collect::<Vec<_>>(), [(Episode { season: 1, episode: 1 }, 20)]);
     }
 
     #[test]

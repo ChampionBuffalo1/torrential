@@ -11,7 +11,7 @@ use torrential_core::{Error, ErrorCode, InfoHash, PieceMap, Slice, TorrentId};
 use torrential_engine as lt;
 
 use super::engine_port::{Activity, AddSource, AddTorrent, Engine, EngineEvent, EnginePort, Missing, Stats};
-use super::metainfo::{MetaFile, Metainfo};
+use super::metainfo::{MetaFile, Metainfo, Trimmed};
 use crate::fsutil::write_atomic;
 use crate::log::log;
 
@@ -794,6 +794,15 @@ pub fn parse(bytes: &[u8]) -> Result<Metainfo, Error> {
     let metainfo = lt::Metainfo::from_bytes(bytes.to_vec())
         .map_err(|e| Error::new(ErrorCode::InvalidTorrent, format!("not a torrent file: {}", e.message())))?;
     self::metainfo(metainfo)
+}
+
+pub fn trim(metainfo: &Metainfo, resume: &[u8], file: usize) -> Result<Trimmed, Error> {
+    let torrent = lt::Metainfo::from_bytes(metainfo.bytes.clone()).map_err(engine_error)?;
+    let index = file_indices(&torrent).get(file).copied();
+    let index = index.ok_or_else(|| Error::internal(format!("the torrent has no file {file}")))?;
+    let resume = lt::ResumeData::from_bytes(resume.to_vec()).map_err(engine_error)?;
+    let (resume, hole) = resume.without_file(index).map_err(engine_error)?;
+    Ok(Trimmed { resume: resume.into_bytes(), hole })
 }
 
 fn config(network: &Network, port: u16, interface: Option<lt::InterfaceName>) -> lt::Config {

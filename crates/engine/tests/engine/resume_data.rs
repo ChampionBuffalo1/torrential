@@ -64,6 +64,46 @@ fn resume_data_restarts_a_dropped_session_without_a_full_recheck() {
 }
 
 #[test]
+fn a_file_taken_out_of_the_resume_data_downloads_again_and_the_one_beside_it_does_not() {
+    let fixture = Fixture::new("trimmed", &[("a.bin", 200_000), ("b.bin", 280_000)], 13);
+    let torrent = fixture.torrent(TorrentFormat::V1);
+    let mut seeder = Node::new(Config::loopback());
+    seeder.seed(&torrent, fixture.save_path());
+    let download = TempDir::new().unwrap();
+
+    let mut first = Node::new(Config::loopback());
+    let mut add = AddTorrent::new(TorrentSource::Metainfo(torrent.clone()), download.path());
+    add.peers = vec![seeder.addr()];
+    let id = first.add(add);
+    first.finish(id);
+    first.session.save_resume_data(id).unwrap();
+    let Alert::ResumeDataSaved { data, .. } =
+        first.wait_for("resume data", |a| matches!(a, Alert::ResumeDataSaved { .. }))
+    else {
+        unreachable!()
+    };
+    drop(first);
+
+    let (trimmed, hole) = data.without_file(FileIndex::new(0)).unwrap();
+    let piece = u64::from(PIECE);
+    assert_eq!(hole, 0..200_000 / piece * piece, "the piece it shares with b.bin stays");
+    let path = fixture.path_in(download.path(), "a.bin");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[..hole.end as usize].fill(0);
+    std::fs::write(&path, bytes).unwrap();
+
+    let mut second = Node::new(Config::loopback());
+    let mut add = AddTorrent::new(TorrentSource::Resume(trimmed), download.path());
+    add.peers = vec![seeder.addr()];
+    assert_eq!(second.add(add), id);
+    second.finish(id);
+    assert!(second.status(id).downloaded_payload <= hole.end, "only what went comes again");
+    for file in ["a.bin", "b.bin"] {
+        assert_eq!(sha256_file(&fixture.path_in(download.path(), file)), Some(fixture.sha256(file)), "{file}");
+    }
+}
+
+#[test]
 fn a_save_if_progressed_skips_a_torrent_with_nothing_new() {
     let fixture = Fixture::new("unchanged", &[("a.bin", 100_000)], 9);
     let torrent = fixture.torrent(TorrentFormat::V1);

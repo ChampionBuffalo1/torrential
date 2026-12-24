@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use torrential_core::{Error, TorrentId};
+use torrential_core::{Error, Selection, TorrentId};
 
 use super::super::book::{Intent, JobEntry, Observed, Phase};
 use super::Hold;
@@ -14,15 +14,25 @@ use super::Hold;
 pub(super) struct Holds(BTreeMap<TorrentId, UnderTest>);
 
 impl Holds {
-    /// `hold` tests `id`, which was `before` when the first play reached it.
-    pub(super) fn test(&mut self, id: TorrentId, hold: Hold, before: Before) {
-        self.0.entry(id).or_insert(UnderTest { holds: BTreeSet::new(), before }).holds.insert(hold);
+    /// `hold` tests `id`, which was `before` when the first play reached it. `chosen` is what it had selected then, when the play selected more of it.
+    pub(super) fn test(&mut self, id: TorrentId, hold: Hold, before: Before, chosen: Option<Selection>) {
+        let test = self.0.entry(id).or_insert(UnderTest { holds: BTreeSet::new(), before, chosen: None });
+        test.holds.insert(hold);
+        if test.chosen.is_none() {
+            test.chosen = chosen;
+        }
+    }
+
+    /// What `id` had selected before the plays that tested it, once, after all of them gave up.
+    pub(super) fn take_chosen(&mut self, id: TorrentId) -> Option<Selection> {
+        self.0.get_mut(&id).filter(|test| test.holds.is_empty())?.chosen.take()
     }
 
     /// The person took `id` over, so whatever it was before, it stays theirs.
     pub(super) fn adopt(&mut self, id: TorrentId) {
         if let Some(test) = self.0.get_mut(&id) {
             test.before = Before::Kept;
+            test.chosen = None;
         }
     }
 
@@ -65,6 +75,7 @@ struct UnderTest {
     /// The plays testing it. Empty once the last has given up.
     holds: BTreeSet<Hold>,
     before: Before,
+    chosen: Option<Selection>,
 }
 
 /// What a download was before the first title play to test it reached it.

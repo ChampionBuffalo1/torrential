@@ -1600,6 +1600,44 @@ async fn the_source_picked_for_one_episode_plays_the_next_ones() {
     assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 b6b6b6 file 1 at null", "both packs are here");
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watched_episode_leaves_its_pack_when_room_runs_low_and_comes_back_when_played() {
+    let pack = pack();
+    let h = Harness::with_outside(
+        fake::Search::scripted(
+            vec![listed(&pack, "knaben", Some(40))],
+            vec![fake::Source::answers("knaben", 0)],
+            BTreeMap::new(),
+        ),
+        Outside { timing: PATIENT, plays_max: GIB, idle_after: Duration::from_secs(1), ..Outside::default() },
+    );
+    h.swarm.publish(pack.clone());
+    h.swarm.set_rate(100 * GIB);
+    let whole = |size: u64| move |jobs: &[Job]| jobs[0].progress.size == Some(size) && jobs[0].status.name() == "done";
+    for (episode, size) in [("tt9999901:1:1", GIB), ("tt9999901:1:2", 2 * GIB)] {
+        h.play_title(episode, Some(&pack), None).await;
+        h.until("the episode is here", whole(size)).await;
+    }
+    let watched = json!({ "video": "tt9999901:1:1", "position": 2640.0, "duration": 2640.0, "starts": true });
+    assert_eq!(post(&h, "/api/watched", watched).await.0, 200);
+    h.until("the watched episode leaves and the other stays", whole(GIB)).await;
+    let steps = h.play_title("tt9999901:1:1", Some(&pack), None).await;
+    assert!(steps.last().unwrap().starts_with("playing tt9999901:1:1"), "{steps:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_episode_that_did_not_play_leaves_the_download_it_was_added_to() {
+    let h = Harness::new();
+    let pack = pack();
+    h.get(h.torrent_file(&pack), &["*E01*"]).await.unwrap();
+    let (_, hold) = h.play_for(&pack, &[1], Some("tt9999901")).await.unwrap();
+    h.until("both are selected", |jobs| jobs[0].progress.size == Some(2 * GIB)).await;
+    h.give_up(hold).await;
+    h.until("only the first is", |jobs| jobs[0].progress.size == Some(GIB)).await;
+    assert_eq!(h.states().await, ["downloading"]);
+}
+
 /// Slows the fake swarm to a stop just after the next file's head and tail are here, so it does
 /// not finish and leave the engine before the prefetch looks.
 fn freeze_next(

@@ -85,6 +85,15 @@ impl Root {
         }
     }
 
+    /// Whether the disk frees part of a file, found by trying.
+    fn punches(&self) -> bool {
+        let name = OsStr::new(".punch");
+        let _ = self.folder.remove_file(name);
+        let punched = self.folder.create_new(name).and_then(|_| self.folder.punch(name, 0..4096));
+        let _ = self.folder.remove_file(name);
+        punched.is_ok()
+    }
+
     /// The name of the play's folder at `dir`, when `dir` is a folder directly in the plays folder.
     fn name(&self, dir: &Path) -> Option<PlayName> {
         (dir.parent()? == self.path).then_some(())?;
@@ -194,6 +203,8 @@ enum Outcome {
 /// and keeps what is not done on record until it is.
 pub struct Deleter {
     plays: Result<Root, String>,
+    /// Whether one episode of a pack in the plays folder can be deleted without the others.
+    pub punches: bool,
     trash: Trash,
     trash_pause: TrashPause,
     pending: Vec<Pending>,
@@ -241,7 +252,28 @@ impl Deleter {
                 Pending { job: recorded.job, what, ran: true, failed: None }
             })
             .collect();
-        Ok(Deleter { plays: root, trash, trash_pause, pending })
+        let punches = root.as_ref().is_ok_and(Root::punches);
+        Ok(Deleter { plays: root, punches, trash, trash_pause, pending })
+    }
+
+    /// Frees the disk under these `bytes` of the file `inside` the play's folder at `dir`, while
+    /// that is still `made`, the folder made for the play. A file that is gone frees nothing.
+    pub fn punch(&self, dir: &Path, made: Identity, inside: &Path, bytes: std::ops::Range<u64>) -> Result<(), Error> {
+        let refused = |why: &str| Error::new(ErrorCode::StorageError, format!("cannot free part of it: {why}"));
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let root = self.root().map_err(|why| refused(&why))?;
+        let name = root.name(dir).ok_or_else(|| refused("it is not directly in the plays folder"))?;
+        let folder = root.folder.open_in(name.as_str().as_ref()).map_err(|e| refused(&e.to_string()))?;
+        if folder.identity().map_err(|e| refused(&e.to_string()))? != made {
+            return Err(refused("its folder is not the one torrential made for it"));
+        }
+        let Some((parent, file)) = open_parent(&folder, inside).map_err(refused)? else { return Ok(()) };
+        match parent.punch(file, bytes) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(refused(&e.to_string())),
+            _ => Ok(()),
+        }
     }
 
     fn root(&self) -> Result<&Root, String> {

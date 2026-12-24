@@ -19,7 +19,7 @@ use super::book::{self, Hidden, Home, Intent, JobEntry, JobRecord, Linked, Obser
 use super::engine_port::{Activity, AddSource, AddTorrent, EngineEvent, EngineHandle};
 use super::files;
 use super::magnet::{self, Magnet};
-use super::metainfo::{Metainfo, ParseTorrent};
+use super::metainfo::{Metainfo, ParseTorrent, TrimResume};
 use super::playing::Playing;
 use super::resolve::{self, Found, Scope, no_download};
 use super::search_port::{LocatorCache, SavedLink};
@@ -29,13 +29,14 @@ use crate::disk::{Disk, Space};
 use crate::log::{log, persist};
 use deleter::{Deleter, Disposal};
 use holds::{Before, Holds, OnDisk, PutBack};
-use plays::{Destination, Plays, Tending};
+use plays::{Destination, Leaving, Plays, Tending};
 use reach::Reach;
 pub use streams::Lease;
 use streams::Streams;
 use torrential_search::WebSeeds;
 
 pub mod deleter;
+mod episodes;
 mod holds;
 pub mod plays;
 mod reach;
@@ -51,6 +52,8 @@ pub struct OwnerConfig {
     pub stall_after: Duration,
     pub writes_stop_within: Duration,
     pub plays: Plays,
+    /// Takes a file out of a download's resume data.
+    pub trim: TrimResume,
     /// Where the files of a download in a folder the person chose go when they delete them.
     pub trash: trash::Trash,
     /// How long a play leaving the plays folder waits before it goes: no time, except in a test
@@ -875,12 +878,12 @@ impl Owner {
                     let leaving = self.make_room_for(id, plan.selected_size, hidden.unlisted);
                     (plan.space, leaving)
                 }
-                _ => (plan.space, Vec::new()),
+                _ => (plan.space, Leaving::default()),
             };
             admission::check_disk(
                 self.reclaimable(space, &leaving),
                 plan.needed(0),
-                self.others_remaining(space.device, id, &leaving),
+                self.others_remaining(space.device, id, &leaving.plays),
             )
             .inspect_err(|_| {
                 if matches!(home, Home::Plays(_)) {
@@ -1130,9 +1133,11 @@ impl Owner {
         let prefetch = finish == Finish::Prefetch;
         let selected = files.iter().all(|&i| wanted[i as usize]);
         let done = job.is_some_and(|job| matches!(job.record.intent, Intent::Done { .. }));
+        let closed = job.is_some_and(|job| job.record.intent == Intent::Paused && !job.observed.in_engine());
         // A finished download is paused in the engine, so a prefetch can only fetch from it by
-        // selecting the file, as a new download does.
-        let selects = absent || done || !prefetch;
+        // selecting the file, as a new download does. So can it from one the engine let go of.
+        let selects = absent || done || closed || !prefetch;
+        let chosen = job.filter(|_| selects && !selected).map(|job| job.record.selection.clone());
         for &i in &files {
             let pattern = globset::escape(&torrential_core::text::sanitize(&metainfo.files[i as usize].path));
             if !wanted[i as usize] && !patterns.contains(&pattern) && selects {
@@ -1186,7 +1191,7 @@ impl Owner {
             self.resume(Some(&[id]))?;
         }
         if let Some(play) = title {
-            self.holds.test(id, play.hold, before);
+            self.holds.test(id, play.hold, before, chosen);
         }
         if !prefetch {
             self.prefetching.remove(&id);
@@ -1236,6 +1241,11 @@ impl Owner {
     /// stays owed, and is tried again when the engine lets go of the download, at the next
     /// release, and when the engine stops.
     fn put_back(&mut self, id: TorrentId) {
+        if let Some(chosen) = self.holds.take_chosen(id)
+            && let Err(error) = self.unselect(id, chosen)
+        {
+            log(&format!("{id} goes on with a file that did not play: {}", error.message));
+        }
         let owed = |owner: &Self| owner.holds.owed(id, owner.jobs.get(&id), |job| owner.on_disk(job));
         match owed(self) {
             None | Some(PutBack::Nothing | PutBack::Wait) => {}
@@ -1250,6 +1260,23 @@ impl Owner {
         if matches!(owed(self), Some(PutBack::Nothing)) {
             self.holds.end(id);
         }
+    }
+
+    /// Selects what `id` had `chosen` before a play that came to nothing added a file to it. A
+    /// download that finished meanwhile keeps the file.
+    fn unselect(&mut self, id: TorrentId, chosen: Selection) -> Result<(), Error> {
+        let Some(job) = self.jobs.get(&id).filter(|job| !matches!(job.record.intent, Intent::Done { .. })) else {
+            return Ok(());
+        };
+        self.store.set_selection(id, &chosen)?;
+        let in_engine = job.observed.in_engine();
+        let job = self.jobs.get_mut(&id).expect("found above");
+        job.record.selection = chosen;
+        if in_engine && let Some(wanted) = job.wanted() {
+            self.engine.send(id, move |e| e.select(id, &wanted));
+        }
+        self.publish(id);
+        Ok(())
     }
 
     /// What `job` has on disk: bytes the engine verified, or anything at all where the download

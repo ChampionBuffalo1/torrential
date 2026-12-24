@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use torrential_core::{Error, ErrorCode, InfoHash, PieceMap, Slice, TorrentId};
 
 use crate::daemon::engine_port::{self, Activity, AddSource, AddTorrent, EngineEvent, EnginePort, Missing, Stats};
-use crate::daemon::metainfo::{MetaFile, Metainfo};
+use crate::daemon::metainfo::{MetaFile, Metainfo, Trimmed};
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct TorrentFile {
@@ -32,6 +32,14 @@ pub fn parse(bytes: &[u8]) -> Result<Metainfo, Error> {
     serde_json::from_slice::<TorrentFile>(bytes)
         .map_err(|e| Error::new(ErrorCode::InvalidTorrent, format!("not a torrent file: {e}")))?
         .metainfo()
+}
+
+/// Takes a file out of the fake's resume data, which is how many bytes have arrived.
+pub fn trim(metainfo: &Metainfo, resume: &[u8], file: usize) -> Result<Trimmed, Error> {
+    let arrived = std::str::from_utf8(resume).ok().and_then(|text| text.parse::<f64>().ok());
+    let arrived = arrived.ok_or_else(|| Error::internal("not resume data"))?;
+    let size = metainfo.files[file].size;
+    Ok(Trimmed { resume: (arrived - size as f64).max(0.0).to_string().into_bytes(), hole: 0..size })
 }
 
 #[derive(Clone, Default)]

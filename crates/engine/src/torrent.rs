@@ -139,6 +139,14 @@ impl ResumeData {
         ResumeData { bytes, info_hash }
     }
 
+    /// This without the pieces that lie wholly in `file`, and the bytes of the file they cover,
+    /// which may then go. The pieces the file shares with those beside it stay.
+    pub fn without_file(&self, file: FileIndex) -> Result<(ResumeData, std::ops::Range<u64>), EngineError> {
+        let trimmed = ffi::trim_resume_data(&self.bytes, file.get()).map_err(bridge::error)?;
+        let hole = trimmed.offset..trimmed.offset + trimmed.length;
+        Ok((ResumeData::new(trimmed.bytes, self.info_hash), hole))
+    }
+
     pub fn info_hash(&self) -> InfoHash {
         self.info_hash
     }

@@ -64,6 +64,16 @@ impl Metainfo {
 
 pub type ParseTorrent = fn(&[u8]) -> Result<Metainfo, Error>;
 
+/// Resume data with one file taken out.
+pub struct Trimmed {
+    pub resume: Vec<u8>,
+    /// The bytes of the file no other file shares a piece with, which may go.
+    pub hole: std::ops::Range<u64>,
+}
+
+/// Takes the file at an index out of a download's resume data.
+pub type TrimResume = fn(&Metainfo, &[u8], usize) -> Result<Trimmed, Error>;
+
 #[cfg(test)]
 mod tests {
     use super::*;
