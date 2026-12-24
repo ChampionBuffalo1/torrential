@@ -39,7 +39,8 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=build --chown=1000:1000 /out/data /data
 COPY --chmod=755 image/${TARGETARCH}/torrential /usr/local/bin/torrential
 # Config in /data/config, downloads in /data/Downloads/torrential.
-ENV HOME=/data TORRENTIAL_HOME=/data TORRENTIAL_IMAGE=${IMAGE}
+# Without a UTF-8 LANG, libtorrent writes each character outside ASCII in a file name as a dot.
+ENV HOME=/data TORRENTIAL_HOME=/data TORRENTIAL_IMAGE=${IMAGE} LANG=C.UTF-8
 USER 1000:1000
 WORKDIR /data
 VOLUME /data
