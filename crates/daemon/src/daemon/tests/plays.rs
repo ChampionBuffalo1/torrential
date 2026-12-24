@@ -452,11 +452,11 @@ async fn saving_a_title_while_its_play_leaves_does_not_stop_it_on_a_server() {
         exposure: Exposure { server: true, ..Exposure::default() },
         ..Outside::default()
     });
-    h.swarm.set_rate(100 * GIB);
+    h.swarm.set_rate(100 * MIB);
     h.play_title("tt0063350", Some(&night[3]), None).await;
     let folder = h.play_folder(&night[3]);
     written(&folder.join("night_of_the_living_dead/night_of_the_living_dead.mp4"), MIB);
-    h.until("the title's play is done", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
+    h.until("the title's play has bytes", |jobs| jobs.len() == 1 && jobs[0].progress.verified > 0).await;
     gate.close();
     h.play_web(&torrent(0x51, "film", &[("film.mp4", 2 * GIB)])).await;
     gate.until_held(1).await;
