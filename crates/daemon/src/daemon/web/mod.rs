@@ -286,7 +286,7 @@ fn told(viewer: bool, error: Error) -> Error {
     if !viewer || error.code != ErrorCode::DiskFull {
         return error;
     }
-    Error::new(ErrorCode::DiskFull, "this server is out of room, so ask the admin to make some")
+    Error::new(ErrorCode::DiskFull, "this server is out of storage, so ask the admin to free some up")
 }
 
 /// `GET /api/version`.
