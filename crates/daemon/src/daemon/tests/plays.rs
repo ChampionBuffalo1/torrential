@@ -770,6 +770,103 @@ async fn a_play_too_large_to_get_is_refused_before_any_play_leaves_for_it() {
     assert!(h.play_folder(&older).exists());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_over_the_plays_limit_is_refused_on_a_server_and_older_plays_stay() {
+    let outside = Outside {
+        plays_max: 40 * GIB,
+        exposure: Exposure { server: true, ..Exposure::default() },
+        ..Outside::default()
+    };
+    let h = Harness::with_outside(fake::Search::new(vec![]), outside);
+    h.swarm.set_rate(100 * GIB);
+    let older = torrent(0xd5, "older", &[("older.mp4", 2 * GIB)]);
+    h.play_web(&older).await;
+    h.until("older is done", |jobs| jobs[0].status.name() == "done").await;
+
+    let huge = torrent(0xd6, "huge", &[("huge.mkv", 50 * GIB)]);
+    h.swarm.publish(huge.clone());
+    let (status, body) = post(&h, "/api/play", json!({ "ref": magnet_link(&huge) })).await;
+    assert_eq!(
+        (status, &body["error"]["code"], &body["error"]["message"], &body["error"]["hint"]),
+        (
+            413,
+            &json!("too_large"),
+            &json!("this needs 50.0 GiB, over the 40 GiB this server keeps for plays"),
+            &json!("choose a smaller source"),
+        ),
+        "{body}"
+    );
+    assert_eq!(names(&h).await, named(&["older"]));
+    assert!(h.play_folder(&older).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_episode_of_a_pack_over_the_limit_plays_on_a_server() {
+    let outside = Outside {
+        plays_max: 4 * GIB,
+        exposure: Exposure { server: true, ..Exposure::default() },
+        ..Outside::default()
+    };
+    let h = Harness::with_outside(fake::Search::new(vec![]), outside);
+    h.swarm.set_rate(100 * GIB);
+    let pack = torrent(
+        0xd7,
+        "Harbor.Lights.S01",
+        &[
+            ("Harbor.Lights.S01E01.mp4", 2 * GIB),
+            ("Harbor.Lights.S01E02.mp4", 2 * GIB),
+            ("Harbor.Lights.S01E03.mp4", 2 * GIB),
+        ],
+    );
+    h.swarm.publish(pack.clone());
+    let (status, body) = post(&h, "/api/play", json!({ "ref": magnet_link(&pack), "file": 2 })).await;
+    assert_eq!(
+        (status, &body["video"]["path"], &body["job"]["place"]),
+        (200, &json!("Harbor.Lights.S01E03.mp4"), &json!("plays")),
+        "{body}"
+    );
+    assert_eq!(names(&h).await, named(&["Harbor.Lights.S01"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_play_on_a_server_skips_an_oversized_source_and_plays_the_next() {
+    let outside =
+        Outside { plays_max: GIB, exposure: Exposure { server: true, ..Exposure::default() }, ..Outside::default() };
+    let (h, _) = night_with(outside);
+    let steps = h.play_title("tt0063350", None, None).await;
+    assert_eq!(
+        steps.iter().find(|step| step.starts_with("skipped a3a3a3")).map(String::as_str),
+        Some("skipped a3a3a3 this needs 3.0 GiB, over the 1 GiB this server keeps for plays"),
+        "{steps:?}"
+    );
+    assert_eq!(steps.last().map(String::as_str), Some("playing tt0063350 a4a4a4 file 0 at null"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_exactly_the_size_of_the_plays_limit_is_accepted_on_a_server() {
+    let outside = Outside {
+        plays_max: 2 * GIB,
+        exposure: Exposure { server: true, ..Exposure::default() },
+        ..Outside::default()
+    };
+    let h = Harness::with_outside(fake::Search::new(vec![]), outside);
+    h.swarm.set_rate(100 * GIB);
+    let film = torrent(0xd8, "film", &[("film.mp4", 2 * GIB)]);
+    h.play_web(&film).await;
+    assert_eq!(names(&h).await, named(&["film"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_play_over_the_plays_limit_still_plays_outside_server_mode() {
+    let h = Harness::with_outside(fake::Search::new(vec![]), Outside { plays_max: 2 * GIB, ..Outside::default() });
+    h.swarm.set_rate(100 * GIB);
+    let film = torrent(0xd9, "film", &[("film.mp4", 3 * GIB)]);
+    h.play_web(&film).await;
+    h.until("the film is done", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
+    assert_eq!(names(&h).await, named(&["film"]));
+    assert!(h.play_folder(&film).exists());
+}
+
 // It shuts a folder with permission bits, which Windows does not have.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]

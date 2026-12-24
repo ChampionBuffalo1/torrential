@@ -132,6 +132,17 @@ pub fn check_size(selected: u64, cap: Cap, job: Option<TorrentId>) -> Result<(),
     })
 }
 
+pub fn check_plays_max(selected: u64, max: u64) -> Result<(), Error> {
+    if selected <= max {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorCode::TooLarge,
+        format!("this needs {}, over the {} this server keeps for plays", format_size(selected), format_limit(max)),
+    )
+    .with_hint("choose a smaller source"))
+}
+
 pub fn check_conflicts(plan: &Plan) -> Result<(), Error> {
     let dir = plan.destination.parent().unwrap_or(&plan.destination);
     check_links(&plan.links, dir, None)?;

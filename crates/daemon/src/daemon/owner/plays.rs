@@ -44,6 +44,8 @@ pub struct Plays {
     pub idle_after: Duration,
     /// Whether the plays of saved titles are kept: never paused, removed or counted towards `max`.
     pub keep_saved: bool,
+    /// Whether a new play larger than `max` is refused.
+    pub refuse_oversized: bool,
 }
 
 /// What the plays folder holds.
@@ -88,7 +90,7 @@ pub struct Share {
 
 /// The plays that leave so the rest fit in `max`: hidden ones first, then the others, each those
 /// watched longest ago first. A busy play never leaves, and neither does the one watched last, so
-/// a play larger than `max` still plays and is there to go on with.
+/// a play larger than `max` still plays outside server mode and is there to go on with.
 pub fn leaving(mut shares: Vec<Share>, max: u64) -> Vec<TorrentId> {
     let mut total: u64 = shares.iter().map(|s| s.bytes).sum();
     if let Some(last) = shares.iter().max_by_key(|s| (s.watched_at, s.id)).map(|s| s.id) {
