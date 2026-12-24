@@ -42,8 +42,8 @@ pub struct Plays {
     pub max: u64,
     /// How long a play no one streams keeps downloading.
     pub idle_after: Duration,
-    /// Whether saving a title keeps its plays in the plays folder.
-    pub saved_stay: bool,
+    /// Whether the plays of saved titles are kept: never paused, removed or counted towards `max`.
+    pub keep_saved: bool,
 }
 
 /// What the plays folder holds.
@@ -380,7 +380,7 @@ impl Owner {
     /// Pauses the plays no one has streamed for a while, sooner when the person switched away from
     /// them, and takes the plays watched longest ago out of the plays folder while it is over its
     /// limit. A play the person started by hand, or whose title is in the library when saved titles
-    /// stay, is the person's: it does neither, and does not count.
+    /// are kept, is the person's: it does neither, and does not count.
     pub(super) fn tend_plays(&mut self, at: Instant) {
         if self.stopping.is_some() || self.tending.tended_at.is_some_and(|last| at.duration_since(last) < TEND_EVERY) {
             return;
@@ -462,10 +462,10 @@ impl Owner {
     }
 
     /// Whether `job` is a play that may pause and leave by itself: not one the person got by
-    /// hand or is leaving already, and not one whose title they saved when saved titles stay.
+    /// hand or is leaving already, and not one whose title they saved when saved titles are kept.
     fn tended(&self, job: &JobEntry) -> bool {
         let Home::Plays(play) = job.record.home else { return false };
-        let in_library = self.config.plays.saved_stay
+        let in_library = self.config.plays.keep_saved
             && job.record.title.as_ref().is_some_and(|linked| self.saved.contains(&linked.link.title));
         !play.by_hand && !in_library && !self.leaving(job.id())
     }
@@ -537,8 +537,8 @@ impl Owner {
     }
 
     /// Starts taking `ids` out of the plays folder. Each stays on the list until the engine lets
-    /// go of it, so that saving its title when saved titles stay, or streaming it, in the meantime
-    /// keeps it.
+    /// go of it, so that saving its title when saved titles are kept, or streaming it, in the
+    /// meantime keeps it.
     fn evict(&mut self, ids: Vec<TorrentId>) {
         for id in ids {
             let Some(job) = self.jobs.get_mut(&id) else { continue };
@@ -559,9 +559,9 @@ impl Owner {
     }
 
     /// Takes out of the plays folder each leaving play the engine has let go of. Every save goes
-    /// through the owner, so when saved titles stay a play whose title was saved at any point before
-    /// now stays. So does one someone streams, or one the person got by hand, since it started
-    /// leaving.
+    /// through the owner, so when saved titles are kept a play whose title was saved at any point
+    /// before now stays. So does one someone streams, or one the person got by hand, since it
+    /// started leaving.
     pub(super) fn leave(&mut self) {
         let now = Instant::now();
         let ready: Vec<TorrentId> = self
@@ -600,8 +600,8 @@ impl Owner {
         self.schedule();
     }
 
-    /// Saves a title in `user`'s library, or takes it out. When saved titles stay, a play of a title
-    /// saved while it leaves the plays folder stays.
+    /// Saves a title in `user`'s library, or takes it out. When saved titles are kept, a play of a
+    /// title saved while it leaves the plays folder stays.
     pub(super) fn library(&mut self, user: &UserId, shelving: Shelving) -> Result<(), Error> {
         let card = match shelving {
             Shelving::Unsave(title) => {
@@ -613,7 +613,7 @@ impl Owner {
         };
         self.shelf.save_title(user, &card, now())?;
         self.saved.insert(card.id.clone());
-        if !self.config.plays.saved_stay {
+        if !self.config.plays.keep_saved {
             return Ok(());
         }
         let kept: Vec<TorrentId> = self

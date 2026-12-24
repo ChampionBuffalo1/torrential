@@ -155,7 +155,7 @@ fn config(dir: &std::path::Path, outside: &Outside) -> OwnerConfig {
             root: dir.join("plays"),
             max: outside.plays_max,
             idle_after: outside.idle_after,
-            saved_stay: !outside.exposure.server,
+            keep_saved: !outside.exposure.server,
         },
         trash: Trash::At(dir.join("trash")),
         deletion_pause: Duration::ZERO,
