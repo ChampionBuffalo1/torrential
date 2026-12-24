@@ -407,14 +407,15 @@ impl Owner {
             log(&format!("{} paused, for no one has streamed it for {after}", self.named(id)));
             self.pause(vec![id], oneshot::channel().0);
         }
-        self.make_room(None);
+        let leaving = self.choose_leaving(None);
+        self.send_away(leaving);
     }
 
-    /// Makes room in the plays folder for a new play of `id` that takes `bytes`, after every check
+    /// Chooses the plays to send away for a new play of `id` that takes `bytes`, after every check
     /// but the one for room on the disk, so a full plays folder does not stop the play from
     /// starting, and a play refused for another reason sends no play away.
-    pub(super) fn make_room_for(&mut self, id: TorrentId, bytes: u64, hidden: bool) {
-        self.make_room(Some(Share { id, bytes, watched_at: SystemTime::now(), busy: true, hidden }));
+    pub(super) fn make_room_for(&mut self, id: TorrentId, bytes: u64, hidden: bool) -> Vec<TorrentId> {
+        self.choose_leaving(Some(Share { id, bytes, watched_at: SystemTime::now(), busy: true, hidden }))
     }
 
     pub(super) fn leaving(&self, id: TorrentId) -> bool {
@@ -422,13 +423,23 @@ impl Owner {
     }
 
     /// `space` as a new download's check for room counts it: what the plays leaving the plays
-    /// folder take up on that disk is as good as free. A play folder that could not be deleted is
-    /// not. The download starts only once they are gone, and the disk has the room then.
-    pub(super) fn reclaimable(&self, space: Space) -> Space {
-        if !self.reclaiming(space) {
+    /// folder, and the `chosen` plays about to leave, take up on that disk is as good as free. A
+    /// play folder that could not be deleted is not. The download starts only once they are gone,
+    /// and the disk has the room then.
+    pub(super) fn reclaimable(&self, space: Space, chosen: &[TorrentId]) -> Space {
+        if chosen.is_empty() && self.tending.leaving.is_empty() {
             return space;
         }
-        let leaving = self.tending.leaving.keys().filter_map(|id| self.jobs.get(id)).map(|job| self.play_bytes(job));
+        if self.space(&self.config.plays.root).is_none_or(|plays| plays.device != space.device) {
+            return space;
+        }
+        let leaving = self
+            .tending
+            .leaving
+            .keys()
+            .chain(chosen)
+            .filter_map(|id| self.jobs.get(id))
+            .map(|job| self.play_bytes(job));
         Space { free: space.free + leaving.sum::<u64>(), ..space }
     }
 
@@ -489,9 +500,9 @@ impl Owner {
         self.streamed_now(id) || self.holds.testing(id)
     }
 
-    /// Starts taking the plays watched longest ago out of the plays folder until the rest, and
+    /// Chooses the plays watched longest ago to take out of the plays folder until the rest, and
     /// `incoming`, fit in its limit.
-    fn make_room(&mut self, incoming: Option<Share>) {
+    fn choose_leaving(&mut self, incoming: Option<Share>) -> Vec<TorrentId> {
         // What is still to be deleted, or is leaving, takes up room too.
         let mut going = self.tending.deleter.play_bytes();
         let mut used = 0u64;
@@ -516,21 +527,28 @@ impl Owner {
         metrics::plays_space(used, self.config.plays.max);
         let leaving = leaving(shares, self.config.plays.max.saturating_sub(going));
         if leaving.is_empty() {
-            return;
+            return leaving;
         }
         if let Err(why) = self.tending.deleter.can_delete_plays() {
             if self.tending.refused.as_ref() != Some(&why) {
                 log(&format!("no play leaves the plays folder, for {why}"));
             }
             self.tending.refused = Some(why);
-            return;
+            return Vec::new();
         }
         self.tending.refused = None;
+        leaving
+    }
+
+    pub(super) fn send_away(&mut self, ids: Vec<TorrentId>) {
+        if ids.is_empty() {
+            return;
+        }
         let max = torrential_core::units::format_size(self.config.plays.max);
-        for id in &leaving {
+        for id in &ids {
             log(&format!("{} is leaving the plays folder to keep it under {max}", self.named(*id)));
         }
-        self.evict(leaving);
+        self.evict(ids);
     }
 
     /// Starts taking `ids` out of the plays folder. Each stays on the list until the engine lets

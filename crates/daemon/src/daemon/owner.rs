@@ -770,12 +770,17 @@ impl Owner {
         persist("save the search results", self.store.record_results(&saved, now()));
     }
 
-    /// What the running downloads other than `except` still need on the disk `device`. One in a
+    /// What the running downloads other than `except` and `chosen` still need on the disk `device`. One in a
     /// folder that does not answer counts once it does.
-    fn others_remaining(&self, device: u64, except: TorrentId) -> u64 {
+    fn others_remaining(&self, device: u64, except: TorrentId, chosen: &[TorrentId]) -> u64 {
         self.jobs
             .values()
-            .filter(|j| j.id() != except && j.record.intent == Intent::Running && !self.leaving(j.id()))
+            .filter(|j| {
+                j.id() != except
+                    && j.record.intent == Intent::Running
+                    && !self.leaving(j.id())
+                    && !chosen.contains(&j.id())
+            })
             .filter_map(|job| {
                 let (space, allocated) = self.reach.ask(&job.record.dir, measure(job)).ok()?;
                 (space.ok()?.device == device).then(|| space_needed(job, allocated))
@@ -859,16 +864,21 @@ impl Owner {
                 admission::check_conflicts(plan)?;
                 self.check_claims(id, metainfo, &dir, &plan.wanted, None)?;
             }
-            // A new play makes room in the plays folder only once nothing but the disk refuses it.
-            // The plays the engine did not hold are gone by then, so the disk is measured again.
-            let space = match home {
+            // A new play chooses which plays leave the plays folder only once nothing but the disk
+            // refuses it, and sends them away only once the disk check passes with them gone.
+            let (space, leaving) = match home {
                 Home::Plays(_) if !dry_run => {
-                    self.make_room_for(id, plan.selected_size, hidden.unlisted);
-                    self.space(&dir).unwrap_or(plan.space)
+                    let leaving = self.make_room_for(id, plan.selected_size, hidden.unlisted);
+                    (plan.space, leaving)
                 }
-                _ => plan.space,
+                _ => (plan.space, Vec::new()),
             };
-            admission::check_disk(self.reclaimable(space), plan.needed(0), self.others_remaining(space.device, id))?;
+            admission::check_disk(
+                self.reclaimable(space, &leaving),
+                plan.needed(0),
+                self.others_remaining(space.device, id, &leaving),
+            )?;
+            self.send_away(leaving);
         }
         let record = JobRecord {
             id,
@@ -985,7 +995,7 @@ impl Owner {
         }
         let needed = plan.needed(if recheck { 0 } else { job.verified() });
         // A running download gets the files at once, so only room the disk has now counts.
-        admission::check_disk(plan.space, needed, self.others_remaining(plan.space.device, id))?;
+        admission::check_disk(plan.space, needed, self.others_remaining(plan.space.device, id, &[]))?;
         if dry_run {
             let mut preview = job.clone();
             preview.record.selection = selection;
@@ -1671,7 +1681,7 @@ impl Owner {
             admission::check_conflicts(&plan)?;
             self.check_claims(id, &metainfo, &dir, &plan.wanted, None)?;
             // The engine gets the files at once, so only room the disk has now counts.
-            admission::check_disk(plan.space, plan.needed(0), self.others_remaining(plan.space.device, id))?;
+            admission::check_disk(plan.space, plan.needed(0), self.others_remaining(plan.space.device, id, &[]))?;
             Ok(plan)
         });
         match admitted {
@@ -1994,7 +2004,7 @@ impl Owner {
         if job.metainfo.is_some()
             && let Ok(space) = space
             && let Err(error) =
-                admission::check_disk(space, space_needed(job, allocated), self.others_remaining(space.device, id))
+                admission::check_disk(space, space_needed(job, allocated), self.others_remaining(space.device, id, &[]))
         {
             // Plays leaving the plays folder make room: it is checked again once they are gone.
             if !self.reclaiming(space) {

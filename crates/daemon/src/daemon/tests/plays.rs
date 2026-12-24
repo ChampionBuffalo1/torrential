@@ -498,6 +498,48 @@ async fn a_new_play_on_a_full_disk_starts_once_older_plays_make_room() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_play_too_large_for_the_disk_even_with_the_older_plays_gone_leaves_them_there() {
+    let h = Harness::with_outside(fake::Search::new(vec![]), Outside { plays_max: 3 * GIB, ..Outside::default() });
+    h.swarm.set_rate(100 * GIB);
+    let oldest = torrent(0xb9, "oldest", &[("oldest.mp4", GIB)]);
+    let older = torrent(0xba, "older", &[("older.mp4", GIB)]);
+    for t in [&oldest, &older] {
+        h.play_web(t).await;
+    }
+    h.until("both older plays are done", |jobs| jobs.len() == 2 && jobs.iter().all(|job| job.status.name() == "done"))
+        .await;
+    h.disk.set_free(reserve(ROOMY.total) + GIB);
+    h.disk.frees(h.play_folder(&oldest), GIB);
+    h.disk.frees(h.play_folder(&older), GIB);
+
+    let newer = torrent(0xbb, "newer", &[("newer.mp4", 4 * GIB)]);
+    h.swarm.publish(newer.clone());
+    let (status, body) = post(&h, "/api/play", json!({ "ref": magnet_link(&newer) })).await;
+    assert_eq!((status, &body["error"]["code"]), (507, &json!("disk_full")), "{body}");
+    assert_eq!(names(&h).await, named(&["oldest", "older"]));
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(names(&h).await, named(&["oldest", "older"]));
+    assert!(h.play_folder(&oldest).exists());
+    assert!(h.play_folder(&older).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_play_starts_when_the_older_play_making_room_is_still_downloading() {
+    let h = Harness::with_outside(fake::Search::new(vec![]), Outside { plays_max: 3 * GIB, ..Outside::default() });
+    h.swarm.set_rate(2 * GIB);
+    let older = torrent(0xbc, "older", &[("older.mp4", 8 * GIB)]);
+    h.play_web(&older).await;
+    h.until("half of it is there", |jobs| jobs[0].progress.verified >= 2 * GIB).await;
+    h.swarm.set_rate(0);
+    h.disk.set_free(reserve(ROOMY.total) + GIB);
+    h.disk.frees(h.play_folder(&older), 2 * GIB);
+
+    h.play_web(&torrent(0xbd, "newer", &[("newer.mp4", 2 * GIB)])).await;
+    assert_eq!(names(&h).await.last().map(String::as_str), Some("newer"));
+    h.until("the older play has left", |jobs| jobs.len() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn remove_in_the_web_app_deletes_the_files_of_a_download_in_the_persons_folder_for_good() {
     let h = Harness::new();
     h.swarm.set_rate(100 * GIB);
