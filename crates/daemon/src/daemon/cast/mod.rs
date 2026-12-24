@@ -695,7 +695,7 @@ impl Run {
                         // stays the one to go back to.
                         Some(before) => {
                             before.found.start_at = self.place();
-                            self.ctx.owner.tell(Command::LetGo { id: left.id });
+                            self.ctx.owner.tell(Command::LetGo { id: left.id, for_good: None });
                         }
                         None => {
                             before = streaming.map(|streaming| Before {
@@ -707,14 +707,14 @@ impl Run {
                 }
                 Ok(Left::Back) => {
                     let Some(back) = before.take() else { return Ok(()) };
-                    self.ctx.owner.tell(Command::LetGo { id: found.id });
+                    self.ctx.owner.tell(Command::LetGo { id: found.id, for_good: None });
                     found = Box::new(Found { start_at: self.place(), ..*back.found });
                     resumed = Some(back.streaming);
                 }
                 Err(error) => {
                     let Some(back) = before.take() else { return Err(error) };
                     log(&format!("{} goes back to the source before, for {error}", self.tv.tv.name));
-                    self.ctx.owner.tell(Command::LetGo { id: found.id });
+                    self.ctx.owner.tell(Command::LetGo { id: found.id, for_good: None });
                     self.view.send_modify(|cast| {
                         cast.switching = None;
                         cast.switch_error = Some(error);
@@ -846,7 +846,7 @@ impl Run {
                                 && let Some(left) = before.take()
                                 && left.found.id != next.id
                             {
-                                self.ctx.owner.tell(Command::LetGo { id: left.found.id });
+                                self.ctx.owner.tell(Command::LetGo { id: left.found.id, for_good: None });
                             }
                             return Ok(Left::For(Box::new(next)));
                         }
@@ -923,7 +923,7 @@ impl Run {
                         if now.duration_since(*switched.get_or_insert(now)) >= SWITCHED_AFTER
                             && let Some(left) = before.take()
                         {
-                            self.ctx.owner.tell(Command::LetGo { id: left.found.id });
+                            self.ctx.owner.tell(Command::LetGo { id: left.found.id, for_good: None });
                         }
                         let paused = transport == Transport::Paused;
                         if !paused && self.view.borrow().state == CastState::Paused {

@@ -384,16 +384,7 @@ pub(crate) fn per_episode(size: Option<u64>, episodes: u32, wanted: &Wanted) -> 
 /// Play preference for a release of the wanted title. Derived `Ord`, so lower plays first.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct PlayRank {
-    /// 0 for most, 1 for one moved last, 2 for one that is likely not the title.
-    demoted: u8,
-    cam: bool,
-    unfit: bool,
-    /// In another language than the title should play in.
-    elsewhere: u8,
-    /// Neither its seeders nor its resolution is known, and it is not in the public domain.
-    unproven: bool,
-    /// The player cannot decode its codec at all.
-    undecodable: bool,
+    tier: u16,
     /// Ahead of the screen's resolution: a remux that fits the screen still does not stream.
     off_band: bool,
     /// Ahead of whether it may be a dub, which matters less than whether it plays at all.
@@ -447,11 +438,37 @@ pub(crate) fn rank_neutral(candidates: &[Candidate], sort: Sort, profile: &Profi
 fn rank_with(candidates: &mut [Candidate], sort: Sort, profile: &Profile, neutral: bool) {
     let video_search = video_search(candidates);
     candidates.sort_by(|a, b| rank_cmp(a, b, sort, profile, neutral, video_search));
+    for c in candidates {
+        c.release.tier = c.title.as_ref().map_or(0, |title| tier(c, title, profile));
+    }
 }
 
 fn video_search(candidates: &[Candidate]) -> bool {
     let is_video = |c: &Candidate| c.release.category == Some(Category::Video) || c.quality.resolution.is_some();
     candidates.iter().filter(|c| is_video(c)).count() * 2 > candidates.len()
+}
+
+/// What of a title's release counts before everything else, the first the most: that it was not
+/// moved last, is no cam, fits the screen, is in the language the title should play in, has known
+/// seeders or a known resolution or is in the public domain, and has a codec the player decodes.
+fn tier(c: &Candidate, title: &TitleFit, profile: &Profile) -> u16 {
+    let opened = opened(profile.player, &c.videos);
+    let resolution = opened.map(|video| Resolution::of_width(video.width)).or(c.resolution);
+    let demoted = c.release.demoted.as_ref().map_or(0, |d| 1 + u16::from(d.rejected));
+    let unfit = !fits(profile, c.release.size, c.quality, title.mbps);
+    let unproven =
+        c.release.seeders.is_none() && resolution.is_none() && !c.release.flags.contains(&Flag::PublicDomain);
+    let undecodable = decoding(profile.player, codec(c, opened)) == 2;
+    [
+        (demoted, 2),
+        (u16::from(c.release.flags.contains(&Flag::Cam)), 1),
+        (u16::from(unfit), 1),
+        (u16::from(title.audio.elsewhere), 8),
+        (u16::from(unproven), 1),
+        (u16::from(undecodable), 1),
+    ]
+    .into_iter()
+    .fold(0, |tier, (key, bits)| tier << bits | key)
 }
 
 fn rank_cmp(
@@ -470,14 +487,7 @@ fn rank_cmp(
         let decoding = decoding(profile.player, codec(c, opened));
         let saturation = |t: &TitleFit| if neutral { Saturation::Fair } else { t.saturation };
         c.title.as_ref().map(|t| (t, saturation(t))).map(|(t, saturation)| PlayRank {
-            demoted: c.release.demoted.as_ref().map_or(0, |d| 1 + u8::from(d.rejected)),
-            cam: c.release.flags.contains(&Flag::Cam),
-            unfit: !fits(c),
-            elsewhere: t.audio.elsewhere,
-            unproven: c.release.seeders.is_none()
-                && resolution.is_none()
-                && !c.release.flags.contains(&Flag::PublicDomain),
-            undecodable: decoding == 2,
+            tier: tier(c, t, profile),
             off_band: t.mbps.is_some_and(|mbps| !band(c.quality.resolution).contains(&mbps)),
             thin: saturation > Saturation::Fair,
             doubt: t.audio.doubt,

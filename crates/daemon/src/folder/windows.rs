@@ -130,11 +130,12 @@ impl Folder {
         OpenOptions::new().write(true).create_new(true).open(self.at(name)?)
     }
 
-    /// Removes the file or link `name`.
+    /// Only Linux frees part of a file.
     pub fn punch(&self, _name: &OsStr, _bytes: std::ops::Range<u64>) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// Removes the file or link `name`.
     pub fn remove_file(&self, name: &OsStr) -> io::Result<()> {
         let path = self.at(name)?;
         match std::fs::remove_file(&path) {

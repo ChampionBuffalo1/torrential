@@ -55,6 +55,7 @@ pub(super) fn listed(t: &fake::TorrentFile, source: &str, seeders: Option<u32>) 
         live: None,
         mismatch: None,
         demoted: None,
+        tier: 0,
     }
 }
 
@@ -1619,9 +1620,13 @@ async fn a_watched_episode_leaves_its_pack_when_room_runs_low_and_comes_back_whe
         h.play_title(episode, Some(&pack), None).await;
         h.until("the episode is here", whole(size)).await;
     }
+    let paths = [PACK[1], PACK[2]].map(|path| h.play_folder(&pack).join(path));
+    std::fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
+    paths.iter().for_each(|path| std::fs::write(path, [7; 4096]).unwrap());
     let watched = json!({ "video": "tt9999901:1:1", "position": 2640.0, "duration": 2640.0, "starts": true });
     assert_eq!(post(&h, "/api/watched", watched).await.0, 200);
     h.until("the watched episode leaves and the other stays", whole(GIB)).await;
+    assert_eq!(paths.map(|path| std::fs::read(path).unwrap()), [vec![0; 4096], vec![7; 4096]]);
     let steps = h.play_title("tt9999901:1:1", Some(&pack), None).await;
     assert!(steps.last().unwrap().starts_with("playing tt9999901:1:1"), "{steps:?}");
 }

@@ -537,6 +537,7 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &Loca
             live: None,
             mismatch: None,
             demoted: None,
+            tier: 0,
         },
         relevance,
         extra_words,

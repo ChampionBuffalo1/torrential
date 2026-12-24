@@ -1,7 +1,7 @@
 //! Title plays' holds on the downloads they test, and what each download is owed once no play
 //! tests it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use torrential_core::{Error, Selection, TorrentId};
 
@@ -14,13 +14,27 @@ use super::Hold;
 pub(super) struct Holds(BTreeMap<TorrentId, UnderTest>);
 
 impl Holds {
-    /// `hold` tests `id`, which was `before` when the first play reached it. `chosen` is what it had selected then, when the play selected more of it.
-    pub(super) fn test(&mut self, id: TorrentId, hold: Hold, before: Before, chosen: Option<Selection>) {
-        let test = self.0.entry(id).or_insert(UnderTest { holds: BTreeSet::new(), before, chosen: None });
-        test.holds.insert(hold);
+    /// `hold` tests `id`, which was `before` when the first play reached it. `chosen` is what it
+    /// had selected then, when the play selected more of it. Someone waits for the play, unless it
+    /// is a `prefetch`.
+    pub(super) fn test(
+        &mut self,
+        id: TorrentId,
+        hold: Hold,
+        before: Before,
+        chosen: Option<Selection>,
+        prefetch: bool,
+    ) {
+        let test = self.0.entry(id).or_insert(UnderTest { holds: BTreeMap::new(), before, chosen: None });
+        test.holds.insert(hold, prefetch);
         if test.chosen.is_none() {
             test.chosen = chosen;
         }
+    }
+
+    /// Whether someone waits for a play that tests `id`.
+    pub(super) fn awaited(&self, id: TorrentId) -> bool {
+        self.0.get(&id).is_some_and(|test| test.holds.values().any(|prefetch| !prefetch))
     }
 
     /// What `id` had selected before the plays that tested it, once, after all of them gave up.
@@ -72,8 +86,8 @@ impl Holds {
 /// A download title plays are testing, or one the last of them gave up and that is not yet put
 /// back.
 struct UnderTest {
-    /// The plays testing it. Empty once the last has given up.
-    holds: BTreeSet<Hold>,
+    /// The plays testing it, and whether each is a prefetch. Empty once the last has given up.
+    holds: BTreeMap<Hold, bool>,
     before: Before,
     chosen: Option<Selection>,
 }

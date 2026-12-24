@@ -19,13 +19,16 @@ use crate::log::log;
 const SAVED_WITHIN: Duration = Duration::from_secs(5);
 
 /// The files of `videos` that may go, each with when it was last watched: those `finished` says
-/// everyone who started them finished. One video always stays, so a pack never empties this way.
+/// everyone who started them finished. Two files of one episode are of different series, and stay.
+/// One video always stays, so a pack never empties this way.
 fn done_with(
     videos: &[(u32, Option<Episode>)],
     finished: impl Fn(Episode) -> Option<SystemTime>,
 ) -> Vec<(u32, SystemTime)> {
+    let only =
+        |(_, episode): &&(u32, Option<Episode>)| videos.iter().filter(|(_, other)| other == episode).count() == 1;
     let mut done: Vec<(u32, SystemTime)> =
-        videos.iter().filter_map(|&(file, episode)| Some((file, finished(episode?)?))).collect();
+        videos.iter().filter(only).filter_map(|&(file, episode)| Some((file, finished(episode?)?))).collect();
     done.sort_by_key(|&(file, at)| (at, file));
     if done.len() == videos.len() {
         done.pop();
@@ -48,11 +51,20 @@ impl Owner {
         self.jobs.values().filter(closed).flat_map(|job| self.watched_in(job)).collect()
     }
 
+    /// The videos `job` has selected, each with the episode it is.
+    pub(super) fn videos(job: &JobEntry) -> Vec<(u32, Option<Episode>)> {
+        let (Some(metainfo), Some(wanted)) = (&job.metainfo, job.wanted()) else { return Vec::new() };
+        let video = |path: &str| FileType::of(path).is_some_and(|file| file.kind == Some(Kind::Video));
+        (0u32..)
+            .zip(metainfo.files.iter().zip(wanted))
+            .filter(|(_, (file, wanted))| *wanted && video(&file.path))
+            .map(|(index, (file, _))| (index, torrential_core::title::episode(&file.path, &metainfo.name)))
+            .collect()
+    }
+
     fn watched_in(&self, job: &JobEntry) -> Vec<Watched> {
         let id = job.id();
-        let (Some(metainfo), Some(wanted), Some(linked)) = (&job.metainfo, job.wanted(), &job.record.title) else {
-            return Vec::new();
-        };
+        let (Some(metainfo), Some(linked)) = (&job.metainfo, &job.record.title) else { return Vec::new() };
         let Home::Plays(play) = job.record.home else { return Vec::new() };
         let (now, idle_after) = (SystemTime::now(), self.config.plays.idle_after);
         let idle = |at: SystemTime| now.duration_since(at).unwrap_or_default() >= idle_after;
@@ -60,12 +72,7 @@ impl Owner {
         if !self.tended(job) || self.playing(id) || !idle(play.watched_at) {
             return Vec::new();
         }
-        let video = |path: &str| FileType::of(path).is_some_and(|file| file.kind == Some(Kind::Video));
-        let videos: Vec<(u32, Option<Episode>)> = (0u32..)
-            .zip(metainfo.files.iter().zip(wanted))
-            .filter(|(_, (file, wanted))| *wanted && video(&file.path))
-            .map(|(index, (file, _))| (index, torrential_core::title::episode(&file.path, &metainfo.name)))
-            .collect();
+        let videos = Self::videos(job);
         if videos.len() < 2 {
             return Vec::new();
         }
@@ -83,11 +90,30 @@ impl Owner {
             .map(|(file, watched_at)| Watched {
                 id,
                 file,
-                bytes: metainfo.files[file as usize].size,
+                bytes: self.episode_bytes(job, metainfo, file as usize),
                 watched_at,
                 hidden: job.record.hidden.unlisted,
             })
             .collect()
+    }
+
+    /// What a file of `job` has here: all of it once the download is done.
+    fn episode_bytes(&self, job: &JobEntry, metainfo: &super::Metainfo, file: usize) -> u64 {
+        let size = metainfo.files[file].size;
+        match (&job.record.intent, &job.record.files_verified) {
+            (Intent::Done { .. }, _) | (_, None) => size,
+            (_, Some(files)) => files.get(file).map_or(size, |verified| (*verified).min(size)),
+        }
+    }
+
+    /// Whether the engine has yet to let go of a paused pack with an episode that may leave.
+    pub(super) fn closing_watched_packs(&self) -> bool {
+        self.tending.punches()
+            && self.draining.iter().filter_map(|id| self.jobs.get(id)).any(|job| {
+                job.record.intent == Intent::Paused
+                    && job.observed == Observed::Absent
+                    && !self.watched_in(job).is_empty()
+            })
     }
 
     /// Has the engine let go of the paused packs with episodes that may leave, which it holds open.
@@ -166,8 +192,12 @@ impl Owner {
         job.stats.verified = verified;
         job.stats.piece_map = None;
         let gone = &metainfo.files[index];
-        self.tending.punch(&dir, play.folder, &files::relative(&metainfo, gone), trimmed.hole)?;
-        Ok(sanitize(&gone.path))
+        let name = sanitize(&gone.path);
+        // It is off the record already, so what stays on disk goes with the rest of the play.
+        if let Err(error) = self.tending.punch(&dir, play.folder, &files::relative(&metainfo, gone), trimmed.hole) {
+            log(&format!("{name} is off the list, but its room is not free: {}", error.message));
+        }
+        Ok(name)
     }
 }
 
@@ -198,6 +228,8 @@ mod tests {
         assert_eq!(done_with(&[video(0), video(1)], finished), [(1, at(10))], "the one watched last stays");
         assert_eq!(done_with(&[video(0), (7, None)], finished), [(0, at(20))], "a file of no episode stays");
         assert_eq!(done_with(&[video(1)], finished), []);
+        let twin = (9, video(0).1);
+        assert_eq!(done_with(&[video(0), twin, video(2)], finished), [], "two series number their episodes alike");
     }
 
     #[cfg(target_os = "linux")]

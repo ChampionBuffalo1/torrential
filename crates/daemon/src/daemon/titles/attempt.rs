@@ -29,11 +29,13 @@ use super::super::downloads::{self, Answer};
 use super::super::magnet::{self, Magnet};
 use super::super::metainfo::Metainfo;
 use super::super::owner::plays::Destination;
-use super::super::owner::{Command, FilesInfo, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
+use super::super::owner::{
+    Command, FilesInfo, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, Switch, TitlePlay,
+};
 use super::super::search_port::{CheckPriority, CheckState, CheckStates, Progress};
 use super::super::shelf::SeasonSource;
 use super::prefetch::{self, Seed};
-use super::{Resolved, contents};
+use super::{Chosen, Resolved, contents};
 use crate::log::log;
 
 /// Sources whose file lists are asked for at once, so a play starts with the first that answers
@@ -368,10 +370,12 @@ async fn walk_started(
     let ffmpeg = ask.plays.remux && ctx.media.ffmpeg.converts();
     let held = ctx.titles.line(&healthy, &title.video, Vec::new(), ask.player, ffmpeg, ask.user.as_ref());
     let reused = |r: &Release| ask.player.reuses(Quality::parse(&r.name), ffmpeg);
-    if let Some(release) = held
-        .into_iter()
-        .find(|r| r.failed.is_none() && ask.may_try(r, |id: &LocatorId| resolved_torrent(ctx, id)) && reused(r))
-        && let Some(outcome) = walk.try_source(release, 1, &mut report).await
+    if let Some(release) = held.into_iter().find(|r| {
+        r.failed.is_none()
+            && (ask.pin.is_some() || !ctx.titles.dead(&[r.id]))
+            && ask.may_try(r, |id: &LocatorId| resolved_torrent(ctx, id))
+            && reused(r)
+    }) && let Some(outcome) = walk.try_source(release, 1, &mut report).await
     {
         return outcome;
     }
@@ -721,6 +725,21 @@ impl Walk<'_, '_> {
         chosen
     }
 
+    /// How this play came to `release`, which plays from `job`. A player asks for its source by name
+    /// too when its page loads again, or when the person goes back from another: they already
+    /// played the video from it then.
+    fn chosen(&self, release: ReleaseId, job: TorrentId) -> Chosen {
+        if self.ask.pin.is_none() {
+            return Chosen::Not;
+        }
+        let watched = self.ctx.titles.watched(self.ask.user.as_ref(), &self.title.video.title).unwrap_or_default();
+        let last = watched.iter().find(|watched| watched.video == self.title.video).and_then(|watched| watched.release);
+        if last.is_none_or(|last| last != release && last != ReleaseId::Torrent(job)) {
+            return Chosen::Picked;
+        }
+        self.ask.leaving.map_or(Chosen::Not, Chosen::Back)
+    }
+
     /// Tries `release` as the next of `of` sources, and answers how the play ended once it is over:
     /// it plays, or the engine is going away. A source that does not play joins `tried`.
     async fn try_source(
@@ -762,18 +781,25 @@ impl Walk<'_, '_> {
                 metrics::title_play_attempt(AttemptResult::Played, AttemptReason::None);
                 ctx.titles.plays(release.id, &self.title.video);
                 ctx.titles.plays(ReleaseId::Torrent(id), &self.title.video);
-                log(&format!("{} plays from {}", self.title.name(), sanitize(&release.name)));
+                if self.ask.hidden.incognito.is_none() {
+                    log(&format!("{} plays from {}", self.title.name(), sanitize(&release.name)));
+                }
                 trial.hold = None;
                 let video = self.title.video.clone();
+                let holds = release.span.unwrap_or_else(|| video.episode.map_or(Span::Film, Span::Episode));
                 if let Some(user) = user.filter(|_| !prefetch)
                     && matches!(self.ask.to, Destination::Plays)
                     && self.ask.hidden.incognito.is_none()
                 {
                     let ask = self.ask;
-                    let span =
-                        release.span.unwrap_or_else(|| self.title.video.episode.map_or(Span::Film, Span::Episode));
-                    let seed =
-                        Seed { player: ask.player, plays: ask.plays, hidden: ask.hidden.clone(), job: id, file, span };
+                    let seed = Seed {
+                        player: ask.player,
+                        plays: ask.plays,
+                        hidden: ask.hidden.clone(),
+                        job: id,
+                        file,
+                        span: holds,
+                    };
                     ctx.titles.prefetch.seed(user, &video, seed);
                 }
                 if !prefetch
@@ -789,7 +815,14 @@ impl Walk<'_, '_> {
                         pack: !matches!(release.span, None | Some(Span::Episode(_))),
                         misses: 0,
                     };
-                    ctx.titles.settle(&video, played, self.ask.pin.is_some(), self.here, |source| {
+                    // As they are now: another play may have brought the season's source meanwhile.
+                    let here: BTreeSet<TorrentId> =
+                        match ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await {
+                            Ok(jobs) => jobs.iter().map(|job| job.id).collect(),
+                            Err(_) => self.here.clone(),
+                        };
+                    let by = self.chosen(release.id, id);
+                    ctx.titles.settle(&video, played, by, &here, |source| {
                         self.ask.replace == Some(source.job)
                             || self.tried.iter().any(|t| {
                                 (t.release == source.release || t.release == ReleaseId::Torrent(source.job))
@@ -812,7 +845,8 @@ impl Walk<'_, '_> {
                     let _ = ctx.owner.ask(|reply| Command::Pause { refs: vec![old.to_hex()], reply }).await;
                 }
                 if let Some(old) = self.ask.leaving.filter(|old| *old != id) {
-                    ctx.owner.tell(Command::LetGo { id: old });
+                    let for_good = user.map(|user| Switch { user: user.clone(), to: holds });
+                    ctx.owner.tell(Command::LetGo { id: old, for_good });
                 }
                 Some(outcome)
             }
@@ -820,7 +854,9 @@ impl Walk<'_, '_> {
                 let reason = *reason;
                 metrics::title_play_attempt(AttemptResult::Skipped, skip_reason(&reason));
                 trial.give_up().await;
-                log(&format!("{} does not play from {}: {reason}", self.title.name(), sanitize(&release.name)));
+                if self.ask.hidden.incognito.is_none() {
+                    log(&format!("{} does not play from {}: {reason}", self.title.name(), sanitize(&release.name)));
+                }
                 ctx.titles.failed(release.id, &self.title.video, reason.clone());
                 ctx.search.forget_live(release.id);
                 report(AttemptEvent::Skipped { release: release.id, reason: reason.clone() });
@@ -1279,6 +1315,7 @@ mod tests {
             live: None,
             mismatch: None,
             demoted: None,
+            tier: 0,
         }
     }
 

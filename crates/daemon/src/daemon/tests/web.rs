@@ -3214,6 +3214,36 @@ async fn a_source_switched_to_plays_next_time_too_and_the_one_left_stops_soon() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_source_its_only_player_switched_from_is_deleted_unless_the_new_one_holds_less() {
+    let idle = || Outside { idle_after: Duration::from_secs(1), timing: titles::PATIENT, ..Outside::default() };
+    let here = |jobs: &[torrential_core::Job]| jobs.iter().map(|job| job.id.to_hex()).collect::<Vec<_>>();
+    let (h, night) = titles::night_with(idle());
+    h.swarm.withhold(night[2].info_hash.id(), 0);
+    h.swarm.set_rate(100 * GIB);
+    let hex = |at: usize| night[at].info_hash.id().to_hex();
+    play_on(&h, &On::Mac, json!({ "video": "tt0063350", "source": hex(3) })).await;
+    play_on(&h, &On::Mac, json!({ "video": "tt0063350", "source": hex(2), "leaving": hex(3) })).await;
+    h.until("the source left goes", |jobs| here(jobs) == [hex(2)]).await;
+
+    let file = |e: u32| format!("Harbor.Lights.S01E0{e}.1080p.WEB.x264-ONE.mp4");
+    let pack = torrent(0xb7, "Harbor.Lights.S01.1080p.WEB.x264-ONE", &[(&file(1), 128 * MIB), (&file(2), 128 * MIB)]);
+    let single = torrent(0xb8, "Harbor.Lights.S01E02.1080p.WEB.x264-TWO", &[("Harbor.Lights.S01E02.mp4", 128 * MIB)]);
+    let catalog = [&pack, &single].map(|t| titles::listed(t, "knaben", Some(40))).to_vec();
+    let script = vec![fake::Source::answers("knaben", 0)];
+    let h = Harness::with_outside(fake::Search::scripted(catalog, script, BTreeMap::new()), idle());
+    h.swarm.set_rate(100 * GIB);
+    h.swarm.publish(pack.clone());
+    h.swarm.publish(single.clone());
+    let (pack, single) = (pack.info_hash.id().to_hex(), single.info_hash.id().to_hex());
+    for episode in ["tt9999901:1:1", "tt9999901:1:2"] {
+        play_on(&h, &On::Mac, json!({ "video": episode, "source": pack })).await;
+    }
+    play_on(&h, &On::Mac, json!({ "video": "tt9999901:1:2", "source": single, "leaving": pack })).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(here(&h.status().await).contains(&pack), "the new source lacks the first episode");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_play_says_which_language_to_hear_the_chosen_one_before_the_films_own() {
     let hears = |preferences: Preferences| async move {
         let (h, _) = titles::night_with(Outside { preferences, ..Outside::default() });

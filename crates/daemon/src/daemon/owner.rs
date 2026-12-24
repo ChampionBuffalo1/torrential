@@ -8,6 +8,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use torrential_core::metrics::{self, PlaysRefusalReason};
 use torrential_core::protocol::{Change, ChangeResult, GetOutcome, GetReply, MetadataSource};
 use torrential_core::time::now;
+use torrential_core::title::Span;
 use torrential_core::{
     Error, ErrorCode, HexPrefix, InfoHash, Job, LocatorId, PieceMap, Release, Selection, Target, TitleCard, TitleId,
     TitleLink, TorrentId,
@@ -180,9 +181,17 @@ pub enum Finish {
     /// Keeps it, so it downloads as `get` downloads.
     Keep,
     /// Gets its first bytes ready for a play to come. A new download downloads in playing order
-    /// and pauses at `Command::Prefetched`. A download here gets no file selected that was not
-    /// already, so only what the title play asks of the engine comes.
+    /// and pauses at `Command::Prefetched`. A download still going here gets no file selected that
+    /// was not already, so only what the title play asks of the engine comes.
     Prefetch,
+}
+
+/// A person's switch from one source to another.
+#[derive(Clone, Debug)]
+pub struct Switch {
+    pub user: UserId,
+    /// What the new source holds.
+    pub to: Span,
 }
 
 /// A selected file of a download, for the HTTP server.
@@ -210,33 +219,116 @@ enum Removing {
 }
 
 pub enum Command {
-    Resolve { prefix: HexPrefix, results: Vec<Release>, command: &'static str, reply: Reply<Resolved> },
-    Get { get: Box<GetCommand>, reply: Reply<GetReply> },
-    Play { play: Box<PlayCommand>, reply: Reply<(Job, Arc<Metainfo>)> },
-    Played { id: TorrentId, reply: Reply<()> },
-    Prefetched { id: TorrentId, reply: Reply<bool> },
-    Trickled { id: TorrentId, reply: Reply<bool> },
-    LetGo { id: TorrentId },
-    Release { hold: Hold, reply: Reply<()> },
-    Metadata { target: MetaTarget, deadline: Instant, reply: Reply<FilesInfo> },
-    Cache { metainfo: Metainfo },
-    Cached { id: TorrentId, reply: Reply<Option<Arc<Metainfo>>> },
-    CachedLocator { id: LocatorId, reply: Reply<Option<Arc<Metainfo>>> },
-    Status { refs: Vec<String>, reply: Reply<Vec<Job>> },
-    WaitingFor { reply: Reply<Option<String>> },
-    Room { reply: Reply<plays::Room> },
-    Pause { refs: Vec<String>, reply: Reply<Vec<Change>> },
-    Resume { refs: Vec<String>, all: bool, reply: Reply<Vec<Change>> },
-    Remove { refs: Vec<String>, files: Disposal, reply: Reply<Vec<Change>> },
-    EndIncognito { session: String, reply: Reply<Vec<Change>> },
-    Verify { reference: String, repair: bool, reply: Reply<Vec<Change>> },
-    Watch { refs: Vec<String>, reply: Reply<(Vec<Job>, broadcast::Receiver<Update>)> },
-    StreamFile { id: TorrentId, index: u32, reply: Reply<StreamFile> },
-    Stream { id: TorrentId, index: u32, reply: Reply<(StreamFile, Lease)> },
-    Library { user: UserId, shelving: Shelving, reply: Reply<()> },
+    Resolve {
+        prefix: HexPrefix,
+        results: Vec<Release>,
+        command: &'static str,
+        reply: Reply<Resolved>,
+    },
+    Get {
+        get: Box<GetCommand>,
+        reply: Reply<GetReply>,
+    },
+    Play {
+        play: Box<PlayCommand>,
+        reply: Reply<(Job, Arc<Metainfo>)>,
+    },
+    Played {
+        id: TorrentId,
+        reply: Reply<()>,
+    },
+    Prefetched {
+        id: TorrentId,
+        reply: Reply<bool>,
+    },
+    Trickled {
+        id: TorrentId,
+        reply: Reply<bool>,
+    },
+    /// A player went from `id` to another source. With `for_good`, `id` may leave the plays folder.
+    LetGo {
+        id: TorrentId,
+        for_good: Option<Switch>,
+    },
+    Release {
+        hold: Hold,
+        reply: Reply<()>,
+    },
+    Metadata {
+        target: MetaTarget,
+        deadline: Instant,
+        reply: Reply<FilesInfo>,
+    },
+    Cache {
+        metainfo: Metainfo,
+    },
+    Cached {
+        id: TorrentId,
+        reply: Reply<Option<Arc<Metainfo>>>,
+    },
+    CachedLocator {
+        id: LocatorId,
+        reply: Reply<Option<Arc<Metainfo>>>,
+    },
+    Status {
+        refs: Vec<String>,
+        reply: Reply<Vec<Job>>,
+    },
+    WaitingFor {
+        reply: Reply<Option<String>>,
+    },
+    Room {
+        reply: Reply<plays::Room>,
+    },
+    Pause {
+        refs: Vec<String>,
+        reply: Reply<Vec<Change>>,
+    },
+    Resume {
+        refs: Vec<String>,
+        all: bool,
+        reply: Reply<Vec<Change>>,
+    },
+    Remove {
+        refs: Vec<String>,
+        files: Disposal,
+        reply: Reply<Vec<Change>>,
+    },
+    EndIncognito {
+        session: String,
+        reply: Reply<Vec<Change>>,
+    },
+    Verify {
+        reference: String,
+        repair: bool,
+        reply: Reply<Vec<Change>>,
+    },
+    Watch {
+        refs: Vec<String>,
+        reply: Reply<(Vec<Job>, broadcast::Receiver<Update>)>,
+    },
+    StreamFile {
+        id: TorrentId,
+        index: u32,
+        reply: Reply<StreamFile>,
+    },
+    Stream {
+        id: TorrentId,
+        index: u32,
+        reply: Reply<(StreamFile, Lease)>,
+    },
+    Library {
+        user: UserId,
+        shelving: Shelving,
+        reply: Reply<()>,
+    },
     RecordResults(Vec<(Release, Option<SavedLink>)>),
-    Shutdown { reply: oneshot::Sender<()> },
-    Restart { reply: Reply<()> },
+    Shutdown {
+        reply: oneshot::Sender<()>,
+    },
+    Restart {
+        reply: Reply<()>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -489,7 +581,7 @@ impl Owner {
             Command::Trickled { id, reply } => {
                 let _ = reply.send(Ok(self.trickled(id)));
             }
-            Command::LetGo { id } => self.tending.left(id),
+            Command::LetGo { id, for_good } => self.tending.left(id, for_good),
             Command::Release { hold, reply } => {
                 self.release(hold);
                 let _ = reply.send(Ok(()));
@@ -1191,7 +1283,7 @@ impl Owner {
             self.resume(Some(&[id]))?;
         }
         if let Some(play) = title {
-            self.holds.test(id, play.hold, before, chosen);
+            self.holds.test(id, play.hold, before, chosen, prefetch);
         }
         if !prefetch {
             self.prefetching.remove(&id);

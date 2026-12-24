@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::oneshot;
+use torrential_core::catalog::Episode;
 use torrential_core::metrics::{self, DiskKind, PlaysEvictionReason};
 use torrential_core::protocol::{Change, ChangeResult, Kept};
 use torrential_core::{Error, TorrentId};
@@ -18,7 +19,7 @@ use super::super::files;
 use super::super::store::{Store, Tombstone};
 use super::deleter::{Deleter, Disposal, Doom, InUse};
 use super::reach::Reach;
-use super::{Finish, Owner, Removing, Reply, Shelving, now};
+use super::{Finish, Owner, Removing, Reply, Shelving, Switch, now};
 use crate::disk::{Space, reserve};
 use crate::log::log;
 
@@ -30,6 +31,9 @@ pub const IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// How long a play the person switched away from keeps downloading once no one streams it. A
 /// player asks for a file a range at a time, so a moment without a stream is not the end of it.
 const LEFT_AFTER: Duration = Duration::from_secs(10);
+
+/// A play streamed this long after its player went to another source is watched by someone else.
+const BACK_AFTER: Duration = Duration::from_secs(60);
 
 /// How often the owner looks for plays to pause or to take out of the plays folder.
 const TEND_EVERY: Duration = Duration::from_secs(1);
@@ -158,7 +162,7 @@ pub struct Tending {
     /// each may leave.
     leaving: BTreeMap<TorrentId, Instant>,
     /// Plays the person switched away from, until one is played again.
-    left: BTreeSet<TorrentId>,
+    left: BTreeMap<TorrentId, Left>,
     /// `rm`s that answer once their deletions are done.
     removals: Vec<Removal>,
     tended_at: Option<Instant>,
@@ -174,7 +178,7 @@ impl Tending {
             deleter,
             letting_go: BTreeMap::new(),
             leaving: BTreeMap::new(),
-            left: BTreeSet::new(),
+            left: BTreeMap::new(),
             removals: Vec::new(),
             tended_at: None,
             refused: None,
@@ -223,8 +227,15 @@ impl Tending {
     }
 
     /// The person switched from `id` to another source.
-    pub(super) fn left(&mut self, id: TorrentId) {
-        self.left.insert(id);
+    pub(super) fn left(&mut self, id: TorrentId, for_good: Option<Switch>) {
+        self.left.insert(id, Left { at: Instant::now(), for_good });
+    }
+
+    /// Someone streams `id`: long after the switch, it is not the player that left it.
+    fn streamed(&mut self, id: TorrentId) {
+        if let Some(left) = self.left.get_mut(&id).filter(|left| left.at.elapsed() >= BACK_AFTER) {
+            left.for_good = None;
+        }
     }
 
     /// The engine has yet to let go of a removed download, whose folder and files are these.
@@ -236,6 +247,13 @@ impl Tending {
     pub(super) fn let_go(&mut self, id: TorrentId) {
         self.letting_go.remove(&id);
     }
+}
+
+/// A play the person switched away from.
+struct Left {
+    at: Instant,
+    /// The switch, while the play may leave the plays folder for it.
+    for_good: Option<Switch>,
 }
 
 /// An `rm` waiting for its deletions.
@@ -338,6 +356,7 @@ impl Owner {
     /// The first stream of `id` opened: marks when the play was watched, and resumes it if it
     /// stopped.
     pub(super) fn first_stream(&mut self, id: TorrentId) {
+        self.tending.streamed(id);
         self.watched_now(id);
         if let Some(job) = self.jobs.get(&id)
             && job.record.intent == Intent::Paused
@@ -351,6 +370,7 @@ impl Owner {
     /// Marks when each play whose last stream closed was watched.
     fn closed_streams(&mut self) {
         for id in self.forget_closed_streams() {
+            self.tending.streamed(id);
             self.watched_now(id);
         }
     }
@@ -457,7 +477,7 @@ impl Owner {
         self.tending.tended_at = Some(at);
         self.closed_streams();
         let (clock, idle_after) = (SystemTime::now(), self.config.plays.idle_after);
-        let within = |id: &TorrentId| match self.tending.left.contains(id) {
+        let within = |id: &TorrentId| match self.tending.left.contains_key(id) {
             true => idle_after.min(LEFT_AFTER),
             false => idle_after,
         };
@@ -482,31 +502,44 @@ impl Owner {
         for id in &switched {
             log(&format!("{} is leaving the plays folder, for its player switched to another source", self.named(*id)));
         }
-        self.tending.left.retain(|id| !switched.contains(id));
         self.evict(switched, PlaysEvictionReason::Switched);
         let leaving = self.choose_leaving(None);
         self.send_away(leaving);
     }
 
-    /// The plays whose only player switched to another source and has not been back since.
-    fn switched(&self, clock: SystemTime) -> Vec<TorrentId> {
-        let idle = |job: &&JobEntry| {
+    /// The plays whose only player switched to a source that holds all they do, and that no one
+    /// has been back to since. Each is judged once.
+    fn switched(&mut self, clock: SystemTime) -> Vec<TorrentId> {
+        let idle = |job: &JobEntry| {
             matches!(job.record.home, Home::Plays(play)
                 if clock.duration_since(play.watched_at).unwrap_or_default() >= self.config.plays.idle_after)
         };
-        let left = self.tending.left.iter().filter_map(|id| self.jobs.get(id)).filter(idle);
-        let left: Vec<TorrentId> =
-            left.filter(|job| self.tended(job) && !self.playing(job.id())).map(JobEntry::id).collect();
-        if left.is_empty() || self.tending.deleter.can_delete_plays().is_err() {
+        let due: Vec<TorrentId> = self
+            .tending
+            .left
+            .iter()
+            .filter(|(_, left)| left.for_good.is_some())
+            .filter_map(|(id, _)| self.jobs.get(id))
+            .filter(|job| idle(job) && self.tended(job) && !self.playing(job.id()))
+            .map(JobEntry::id)
+            .collect();
+        if due.is_empty() || self.tending.deleter.can_delete_plays().is_err() {
             return Vec::new();
         }
-        match self.shelf.players() {
-            Ok(players) => left.into_iter().filter(|id| players.get(id).is_none_or(|p| p.len() < 2)).collect(),
-            Err(error) => {
-                log(&format!("cannot tell who else plays a source someone switched from: {}", error.message));
-                Vec::new()
+        let players = self.shelf.players().unwrap_or_else(|error| {
+            log(&format!("cannot tell who else plays a source someone switched from: {}", error.message));
+            BTreeMap::new()
+        });
+        let mut leaving = Vec::new();
+        for id in due {
+            let Some(switch) = self.tending.left.get_mut(&id).and_then(|left| left.for_good.take()) else { continue };
+            let alone = players.get(&id).is_some_and(|players| *players == [switch.user]);
+            let covered = |(_, episode): &(u32, Option<Episode>)| switch.to.covers(*episode);
+            if alone && self.jobs.get(&id).is_some_and(|job| Self::videos(job).iter().all(covered)) {
+                leaving.push(id);
             }
         }
+        leaving
     }
 
     /// Chooses the plays to send away for a new play of `id` that takes `bytes`, after every check
@@ -606,6 +639,7 @@ impl Owner {
         // What is still to be deleted, or is leaving, takes up room too.
         let mut going = self.tending.deleter.play_bytes();
         let mut used = 0u64;
+        let starting = incoming.is_some();
         let mut shares: Vec<Share> = incoming.into_iter().collect();
         for job in self.jobs.values() {
             let Home::Plays(play) = job.record.home else { continue };
@@ -630,6 +664,11 @@ impl Owner {
         let mut episodes = Vec::new();
         if over {
             self.close_watched_packs(SystemTime::now());
+            // An episode that may leave as soon as the engine lets go spares a whole play. A new
+            // play cannot wait for that.
+            if !starting && self.closing_watched_packs() {
+                return Leaving::default();
+            }
             episodes = self.watched_episodes();
         }
         let leaving = leaving(shares, episodes, max);
