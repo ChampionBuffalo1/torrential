@@ -122,6 +122,7 @@ fn release(
         live: None,
         mismatch: None,
         demoted: None,
+        tier: 0,
     }
 }
 

@@ -55,6 +55,7 @@ pub(super) fn listed(t: &fake::TorrentFile, source: &str, seeders: Option<u32>) 
         live: None,
         mismatch: None,
         demoted: None,
+        tier: 0,
     }
 }
 

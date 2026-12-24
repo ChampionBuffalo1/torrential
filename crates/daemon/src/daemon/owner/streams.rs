@@ -342,7 +342,7 @@ impl Owner {
             // A person waits for a source under test, which would time out at a trickle.
             Others::Held => downloading
                 .iter()
-                .filter(|(id, lead)| lead.is_none() && (!self.holds.testing(*id) || self.prefetching.contains(id)))
+                .filter(|(id, lead)| lead.is_none() && !self.holds.awaited(*id))
                 .map(|(id, _)| *id)
                 .collect(),
         };

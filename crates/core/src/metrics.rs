@@ -3598,6 +3598,8 @@ pub enum SeasonSourceOutcome {
     Replaced,
     /// Another played though it did not fail.
     Passed,
+    /// Someone went back from the one they had just picked.
+    Returned,
 }
 
 impl SeasonSourceOutcome {
@@ -3609,6 +3611,7 @@ impl SeasonSourceOutcome {
             Self::Missed => "missed",
             Self::Replaced => "replaced",
             Self::Passed => "passed",
+            Self::Returned => "returned",
         }
     }
 }

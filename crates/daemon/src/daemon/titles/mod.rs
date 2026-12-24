@@ -61,7 +61,10 @@ pub struct Titles {
     pub prefetch: Arc<prefetch::Prefetch>,
     /// When each release last failed to play each video, and why. In memory, so a restart gives
     /// every one a chance.
-    failed: Mutex<HashMap<(ReleaseId, VideoRef), (Instant, Skip)>>,
+    failed: Mutex<Failed>,
+    /// What each season played from before someone last picked another source, for one who goes
+    /// straight back. Held while a season's source is settled, so two plays never settle at once.
+    picked_over: Mutex<HashMap<(TitleId, u32), SeasonSource>>,
     /// How each release whose file list came differs from its listing, or `None` when it does
     /// not.
     contents: Mutex<HashMap<ReleaseId, Option<String>>>,
@@ -120,42 +123,65 @@ impl Titles {
             play_log,
             timing,
             failed: Mutex::default(),
+            picked_over: Mutex::default(),
             contents: Mutex::default(),
         }
     }
 
     fn failed(&self, release: ReleaseId, video: &VideoRef, why: Skip) {
         let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        failed.retain(|_, (at, _)| at.elapsed() < FAILED_FOR);
         failed.insert((release, video.clone()), (Instant::now(), why));
     }
 
-    /// Forgets that `release` failed to play `video`, for it plays now.
+    /// Forgets that `release` failed to play `video`, for it plays now, and that its peers were
+    /// slow for any other.
     fn plays(&self, release: ReleaseId, video: &VideoRef) {
-        self.failed.lock().unwrap_or_else(PoisonError::into_inner).remove(&(release, video.clone()));
+        let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        failed.retain(|(id, of), (_, why)| *id != release || (of != video && !slow(why)));
+    }
+
+    /// Whether the peers of `releases`, the same source under its names, were lately too slow for
+    /// [`MISSES`] videos, with none played since.
+    fn dead(&self, releases: &[ReleaseId]) -> bool {
+        dead(&self.failed.lock().unwrap_or_else(PoisonError::into_inner), releases)
     }
 
     /// `video` plays from `played`: settles what everyone's next plays of its season play from. A
-    /// source someone `picked` takes over at once. One a play fell back to takes over only from a
+    /// source someone picked takes over at once. One a play fell back to takes over only from a
     /// single episode, from a download not `here` any more, or from one that has now failed
-    /// [`MISSES`] plays in a row, as `failed` says of this one.
+    /// [`MISSES`] plays in a row, as `failed` says of this one. One someone goes back to from the
+    /// source they had just picked puts back what the season played from.
     fn settle(
         &self,
         video: &VideoRef,
         played: SeasonSource,
-        picked: bool,
+        by: Chosen,
         here: &BTreeSet<TorrentId>,
         failed: impl Fn(&SeasonSource) -> bool,
     ) {
+        let mut picked_over = self.picked_over.lock().unwrap_or_else(PoisonError::into_inner);
+        let season = (video.title.clone(), played.season);
         let settled = self.shelf.season_source(&video.title, played.season).and_then(|now| {
             let (source, outcome) = match now.filter(|now| now.season == played.season) {
                 None => (Some(played), SeasonSourceOutcome::First),
                 Some(now) if now.job == played.job => {
                     (Some(SeasonSource { misses: 0, ..now }), SeasonSourceOutcome::Kept)
                 }
-                Some(_) if picked => (Some(played), SeasonSourceOutcome::Picked),
+                Some(now) if by == Chosen::Picked => {
+                    picked_over.insert(season, now);
+                    (Some(played), SeasonSourceOutcome::Picked)
+                }
+                Some(now) if by == Chosen::Back(now.job) && picked_over.contains_key(&season) => {
+                    (picked_over.remove(&season), SeasonSourceOutcome::Returned)
+                }
                 Some(now) => {
                     let misses = now.misses + u32::from(failed(&now));
-                    if !now.pack || !here.contains(&now.job) || misses >= MISSES {
+                    if !now.pack
+                        || !here.contains(&now.job)
+                        || misses >= MISSES
+                        || self.dead(&[now.release, ReleaseId::Torrent(now.job)])
+                    {
                         (Some(played), SeasonSourceOutcome::Replaced)
                     } else if misses > now.misses {
                         (Some(SeasonSource { misses, ..now }), SeasonSourceOutcome::Missed)
@@ -206,11 +232,10 @@ impl Titles {
         let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
         let failed_lately =
             |id: &ReleaseId| failed.get(&(*id, video.clone())).filter(|(at, why)| at.elapsed() < sits_out(why));
+        let reuses = |release: &Release| player.reuses(Quality::parse(&release.name), ffmpeg);
         let contents = self.contents.lock().unwrap_or_else(PoisonError::into_inner);
-        let reused = |release: &Release| {
-            matches!(release.id, ReleaseId::Torrent(id) if here.contains(&id))
-                && player.reuses(Quality::parse(&release.name), ffmpeg)
-        };
+        let reused =
+            |release: &Release| matches!(release.id, ReleaseId::Torrent(id) if here.contains(&id)) && reuses(release);
         let watched = self.watched(user, &video.title).unwrap_or_default();
         let last = watched.iter().find(|watched| watched.video == *video).and_then(|watched| watched.release);
         let watched_last = |job: &Job| {
@@ -229,10 +254,9 @@ impl Titles {
             source.as_ref().is_some_and(|source| *id == source.release || *id == ReleaseId::Torrent(source.job))
         };
         let alike = |release: &Release| {
-            let source = source.as_ref().filter(|_| {
-                matches!(release.swarm, Some(Swarm::Strong | Swarm::Fair))
-                    && player.reuses(Quality::parse(&release.name), ffmpeg)
-            });
+            let source = source
+                .as_ref()
+                .filter(|_| matches!(release.swarm, Some(Swarm::Strong | Swarm::Fair)) && reuses(release));
             source.map_or(Alike::No, |source| Alike::of(&source.name, &release.name))
         };
         let mut found_as = HashSet::new();
@@ -246,6 +270,7 @@ impl Titles {
             })
             .collect();
         let (first, other): (Vec<Release>, Vec<Release>) = held.into_iter().partition(|release| reused(release));
+        let beyond: HashSet<ReleaseId> = other.iter().map(|release| release.id).collect();
         let mut seen = HashSet::new();
         let mut line: Vec<Release> = first
             .into_iter()
@@ -268,7 +293,23 @@ impl Titles {
         line.sort_by_key(|release| {
             let (proven, shared) = (proven.contains(&release.id), shared(&release.id));
             let differs = release.mismatch.is_some() && !proven && !shared;
-            (release.failed.is_some(), differs, !reused(release), !proven, !shared, alike(release))
+            let plays = reuses(release);
+            // A download that plays here costs nothing to try, and any other goes after the rest.
+            let tier = match (reused(release), beyond.contains(&release.id)) {
+                (true, _) => 0,
+                (false, true) => u16::MAX,
+                (false, false) => release.tier,
+            };
+            (
+                release.failed.is_some(),
+                differs,
+                dead(&failed, &[release.id]),
+                !reused(release),
+                !(proven && plays),
+                !(shared && plays),
+                tier,
+                alike(release),
+            )
         });
         line
     }
@@ -391,11 +432,35 @@ fn group(name: &str) -> Option<&str> {
     Some(end).filter(|group| !group.is_empty())
 }
 
+type Failed = HashMap<(ReleaseId, VideoRef), (Instant, Skip)>;
+
+/// Whether a source failed for its peers, not for what it holds.
+fn slow(why: &Skip) -> bool {
+    matches!(why, Skip::NoFileList { .. } | Skip::NoData { .. } | Skip::Stalled)
+}
+
 fn sits_out(why: &Skip) -> Duration {
-    match why {
-        Skip::NoFileList { .. } | Skip::NoData { .. } | Skip::Stalled => SLOW_FOR,
-        _ => FAILED_FOR,
-    }
+    if slow(why) { SLOW_FOR } else { FAILED_FOR }
+}
+
+fn dead(failed: &Failed, releases: &[ReleaseId]) -> bool {
+    let lately = |(at, why): &(Instant, Skip)| slow(why) && at.elapsed() < FAILED_FOR;
+    let videos: HashSet<&VideoRef> = failed
+        .iter()
+        .filter(|((release, _), why)| releases.contains(release) && lately(why))
+        .map(|((_, video), _)| video)
+        .collect();
+    videos.len() >= MISSES as usize
+}
+
+/// How a play came to its source, as far as the source of its season goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Chosen {
+    /// The engine chose it, or the person already played the video from it.
+    Not,
+    Picked,
+    /// The person goes back to it from this download, which they had switched to.
+    Back(TorrentId),
 }
 
 /// A film or an episode a person asked for, as the catalog describes it.
@@ -444,6 +509,7 @@ fn holding(job: &Job, video: &VideoRef, ranked: &[Release]) -> Option<(Release, 
         live: None,
         mismatch: None,
         demoted: None,
+        tier: 0,
     };
     Some((release, None))
 }
@@ -642,6 +708,7 @@ mod tests {
             live: None,
             mismatch: None,
             demoted: None,
+            tier: 0,
         };
         let film = TitleLink { title: "tt0063350".parse().unwrap(), span: Span::Film, release: None };
         let job = |n: u8, title: Option<TitleLink>| Job {
@@ -683,6 +750,26 @@ mod tests {
         let top: Vec<(u8, Option<Skip>)> =
             [1].into_iter().chain(3..=12).map(fine).chain([(2, Some(Skip::NoVideo))]).collect();
         assert_eq!(line(&[], "tt0063350", &many), top);
+
+        let source = SeasonSource {
+            season: 1,
+            release: release(90).id,
+            job: TorrentId::from_bytes([90; 20]),
+            name: "Harbor.Lights.S01.1080p.WEB.x264-ONE".into(),
+            pack: true,
+            misses: 0,
+        };
+        titles.shelf.set_season_source(&"tt9999901".parse().unwrap(), &source, 1).unwrap();
+        let named = |n: u8, quality: &str, tier: u16| Release {
+            name: format!("Harbor.Lights.S01E02.{quality}.WEB.x264-{n}"),
+            swarm: Some(Swarm::Strong),
+            tier,
+            ..release(n)
+        };
+        let ranked = vec![named(11, "720p", 0), named(13, "1080p", 0), named(12, "1080p", 1)];
+        let line = titles.line(&[], &video("tt9999901:1:2"), ranked, Player::External, false, None);
+        let ids: Vec<ReleaseId> = line.iter().map(|release| release.id).collect();
+        assert_eq!(ids, [13, 11, 12].map(|n| release(n).id), "the quality leads only where nothing matters more");
     }
 
     #[test]
@@ -690,14 +777,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let titles = titles(&dir);
         let here: BTreeSet<TorrentId> = (1..=9).map(|n| TorrentId::from_bytes([n; 20])).collect();
-        let play = |video_ref: &str, n: u8, pack: bool, picked: bool, failed: bool| {
+        let id = |n: u8| TorrentId::from_bytes([n; 20]);
+        let source = || titles.shelf.season_source(&"tt9999901".parse().unwrap(), 1).unwrap().unwrap().name;
+        let settle = |video_ref: &str, n: u8, pack: bool, by: Chosen, failed: bool| {
             let video = video(video_ref);
             let season = video.episode.unwrap().season;
             let job = TorrentId::from_bytes([n; 20]);
             let release = ReleaseId::Torrent(job);
             let played = SeasonSource { season, release, job, name: format!("release {n}"), pack, misses: 0 };
-            titles.settle(&video, played, picked, &here, |_| failed);
+            titles.settle(&video, played, by, &here, |_| failed);
             titles.shelf.season_source(&video.title, season).unwrap().unwrap().name
+        };
+        let play = |video_ref: &str, n: u8, pack: bool, picked: bool, failed: bool| {
+            settle(video_ref, n, pack, if picked { Chosen::Picked } else { Chosen::Not }, failed)
         };
         assert_eq!(play("tt9999901:1:1", 1, false, false, false), "release 1");
         assert_eq!(play("tt9999901:1:2", 2, true, false, false), "release 2", "a pack follows a single episode");
@@ -711,6 +803,33 @@ mod tests {
         assert_eq!(play("tt9999901:1:7", 4, false, true, false), "release 4", "someone picked it");
         play("tt9999901:1:8", 20, true, true, false);
         assert_eq!(play("tt9999901:1:9", 6, true, false, false), "release 6", "20 is not here any more");
+
+        play("tt9999901:1:1", 7, true, true, false);
+        assert_eq!(settle("tt9999901:1:1", 8, true, Chosen::Back(id(5)), false), "release 7", "7 was not left");
+        settle("tt9999901:1:1", 8, true, Chosen::Back(id(7)), false);
+        assert_eq!(source(), "release 6", "who picked 7 went back, so the season does too");
+
+        for episode in ["tt9999901:1:2", "tt9999901:1:3"] {
+            assert_eq!(play(episode, 9, true, false, false), "release 6");
+            titles.failed(ReleaseId::Torrent(id(6)), &video(episode), Skip::Stalled);
+        }
+        assert_eq!(play("tt9999901:1:4", 9, true, false, false), "release 9", "6 failed for others twice");
+    }
+
+    #[test]
+    fn a_source_too_slow_for_two_videos_is_dead_until_it_plays_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let titles = titles(&dir);
+        let (pack, stalled) = (ReleaseId::Torrent(TorrentId::from_bytes([1; 20])), Skip::NoData { waited_s: 30 });
+        titles.failed(pack, &video("tt9999901:1:1"), stalled.clone());
+        titles.failed(pack, &video("tt9999901:1:1"), stalled.clone());
+        titles.failed(pack, &video("tt9999901:1:2"), Skip::NoVideo);
+        assert!(!titles.dead(&[pack]), "slow for one, and it lacks the other");
+        titles.failed(pack, &video("tt9999901:1:3"), stalled);
+        assert!(titles.dead(&[pack]));
+        titles.plays(pack, &video("tt9999901:1:4"));
+        assert!(!titles.dead(&[pack]));
+        assert_eq!(titles.failed.lock().unwrap().len(), 1, "it still lacks the second");
     }
 
     #[test]
@@ -750,6 +869,7 @@ mod tests {
             live: None,
             mismatch: None,
             demoted: None,
+            tier: 0,
         };
         let by_link = ReleaseId::Locator(torrential_core::LocatorId::from_bytes([5; 20]));
         let by_hash = ReleaseId::Torrent(TorrentId::from_bytes([6; 20]));

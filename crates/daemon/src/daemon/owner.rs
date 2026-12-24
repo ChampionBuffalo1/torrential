@@ -1186,7 +1186,7 @@ impl Owner {
             self.resume(Some(&[id]))?;
         }
         if let Some(play) = title {
-            self.holds.test(id, play.hold, before);
+            self.holds.test(id, play.hold, before, prefetch);
         }
         if !prefetch {
             self.prefetching.remove(&id);
