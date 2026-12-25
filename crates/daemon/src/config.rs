@@ -58,6 +58,12 @@ pub struct Config {
     pub first_bytes_wait: Option<Duration>,
     /// How long a play goes on trying sources before it gives up. `None` tries for the default.
     pub play_wait: Option<Duration>,
+    /// How long a play waits for a source before it starts a second one beside it. `None` waits
+    /// the default.
+    pub second_source_wait: Option<Duration>,
+    /// How long a play looks for the quality someone picked before it plays another. `None` waits
+    /// the default.
+    pub picked_quality_wait: Option<Duration>,
     /// How many of a title's sources a play tries, best first. `None` tries the default.
     pub tries: Option<usize>,
     pub branding: Branding,
@@ -455,6 +461,8 @@ struct Torrent {
     file_list_wait: Option<Spanned<String>>,
     first_bytes_wait: Option<Spanned<String>>,
     play_wait: Option<Spanned<String>>,
+    second_source_wait: Option<Spanned<String>>,
+    picked_quality_wait: Option<Spanned<String>>,
     tries: Option<Spanned<i64>>,
 }
 
@@ -1247,7 +1255,9 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
     };
     let file_list_wait = wait("file_list_wait", "20s", file.torrent.file_list_wait)?;
     let first_bytes_wait = wait("first_bytes_wait", "30s", file.torrent.first_bytes_wait)?;
-    let play_wait = wait("play_wait", "3m", file.torrent.play_wait)?;
+    let play_wait = wait("play_wait", "1m", file.torrent.play_wait)?;
+    let second_source_wait = wait("second_source_wait", "15s", file.torrent.second_source_wait)?;
+    let picked_quality_wait = wait("picked_quality_wait", "30s", file.torrent.picked_quality_wait)?;
     let most = crate::daemon::titles::MOST_CONSIDERED;
     let tries = file
         .torrent
@@ -1323,6 +1333,8 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         file_list_wait,
         first_bytes_wait,
         play_wait,
+        second_source_wait,
+        picked_quality_wait,
         tries,
         branding,
         telemetry,
@@ -1635,21 +1647,38 @@ sources:
     }
 
     #[test]
-    fn a_play_waits_30s_for_first_bytes_and_3m_in_all_unless_set() {
-        let read = |text: &str| parse(text, &env()).map(|c| (c.first_bytes_wait, c.play_wait));
-        assert_eq!(read(""), Ok((None, None)));
+    fn a_play_waits_for_first_bytes_in_all_a_second_source_and_a_picked_quality_unless_set() {
+        let read = |text: &str| {
+            parse(text, &env()).map(|c| (c.first_bytes_wait, c.play_wait, c.second_source_wait, c.picked_quality_wait))
+        };
+        assert_eq!(read(""), Ok((None, None, None, None)));
         assert_eq!(
-            read("torrent:\n  first_bytes_wait: 1m\n  play_wait: 5m\n"),
-            Ok((Some(Duration::from_secs(60)), Some(Duration::from_secs(300))))
+            read(
+                "torrent:\n  first_bytes_wait: 1m\n  play_wait: 5m\n  second_source_wait: 20s\n  picked_quality_wait: 45s\n"
+            ),
+            Ok((
+                Some(Duration::from_secs(60)),
+                Some(Duration::from_secs(300)),
+                Some(Duration::from_secs(20)),
+                Some(Duration::from_secs(45)),
+            ))
         );
-        for (key, example) in [("first_bytes_wait", "30s"), ("play_wait", "3m")] {
+        for (key, example) in [
+            ("first_bytes_wait", "30s"),
+            ("play_wait", "1m"),
+            ("second_source_wait", "15s"),
+            ("picked_quality_wait", "30s"),
+        ] {
             for bad in ["0s", "soon"] {
                 let refused = format!("torrent.{key} {bad:?} is not a wait such as {example}");
                 assert_eq!(read(&format!("torrent:\n  {key}: {bad}\n")), Err((Some(2), refused)));
             }
         }
         let default = crate::daemon::titles::Timing::default();
-        assert_eq!((default.first_bytes, default.budget), (Duration::from_secs(30), Duration::from_secs(180)));
+        assert_eq!(
+            (default.first_bytes, default.budget, default.second, default.quality),
+            (Duration::from_secs(30), Duration::from_secs(60), Duration::from_secs(15), Duration::from_secs(30),)
+        );
     }
 
     #[test]

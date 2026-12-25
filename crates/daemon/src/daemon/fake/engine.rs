@@ -100,6 +100,12 @@ impl Swarm {
         self.0.lock().unwrap().published.insert(torrent.info_hash.id(), torrent);
     }
 
+    /// No peer has the files of `id` until it is published again.
+    #[cfg(test)]
+    pub fn unpublish(&self, id: TorrentId) {
+        self.0.lock().unwrap().published.remove(&id);
+    }
+
     #[cfg(test)]
     pub fn set_rate(&self, rate: u64) {
         self.0.lock().unwrap().rate = rate;
@@ -623,7 +629,8 @@ impl engine_port::Engine for Engine {
             let landing = t.landing().expect("the file list and the selection are known");
             let done = landing.verified >= size;
             if stats_due || done {
-                let down_rate = if done { 0 } else { rate };
+                let nothing_left = landing.missing.pieces == landing.missing.unavailable;
+                let down_rate = if done || nothing_left { 0 } else { rate };
                 let (verified, piece_map, missing) = (landing.verified, landing.piece_map, Some(landing.missing));
                 let stats = Stats {
                     verified,

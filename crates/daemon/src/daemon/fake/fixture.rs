@@ -243,6 +243,7 @@ impl Iso {
             live: None,
             mismatch: None,
             demoted: None,
+            tier: 0,
         }
     }
 }
@@ -288,6 +289,7 @@ pub fn search(now: i64) -> Search {
             live: None,
             mismatch: None,
             demoted: None,
+            tier: 0,
         });
     }
     let script = vec![

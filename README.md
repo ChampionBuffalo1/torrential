@@ -220,7 +220,7 @@ cast:
 | `plays.prefetch_next` | `90%` | Starts downloading a show's next episode once this much of the current one has played, from `1%` to `99%`. Only its first seconds and its end come, so the next episode starts at once; the rest downloads as it plays. `off` waits until the next episode is played, apart from a season pack you already hold. Default: `off`. |
 | `plays.up_next_before` | `90s` | How long before an episode ends the Up next card shows, or from the credits when they start earlier. Default: `60s`. |
 | `plays.idle_after` | `2m` | How long a play keeps downloading after no one is streaming it. It pauses then, and resumes when someone plays it again. Default: `10m`. |
-| `preferences.screen` | `tv-4k` | The resolution search aims for: `phone` (720p), `laptop` (1080p), `tv` (1080p) or `tv-4k` (2160p). Default: this machine's largest display. |
+| `preferences.screen` | `tv-4k` | The highest quality that plays by default: `phone` (720p), `laptop` (1080p), `tv` (1080p) or `tv-4k` (2160p). A smaller screen gets less, and picking a source in More sources overrides it. Default: this machine's largest display. |
 | `preferences.playback` | `hevc-hdr` | The video formats your player handles: `hevc-hdr`, `hevc` or `h264`. Use `h264` for a player that can't play HEVC. Default: HEVC, plus HDR if the display supports it. |
 | `preferences.max_size` | `8GB` | Leaves out sources larger than this. Default: `none`, no limit. |
 | `player` | `mpv` | The player the terminal UI plays in: `iina`, `mpv`, `vlc`, or an absolute path to a program, which gets the video's URL as its last argument. Default: the first one installed. |
@@ -241,7 +241,9 @@ cast:
 | `torrent.port` | `25418` | The port peers connect to, from 1 to 65535, such as one your VPN forwards. If it's taken, the engine doesn't fall back to another one. Default: picked automatically. |
 | `torrent.file_list_wait` | `45s` | How long a play waits for a source's file list. Default: `20s`. |
 | `torrent.first_bytes_wait` | `1m` | How long a play waits for a source's first video bytes once it starts downloading. Default: `30s`. |
-| `torrent.play_wait` | `5m` | How long a play goes on trying sources before it gives up. Default: `3m`. |
+| `torrent.play_wait` | `5m` | How long a play goes on trying sources before it gives up. Default: `1m`. |
+| `torrent.second_source_wait` | `20s` | How long a play waits for a source before it starts a second one beside it. It is halved when the season's last episode had to play in another quality, and it is also how long such an episode looks for the picked quality. Default: `15s`. |
+| `torrent.picked_quality_wait` | `45s` | How long a play looks for the quality someone picked before it plays another. Default: `30s`. |
 | `torrent.tries` | `8` | How many sources a play tries, best first, before it gives up: 1 to 12. Default: `6`. |
 | `seeding.enabled` | `true` | Uploads pieces to peers, while downloading and after a download finishes. Off by default, and then no piece is ever uploaded. |
 | `seeding.ratio` | `2` | Stops seeding once uploaded bytes reach this many times the downloaded bytes over the download's life, never counting less than the files you selected. With `seeding.time`, stops at the first. With neither, seeds until paused or removed. Default: none. |

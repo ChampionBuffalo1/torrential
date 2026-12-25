@@ -376,8 +376,8 @@ impl Owner {
         self.streams.held.contains(&id)
     }
 
-    /// Holds every download no one is watching to a trickle, from when a film being watched is
-    /// less than `HOLD_UNDER` ahead of its player until every one is `FREE_OVER` ahead.
+    /// Holds every download no one is watching or waiting for to a trickle, from when a film being
+    /// watched is less than `HOLD_UNDER` ahead of its player until every one is `FREE_OVER` ahead.
     pub(super) fn prioritize(&mut self, now: Instant) {
         self.apply_seed_hold(now);
         let streams = &mut self.streams;
@@ -415,7 +415,12 @@ impl Owner {
         }
         let held: BTreeSet<TorrentId> = match streams.others {
             Others::Free => BTreeSet::new(),
-            Others::Held => downloading.iter().filter(|(_, lead)| lead.is_none()).map(|(id, _)| *id).collect(),
+            // A person waits for a source under test, which would time out at a trickle.
+            Others::Held => downloading
+                .iter()
+                .filter(|(id, lead)| lead.is_none() && !self.holds.awaited(*id))
+                .map(|(id, _)| *id)
+                .collect(),
         };
         // Sent every time, for a download the engine adds again starts with no limit.
         for &id in &held {

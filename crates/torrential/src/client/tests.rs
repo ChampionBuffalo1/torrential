@@ -64,6 +64,7 @@ fn release(id: ReleaseId, name: &str) -> Release {
         live: None,
         mismatch: None,
         demoted: None,
+        tier: 0,
     }
 }
 
