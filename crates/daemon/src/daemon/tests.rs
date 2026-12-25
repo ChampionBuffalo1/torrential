@@ -58,6 +58,7 @@ const TIMING: Timing = Timing {
     first_bytes: Duration::from_millis(500),
     silent: Duration::from_secs(20),
     second: Duration::from_secs(20),
+    quality: Duration::from_secs(20),
     search_beside: Duration::from_secs(20),
     budget: Duration::from_secs(20),
     tries: 6,

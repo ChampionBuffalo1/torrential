@@ -1133,6 +1133,7 @@ impl Owner {
         // A finished download is paused in the engine, so a prefetch can only fetch from it by
         // selecting the file, as a new download does.
         let selects = absent || done || !prefetch;
+        let chosen = job.filter(|_| selects && !selected).map(|job| job.record.selection.clone());
         for &i in &files {
             let pattern = globset::escape(&torrential_core::text::sanitize(&metainfo.files[i as usize].path));
             if !wanted[i as usize] && !patterns.contains(&pattern) && selects {
@@ -1186,7 +1187,7 @@ impl Owner {
             self.resume(Some(&[id]))?;
         }
         if let Some(play) = title {
-            self.holds.test(id, play.hold, before, prefetch);
+            self.holds.test(id, play.hold, before, chosen, prefetch);
         }
         if !prefetch {
             self.prefetching.remove(&id);
@@ -1236,6 +1237,11 @@ impl Owner {
     /// stays owed, and is tried again when the engine lets go of the download, at the next
     /// release, and when the engine stops.
     fn put_back(&mut self, id: TorrentId) {
+        if let Some(chosen) = self.holds.take_chosen(id)
+            && let Err(error) = self.unselect(id, chosen)
+        {
+            log(&format!("{id} goes on with a file that did not play: {}", error.message));
+        }
         let owed = |owner: &Self| owner.holds.owed(id, owner.jobs.get(&id), |job| owner.on_disk(job));
         match owed(self) {
             None | Some(PutBack::Nothing | PutBack::Wait) => {}
@@ -1250,6 +1256,23 @@ impl Owner {
         if matches!(owed(self), Some(PutBack::Nothing)) {
             self.holds.end(id);
         }
+    }
+
+    /// Selects what `id` had `chosen` before a play that came to nothing added a file to it. A
+    /// download that finished meanwhile keeps the file.
+    fn unselect(&mut self, id: TorrentId, chosen: Selection) -> Result<(), Error> {
+        let Some(job) = self.jobs.get(&id).filter(|job| !matches!(job.record.intent, Intent::Done { .. })) else {
+            return Ok(());
+        };
+        self.store.set_selection(id, &chosen)?;
+        let in_engine = job.observed.in_engine();
+        let job = self.jobs.get_mut(&id).expect("found above");
+        job.record.selection = chosen;
+        if in_engine && let Some(wanted) = job.wanted() {
+            self.engine.send(id, move |e| e.select(id, &wanted));
+        }
+        self.publish(id);
+        Ok(())
     }
 
     /// What `job` has on disk: bytes the engine verified, or anything at all where the download

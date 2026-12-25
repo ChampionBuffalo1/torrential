@@ -8,11 +8,18 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use torrential_core::metrics;
 use torrential_core::watching::WORTH_SAVING;
-use torrential_core::{Error, VideoRef, Watched};
+use torrential_core::{Error, ReleaseId, TorrentId, VideoRef, Watched};
 
 use super::super::accounts::UserId;
 use super::super::shelf::Shelf;
+use super::choice::Source;
+use crate::log::log;
+
+/// How far a video moves before its source counts as watched, in seconds. One that a person leaves
+/// at once, or whose picture never comes, changes nothing for the episodes after it.
+const WATCHED_AFTER: f64 = 2.0;
 
 /// A screen that plays a video and saves where it is.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -25,15 +32,81 @@ pub enum Screen {
     Player(u64),
 }
 
+/// The source of a video that started to play.
+pub struct Started {
+    pub source: Source,
+    /// Every ID a screen may know it by.
+    pub known: Vec<ReleaseId>,
+    /// Someone chose it by hand.
+    pub picked: bool,
+}
+
+/// The sources a person's play of a video came from: the one it plays, once it moves, and one yet
+/// to move, as while they switch.
+#[derive(Default)]
+struct Sources {
+    moved: Option<TorrentId>,
+    waits: Option<(Started, Option<f64>)>,
+}
+
 pub struct Watching {
     shelf: Arc<Shelf>,
+    sources: Mutex<HashMap<(UserId, VideoRef), Sources>>,
     /// The screen that keeps each person's place in each video.
     keepers: Mutex<HashMap<(UserId, VideoRef), Screen>>,
 }
 
 impl Watching {
     pub fn new(shelf: Arc<Shelf>) -> Self {
-        Self { shelf, keepers: Mutex::default() }
+        Self { shelf, sources: Mutex::default(), keepers: Mutex::default() }
+    }
+
+    fn sources(&self) -> MutexGuard<'_, HashMap<(UserId, VideoRef), Sources>> {
+        self.sources.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `user` gets `video` from a source, which its season plays from once the video moves.
+    pub fn starts(&self, user: &UserId, video: &VideoRef, started: Started) {
+        let mut sources = self.sources();
+        // Of what they watch, only the video they started last matters.
+        sources.retain(|(owner, of), _| owner != user || of == video);
+        sources.entry((user.clone(), video.clone())).or_default().waits = Some((started, None));
+    }
+
+    /// The download `user` last watched `video` move from, while it is the last they started.
+    pub fn watches(&self, user: &UserId, video: &VideoRef) -> Option<TorrentId> {
+        self.sources().get(&(user.clone(), video.clone()))?.moved
+    }
+
+    /// Notes what a season plays from once `watched` has moved in it.
+    fn moves(&self, user: &UserId, watched: &Watched) {
+        let Watched { video, position, release, at, .. } = watched;
+        let mut sources = self.sources();
+        let Some(sources) = sources.get_mut(&(user.clone(), video.clone())) else { return };
+        let Some((started, from)) = &mut sources.waits else { return };
+        if release.is_none_or(|release| !started.known.contains(&release)) {
+            return;
+        }
+        let from = from.get_or_insert(*position);
+        *from = from.min(*position);
+        if *position - *from < WATCHED_AFTER {
+            return;
+        }
+        let Some((Started { source, picked, .. }, _)) = sources.waits.take() else { return };
+        sources.moved = Some(source.job);
+        let Some(episode) = video.episode else { return };
+        let noted = self.shelf.season(&video.title, episode.season).and_then(|season| {
+            metrics::season_source(season.compare(&source.name));
+            self.shelf.season_played(&video.title, episode.season, &source, picked, *at)
+        });
+        match noted {
+            Ok(()) if picked => {
+                let name = torrential_core::text::sanitize(&source.name);
+                log(&format!("season {} of {} plays from {name} from now on", episode.season, video.title));
+            }
+            Ok(()) => {}
+            Err(error) => log(&format!("cannot note what {video} plays from: {}", error.message)),
+        }
     }
 
     fn keepers(&self) -> MutexGuard<'_, HashMap<(UserId, VideoRef), Screen>> {
@@ -64,6 +137,7 @@ impl Watching {
     /// screen keeps it when it was the last to start or resume the video, or when no screen that
     /// did plays it any more. A place too near the start is not saved.
     pub fn save(&self, user: &UserId, screen: &Screen, watched: &Watched) -> Result<bool, Error> {
+        self.moves(user, watched);
         let key = (user.clone(), watched.video.clone());
         let kept = self.keepers().entry(key).or_insert_with(|| screen.clone()) == screen;
         if kept && watched.position > WORTH_SAVING {
@@ -129,6 +203,47 @@ mod tests {
 
         watching.forget(&ada, &video, false).unwrap();
         assert_eq!(place(), None);
+    }
+
+    #[test]
+    fn a_source_is_what_its_season_plays_from_once_the_video_moves_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let watching = watching(&dir);
+        let video: VideoRef = "tt9999901:1:1".parse().unwrap();
+        let (ada, tab) = (UserId::from("ada"), Screen::Tab("a1".into()));
+        let id = |n: u8| TorrentId::from_bytes([n; 20]);
+        let starts = |n: u8, picked: bool| {
+            let release = ReleaseId::Torrent(id(n));
+            let source = Source { release, job: id(n), name: format!("release {n}") };
+            watching.starts(&ada, &video, Started { source, known: vec![release], picked });
+        };
+        let plays = |n: u8, position: f64| {
+            let release = Some(ReleaseId::Torrent(id(n)));
+            watching.save(&ada, &tab, &Watched { video: video.clone(), release, ..at(position, 1) }).unwrap();
+        };
+        let chosen = || {
+            let season = watching.shelf.season(&video.title, 1).unwrap();
+            season.chosen.map(|source| (source.job, season.picked))
+        };
+        starts(1, false);
+        plays(1, 600.0);
+        plays(1, 601.0);
+        assert_eq!((chosen(), watching.watches(&ada, &video)), (None, None), "it barely moved");
+        plays(1, 603.0);
+        assert_eq!((chosen(), watching.watches(&ada, &video)), (Some((id(1), false)), Some(id(1))));
+
+        starts(2, true);
+        plays(1, 610.0);
+        plays(1, 620.0);
+        assert_eq!(chosen(), Some((id(1), false)), "the old one plays on during a switch");
+        starts(1, false);
+        plays(1, 630.0);
+        plays(1, 640.0);
+        assert_eq!(chosen(), Some((id(1), false)), "the switch was given up");
+        starts(2, true);
+        plays(2, 640.0);
+        plays(2, 645.0);
+        assert_eq!(chosen(), Some((id(2), true)));
     }
 
     #[test]

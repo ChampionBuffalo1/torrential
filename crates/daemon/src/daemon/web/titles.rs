@@ -129,18 +129,22 @@ pub async fn sources(conn: &mut Connection<'_>, request: &Request, asker: &Asker
         let user = super::person(ctx, asker)?;
         let title = ctx.titles.resolve(&video, now(), Some(&user)).await?;
         let jobs = ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
-        let query = ctx.titles.query(&title, (ctx.preferences)(), player).await?;
-        Ok::<_, Error>((query, title.video, jobs, tv.map(|tv| Plays::tv(&tv)), user))
+        let preferences = ctx.titles.season(&title.video).prefers((ctx.preferences)());
+        let query = ctx.titles.query(&title, preferences, player).await?;
+        let plays = tv.map(|tv| Plays::tv(&tv));
+        let whole = attempt::whole(ctx, plays.unwrap_or(Plays::BROWSER), &title, &jobs).await;
+        Ok::<_, Error>((query, title.video, jobs, plays, user, whole))
     };
     let asked = tokio::select! {
         asked = asked => asked,
         gone = conn.gone() => return Err(gone),
     };
     match asked {
-        Ok((query, video, jobs, plays, user)) => {
+        Ok((query, video, jobs, plays, user, whole)) => {
             let (player, ffmpeg) = (query.profile.player, ctx.media.ffmpeg.converts());
             let line = |releases| {
-                let mut line = ctx.titles.line(&jobs, &video, releases, player, ffmpeg, Some(&user));
+                let viewing = titles::Viewing { player, ffmpeg, user: Some(&user), whole: &whole, late: false };
+                let mut line = ctx.titles.line(&jobs, &video, releases, viewing);
                 line.retain(|release| plays.is_none_or(|plays| plays.decodes(release.quality())));
                 line
             };

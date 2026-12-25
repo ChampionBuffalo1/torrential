@@ -233,6 +233,18 @@ impl Harness {
         steps
     }
 
+    /// Watches a few seconds of `video` from `t`, as the web app says it.
+    async fn watch(&self, video: &str, t: &fake::TorrentFile) {
+        self.watch_at(video, t, 10.0).await;
+        self.watch_at(video, t, 14.0).await;
+    }
+
+    async fn watch_at(&self, video: &str, t: &fake::TorrentFile, position: f64) {
+        let release = t.info_hash.id().to_hex();
+        let place = json!({ "video": video, "position": position, "duration": 2640.0, "release": release });
+        assert_eq!(post(self, "/api/watched", place).await.0, 200);
+    }
+
     async fn job(&self, t: &fake::TorrentFile) -> Option<Job> {
         self.status().await.into_iter().find(|j| j.id == t.info_hash.id())
     }
@@ -1572,6 +1584,7 @@ async fn a_pack_played_again_still_leads_for_the_next_episode() {
     for (pin, id) in [(&first, "b3b3b3"), (&second, "b4b4b4"), (&first, "b3b3b3")] {
         let steps = h.play_title("tt9999901:1:1", Some(pin), None).await;
         assert_eq!(steps.last().unwrap(), &format!("playing tt9999901:1:1 {id} file 0 at null"));
+        h.watch("tt9999901:1:1", pin).await;
     }
     let steps = h.play_title("tt9999901:1:2", None, None).await;
     assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 b3b3b3 file 1 at null");
@@ -1596,9 +1609,23 @@ async fn the_source_picked_for_one_episode_plays_the_next_ones() {
     for (pin, id) in [(&first, "b5b5b5"), (&second, "b6b6b6")] {
         let steps = h.play_title("tt9999901:1:1", Some(pin), None).await;
         assert_eq!(steps.last().unwrap(), &format!("playing tt9999901:1:1 {id} file 0 at null"));
+        h.watch("tt9999901:1:1", pin).await;
     }
     let steps = h.play_title("tt9999901:1:2", None, None).await;
     assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 b6b6b6 file 1 at null", "both packs are here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_episode_that_did_not_play_leaves_the_download_it_was_added_to() {
+    let h = Harness::new();
+    let pack = pack();
+    h.get(h.torrent_file(&pack), &["*E01*"]).await.unwrap();
+    let (_, hold) = h.play_for(&pack, &[1], Some("tt9999901")).await.unwrap();
+    h.until("both are selected", |jobs| jobs[0].progress.size == Some(2 * GIB)).await;
+    h.give_up(hold).await;
+    h.until("only the first is", |jobs| jobs[0].progress.size == Some(GIB) && jobs[0].status.name() == "downloading")
+        .await;
+    assert_eq!(h.states().await, ["downloading"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1631,7 +1658,7 @@ async fn a_second_source_starts_beside_a_slow_one_and_the_first_to_start_plays()
     let slow = torrent(0xbc, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-ONE", &[("Night.1968.mp4", GIB)]);
     let other = torrent(0xbd, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-TWO", &[("Night.1968.mp4", GIB)]);
     let catalog = vec![listed(&slow, "knaben", Some(40)), listed(&other, "knaben", Some(30))];
-    let timing = Timing { second: Duration::from_millis(300), ..PATIENT };
+    let timing = Timing { second: Duration::from_secs(1), ..PATIENT };
     let h = Harness::with_outside(
         fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
         Outside { timing, ..Outside::default() },
@@ -1682,6 +1709,7 @@ async fn after_a_pick_in_1080p_the_next_episode_leaves_the_720p_pack_here() {
     for (pin, id) in [(&pack, "d5d5d5"), (&first, "d6d6d6")] {
         let steps = h.play_title("tt9999901:1:1", Some(pin), None).await;
         assert_eq!(steps.last().unwrap(), &format!("playing tt9999901:1:1 {id} file 0 at null"));
+        h.watch("tt9999901:1:1", pin).await;
     }
     let steps = h.play_title("tt9999901:1:2", None, None).await;
     assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 d7d7d7 file 0 at null", "{steps:?}");
@@ -1747,14 +1775,127 @@ async fn a_pack_too_slow_for_three_episodes_is_tried_only_when_there_is_no_other
             h.swarm.publish((*t).clone());
             h.swarm.withhold(t.info_hash.id(), u32::MAX);
         }
-        for episode in 1..=3 {
-            let steps = h.play_title(&format!("tt9999901:1:{episode}"), Some(&slow), None).await;
-            assert!(steps.last().unwrap().starts_with("failed"), "{steps:?}");
+        let (health, id) = (&h.running.ctx.titles.health, ReleaseId::Torrent(slow.info_hash.id()));
+        for video in ["tt9999901:1:2", "tt9999901:1:3", "tt9999901:2:1"] {
+            let (video, now) = (video.parse().unwrap(), torrential_core::time::now());
+            health.failed(id, &video, torrential_core::Skip::Stalled, now);
+            health.counts(id, &video, now);
         }
         let steps = h.play_title("tt9999901:1:1", None, None).await;
         let trying: Vec<&String> = steps.iter().filter(|step| step.starts_with("trying")).collect();
         assert_eq!(trying, [&format!("trying 1 of 1 {}", tried.name)]);
     }
+}
+
+/// Harbor Lights in 720p as a pack, and in 1080p as an episode at a time.
+fn qualities() -> (Harness, fake::TorrentFile, [fake::TorrentFile; 3]) {
+    qualities_with(Timing { second: Duration::from_secs(1), quality: Duration::from_secs(4), ..PATIENT })
+}
+
+fn qualities_with(timing: Timing) -> (Harness, fake::TorrentFile, [fake::TorrentFile; 3]) {
+    let file = |e: u32, quality: &str| format!("Harbor.Lights.S01E0{e}.{quality}.WEB.x264-ONE.mp4");
+    let files = [1, 2, 3].map(|e| (file(e, "720p"), 24 * MIB));
+    let files: Vec<(&str, u64)> = files.iter().map(|(name, size)| (name.as_str(), *size)).collect();
+    let pack = torrent(0xd0, "Harbor.Lights.S01.720p.WEB.x264-ONE", &files);
+    let singles = [1u8, 2, 3].map(|e| {
+        let name = file(e.into(), "1080p");
+        torrent(0xd0 + e, name.trim_end_matches(".mp4"), &[(&name, 48 * MIB)])
+    });
+    let catalog = [&pack].into_iter().chain(&singles).map(|t| listed(t, "knaben", Some(40))).collect();
+    let search = fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new());
+    let h = Harness::with_outside(search, Outside { timing, ..Outside::default() });
+    for t in [&pack].into_iter().chain(&singles) {
+        h.swarm.publish(t.clone());
+    }
+    h.swarm.set_rate(100 * GIB);
+    (h, pack, singles)
+}
+
+/// Someone watches the first episode in 720p from the pack, then picks 1080p.
+async fn picks_1080p(h: &Harness, pack: &fake::TorrentFile, first: &fake::TorrentFile) {
+    for source in [pack, first] {
+        h.play_title("tt9999901:1:1", Some(source), None).await;
+        h.watch("tt9999901:1:1", source).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_season_looks_for_the_picked_quality_each_time_and_plays_the_pack_when_it_is_slow() {
+    let (h, pack, [first, second, _]) = qualities();
+    picks_1080p(&h, &pack, &first).await;
+
+    h.swarm.withhold(second.info_hash.id(), u32::MAX);
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 d0d0d0 file 1 at null", "{steps:?}");
+    assert!(steps.iter().any(|step| step.starts_with("trying 1 of") && step.ends_with(&second.name)), "{steps:?}");
+    h.watch("tt9999901:1:2", &pack).await;
+    h.until("the slow one stops", |jobs| {
+        jobs.iter().any(|job| job.id == second.info_hash.id() && job.status.name() != "downloading")
+            || !jobs.iter().any(|job| job.id == second.info_hash.id())
+    })
+    .await;
+
+    let h = h.restart_after(|| ()).await;
+    let steps = h.play_title("tt9999901:1:3", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:3 d3d3d3 file 0 at null", "{steps:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_picked_quality_plays_when_it_starts_in_time_though_another_was_ready_first() {
+    let (h, pack, [first, second, _]) =
+        qualities_with(Timing { second: Duration::from_millis(500), quality: Duration::from_secs(15), ..PATIENT });
+    picks_1080p(&h, &pack, &first).await;
+    let id = second.info_hash.id();
+    h.swarm.withhold(id, u32::MAX);
+    let swarm = h.swarm.clone();
+    let late = async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        swarm.withhold(id, 0);
+    };
+    let (steps, ()) = tokio::join!(h.play_title("tt9999901:1:2", None, None), late);
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 d2d2d2 file 0 at null", "{steps:?}");
+    assert!(!steps.iter().any(|step| step.starts_with("skipped")), "the pack was ready, not slow: {steps:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_that_never_plays_changes_nothing_for_the_next_episode() {
+    let (h, pack, [first, ..]) = qualities();
+    h.play_title("tt9999901:1:1", Some(&pack), None).await;
+    h.watch("tt9999901:1:1", &pack).await;
+    h.play_title("tt9999901:1:1", Some(&first), None).await;
+    h.watch("tt9999901:1:1", &pack).await;
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 d0d0d0 file 1 at null", "{steps:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prefetch_fetches_the_picked_quality_and_not_the_pack_here() {
+    let (h, pack, [first, second, _]) = qualities_with(Timing { prefetch_at: Some(85), ..PATIENT });
+    picks_1080p(&h, &pack, &first).await;
+    h.watch_at("tt9999901:1:1", &first, 2400.0).await;
+    let id = second.info_hash.id();
+    h.until("the next episode comes in 1080p", |jobs| jobs.iter().any(|job| job.id == id)).await;
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 d2d2d2 file 0 at null", "{steps:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pack_here_plays_when_the_search_for_the_picked_quality_cannot_start() {
+    let h = Harness::with_titles(Arc::new(catalog_port::Fake::without_search()));
+    let pack = pack();
+    h.swarm.publish(pack.clone());
+    h.swarm.set_rate(100 * GIB);
+    let (mut play, _) = h.play_command(&pack, &[0], Some("tt9999901"));
+    play.title.as_mut().unwrap().link.span = Span::Season(1);
+    let owner = &h.running.ctx.owner;
+    owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await.unwrap();
+    h.played(&pack).await;
+    let job = TorrentId::from_bytes([9; 20]);
+    let name = "Harbor.Lights.S01E01.1080p.WEB.x264".into();
+    let source = super::super::titles::choice::Source { release: ReleaseId::Torrent(job), job, name };
+    h.running.ctx.titles.shelf.season_played(&"tt9999901".parse().unwrap(), 1, &source, true, 1).unwrap();
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert!(steps.last().unwrap().starts_with("playing tt9999901:1:2"), "{steps:?}");
 }
 
 /// Slows the fake swarm to a stop just after the next file's head and tail are here, so it does
