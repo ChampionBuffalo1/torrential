@@ -309,7 +309,7 @@ impl Titles {
             (
                 release.failed.is_some(),
                 differs,
-                strikes(&failed, &[release.id]) > 0,
+                release.failed.is_none() && strikes(&failed, &[release.id]) > 0,
                 !reused(release),
                 !(proven && plays),
                 !(shared && plays),
