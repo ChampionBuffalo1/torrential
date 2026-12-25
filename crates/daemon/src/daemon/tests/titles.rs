@@ -1548,8 +1548,8 @@ async fn a_source_that_sends_data_gets_longer_for_its_first_piece() {
     );
     let h = Harness::with_outside(search, Outside { timing, ..Outside::default() });
     h.swarm.publish(film.clone());
-    // A piece is 1 MiB, so the first takes two seconds.
-    h.swarm.set_rate(MIB / 2);
+    // A piece is 1 MiB, so the first takes a second and a third.
+    h.swarm.set_rate(MIB * 3 / 4);
     assert_eq!(h.play_title("tt0063350", None, None).await.last().unwrap(), "playing tt0063350 c6c6c6 file 0 at null");
 }
 
