@@ -10,8 +10,8 @@ use torrential_core::protocol::{Change, ChangeResult, GetOutcome, GetReply, Meta
 use torrential_core::time::now;
 use torrential_core::title::Span;
 use torrential_core::{
-    Error, ErrorCode, HexPrefix, InfoHash, Job, LocatorId, PieceMap, Release, Selection, Target, TitleCard, TitleId,
-    TitleLink, TorrentId,
+    Error, ErrorCode, HexPrefix, InfoHash, Job, LocatorId, PieceMap, Release, ReleaseId, Selection, Target, TitleCard,
+    TitleId, TitleLink, TorrentId, VideoRef,
 };
 
 use super::accounts::UserId;
@@ -190,6 +190,9 @@ pub enum Finish {
 #[derive(Clone, Debug)]
 pub struct Switch {
     pub user: UserId,
+    pub video: VideoRef,
+    /// The new source, by every ID a screen may know it by.
+    pub known: Vec<ReleaseId>,
     /// What the new source holds.
     pub to: Span,
 }
@@ -245,7 +248,8 @@ pub enum Command {
         id: TorrentId,
         reply: Reply<bool>,
     },
-    /// A player went from `id` to another source. With `for_good`, `id` may leave the plays folder.
+    /// A player went from `id` to another source. With `for_good`, `id` may be the first to
+    /// leave the plays folder.
     LetGo {
         id: TorrentId,
         for_good: Option<Switch>,
@@ -353,6 +357,8 @@ struct Parked {
 
 struct MetadataWaiter {
     id: TorrentId,
+    /// Asks peers for the file list, when no download does.
+    magnet: Option<String>,
     deadline: Instant,
     reply: Reply<FilesInfo>,
 }
@@ -1427,19 +1433,8 @@ impl Owner {
                         }
                         Ok(None) => {}
                     }
-                    if !self.probes.contains(&id) && !self.draining.contains(&id) {
-                        self.probes.insert(id);
-                        let probe = AddTorrent {
-                            id,
-                            source: AddSource::Magnet(magnet.uri),
-                            save_path: self.config.probe_dir.clone(),
-                            wanted: None,
-                            resume_data: None,
-                            paused: false,
-                        };
-                        self.add(probe, None);
-                    }
-                    self.metadata_waiters.push(MetadataWaiter { id, deadline, reply });
+                    self.metadata_waiters.push(MetadataWaiter { id, magnet: Some(magnet.uri), deadline, reply });
+                    self.probe(id);
                     return;
                 }
             },
@@ -1448,8 +1443,32 @@ impl Owner {
             Some(info) => {
                 let _ = reply.send(Ok(info));
             }
-            None => self.metadata_waiters.push(MetadataWaiter { id, deadline, reply }),
+            None => self.metadata_waiters.push(MetadataWaiter { id, magnet: None, deadline, reply }),
         }
+    }
+
+    /// Asks peers for the file list of `id` if someone waits for it and nothing asks yet. While the
+    /// engine still removes the torrent, this waits for [`EngineEvent::Removed`].
+    fn probe(&mut self, id: TorrentId) {
+        if self.stopping.is_some()
+            || self.jobs.contains_key(&id)
+            || self.probes.contains(&id)
+            || self.draining.contains(&id)
+        {
+            return;
+        }
+        let magnet = self.metadata_waiters.iter().filter(|w| w.id == id).find_map(|w| w.magnet.clone());
+        let Some(magnet) = magnet else { return };
+        self.probes.insert(id);
+        let probe = AddTorrent {
+            id,
+            source: AddSource::Magnet(magnet),
+            save_path: self.config.probe_dir.clone(),
+            wanted: None,
+            resume_data: None,
+            paused: false,
+        };
+        self.add(probe, None);
     }
 
     fn job_files(&self, id: TorrentId) -> Option<FilesInfo> {
@@ -1771,6 +1790,7 @@ impl Owner {
                 self.leave();
                 self.put_back(id);
                 self.finish_deletions();
+                self.probe(id);
             }
         }
         self.finish_stop_if_done();

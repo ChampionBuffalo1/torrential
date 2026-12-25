@@ -37,7 +37,7 @@ export type RecoveryEvent =
   | { type: "retry"; now: number };
 
 /** A source waiting this long with nothing buffered and no bytes arriving has stalled for good. */
-export const STALLED_MS = 45_000;
+export const STALLED_MS = 20_000;
 /** Less than this many seconds ahead of the playhead is nothing to play. */
 const STARVED_S = 1;
 
@@ -57,7 +57,8 @@ export function recover(state: Recovery, event: RecoveryEvent): Recovery {
             return { kind: "switching", at: event.time };
           return starved ? state : WATCHING;
         case "switching":
-          return state;
+          // This source plays on again, so the search for another ends.
+          return event.failed || event.waiting || event.ahead < STARVED_S ? state : WATCHING;
         case "exhausted":
           // Bytes arriving again mean this source came back by itself.
           return event.receiving ? WATCHING : state;

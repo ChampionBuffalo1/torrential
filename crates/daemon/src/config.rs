@@ -1155,7 +1155,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
     };
     let file_list_wait = wait("file_list_wait", "20s", file.torrent.file_list_wait)?;
     let first_bytes_wait = wait("first_bytes_wait", "30s", file.torrent.first_bytes_wait)?;
-    let play_wait = wait("play_wait", "3m", file.torrent.play_wait)?;
+    let play_wait = wait("play_wait", "1m", file.torrent.play_wait)?;
     let most = crate::daemon::titles::MOST_CONSIDERED;
     let tries = file
         .torrent
@@ -1540,21 +1540,21 @@ sources:
     }
 
     #[test]
-    fn a_play_waits_30s_for_first_bytes_and_3m_in_all_unless_set() {
+    fn a_play_waits_30s_for_first_bytes_and_1m_in_all_unless_set() {
         let read = |text: &str| parse(text, &env()).map(|c| (c.first_bytes_wait, c.play_wait));
         assert_eq!(read(""), Ok((None, None)));
         assert_eq!(
             read("torrent:\n  first_bytes_wait: 1m\n  play_wait: 5m\n"),
             Ok((Some(Duration::from_secs(60)), Some(Duration::from_secs(300))))
         );
-        for (key, example) in [("first_bytes_wait", "30s"), ("play_wait", "3m")] {
+        for (key, example) in [("first_bytes_wait", "30s"), ("play_wait", "1m")] {
             for bad in ["0s", "soon"] {
                 let refused = format!("torrent.{key} {bad:?} is not a wait such as {example}");
                 assert_eq!(read(&format!("torrent:\n  {key}: {bad}\n")), Err((Some(2), refused)));
             }
         }
         let default = crate::daemon::titles::Timing::default();
-        assert_eq!((default.first_bytes, default.budget), (Duration::from_secs(30), Duration::from_secs(180)));
+        assert_eq!((default.first_bytes, default.budget), (Duration::from_secs(30), Duration::from_secs(60)));
     }
 
     #[test]

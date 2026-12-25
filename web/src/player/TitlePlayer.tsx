@@ -14,6 +14,7 @@ import {
   type TitlePage,
 } from "../api";
 import { sentence } from "../lib/format";
+import { isIncognito } from "../lib/incognito";
 import { useJob } from "../lib/jobs";
 import { sourceName } from "../lib/release";
 import { episodeOf, titleOf, videoOf } from "../lib/video";
@@ -437,8 +438,13 @@ function Session({ video, source, onAgain }: Props & { onAgain: (source: string 
     if (!settled || !live.current) return;
     const { started } = live.current;
     chosen.current = started.release.id;
-    rename(playPath(started.video, started.release.id));
+    if (isIncognito()) rename(playPath(started.video, started.release.id));
   }, [settled]);
+  // The engine knows what plays, so a reload does not ask for the source as if the person chose it again.
+  const played = first?.started.video;
+  useEffect(() => {
+    if (played && source && !isIncognito()) rename(playPath(played));
+  }, [played, source]);
   const over = switching.kind === "switched" || switching.kind === "failed";
   useEffect(() => {
     if (!over) return;

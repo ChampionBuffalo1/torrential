@@ -24,6 +24,8 @@ use crate::playback::media::RUNTIME_BYTES;
 
 /// How long a prefetch goes on trying sources, and waits for the play on screen to have its file.
 pub const BUDGET: Duration = Duration::from_secs(30 * 60);
+/// How long a prefetch looks for the quality the season should play in before it takes another.
+pub const QUALITY_WITHIN: Duration = Duration::from_secs(2 * 60);
 /// The share played at which a held pack's next file starts downloading when config.yaml leaves
 /// search prefetch off.
 const WARM_AT: u8 = 90;
@@ -84,6 +86,16 @@ struct Running {
     next: Option<VideoRef>,
     stage: Stage,
     task: Option<AbortHandle>,
+}
+
+impl Running {
+    fn cancel(&mut self) {
+        let Some(task) = self.task.take() else { return };
+        task.abort();
+        if matches!(self.stage, Stage::Looking | Stage::Fetching(_)) {
+            metrics::prefetch(PrefetchOutcome::Cancelled);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -149,9 +161,8 @@ impl Prefetch {
         let (user, from) = (user.clone(), watched.video.clone());
         let task = tokio::spawn(fetch(ctx, user.clone(), from, seed)).abort_handle();
         let running = Running { next: None, stage: Stage::Looking, task: Some(task) };
-        if let Some(old) = state.running.insert(user, running).and_then(|old| old.task) {
-            old.abort();
-            metrics::prefetch(PrefetchOutcome::Cancelled);
+        if let Some(mut old) = state.running.insert(user, running) {
+            old.cancel();
         }
     }
 
@@ -160,11 +171,8 @@ impl Prefetch {
     pub fn cancel(&self, user: &UserId, video: &VideoRef) {
         let mut state = self.state();
         let Some(running) = state.running.get_mut(user) else { return };
-        if running.next.as_ref() == Some(video)
-            && let Some(task) = running.task.take()
-        {
-            task.abort();
-            metrics::prefetch(PrefetchOutcome::Cancelled);
+        if running.next.as_ref() == Some(video) {
+            running.cancel();
         }
     }
 

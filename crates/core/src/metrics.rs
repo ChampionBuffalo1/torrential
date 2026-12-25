@@ -126,7 +126,9 @@ pub const DISK_REACH_UNREACHABLE: &str = "torrential_disk_reach_unreachable";
 pub const DISK_REACH_EVENTS_TOTAL: &str = "torrential_disk_reach_events_total";
 pub const WATCH_TIME_FLUSH_TOTAL: &str = "torrential_watch_time_flush_total";
 pub const PREFETCH_TOTAL: &str = "torrential_prefetch_total";
+pub const TITLE_PLAY_RACES_TOTAL: &str = "torrential_title_play_races_total";
 pub const SEASON_SOURCE_TOTAL: &str = "torrential_season_source_total";
+pub const SOURCE_FAILURES_TOTAL: &str = "torrential_source_failures_total";
 pub const UPDATE_EVENTS_TOTAL: &str = "torrential_update_events_total";
 pub const INDEXER_PROBE_TOTAL: &str = "torrential_indexer_probe_total";
 // Play log and admin analytics.
@@ -152,8 +154,10 @@ pub const CAST_OPERATIONS_TOTAL: &str = "torrential_cast_operations_total";
 pub const PREVIEW_REQUESTS_TOTAL: &str = "torrential_preview_requests_total";
 pub const FFMPEG_PROCESSES: &str = "torrential_ffmpeg_processes";
 
-const PLAY_BUCKETS: &[f64] =
-    &[0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 15.0, 30.0, 60.0, 120.0, 180.0, 300.0, 600.0, 1800.0];
+const PLAY_BUCKETS: &[f64] = &[
+    0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 15.0, 20.0, 25.0, 30.0, 45.0, 60.0, 120.0, 180.0, 300.0,
+    600.0, 1800.0,
+];
 const FETCH_BUCKETS: &[f64] = &[0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 20.0, 30.0, 60.0];
 const SEED_BUCKETS: &[f64] =
     &[0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 50000.0];
@@ -1027,10 +1031,24 @@ pub const METRICS: &[Metric] = &[
         buckets: &[],
     },
     Metric {
+        name: TITLE_PLAY_RACES_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Title plays that started while two sources were tested at once, by which played.",
+        labels: &["winner"],
+        buckets: &[],
+    },
+    Metric {
         name: SEASON_SOURCE_TOTAL,
         kind: MetricKind::Counter,
-        help: "Episodes played, by what became of the source their season plays from.",
-        labels: &["outcome"],
+        help: "Episodes watched, by how the quality compares to the one their season should play in.",
+        labels: &["quality"],
+        buckets: &[],
+    },
+    Metric {
+        name: SOURCE_FAILURES_TOTAL,
+        kind: MetricKind::Counter,
+        help: "What was noted of title sources that did not play a video.",
+        labels: &["event"],
         buckets: &[],
     },
     Metric {
@@ -3592,32 +3610,68 @@ impl WrongPasswordOutcome {
     }
 }
 
+/// Which of the sources a title play tested at once played.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SeasonSourceOutcome {
-    /// The season had none, so it plays from this one.
+pub enum RaceWinner {
     First,
-    Kept,
-    /// Someone picked another.
-    Picked,
-    /// It failed, and plays next time still.
-    Missed,
-    Replaced,
-    /// Another played though it did not fail.
-    Passed,
-    /// Someone went back from the one they had just picked.
-    Returned,
+    /// The one the season last played from, started beside it.
+    LastWorking,
+    /// Another, started beside it.
+    Next,
 }
 
-impl SeasonSourceOutcome {
+impl RaceWinner {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::First => "first",
-            Self::Kept => "kept",
-            Self::Picked => "picked",
-            Self::Missed => "missed",
-            Self::Replaced => "replaced",
-            Self::Passed => "passed",
-            Self::Returned => "returned",
+            Self::LastWorking => "last_working",
+            Self::Next => "next",
+        }
+    }
+}
+
+/// How the quality of an episode compares to the one its season should play in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeasonQuality {
+    Wanted,
+    OtherHdr,
+    Lower,
+    Higher,
+    Unknown,
+    /// Nothing says what the season should play in.
+    NoWish,
+}
+
+impl SeasonQuality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wanted => "wanted",
+            Self::OtherHdr => "other_hdr",
+            Self::Lower => "lower",
+            Self::Higher => "higher",
+            Self::Unknown => "unknown",
+            Self::NoWish => "no_wish",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SourceFailure {
+    Failed,
+    /// Another source played where it was too slow, so it counts towards a block.
+    Counted,
+    Blocked,
+    /// It sent a video again.
+    Cleared,
+}
+
+impl SourceFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::Counted => "counted",
+            Self::Blocked => "blocked",
+            Self::Cleared => "cleared",
         }
     }
 }
@@ -3792,8 +3846,16 @@ pub fn prefetch(outcome: PrefetchOutcome) {
     metrics::counter!(PREFETCH_TOTAL, "outcome" => outcome.as_str()).increment(1);
 }
 
-pub fn season_source(outcome: SeasonSourceOutcome) {
-    metrics::counter!(SEASON_SOURCE_TOTAL, "outcome" => outcome.as_str()).increment(1);
+pub fn title_play_race(winner: RaceWinner) {
+    metrics::counter!(TITLE_PLAY_RACES_TOTAL, "winner" => winner.as_str()).increment(1);
+}
+
+pub fn season_source(quality: SeasonQuality) {
+    metrics::counter!(SEASON_SOURCE_TOTAL, "quality" => quality.as_str()).increment(1);
+}
+
+pub fn source_failure(event: SourceFailure) {
+    metrics::counter!(SOURCE_FAILURES_TOTAL, "event" => event.as_str()).increment(1);
 }
 
 pub fn update_event(event: UpdateEvent) {

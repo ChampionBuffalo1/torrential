@@ -191,11 +191,20 @@ pub(crate) fn is_too_small(size: Option<u64>, resolution: Resolution) -> bool {
 /// need a codec or HDR the player may not handle, or known to stream to a browser at more `mbps`
 /// than its screen shows. Unknown values fit.
 fn fits(profile: &Profile, size: Option<u64>, quality: Quality, mbps: Option<f64>) -> bool {
+    can_play(profile, size, quality) && !too_rich(profile, mbps)
+}
+
+/// Whether there is room for a release and the player handles its codec and HDR.
+fn can_play(profile: &Profile, size: Option<u64>, quality: Quality) -> bool {
     let within = |cap: Option<u64>| size.zip(cap).is_none_or(|(size, cap)| size <= cap);
     within(profile.preferences.max_size)
         && within(profile.room)
         && profile.playback().is_none_or(|playback| playback.value.plays(quality))
-        && mbps.zip(most_mbps(profile)).is_none_or(|(mbps, most)| mbps <= most)
+}
+
+/// Whether a release streams at more than the screen shows, which wastes bytes but plays.
+fn too_rich(profile: &Profile, mbps: Option<f64>) -> bool {
+    mbps.zip(most_mbps(profile)).is_some_and(|(mbps, most)| mbps > most)
 }
 
 /// The most Mbit/s a play may stream to a browser: the top of the band of the resolution its
@@ -214,20 +223,21 @@ fn most_mbps(profile: &Profile) -> Option<f64> {
 /// loses detail. Without a screen every release ties at 0. With one, an unknown resolution comes
 /// after every known one, since a name without a tag gives no sign that it suits the screen.
 fn closeness(profile: &Profile, resolution: Option<Resolution>) -> u8 {
+    profile.screen().map_or(0, |screen| steps_from(screen.value, resolution))
+}
+
+/// How far `have` is from `wanted`: 0 for the same, then one step lower, then one higher, then two
+/// lower, and so on. An unknown resolution comes after every known one.
+pub fn steps_from(wanted: Resolution, have: Option<Resolution>) -> u8 {
     let step = |r: Resolution| match r {
         Resolution::Sd => 0i8,
         Resolution::P720 => 1,
         Resolution::P1080 => 2,
         Resolution::P2160 => 3,
     };
-    match (profile.screen(), resolution) {
-        (None, _) => 0,
-        (Some(screen), Some(resolution)) => {
-            let steps = step(resolution) - step(screen.value);
-            if steps < 0 { steps.unsigned_abs() * 2 - 1 } else { steps.unsigned_abs() * 2 }
-        }
-        (Some(_), None) => u8::MAX,
-    }
+    let Some(have) = have else { return u8::MAX };
+    let steps = step(have) - step(wanted);
+    if steps < 0 { steps.unsigned_abs() * 2 - 1 } else { steps.unsigned_abs() * 2 }
 }
 
 /// The file of `videos` a play in `player` opens, as the play itself picks it: in a browser, one
@@ -448,21 +458,42 @@ fn video_search(candidates: &[Candidate]) -> bool {
     candidates.iter().filter(|c| is_video(c)).count() * 2 > candidates.len()
 }
 
+/// The bits of a release's tier, as [`tier`] sets them.
+const UNDECODABLE: u16 = 1;
+const UNPROVEN: u16 = 1 << 1;
+const TOO_RICH: u16 = 1 << 10;
+const CANNOT_PLAY: u16 = 1 << 11;
+
+/// `tier` for a person who picked the quality, whose screen may show less than it.
+pub fn picked_tier(tier: u16) -> u16 {
+    tier & !TOO_RICH
+}
+
+/// `tier` for a download here that plays on the screen: it takes no room and nothing to find.
+pub fn here_tier(tier: u16) -> u16 {
+    tier & !(TOO_RICH | CANNOT_PLAY | UNPROVEN | UNDECODABLE)
+}
+
+/// Whether nothing but its bitrate speaks against a release of `tier`.
+pub fn proper(tier: u16) -> bool {
+    tier & !(TOO_RICH | UNPROVEN) == 0
+}
+
 /// What of a title's release counts before everything else, the first the most: that it was not
-/// moved last, is no cam, fits the screen, is in the language the title should play in, has known
+/// moved last, is no cam, can play, shows no more than the screen does, is in the language the title should play in, has known
 /// seeders or a known resolution or is in the public domain, and has a codec the player decodes.
 fn tier(c: &Candidate, title: &TitleFit, profile: &Profile) -> u16 {
     let opened = opened(profile.player, &c.videos);
     let resolution = opened.map(|video| Resolution::of_width(video.width)).or(c.resolution);
     let demoted = c.release.demoted.as_ref().map_or(0, |d| 1 + u16::from(d.rejected));
-    let unfit = !fits(profile, c.release.size, c.quality, title.mbps);
     let unproven =
         c.release.seeders.is_none() && resolution.is_none() && !c.release.flags.contains(&Flag::PublicDomain);
     let undecodable = decoding(profile.player, codec(c, opened)) == 2;
     [
         (demoted, 2),
         (u16::from(c.release.flags.contains(&Flag::Cam)), 1),
-        (u16::from(unfit), 1),
+        (u16::from(!can_play(profile, c.release.size, c.quality)), 1),
+        (u16::from(too_rich(profile, title.mbps)), 1),
         (u16::from(title.audio.elsewhere), 8),
         (u16::from(unproven), 1),
         (u16::from(undecodable), 1),

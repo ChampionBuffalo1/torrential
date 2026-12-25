@@ -11,25 +11,13 @@ use torrential_core::{Error, ErrorCode, Kind, ReleaseId, TitleCard, TitleId, Tor
 
 use super::accounts::UserId;
 use super::db::{Db, sql_error};
+use super::titles::choice::{Season, Source};
+use super::titles::health::Failure;
 
 const WATCHED: &str = "SELECT video, position, duration, release, updated_at FROM watched";
 
 /// Someone who watched nothing of a title for this long has given it up.
 const STILL_WATCHING_S: i64 = 30 * 24 * 60 * 60;
-
-/// What everyone's next plays of a season play from.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct SeasonSource {
-    pub season: u32,
-    pub release: ReleaseId,
-    /// Its download, which may be gone.
-    pub job: TorrentId,
-    pub name: String,
-    /// It holds more than one episode.
-    pub pack: bool,
-    /// How many plays in a row it failed.
-    pub misses: u32,
-}
 
 /// Watch positions and the library, on a connection of its own to the engine's database. The
 /// owner saves and unsaves titles through it, so a save is ordered with what the owner does to
@@ -218,36 +206,111 @@ impl Shelf {
             .map_err(|e| self.fail(e))
     }
 
-    /// What `season` of `title` plays from, or else the source last chosen for another of its
-    /// seasons.
-    pub fn season_source(&self, title: &TitleId, season: u32) -> Result<Option<SeasonSource>, Error> {
-        let row = self
-            .conn()
-            .query_row(
-                "SELECT release, job, name, pack, misses, season FROM season_sources WHERE title = ?1 \
-                 ORDER BY season = ?2 DESC, chosen_at DESC, rowid DESC LIMIT 1",
-                params![title.as_str(), season],
-                |r| {
-                    let (release, job): (String, String) = (r.get(0)?, r.get(1)?);
-                    Ok((release, job, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
-                },
-            )
-            .optional()
-            .map_err(|e| self.fail(e))?;
-        let Some((release, job, name, pack, misses, season)) = row else { return Ok(None) };
-        let release =
-            serde_json::from_value(serde_json::Value::String(release)).map_err(|_| self.unreadable("season source"))?;
-        let job = job.parse().map_err(|_| self.unreadable("season source"))?;
-        Ok(Some(SeasonSource { season, release, job, name, pack, misses }))
+    /// What `season` of `title` should play from and last did. Someone's pick leads, of this season
+    /// or else the latest of another. With none, what this season or another started from does.
+    /// Specials take a source from the other seasons and give them none.
+    pub fn season(&self, title: &TitleId, season: u32) -> Result<Season, Error> {
+        let chosen = self.season_row(
+            "SELECT release, job, name, picked FROM season_sources \
+             WHERE title = ?1 AND role = 'chosen' AND (season = ?2 OR season > 0) \
+             ORDER BY season = ?2 AND picked DESC, picked DESC, season = ?2 DESC, at DESC, rowid DESC LIMIT 1",
+            title,
+            season,
+        )?;
+        let last = self.season_row(
+            "SELECT release, job, name, picked FROM season_sources \
+             WHERE title = ?1 AND role = 'last' AND season = ?2",
+            title,
+            season,
+        )?;
+        let picked = chosen.as_ref().is_some_and(|(_, picked)| *picked);
+        Ok(Season { chosen: chosen.map(|(source, _)| source), picked, last: last.map(|(source, _)| source) })
     }
 
-    pub fn set_season_source(&self, title: &TitleId, source: &SeasonSource, now: i64) -> Result<(), Error> {
-        let SeasonSource { season, release, job, name, pack, misses } = source;
+    fn season_row(&self, sql: &str, title: &TitleId, season: u32) -> Result<Option<(Source, bool)>, Error> {
+        let row: Option<(String, String, String, bool)> = self
+            .conn()
+            .query_row(sql, params![title.as_str(), season], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()
+            .map_err(|e| self.fail(e))?;
+        let Some((release, job, name, picked)) = row else { return Ok(None) };
+        let release = release_of(release).ok_or_else(|| self.unreadable("season source"))?;
+        let job = job.parse().map_err(|_| self.unreadable("season source"))?;
+        Ok(Some((Source { release, job, name }, picked)))
+    }
+
+    /// An episode of `season` of `title` played from `source`, which someone may have `picked`. The
+    /// first to play is what the season should play from until someone picks.
+    pub fn season_played(
+        &self,
+        title: &TitleId,
+        season: u32,
+        source: &Source,
+        picked: bool,
+        now: i64,
+    ) -> Result<(), Error> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| self.fail(e))?;
+        let write = |verb: &str, role: &str| {
+            tx.execute(
+                &format!(
+                    "INSERT OR {verb} INTO season_sources (title, season, role, release, job, name, picked, at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+                ),
+                params![
+                    title.as_str(),
+                    season,
+                    role,
+                    source.release.to_ref(),
+                    source.job.to_hex(),
+                    source.name,
+                    picked,
+                    now
+                ],
+            )
+        };
+        write(if picked { "REPLACE" } else { "IGNORE" }, "chosen").map_err(|e| self.fail(e))?;
+        write("REPLACE", "last").map_err(|e| self.fail(e))?;
+        tx.commit().map_err(|e| self.fail(e))
+    }
+
+    /// The source failures noted since `after`. The older ones are forgotten.
+    pub fn failures(&self, after: i64) -> Result<Vec<((ReleaseId, VideoRef), Failure)>, Error> {
+        let conn = self.conn();
+        conn.execute("DELETE FROM source_failures WHERE at <= ?1", [after]).map_err(|e| self.fail(e))?;
+        let mut stmt =
+            conn.prepare("SELECT release, video, why, counts, at FROM source_failures").map_err(|e| self.fail(e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let (release, video, why): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+                Ok((release, video, why, r.get(3)?, r.get(4)?))
+            })
+            .map_err(|e| self.fail(e))?;
+        rows.map(|row| {
+            let (release, video, why, counts, at) = row.map_err(|e| self.fail(e))?;
+            let read = || Some(((release_of(release)?, video.parse().ok()?), serde_json::from_str(&why).ok()?));
+            let (key, why) = read().ok_or_else(|| self.unreadable("source failure"))?;
+            Ok((key, Failure { why, counts, at }))
+        })
+        .collect()
+    }
+
+    pub fn set_failure(&self, release: ReleaseId, video: &VideoRef, failure: &Failure) -> Result<(), Error> {
+        let why = serde_json::to_string(&failure.why).expect("a reason serializes");
         self.conn()
             .execute(
-                "INSERT OR REPLACE INTO season_sources (title, season, release, job, name, pack, misses, chosen_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![title.as_str(), season, release.to_ref(), job.to_hex(), name, pack, misses, now],
+                "INSERT OR REPLACE INTO source_failures (release, video, why, counts, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![release.to_ref(), video.to_string(), why, failure.counts, failure.at],
+            )
+            .map(drop)
+            .map_err(|e| self.fail(e))
+    }
+
+    pub fn forget_failure(&self, release: ReleaseId, video: &VideoRef) -> Result<(), Error> {
+        self.conn()
+            .execute(
+                "DELETE FROM source_failures WHERE release = ?1 AND video = ?2",
+                params![release.to_ref(), video.to_string()],
             )
             .map(drop)
             .map_err(|e| self.fail(e))
@@ -311,6 +374,10 @@ impl Shelf {
         tx.execute("DELETE FROM job_users WHERE user = ?1 AND first = 0", [user]).map_err(|e| self.fail(e))?;
         tx.commit().map_err(|e| self.fail(e))
     }
+}
+
+fn release_of(text: String) -> Option<ReleaseId> {
+    serde_json::from_value(serde_json::Value::String(text)).ok()
 }
 
 /// One row of `watched`, or what of it does not read.
@@ -416,6 +483,36 @@ mod tests {
         shelf.watch(&bo(), &at("tt9999901:1:2", 2640.0, whole, 11)).unwrap();
         shelf.watch(&bo(), &at("tt9999901:1:1", 60.0, whole, 12)).unwrap();
         assert_eq!(finished(13), [2], "bo watches the first again, and has seen the second");
+    }
+
+    #[test]
+    fn a_pick_holds_for_other_seasons_until_another_and_a_fallback_or_a_special_never_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf(&dir);
+        let title = "tt9999901".parse().unwrap();
+        let source = |name: &str| Source { release: ReleaseId::Torrent(job()), job: job(), name: name.into() };
+        let played = |season: u32, name: &str, picked: bool, at: i64| {
+            shelf.season_played(&title, season, &source(name), picked, at).unwrap();
+        };
+        let read = |season: u32| {
+            let Season { chosen, picked, last } = shelf.season(&title, season).unwrap();
+            (chosen.map(|source| source.name), picked, last.map(|source| source.name))
+        };
+        let says = |chosen: &str, picked: bool, last: Option<&str>| (Some(chosen.into()), picked, last.map(Into::into));
+        assert_eq!(read(1), (None, false, None));
+        played(1, "started", false, 1);
+        played(1, "fallback", false, 2);
+        assert_eq!(read(1), says("started", false, Some("fallback")));
+        assert_eq!(read(2), says("started", false, None), "no one picked, so it goes on as the other did");
+        played(1, "picked", true, 3);
+        played(1, "fallback", false, 4);
+        assert_eq!(read(1), says("picked", true, Some("fallback")));
+        played(2, "second", false, 5);
+        assert_eq!(read(2), says("picked", true, Some("second")), "its first episode does not end the pick");
+        played(0, "special", true, 6);
+        assert_eq!((read(0), read(3)), (says("special", true, Some("special")), says("picked", true, None)));
+        played(2, "again", true, 7);
+        assert_eq!((read(1).0, read(3).0), (Some("picked".into()), Some("again".into())), "each season keeps its own");
     }
 
     #[test]
