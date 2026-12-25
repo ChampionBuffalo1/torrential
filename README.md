@@ -237,6 +237,8 @@ cast:
 | `torrent.file_list_wait` | `45s` | How long a play waits for a source's file list. Default: `20s`. |
 | `torrent.first_bytes_wait` | `1m` | How long a play waits for a source's first video bytes once it starts downloading. Default: `30s`. |
 | `torrent.play_wait` | `5m` | How long a play goes on trying sources before it gives up. Default: `1m`. |
+| `torrent.second_source_wait` | `20s` | How long a play waits for a source before it starts a second one beside it. It is halved when the season's last episode had to play in another quality, and it is also how long such an episode looks for the picked quality. Default: `15s`. |
+| `torrent.picked_quality_wait` | `45s` | How long a play looks for the quality someone picked before it plays another. Default: `30s`. |
 | `torrent.tries` | `8` | How many sources a play tries, best first, before it gives up: 1 to 12. Default: `6`. |
 | `server` | `true` | `true` makes the engine listen on the network even before any account exists. `install.sh --server` sets this. Default: `false`. |
 | `cast.enabled` | `false` | Turns off TV discovery and every TV-casting flow, including `torrential tv`. Local playback and ffmpeg still work. It does not change `preferences.screen` or the TV-browser layout. Default: `true`. |
