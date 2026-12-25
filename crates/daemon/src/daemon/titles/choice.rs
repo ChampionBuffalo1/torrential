@@ -179,6 +179,7 @@ fn group(name: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use torrential_core::{Playback, Screen};
 
     fn source(name: &str) -> Source {
         let job = TorrentId::from_bytes([1; 20]);
@@ -218,7 +219,6 @@ mod tests {
 
     #[test]
     fn a_pick_a_screen_cannot_decode_counts_only_for_the_person_who_picked_it_so() {
-        use torrential_core::Playback;
         let (ada, bo) = (UserId::from("ada"), UserId::from("bo"));
         let h264 = Player::Browser { playback: Playback::H264, measured: None, decoders: None };
         let hevc = picked("Harbor.Lights.S01.2160p.WEB.x265");
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_season_narrowed_to_a_limit_keeps_a_picked_source_but_drops_an_unpicked_one_above_it() {
-        let preferences = Preferences { screen: Some(torrential_core::Screen::Laptop), ..Preferences::default() };
+        let preferences = Preferences { screen: Some(Screen::Laptop), ..Preferences::default() };
         let started = Season {
             chosen: Some(source("Harbor.Lights.S01.2160p.WEB.x265")),
             last: Some(source("Harbor.Lights.S01.2160p.WEB.x265")),
