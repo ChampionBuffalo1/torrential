@@ -226,6 +226,11 @@ pub mod bencode {
         raw.get(colon + 1..colon + 1 + len)
     }
 
+    pub fn dict_int(data: &[u8], key: &[u8]) -> Option<i64> {
+        let raw = std::str::from_utf8(dict_value(data, key)?).ok()?;
+        raw.strip_prefix('i')?.strip_suffix('e')?.parse().ok()
+    }
+
     fn skip(data: &[u8], pos: usize) -> Option<usize> {
         match *data.get(pos)? {
             b'i' => Some(pos + data[pos..].iter().position(|&b| b == b'e')? + 1),

@@ -77,6 +77,9 @@ class Session {
                     std::uint64_t length);
   void download_in_order(rust::Slice<const std::uint8_t> id);
   void set_download_limit(rust::Slice<const std::uint8_t> id, std::uint32_t bytes_per_second);
+  void set_upload_limit(rust::Slice<const std::uint8_t> id, std::uint32_t bytes_per_second);
+  void set_max_connections(rust::Slice<const std::uint8_t> id, std::uint32_t max_connections);
+  void set_seed_only(rust::Slice<const std::uint8_t> id);
   rust::Vec<std::uint8_t> save_state() const;
   std::uint32_t dht_nodes() const;
   void restart_dht();
