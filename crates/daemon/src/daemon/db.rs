@@ -7,6 +7,11 @@ use rusqlite::Connection;
 use torrential_core::metrics::{self, StateErrorKind};
 use torrential_core::{Error, ErrorCode};
 
+use crate::log::log;
+
+/// The schema version is how many of these ran. One that only adds, as [`only_adds`] tells, leaves
+/// the database usable by the versions before it. Once released, a migration stays in the list,
+/// even when the change that needed it is reverted: databases already count it.
 pub(super) const MIGRATIONS: &[&str] = &[
     r#"
 CREATE TABLE jobs (
@@ -316,7 +321,13 @@ impl Db {
         let version = usize::try_from(version)
             .map_err(|_| corrupt(&self.path, &format!("schema version {version} is not valid")))?;
         if version > migrations.len() {
-            return Err(newer(&self.path, version, migrations.len()));
+            if self.usable_from(conn)?.is_none_or(|from| from > migrations.len()) {
+                return Err(newer(&self.path, version, migrations.len()));
+            }
+            log(&format!(
+                "a newer torrential added to the state database (schema version {version}), which this version can still use"
+            ));
+            return Ok(());
         }
         if version == migrations.len() {
             return Ok(());
@@ -331,9 +342,57 @@ impl Db {
         for migration in &migrations[version..] {
             tx.execute_batch(migration).map_err(|e| migration_failed(&self.path, &format!("migration failed: {e}")))?;
         }
+        // Outside the migrations, since adding one for it would make this version impossible to undo.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS usable_from (one INTEGER PRIMARY KEY CHECK (one = 1), version INTEGER NOT NULL) STRICT",
+        )
+        .map_err(|e| self.fail(e))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO usable_from (one, version) VALUES (1, ?1)",
+            [usable_from(migrations) as i64],
+        )
+        .map_err(|e| self.fail(e))?;
         tx.pragma_update(None, "user_version", migrations.len() as i64).map_err(|e| self.fail(e))?;
         tx.commit().map_err(|e| self.fail(e))
     }
+
+    /// The oldest schema version that can use this database, when the torrential that migrated it
+    /// said so.
+    fn usable_from(&self, conn: &Connection) -> Result<Option<usize>, Error> {
+        let noted: bool = conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'usable_from')", [], |r| r.get(0))
+            .map_err(|e| self.fail(e))?;
+        if !noted {
+            return Ok(None);
+        }
+        let version: i64 =
+            conn.query_row("SELECT version FROM usable_from", [], |r| r.get(0)).map_err(|e| self.fail(e))?;
+        Ok(usize::try_from(version).ok())
+    }
+}
+
+/// The oldest schema version that can use a database all of `migrations` ran on.
+fn usable_from(migrations: &[&str]) -> usize {
+    migrations.iter().rposition(|sql| !only_adds(sql)).map_or(0, |last| last + 1)
+}
+
+/// Whether a version that does not know `migration` can go on using the database: it only adds
+/// tables, plain indexes and columns, and no new row keeps an old one from being deleted. SQLite
+/// itself refuses a new column that old inserts would have to fill.
+fn only_adds(migration: &str) -> bool {
+    let sql: Vec<&str> = migration.lines().map(|line| line.split("--").next().unwrap_or(line)).collect();
+    sql.join(" ").split(';').map(|statement| statement.split_whitespace().collect::<Vec<_>>()).all(|words| {
+        let adds =
+            matches!(words[..], [] | ["CREATE", "TABLE" | "INDEX", ..] | ["ALTER", "TABLE", _, "ADD", "COLUMN", ..]);
+        let statement = words.join(" ");
+        let lets_go = statement.split("REFERENCES ").skip(1).all(|target| {
+            target
+                .split(',')
+                .next()
+                .is_some_and(|key| key.contains("ON DELETE CASCADE") || key.contains("ON DELETE SET NULL"))
+        });
+        adds && lets_go
+    })
 }
 
 pub fn sql_error(path: &Path, e: rusqlite::Error) -> Error {
@@ -563,6 +622,65 @@ mod tests {
         conn.execute("DELETE FROM users WHERE id = 'u'", []).unwrap();
         let rows: i64 = conn.query_row("SELECT count(*) FROM play_log", [], |r| r.get(0)).unwrap();
         assert_eq!(rows, 0, "removing a person removes their plays");
+    }
+
+    #[test]
+    fn a_version_goes_on_with_a_database_a_newer_one_only_added_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let add = "CREATE TABLE notes (
+                       job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                       note TEXT NOT NULL  -- what a person wrote; kept as it is
+                   ) STRICT;
+                   ALTER TABLE jobs ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;";
+        let newer = [MIGRATIONS, &[add]].concat();
+        drop(connect(&path).unwrap());
+        let conn = connect_with(&path, &newer).unwrap().open().unwrap();
+        let job = "INSERT INTO jobs (id, info_hash, dir, selection, max_size, intent, added_at) \
+                   VALUES (?1, ?1, x'', '[]', 0, 'running', 1)";
+        conn.execute(job, ["a"]).unwrap();
+        conn.execute("INSERT INTO notes VALUES ('a', 'hello')", []).unwrap();
+        drop(conn);
+
+        let conn = connect(&path).unwrap().open().unwrap();
+        conn.execute(job, ["b"]).unwrap();
+        conn.execute("DELETE FROM jobs WHERE id = 'a'", []).unwrap();
+        drop(conn);
+
+        let conn = connect_with(&path, &newer).unwrap().open().unwrap();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((count("jobs"), count("notes")), (1, 0), "what the older version did is there");
+        drop(conn);
+
+        drop(connect_with(&path, &[&newer[..], &["DROP TABLE results"]].concat()).unwrap());
+        for older in [MIGRATIONS, &newer[..]] {
+            assert_eq!(connect_with(&path, older).err().unwrap().code, ErrorCode::StateCorrupt);
+        }
+    }
+
+    #[test]
+    fn only_a_migration_that_adds_leaves_the_database_usable_by_older_versions() {
+        for adds in [
+            "ALTER TABLE jobs ADD COLUMN note TEXT",
+            "CREATE INDEX jobs_by_name ON jobs(name);",
+            "CREATE TABLE a (user TEXT REFERENCES users(id) ON DELETE SET NULL, at INTEGER) STRICT;",
+        ] {
+            assert!(only_adds(adds), "{adds}");
+        }
+        for changes in [
+            "DROP TABLE results;",
+            "UPDATE jobs SET name = NULL",
+            "ALTER TABLE jobs RENAME COLUMN name TO title",
+            "CREATE UNIQUE INDEX one_name ON jobs(name)",
+            "CREATE TABLE a (job TEXT REFERENCES jobs(id), user TEXT REFERENCES users(id) ON DELETE CASCADE)",
+            "CREATE TABLE a (at INTEGER); DELETE FROM results;",
+        ] {
+            assert!(!only_adds(changes), "{changes}");
+        }
+        let log = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE play_log")).unwrap();
+        assert!(only_adds(MIGRATIONS[log]), "a shipped migration that only adds reads as one");
     }
 
     #[test]
