@@ -20,9 +20,9 @@ export type Session<P, S extends { play: PlayInfo }> =
 export type Begun<P, S> = { started: S; progress: P } | { error: ApiError; progress: P };
 
 /** How long a source that started gets to send enough to read what is in the file. */
-const READ_WITHIN_MS = 30_000;
-/** Sources replaced for that in a row. The one after them gets as long as it needs. */
-const REPLACED_MOST = 2;
+const READ_WITHIN_MS = 15_000;
+/** A source is replaced for that once, and only this soon after the start. After that it gets as long as it needs. */
+const REPLACED_WITHIN_MS = 45_000;
 
 /** `readMedia`, or null once it takes too long. The time it takes to fetch ffmpeg does not count. */
 function readSoon(
@@ -62,6 +62,7 @@ export function useVideoSession<P, S extends { play: PlayInfo }>(
     const stop = new AbortController();
     let progress = first;
     let started: S | null = null;
+    const asked = performance.now();
     setSession({ stage: "starting", progress });
     (async () => {
       const report = (now: P) => {
@@ -69,7 +70,7 @@ export function useVideoSession<P, S extends { play: PlayInfo }>(
         setSession({ stage: "starting", progress: now });
       };
       let begun = await begin(stop.signal, report);
-      for (let replaced = 0; ; replaced += 1) {
+      for (let replaced = false; ; replaced = true) {
         progress = begun.progress;
         if ("error" in begun) return setSession({ stage: "failed", progress, error: begun.error, started: null });
         const ready = begun.started;
@@ -80,7 +81,7 @@ export function useVideoSession<P, S extends { play: PlayInfo }>(
         };
         const { play } = ready;
         const media =
-          instead && replaced < REPLACED_MOST
+          instead && !replaced && performance.now() - asked < REPLACED_WITHIN_MS - READ_WITHIN_MS
             ? await readSoon(play, stop.signal, fetching, languages(ready))
             : await readMedia(play.id, play.video.index, stop.signal, fetching, languages(ready));
         if (stop.signal.aborted) return;

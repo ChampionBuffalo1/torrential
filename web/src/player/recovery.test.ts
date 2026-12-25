@@ -18,14 +18,14 @@ function run(events: RecoveryEvent[], from: Recovery = WATCHING): Recovery[] {
   return states;
 }
 
-test("a source that sends nothing for 45 seconds while the video waits is replaced at the playhead", () => {
+test("a source that sends nothing for 20 seconds while the video waits is replaced at the playhead", () => {
   expect(
     run([
       sample(0, { waiting: false, ahead: 30 }),
       sample(1000),
-      sample(30_000),
-      sample(45_999),
-      sample(46_000, { time: 313 }),
+      sample(12_000),
+      sample(20_999),
+      sample(21_000, { time: 313 }),
     ]),
   ).toEqual([
     { kind: "watching" },
@@ -37,7 +37,7 @@ test("a source that sends nothing for 45 seconds while the video waits is replac
 });
 
 test("bytes arriving clear a suspicion", () => {
-  expect(run([sample(0), sample(20_000, { receiving: true }), sample(21_000)])).toEqual([
+  expect(run([sample(0), sample(19_000, { receiving: true }), sample(21_000)])).toEqual([
     { kind: "suspect", since: 0 },
     { kind: "watching" },
     { kind: "suspect", since: 21_000 },
@@ -66,10 +66,18 @@ test("the engine's answer ends a switch", () => {
   expect(run([{ type: "failed", error: NO_SOURCE }], switching)).toEqual([{ kind: "exhausted", error: NO_SOURCE }]);
 });
 
+test("a source that plays on again ends the search for another", () => {
+  const switching: Recovery = { kind: "switching", at: 312.5 };
+  expect(run([sample(1000), sample(2000, { waiting: false, ahead: 4 })], switching)).toEqual([
+    switching,
+    { kind: "watching" },
+  ]);
+});
+
 test("with no other source, the player keeps waiting on this one until Retry", () => {
   const exhausted: Recovery = { kind: "exhausted", error: NO_SOURCE };
   expect(
-    run([sample(1000), sample(90_000), { type: "retry", now: 91_000 }, sample(92_000), sample(136_000)], exhausted),
+    run([sample(1000), sample(90_000), { type: "retry", now: 91_000 }, sample(92_000), sample(111_000)], exhausted),
   ).toEqual([
     exhausted,
     exhausted,
