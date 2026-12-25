@@ -3038,6 +3038,7 @@ async fn a_phone_and_a_tv_on_the_home_network_respect_the_configured_limit_and_a
     let outside = Outside { preferences: phone_screen, search: Some(search), ..Outside::default() };
     let h = Harness::with_outside(fake::Search::default(), outside);
     h.play_for(&uhd, &[0], Some("tt0063350")).await.unwrap();
+    h.until("the 4K copy is here", |jobs| jobs[0].status.name() == "done").await;
     let (phone, tv) = (On::device(&h).await, On::device(&h).await);
 
     async fn listed(h: &Harness, on: &On, viewer: &str) -> Vec<String> {
