@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::oneshot;
-use torrential_core::catalog::Episode;
 use torrential_core::metrics::{self, DiskKind, PlaysEvictionReason};
 use torrential_core::protocol::{Change, ChangeResult, Kept};
 use torrential_core::{Error, TorrentId};
@@ -90,6 +89,8 @@ pub struct Share {
     pub busy: bool,
     /// Started from a link or in incognito, so off the Downloads page.
     pub hidden: bool,
+    /// Its only player watches another source that holds all it does.
+    pub switched: bool,
 }
 
 /// An episode of a pack that everyone who started it finished.
@@ -110,7 +111,7 @@ pub struct Leaving {
     pub episodes: Vec<Watched>,
 }
 
-/// What leaves so the rest fit in `max`: hidden plays first, then the others and `episodes`, each
+/// What leaves so the rest fit in `max`: plays switched from first, then hidden ones, then the others and `episodes`, each
 /// watched longest ago first. A busy play never leaves, and neither does the one watched last, so
 /// a play larger than `max` still plays outside server mode and is there to go on with. Its
 /// watched episodes may.
@@ -126,8 +127,8 @@ pub fn leaving(mut shares: Vec<Share>, episodes: Vec<Watched>, max: u64) -> Leav
     let mut line: Vec<_> = shares
         .into_iter()
         .filter(|s| !s.busy)
-        .map(|s| ((!s.hidden, s.watched_at, s.id, None), One::Play(s)))
-        .chain(episodes.into_iter().map(|e| ((!e.hidden, e.watched_at, e.id, Some(e.file)), One::Episode(e))))
+        .map(|s| ((!s.switched, !s.hidden, s.watched_at, s.id, None), One::Play(s)))
+        .chain(episodes.into_iter().map(|e| ((true, !e.hidden, e.watched_at, e.id, Some(e.file)), One::Episode(e))))
         .collect();
     line.sort_by_key(|(place, _)| *place);
     let mut leaving = Leaving::default();
@@ -498,55 +499,50 @@ impl Owner {
             log(&format!("{} paused, for no one has streamed it for {after}", self.named(id)));
             self.pause(vec![id], oneshot::channel().0);
         }
-        let switched = self.switched(clock);
-        for id in &switched {
-            log(&format!("{} is leaving the plays folder, for its player switched to another source", self.named(*id)));
-        }
-        self.evict(switched, PlaysEvictionReason::Switched);
         let leaving = self.choose_leaving(None);
         self.send_away(leaving);
     }
 
-    /// The plays whose only player switched to a source that holds all they do, and that no one
-    /// has been back to since. Each is judged once.
-    fn switched(&mut self, clock: SystemTime) -> Vec<TorrentId> {
-        let idle = |job: &JobEntry| {
-            matches!(job.record.home, Home::Plays(play)
-                if clock.duration_since(play.watched_at).unwrap_or_default() >= self.config.plays.idle_after)
-        };
-        let due: Vec<TorrentId> = self
+    /// The plays whose only player switched to a source that holds all they do, and has watched
+    /// from it.
+    fn switched(&self) -> BTreeSet<TorrentId> {
+        let left: Vec<(&JobEntry, &Switch)> = self
             .tending
             .left
             .iter()
-            .filter(|(_, left)| left.for_good.is_some())
-            .filter_map(|(id, _)| self.jobs.get(id))
-            .filter(|job| idle(job) && self.tended(job) && !self.playing(job.id()))
-            .map(JobEntry::id)
+            .filter_map(|(id, left)| Some((self.jobs.get(id)?, left.for_good.as_ref()?)))
             .collect();
-        if due.is_empty() || self.tending.deleter.can_delete_plays().is_err() {
-            return Vec::new();
+        if left.is_empty() {
+            return BTreeSet::new();
         }
         let players = self.shelf.players().unwrap_or_else(|error| {
             log(&format!("cannot tell who else plays a source someone switched from: {}", error.message));
             BTreeMap::new()
         });
-        let mut leaving = Vec::new();
-        for id in due {
-            let Some(switch) = self.tending.left.get_mut(&id).and_then(|left| left.for_good.take()) else { continue };
-            let alone = players.get(&id).is_some_and(|players| *players == [switch.user]);
-            let covered = |(_, episode): &(u32, Option<Episode>)| switch.to.covers(*episode);
-            if alone && self.jobs.get(&id).is_some_and(|job| Self::videos(job).iter().all(covered)) {
-                leaving.push(id);
-            }
-        }
-        leaving
+        let gone = |(job, switch): &(&JobEntry, &Switch)| {
+            let alone = players.get(&job.id()).is_some_and(|players| *players == [switch.user.clone()]);
+            alone
+                && Self::videos(job).iter().all(|(_, episode)| switch.to.covers(*episode))
+                && self.shelf.watched(&switch.user, &switch.video.title).is_ok_and(|watched| {
+                    let place = watched.iter().find(|watched| watched.video == switch.video);
+                    place.and_then(|place| place.release).is_some_and(|release| switch.known.contains(&release))
+                })
+        };
+        left.into_iter().filter(gone).map(|(job, _)| job.id()).collect()
     }
 
     /// Chooses the plays to send away for a new play of `id` that takes `bytes`, after every check
     /// but the one for room on the disk, so a full plays folder does not stop the play from
     /// starting, and a play refused for another reason sends no play away.
     pub(super) fn make_room_for(&mut self, id: TorrentId, bytes: u64, hidden: bool) -> Leaving {
-        self.choose_leaving(Some(Share { id, bytes, watched_at: SystemTime::now(), busy: true, hidden }))
+        self.choose_leaving(Some(Share {
+            id,
+            bytes,
+            watched_at: SystemTime::now(),
+            busy: true,
+            hidden,
+            switched: false,
+        }))
     }
 
     pub(super) fn leaving(&self, id: TorrentId) -> bool {
@@ -655,6 +651,7 @@ impl Owner {
                     watched_at: play.watched_at,
                     busy: self.playing(id),
                     hidden: job.record.hidden.unlisted,
+                    switched: false,
                 });
             }
         }
@@ -670,6 +667,8 @@ impl Owner {
                 return Leaving::default();
             }
             episodes = self.watched_episodes();
+            let switched = self.switched();
+            shares.iter_mut().for_each(|share| share.switched = switched.contains(&share.id));
         }
         let leaving = leaving(shares, episodes, max);
         if leaving == Leaving::default() {
@@ -818,7 +817,7 @@ mod tests {
 
     fn share(n: u8, bytes: u64, watched_at: u64, busy: bool) -> Share {
         let watched_at = SystemTime::UNIX_EPOCH + Duration::from_secs(watched_at);
-        Share { id: id(n), bytes, watched_at, busy, hidden: false }
+        Share { id: id(n), bytes, watched_at, busy, hidden: false, switched: false }
     }
 
     fn plays(shares: Vec<Share>, max: u64) -> Vec<TorrentId> {

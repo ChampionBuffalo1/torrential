@@ -1660,16 +1660,27 @@ async fn an_episode_that_did_not_play_leaves_the_download_it_was_added_to() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_episode_that_did_not_play_leaves_the_download_it_was_added_to() {
-    let h = Harness::new();
-    let pack = pack();
-    h.get(h.torrent_file(&pack), &["*E01*"]).await.unwrap();
-    let (_, hold) = h.play_for(&pack, &[1], Some("tt9999901")).await.unwrap();
-    h.until("both are selected", |jobs| jobs[0].progress.size == Some(2 * GIB)).await;
-    h.give_up(hold).await;
-    h.until("only the first is", |jobs| jobs[0].progress.size == Some(GIB) && jobs[0].status.name() == "downloading")
-        .await;
-    assert_eq!(h.states().await, ["downloading"]);
+async fn a_picked_pack_that_was_deleted_is_found_again_for_the_next_episode() {
+    let pack = |n: u8, group: &str| {
+        let name = format!("Harbor.Lights.S01.1080p.WEB.x264-{group}");
+        let file = |e: u32| format!("Harbor.Lights.S01E0{e}.1080p.WEB.x264-{group}.mp4");
+        torrent(n, &name, &[(&file(1), 128 * MIB), (&file(2), 128 * MIB)])
+    };
+    let (first, picked) = (pack(0xc1, "ONE"), pack(0xc2, "TWO"));
+    let catalog = vec![listed(&first, "knaben", Some(40)), listed(&picked, "knaben", Some(30))];
+    let h = Harness::with_outside(
+        fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
+        Outside { timing: PATIENT, ..Outside::default() },
+    );
+    h.swarm.publish(first.clone());
+    h.swarm.publish(picked.clone());
+    h.swarm.set_rate(100 * GIB);
+    h.play_title("tt9999901:1:1", Some(&picked), None).await;
+    h.watch("tt9999901:1:1", &picked).await;
+    h.changes(Request::Remove { refs: vec![prefix(&picked)], delete: false }).await.unwrap();
+    h.until("the download leaves the list", |jobs| jobs.is_empty()).await;
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 c2c2c2 file 1 at null", "{steps:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
