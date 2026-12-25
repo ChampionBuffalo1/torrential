@@ -2910,7 +2910,7 @@ async fn a_download_here_plays_first_only_where_the_browser_decodes_it_or_ffmpeg
     *h.outside.tools.lock().unwrap() = Tools { ffmpeg: Some(std::path::PathBuf::from("/bin/sh")), ffprobe: None };
     assert_eq!(first_tried(&h, &phone, &phone_screen).await, remux.name, "ffmpeg without ffprobe converts nothing");
     StandIns::install(&h, FILM, "");
-    assert_eq!(first_tried(&h, &phone, &phone_screen).await, hdr.name, "ffmpeg converts it for the phone");
+    assert_eq!(first_tried(&h, &phone, &phone_screen).await, remux.name, "one that needs no converting comes first");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2923,6 +2923,7 @@ async fn a_download_here_plays_first_where_the_ffmpeg_that_converts_it_can_still
     for h in [&fetches, &off] {
         h.swarm.publish(hdr.clone());
         h.play_for(&hdr, &[0], Some("tt0063350")).await.unwrap();
+        h.until("it is here", |jobs| jobs[0].status.name() == "done").await;
     }
     assert_eq!(first_tried(&fetches, &On::Mac, &h264).await, hdr.name, "fetching ffmpeg costs less than a download");
     assert_eq!(first_tried(&off, &On::Mac, &h264).await, night[2].name, "config.yaml turns fetching off");
