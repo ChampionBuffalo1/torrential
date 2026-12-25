@@ -9,6 +9,9 @@ use torrential_core::{Error, PieceMap, Slice, TorrentId};
 
 use super::metainfo::Metainfo;
 
+/// The most peers a seeding torrent holds.
+pub const SEED_PEERS: NonZeroU32 = NonZeroU32::new(20).unwrap();
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum AddSource {
     Magnet(String),
@@ -23,6 +26,7 @@ pub struct AddTorrent {
     pub wanted: Option<Vec<bool>>,
     pub resume_data: Option<Vec<u8>>,
     pub paused: bool,
+    pub seed_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,6 +34,13 @@ pub enum Activity {
     Metadata,
     Checking,
     Downloading,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Lifetime {
+    pub uploaded: u64,
+    pub downloaded: u64,
+    pub finished_for: Duration,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -41,6 +52,8 @@ pub struct Stats {
     pub up_rate: u64,
     pub peers: u32,
     pub seeds: u32,
+    pub lifetime: Option<Lifetime>,
+    pub downloading: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,6 +137,12 @@ pub trait EnginePort: Send {
     fn stream(&mut self, id: TorrentId) -> Result<(), Error>;
     /// Caps how fast a download goes, in bytes a second. `None` lifts the cap.
     fn limit(&mut self, id: TorrentId, rate: Option<NonZeroU32>) -> Result<(), Error>;
+    /// Caps how fast a torrent uploads, in bytes a second. `None` lifts the cap.
+    fn limit_upload(&mut self, id: TorrentId, rate: Option<NonZeroU32>) -> Result<(), Error>;
+    /// Turns a finished, paused torrent into a seed: caps its peers, stops it requesting pieces
+    /// and resumes it.
+    fn seed(&mut self, id: TorrentId) -> Result<(), Error>;
+    fn is_seed(&self, id: TorrentId) -> bool;
     /// Adds web seeds that serve every file of a download the engine has. One it no longer has
     /// gets none.
     fn add_web_seeds(&mut self, id: TorrentId, seeds: &[String]);
@@ -187,6 +206,16 @@ impl EngineHandle {
         self.run(move |port| {
             if let Err(error) = port.limit(id, rate) {
                 log(&format!("cannot change how fast {id} downloads: {}", error.message));
+            }
+        });
+    }
+
+    /// Changes how fast `id` uploads. A limit the engine cannot set leaves the torrent uploading
+    /// as it was, not failed.
+    pub fn limit_upload(&self, id: TorrentId, rate: Option<NonZeroU32>) {
+        self.run(move |port| {
+            if let Err(error) = port.limit_upload(id, rate) {
+                log(&format!("cannot change how fast {id} uploads: {}", error.message));
             }
         });
     }

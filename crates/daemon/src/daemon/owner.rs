@@ -1314,6 +1314,7 @@ impl Owner {
                             wanted: None,
                             resume_data: None,
                             paused: false,
+                            seed_only: false,
                         };
                         self.add(probe, None);
                     }
@@ -1556,6 +1557,7 @@ impl Owner {
                 wanted: Some(wanted),
                 resume_data,
                 paused: true,
+                seed_only: false,
             };
             self.add(paused, Some(&metainfo));
         }
@@ -2041,6 +2043,7 @@ impl Owner {
             wanted: job.wanted(),
             resume_data,
             paused: false,
+            seed_only: false,
         };
         self.add(running, job.metainfo.as_deref());
         if self.streamed.contains(&id) {

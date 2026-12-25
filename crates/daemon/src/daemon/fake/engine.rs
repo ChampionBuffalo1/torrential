@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use torrential_core::{Error, ErrorCode, InfoHash, PieceMap, Slice, TorrentId};
 
-use crate::daemon::engine_port::{self, Activity, AddSource, AddTorrent, EngineEvent, EnginePort, Missing, Stats};
+use crate::daemon::engine_port::{
+    self, Activity, AddSource, AddTorrent, EngineEvent, EnginePort, Lifetime, Missing, Stats,
+};
 use crate::daemon::metainfo::{MetaFile, Metainfo};
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -42,6 +44,7 @@ struct SwarmState {
     published: BTreeMap<TorrentId, TorrentFile>,
     invent_from_magnets: bool,
     rate: u64,
+    upload_rate: u64,
     damaged: BTreeMap<TorrentId, u32>,
     unavailable: BTreeMap<TorrentId, u32>,
     unsaved: BTreeMap<TorrentId, (Error, u32)>,
@@ -57,6 +60,27 @@ struct SwarmState {
     /// The files a torrent wants when added, whatever the add asks, as libtorrent does with the
     /// piece priorities in old resume data, until it is selected again.
     stale: BTreeMap<TorrentId, Vec<bool>>,
+    /// Lifetime counters per torrent in the engine.
+    counters: BTreeMap<TorrentId, Counters>,
+    /// The torrents in the engine as seeds.
+    seeds: BTreeSet<TorrentId>,
+    /// The upload cap in force for a torrent.
+    upload_limits: BTreeMap<TorrentId, NonZeroU32>,
+    /// Seeds that report missing data.
+    seed_missing: BTreeSet<TorrentId>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Counters {
+    uploaded: f64,
+    downloaded: f64,
+    finished_for: Duration,
+}
+
+impl Counters {
+    fn lifetime(self) -> Lifetime {
+        Lifetime { uploaded: self.uploaded as u64, downloaded: self.downloaded as u64, finished_for: self.finished_for }
+    }
 }
 
 impl Swarm {
@@ -79,6 +103,45 @@ impl Swarm {
     #[cfg(test)]
     pub fn set_rate(&self, rate: u64) {
         self.0.lock().unwrap().rate = rate;
+    }
+
+    #[cfg(test)]
+    pub fn set_upload_rate(&self, rate: u64) {
+        self.0.lock().unwrap().upload_rate = rate;
+    }
+
+    #[cfg(test)]
+    pub fn set_counters(&self, id: TorrentId, uploaded: u64, downloaded: u64, finished_for: Duration) {
+        self.0
+            .lock()
+            .unwrap()
+            .counters
+            .insert(id, Counters { uploaded: uploaded as f64, downloaded: downloaded as f64, finished_for });
+    }
+
+    #[cfg(test)]
+    pub fn upload_limit(&self, id: TorrentId) -> Option<NonZeroU32> {
+        self.0.lock().unwrap().upload_limits.get(&id).copied()
+    }
+
+    #[cfg(test)]
+    pub fn is_seed(&self, id: TorrentId) -> bool {
+        self.0.lock().unwrap().seeds.contains(&id)
+    }
+
+    #[cfg(test)]
+    pub fn missing_data(&self, id: TorrentId) {
+        self.0.lock().unwrap().seed_missing.insert(id);
+    }
+
+    fn counters(&self, id: TorrentId) -> Counters {
+        self.0.lock().unwrap().counters.get(&id).copied().unwrap_or_default()
+    }
+
+    fn update_counters(&self, id: TorrentId, update: impl FnOnce(&mut Counters)) {
+        if let Some(counters) = self.0.lock().unwrap().counters.get_mut(&id) {
+            update(counters);
+        }
     }
 
     /// Takes the network interface torrents are bound to down, or brings it back.
@@ -155,7 +218,9 @@ struct Torrent {
     paused: bool,
     finished: bool,
     downloading: bool,
+    seed: bool,
     limit: Option<NonZeroU32>,
+    limit_upload: Option<NonZeroU32>,
 }
 
 impl Torrent {
@@ -221,6 +286,36 @@ impl Torrent {
     }
 }
 
+#[derive(Serialize, Deserialize, Default)]
+struct Saved {
+    arrived: f64,
+    uploaded: f64,
+    downloaded: f64,
+    finished_for: f64,
+}
+
+impl Saved {
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        if let Ok(arrived) = text.trim().parse::<f64>() {
+            return Some(Self { arrived, uploaded: 0.0, downloaded: 0.0, finished_for: 0.0 });
+        }
+        serde_json::from_str(text).ok()
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("fake resume data serializes")
+    }
+
+    fn finished_for(&self) -> Duration {
+        if self.finished_for.is_finite() && self.finished_for > 0.0 {
+            Duration::from_secs_f64(self.finished_for)
+        } else {
+            Duration::ZERO
+        }
+    }
+}
+
 impl Swarm {
     fn metadata(&self, id: TorrentId, magnet: Option<&str>) -> Option<Metainfo> {
         let state = self.0.lock().unwrap();
@@ -239,6 +334,13 @@ impl Swarm {
 
 impl Engine {
     pub fn new(swarm: Swarm) -> Self {
+        {
+            let mut state = swarm.0.lock().unwrap();
+            state.counters.clear();
+            state.seeds.clear();
+            state.upload_limits.clear();
+            state.seed_missing.clear();
+        }
         let now = Instant::now();
         Self { swarm, torrents: BTreeMap::new(), events: VecDeque::new(), last_poll: now, last_stats: now }
     }
@@ -253,28 +355,45 @@ impl EnginePort for Engine {
         if self.torrents.contains_key(&torrent.id) {
             return Err(Error::internal(format!("the engine already has torrent {}", torrent.id)));
         }
+        let saved = torrent.resume_data.as_deref().and_then(Saved::decode).unwrap_or_default();
         let (magnet, metainfo) = match torrent.source {
             AddSource::Magnet(uri) => (Some(uri), None),
             AddSource::Metainfo(bytes) => (None, Some(parse(&bytes)?)),
         };
         let activity = if metainfo.is_some() { Activity::Checking } else { Activity::Metadata };
-        let arrived =
-            torrent.resume_data.as_deref().and_then(|d| std::str::from_utf8(d).ok()?.parse().ok()).unwrap_or(0.0);
+        let arrived = saved.arrived;
         self.events.push_back(EngineEvent::Activity { id: torrent.id, activity });
+        let wanted = self.swarm.0.lock().unwrap().stale.remove(&torrent.id).or(torrent.wanted);
         let t = Torrent {
             id: torrent.id,
             swarm: self.swarm.clone(),
             magnet,
             metainfo,
-            wanted: self.swarm.0.lock().unwrap().stale.remove(&torrent.id).or(torrent.wanted),
+            wanted,
             arrived,
             saved: arrived,
             paused: torrent.paused,
             finished: false,
             downloading: false,
+            seed: torrent.seed_only,
             limit: None,
+            limit_upload: None,
         };
-        self.torrents.insert(torrent.id, t);
+        let seed = t.seed;
+        let id = t.id;
+        self.torrents.insert(id, t);
+        let mut state = self.swarm.0.lock().unwrap();
+        state.counters.entry(id).or_insert(Counters {
+            uploaded: saved.uploaded,
+            downloaded: saved.downloaded,
+            finished_for: saved.finished_for(),
+        });
+        state.upload_limits.remove(&id);
+        if seed {
+            state.seeds.insert(id);
+        } else {
+            state.seeds.remove(&id);
+        }
         Ok(())
     }
 
@@ -286,11 +405,15 @@ impl EnginePort for Engine {
     }
 
     fn pause(&mut self, id: TorrentId) -> Result<(), Error> {
-        let t = self.torrent(id)?;
-        t.paused = true;
-        t.stop_downloading();
-        let (verified, piece_map) = t.progress();
-        self.events.push_back(EngineEvent::Stats { id, stats: Stats { verified, piece_map, ..Stats::default() } });
+        let (verified, piece_map) = {
+            let t = self.torrent(id)?;
+            t.paused = true;
+            t.stop_downloading();
+            t.progress()
+        };
+        let lifetime = Some(self.swarm.counters(id).lifetime());
+        self.events
+            .push_back(EngineEvent::Stats { id, stats: Stats { verified, piece_map, lifetime, ..Stats::default() } });
         self.events.push_back(EngineEvent::Paused { id });
         Ok(())
     }
@@ -322,10 +445,20 @@ impl EnginePort for Engine {
             *refused += 1;
             return Err(error.clone());
         }
-        let t = self.torrent(id)?;
-        t.saved = t.arrived;
-        let (verified, piece_map) = t.progress();
-        let (data, files) = (t.arrived.to_string().into_bytes(), Some(t.files()));
+        let (arrived, verified, piece_map, files) = {
+            let t = self.torrent(id)?;
+            t.saved = t.arrived;
+            let (verified, piece_map) = t.progress();
+            (t.arrived, verified, piece_map, Some(t.files()))
+        };
+        let counters = self.swarm.counters(id);
+        let data = Saved {
+            arrived,
+            uploaded: counters.uploaded,
+            downloaded: counters.downloaded,
+            finished_for: counters.finished_for.as_secs_f64(),
+        }
+        .encode();
         self.events.push_back(EngineEvent::ResumeData { id, data, verified: Some(verified), piece_map, files });
         Ok(())
     }
@@ -340,6 +473,11 @@ impl EnginePort for Engine {
 
     fn remove(&mut self, id: TorrentId) -> Result<(), Error> {
         self.torrents.remove(&id);
+        let mut state = self.swarm.0.lock().unwrap();
+        state.counters.remove(&id);
+        state.seeds.remove(&id);
+        state.upload_limits.remove(&id);
+        state.seed_missing.remove(&id);
         self.events.push_back(EngineEvent::Removed { id });
         Ok(())
     }
@@ -382,6 +520,34 @@ impl EnginePort for Engine {
         Ok(())
     }
 
+    fn limit_upload(&mut self, id: TorrentId, rate: Option<NonZeroU32>) -> Result<(), Error> {
+        self.torrent(id)?.limit_upload = rate;
+        let mut state = self.swarm.0.lock().unwrap();
+        match rate {
+            Some(rate) => {
+                state.upload_limits.insert(id, rate);
+            }
+            None => {
+                state.upload_limits.remove(&id);
+            }
+        }
+        Ok(())
+    }
+
+    fn seed(&mut self, id: TorrentId) -> Result<(), Error> {
+        let t = self.torrent(id)?;
+        t.seed = true;
+        t.paused = false;
+        t.finished = true;
+        t.downloading = false;
+        self.swarm.0.lock().unwrap().seeds.insert(id);
+        Ok(())
+    }
+
+    fn is_seed(&self, id: TorrentId) -> bool {
+        self.torrents.get(&id).is_some_and(|t| t.seed)
+    }
+
     fn add_web_seeds(&mut self, _: TorrentId, _: &[String]) {}
 }
 
@@ -401,6 +567,7 @@ impl engine_port::Engine for Engine {
             self.last_stats = Instant::now();
         }
         let swarm_rate = self.swarm.0.lock().unwrap().rate;
+        let upload_rate = self.swarm.0.lock().unwrap().upload_rate;
         if let Some((name, up)) = self.swarm.0.lock().unwrap().interface.take() {
             self.events.push_back(EngineEvent::Interface { name, up });
         }
@@ -414,7 +581,34 @@ impl engine_port::Engine for Engine {
                 continue;
             }
             let Some(size) = t.wanted_size() else { continue };
-            if t.paused || t.finished {
+            if t.paused {
+                continue;
+            }
+            if t.seed {
+                let rate = t.limit_upload.map_or(upload_rate, |limit| upload_rate.min(u64::from(limit.get())));
+                self.swarm.update_counters(id, |counters| {
+                    counters.uploaded += rate as f64 * dt;
+                    counters.finished_for += Duration::from_secs_f64(dt);
+                });
+                if stats_due {
+                    let missing = self.swarm.0.lock().unwrap().seed_missing.contains(&id);
+                    let verified = if missing { size.saturating_sub(1) } else { t.progress().0 };
+                    let stats = Stats {
+                        verified,
+                        piece_map: None,
+                        missing: None,
+                        down_rate: 0,
+                        up_rate: rate,
+                        peers: 3,
+                        seeds: 2,
+                        lifetime: Some(self.swarm.counters(id).lifetime()),
+                        downloading: missing,
+                    };
+                    self.events.push_back(EngineEvent::Stats { id, stats });
+                }
+                continue;
+            }
+            if t.finished {
                 continue;
             }
             if !t.downloading {
@@ -422,13 +616,26 @@ impl engine_port::Engine for Engine {
                 self.events.push_back(EngineEvent::Activity { id, activity: Activity::Downloading });
             }
             let rate = t.limit.map_or(swarm_rate, |limit| swarm_rate.min(u64::from(limit.get())));
+            let before = t.arrived;
             t.arrived = (t.arrived + rate as f64 * dt).min(size as f64);
+            let added = t.arrived - before;
+            self.swarm.update_counters(id, |counters| counters.downloaded += added);
             let landing = t.landing().expect("the file list and the selection are known");
             let done = landing.verified >= size;
             if stats_due || done {
                 let down_rate = if done { 0 } else { rate };
                 let (verified, piece_map, missing) = (landing.verified, landing.piece_map, Some(landing.missing));
-                let stats = Stats { verified, piece_map, missing, down_rate, up_rate: 0, peers: 3, seeds: 2 };
+                let stats = Stats {
+                    verified,
+                    piece_map,
+                    missing,
+                    down_rate,
+                    up_rate: 0,
+                    peers: 3,
+                    seeds: 2,
+                    lifetime: Some(self.swarm.counters(id).lifetime()),
+                    downloading: !done,
+                };
                 self.events.push_back(EngineEvent::Stats { id, stats });
             }
             if done {

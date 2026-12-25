@@ -182,6 +182,7 @@ impl Ports {
                 network,
                 settings.torrent_interface.clone(),
                 settings.torrent_port.map(std::num::NonZeroU16::get),
+                torrential_engine::UploadPolicy::Off,
             )?),
             web_seeds,
             search,
