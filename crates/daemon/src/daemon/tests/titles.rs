@@ -1639,7 +1639,8 @@ async fn an_episode_that_did_not_play_leaves_the_download_it_was_added_to() {
     let (_, hold) = h.play_for(&pack, &[1], Some("tt9999901")).await.unwrap();
     h.until("both are selected", |jobs| jobs[0].progress.size == Some(2 * GIB)).await;
     h.give_up(hold).await;
-    h.until("only the first is", |jobs| jobs[0].progress.size == Some(GIB)).await;
+    h.until("only the first is", |jobs| jobs[0].progress.size == Some(GIB) && jobs[0].status.name() == "downloading")
+        .await;
     assert_eq!(h.states().await, ["downloading"]);
 }
 
