@@ -259,7 +259,7 @@ impl Owner {
         }
     }
 
-    fn watched_now(&mut self, id: TorrentId) {
+    pub(super) fn watched_now(&mut self, id: TorrentId) {
         let Some(job) = self.jobs.get_mut(&id) else { return };
         let Home::Plays(play) = &mut job.record.home else { return };
         play.watched_at = SystemTime::now();

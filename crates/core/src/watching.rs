@@ -471,6 +471,7 @@ mod tests {
             live: None,
             mismatch: None,
             demoted: None,
+            tier: 0,
         }
     }
 

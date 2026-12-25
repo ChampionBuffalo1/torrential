@@ -3,8 +3,11 @@
 
 pub mod attempt;
 pub mod catalog_port;
+pub mod choice;
+mod clock;
 pub mod contents;
 pub mod follow;
+pub mod health;
 pub mod play_log;
 pub mod prefetch;
 pub mod watch_time;
@@ -12,26 +15,28 @@ pub mod watching;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use torrential_core::catalog::Episode;
 use torrential_core::protocol::{Continue, Home, TitlePage, TitleSources};
 use torrential_core::title::{Wanted, season_episodes, title_name};
 use torrential_core::watching::{next, play_target};
 use torrential_core::{
-    Category, EpisodeInfo, Error, ErrorCode, HexPrefix, Job, Kind, Language, Next, Player, Preferences, Profile,
-    Quality, Release, ReleaseId, SearchQuery, Skip, Spoken, TitleDetails, TitleId, TorrentId, VideoRef,
+    Category, EpisodeInfo, Error, ErrorCode, HexPrefix, Job, Kind, Language, Next, Player, Plays, Preferences, Profile,
+    Quality, Release, ReleaseId, SearchQuery, Spoken, TitleDetails, TitleId, TorrentId, VideoRef,
 };
+use torrential_search::rank::{here_tier, picked_tier, unfit_tier};
 
 use super::accounts::UserId;
 use super::ctx::Ctx;
 use super::downloads::search;
 use super::owner::Command;
 use super::shelf::Shelf;
+use crate::log::log;
 use catalog_port::CatalogPort;
+use choice::{Order, Season, distance};
+use health::Health;
 
-/// How long a release that failed stays at the back of the line.
-const FAILED_FOR: Duration = Duration::from_secs(6 * 60 * 60);
 /// Ranked releases a play looks at. The rest rarely play better than these.
 pub const MOST_CONSIDERED: usize = 12;
 /// A play waits this long at most for the languages its title was made in, and goes on without
@@ -53,12 +58,24 @@ pub struct Titles {
     pub play_log: Arc<play_log::PlayLog>,
     pub timing: Timing,
     pub prefetch: Arc<prefetch::Prefetch>,
-    /// When each release last failed to play, and why. In memory, so a restart gives every one a
-    /// chance.
-    failed: Mutex<HashMap<ReleaseId, (Instant, Skip)>>,
-    /// How each release whose file list came differs from its listing, or `None` when it does
-    /// not.
-    contents: Mutex<HashMap<ReleaseId, Option<String>>>,
+    /// Which sources failed to play what.
+    pub health: Health,
+    /// How each release whose file list came differs from its listing for a video, or `None` when
+    /// it does not.
+    contents: Mutex<HashMap<(ReleaseId, VideoRef), Option<String>>>,
+}
+
+/// Who a title's sources are lined up for.
+#[derive(Clone, Copy)]
+pub struct Viewing<'a> {
+    pub player: Player,
+    /// Whether ffmpeg is there to convert what `player` does not decode.
+    pub ffmpeg: bool,
+    pub user: Option<&'a UserId>,
+    /// The downloads that have all of the video.
+    pub whole: &'a HashSet<ReleaseId>,
+    /// The person has waited long enough, so the quality no longer counts.
+    pub late: bool,
 }
 
 /// Every deadline of a title play, how many sources it tries, and the home lists' deadline.
@@ -69,6 +86,14 @@ pub struct Timing {
     pub file_list: Duration,
     /// For the first bytes of the video, from the start of its download.
     pub first_bytes: Duration,
+    /// For the first bytes of a source that sends nothing while there are others to try.
+    pub silent: Duration,
+    /// How long a play waits for a source before a second one starts beside it.
+    pub second: Duration,
+    /// How long a play waits for the quality someone picked before it takes another.
+    pub quality: Duration,
+    /// How long a download here is tested before the search for others starts.
+    pub search_beside: Duration,
     /// For the whole play.
     pub budget: Duration,
     /// Sources a play tries, best first, before it gives up. At most [`MOST_CONSIDERED`].
@@ -87,7 +112,11 @@ impl Default for Timing {
         Self {
             file_list: Duration::from_secs(20),
             first_bytes: Duration::from_secs(30),
-            budget: Duration::from_secs(180),
+            silent: Duration::from_secs(20),
+            second: Duration::from_secs(15),
+            quality: Duration::from_secs(30),
+            search_beside: Duration::from_secs(3),
+            budget: Duration::from_secs(60),
             tries: 6,
             home: Duration::from_secs(3),
             prefetch_at: None,
@@ -109,86 +138,122 @@ impl Titles {
             prefetch: Arc::new(prefetch::Prefetch::new(ctx, timing.prefetch_at, timing.up_next_before)),
             catalog,
             watching: Arc::new(watching::Watching::new(shelf.clone())),
+            health: Health::open(shelf.clone(), torrential_core::time::now()),
             shelf,
             watch_time,
             play_log,
             timing,
-            failed: Mutex::default(),
             contents: Mutex::default(),
         }
     }
 
-    fn failed(&self, release: ReleaseId, why: Skip) {
-        self.failed.lock().unwrap_or_else(PoisonError::into_inner).insert(release, (Instant::now(), why));
+    /// What the season of `video` plays from, with nothing for a film.
+    pub fn season(&self, video: &VideoRef) -> Season {
+        let Some(episode) = video.episode else { return Season::default() };
+        self.shelf.season(&video.title, episode.season).unwrap_or_else(|error| {
+            log(&format!("cannot tell what {video} plays from: {}", error.message));
+            Season::default()
+        })
     }
 
     /// Notes how `release`'s files, now known, differ from its listing.
-    pub fn listed(&self, release: &Release, metainfo: &super::metainfo::Metainfo, episode: Option<Episode>) {
-        let mismatch = contents::mismatch(&release.name, release.size, metainfo, episode);
-        self.contents.lock().unwrap_or_else(PoisonError::into_inner).insert(release.id, mismatch);
+    pub fn listed(&self, release: &Release, metainfo: &super::metainfo::Metainfo, video: &VideoRef) {
+        let mismatch = contents::mismatch(&release.name, release.size, metainfo, video.episode);
+        let mut contents = self.contents.lock().unwrap_or_else(PoisonError::into_inner);
+        contents.insert((release.id, video.clone()), mismatch);
     }
 
-    /// `video`'s sources in the order a play in `player` tries them and a list of sources shows
-    /// them: the downloads in `jobs` that hold it, then the top of `ranked`. A download takes the
-    /// place of the release of `ranked` it was found as. A download on this machine goes ahead of a
-    /// release that is not, when `player` reuses it with `ffmpeg` there or not. Any other download
-    /// that holds it comes after the top of `ranked`. A release that failed lately goes last, with
-    /// why, and one whose files differ from its listing goes after those that do not. Of the
-    /// downloads, the one `user` last watched it from leads, so a source they switched to plays the
-    /// next time too, even when its files differ from its listing. Releases ranked below the top rarely play better, so neither shows them.
+    /// The release `user` is partway through `video` in, as the sources list it.
+    pub fn own(&self, user: Option<&UserId>, video: &VideoRef, jobs: &[Job]) -> Option<ReleaseId> {
+        let watched = self.watched(user, &video.title).unwrap_or_default();
+        let place = watched.iter().find(|watched| watched.video == *video && !watched.finished())?;
+        place.release.map(|release| listed_as(release, jobs))
+    }
+
+    /// `video`'s sources in the order a play tries them and a list of sources shows them: the
+    /// downloads in `jobs` that hold it and the top of `ranked`, by [`Order`]. A download takes the
+    /// place of the release of `ranked` it was found as. One the player cannot use goes after the
+    /// top of `ranked`. Releases ranked below the top rarely play better, so neither shows them,
+    /// except those that lead for what the season plays from.
     pub fn line(
         &self,
         jobs: &[Job],
         video: &VideoRef,
         ranked: Vec<Release>,
-        player: Player,
-        ffmpeg: bool,
-        user: Option<&UserId>,
+        Viewing { player, ffmpeg, user, whole, late }: Viewing,
     ) -> Vec<Release> {
-        let here: BTreeSet<TorrentId> = jobs.iter().map(|job| job.id).collect();
-        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-        let failed_lately = |id: &ReleaseId| failed.get(id).filter(|(at, _)| at.elapsed() < FAILED_FOR);
+        let now = torrential_core::time::now();
+        let season = self.season(video).on(player, user);
+        let quality = season.quality().filter(|_| !late);
+        let own = self.own(user, video, jobs);
+        let reuses = |release: &Release| player.reuses(Quality::parse(&release.name), ffmpeg);
+        let here: HashSet<ReleaseId> = jobs.iter().map(|job| ReleaseId::Torrent(job.id)).collect();
+        let mut listed = HashSet::new();
+        let mut releases = Vec::new();
+        for job in jobs {
+            let Some((release, found)) = holding(job, video, &ranked) else { continue };
+            listed.extend(found.into_iter().chain([release.id]));
+            releases.push((0, release));
+        }
+        releases.extend(ranked.into_iter().enumerate().filter(|(_, release)| !listed.contains(&release.id)));
+
         let contents = self.contents.lock().unwrap_or_else(PoisonError::into_inner);
-        let reused = |release: &Release| {
-            matches!(release.id, ReleaseId::Torrent(id) if here.contains(&id))
-                && player.reuses(Quality::parse(&release.name), ffmpeg)
-        };
-        let watched = self.watched(user, &video.title).unwrap_or_default();
-        let last = watched.iter().find(|watched| watched.video == *video).and_then(|watched| watched.release);
-        let watched_last = |job: &Job| {
-            let found_as = job.title.as_ref().and_then(|link| link.release);
-            last.is_some_and(|last| last == ReleaseId::Torrent(job.id) || found_as == Some(last))
-        };
-        let (watched_last, others): (Vec<&Job>, Vec<&Job>) = jobs.iter().partition(|job| watched_last(job));
-        let proven: HashSet<ReleaseId> = watched_last.iter().map(|job| ReleaseId::Torrent(job.id)).collect();
-        let mut found_as = HashSet::new();
-        let held: Vec<Release> = watched_last
+        let mut line: Vec<(Order, Release)> = releases
             .into_iter()
-            .chain(others)
-            .filter_map(|job| {
-                let (release, found) = holding(job, video, &ranked)?;
-                found_as.extend(found);
-                Some(release)
+            .map(|(rank, release)| {
+                let id = release.id;
+                let mismatch = contents.get(&(id, video.clone())).cloned().flatten();
+                let failed = self.health.why(id, video, now);
+                let whole = whole.contains(&id);
+                let reused = here.contains(&id) && reuses(&release);
+                let decodes = player.plays(Quality::parse(&release.name));
+                let kin = match season.kin(&release) {
+                    // The season has a source this player does not decode only when this person picked it.
+                    kin if decodes || kin == 0 => kin,
+                    _ => 3,
+                };
+                let away = |of_season: bool| {
+                    quality.filter(|_| of_season).map_or(0, |quality| distance(quality, &release.name))
+                };
+                let order = Order {
+                    last_resort: match &failed {
+                        Some(why) if !health::slow(why) => 2,
+                        _ if whole => 0,
+                        Some(_) => 1,
+                        None => u8::from(self.health.blocked(id, now)),
+                    },
+                    differs: mismatch.is_some() && own != Some(id) && kin > 1,
+                    not_own: own != Some(id),
+                    tier: match (reused, here.contains(&id)) {
+                        _ if season.picked && kin == 0 => 0,
+                        // It has yet to come here, and then costs a conversion.
+                        (true, _) if !decodes && !whole => unfit_tier(release.tier),
+                        (true, _) => here_tier(release.tier),
+                        (false, true) => u16::MAX,
+                        (false, false) if season.picked => picked_tier(release.tier),
+                        (false, false) => release.tier,
+                    },
+                    picked: away(season.picked),
+                    not_whole: !whole,
+                    started: away(!season.picked),
+                    struck: !whole && self.health.struck(id, now),
+                    kin,
+                    not_here: !reused,
+                    converted: !decodes,
+                    rank,
+                };
+                (order, Release { failed, mismatch, ..release })
             })
             .collect();
-        let (first, other): (Vec<Release>, Vec<Release>) = held.into_iter().partition(|release| reused(release));
-        let mut seen = HashSet::new();
-        let mut line: Vec<Release> = first
-            .into_iter()
-            .chain(ranked.into_iter().take(MOST_CONSIDERED).filter(|release| !found_as.contains(&release.id)))
-            .chain(other)
-            .filter(|release| seen.insert(release.id))
-            .map(|release| Release {
-                failed: failed_lately(&release.id).map(|(_, why)| why.clone()),
-                mismatch: contents.get(&release.id).cloned().flatten(),
-                ..release
+        line.sort_by(|(a, _), (b, _)| a.cmp(b));
+        line.into_iter()
+            .enumerate()
+            .filter(|(place, (order, _))| {
+                let leads = quality.is_some() && *place < MOST_CONSIDERED;
+                order.rank < MOST_CONSIDERED || order.kin < 2 || leads
             })
-            .collect();
-        line.sort_by_key(|release| {
-            let differs = release.mismatch.is_some() && !proven.contains(&release.id);
-            (release.failed.is_some(), differs, !reused(release))
-        });
-        line
+            .map(|(_, (_, release))| release)
+            .collect()
     }
 
     /// What `user` watched of `title`. With no one, nothing.
@@ -280,6 +345,13 @@ impl Titles {
     }
 }
 
+/// The ID the sources of a title have for `release` now. A search may know a release by a link or
+/// another hash of its torrent, and once it downloads it is listed as that download.
+fn listed_as(release: ReleaseId, jobs: &[Job]) -> ReleaseId {
+    let found = |job: &&Job| job.title.as_ref().and_then(|link| link.release) == Some(release);
+    jobs.iter().find(found).map_or(release, |job| ReleaseId::Torrent(job.id))
+}
+
 /// A film or an episode a person asked for, as the catalog describes it.
 pub struct Resolved {
     pub video: VideoRef,
@@ -326,6 +398,7 @@ fn holding(job: &Job, video: &VideoRef, ranked: &[Release]) -> Option<(Release, 
         live: None,
         mismatch: None,
         demoted: None,
+        tier: 0,
     };
     Some((release, None))
 }
@@ -406,18 +479,21 @@ pub(super) async fn home(ctx: &Ctx, user: Option<&UserId>) -> Result<Home, Error
 /// ranked last for what their catalog says.
 pub(super) async fn sources(ctx: &Ctx, video: VideoRef, user: Option<&UserId>) -> Result<TitleSources, Error> {
     let title = ctx.titles.resolve(&video, torrential_core::time::now(), user).await?;
-    let mut result = search(ctx, ctx.titles.query(&title, (ctx.preferences)(), Player::External).await?).await?;
+    let preferences = ctx.titles.season(&title.video).prefers((ctx.preferences)());
+    let mut result = search(ctx, ctx.titles.query(&title, preferences, Player::External).await?).await?;
     let jobs = ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await?;
     let ffmpeg = ctx.media.ffmpeg.converts();
     for release in &result.releases {
         if let ReleaseId::Torrent(id) = release.id
             && let Ok(Some(metainfo)) = ctx.owner.ask(|reply| Command::Cached { id, reply }).await
         {
-            ctx.titles.listed(release, &metainfo, title.video.episode);
+            ctx.titles.listed(release, &metainfo, &title.video);
         }
     }
     let demoted: Vec<Release> = result.releases.iter().filter(|r| r.demoted.is_some()).cloned().collect();
-    result.releases = ctx.titles.line(&jobs, &title.video, result.releases, Player::External, ffmpeg, user);
+    let whole = attempt::whole(ctx, Plays::BROWSER, &title, &jobs).await;
+    let viewing = Viewing { player: Player::External, ffmpeg, user, whole: &whole, late: false };
+    result.releases = ctx.titles.line(&jobs, &title.video, result.releases, viewing);
     // Listed after the line even when ranked below its top, so the list says why each went last.
     for release in demoted {
         if !result.releases.iter().any(|listed| listed.id == release.id) {
@@ -465,7 +541,7 @@ pub(super) async fn pinned(ctx: &Ctx, video: &VideoRef, prefix: &str, user: Opti
 mod tests {
     use super::*;
     use torrential_core::title::Span;
-    use torrential_core::{InfoHash, JobStatus, Progress, Selection, TitleLink, Watched};
+    use torrential_core::{InfoHash, JobStatus, Progress, Selection, Skip, TitleLink, Watched};
 
     fn video(text: &str) -> VideoRef {
         text.parse().unwrap()
@@ -499,11 +575,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn sources_go_downloads_here_first_then_the_top_twelve_and_those_that_failed_lately_last_with_why() {
-        let dir = tempfile::tempdir().unwrap();
-        let titles = titles(&dir);
-        let release = |n: u8| Release {
+    fn release(n: u8) -> Release {
+        Release {
             id: ReleaseId::Torrent(TorrentId::from_bytes([n; 20])),
             name: format!("release {n}"),
             size: None,
@@ -524,9 +597,16 @@ mod tests {
             live: None,
             mismatch: None,
             demoted: None,
-        };
-        let film = TitleLink { title: "tt0063350".parse().unwrap(), span: Span::Film, release: None };
-        let job = |n: u8, title: Option<TitleLink>| Job {
+            tier: 0,
+        }
+    }
+
+    fn here_with(whole: &HashSet<ReleaseId>) -> Viewing<'_> {
+        Viewing { player: Player::External, ffmpeg: false, user: None, whole, late: false }
+    }
+
+    fn job(n: u8, title: Option<TitleLink>) -> Job {
+        Job {
             id: TorrentId::from_bytes([n; 20]),
             info_hash: InfoHash::V1([n; 20]),
             name: Some(format!("release {n}")),
@@ -540,13 +620,27 @@ mod tests {
             place: torrential_core::Place::Folder,
             waiting_for: None,
             unlisted: false,
+        }
+    }
+
+    #[test]
+    fn sources_go_downloads_here_first_then_the_top_twelve_and_those_that_failed_lately_last_with_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let titles = titles(&dir);
+        let film = TitleLink { title: "tt0063350".parse().unwrap(), span: Span::Film, release: None };
+        let night = video("tt0063350");
+        let failed = |n: u8, video: &VideoRef, why: Skip| {
+            titles.health.failed(release(n).id, video, why, torrential_core::time::now());
         };
-        titles.failed(release(2).id, Skip::NoVideo);
-        titles.failed(release(40).id, Skip::NoData { waited_s: 30 });
+        failed(2, &night, Skip::NoVideo);
+        failed(40, &night, Skip::NoData { waited_s: 30 });
+        failed(1, &video("tt0032138"), Skip::NoVideo);
+        failed(3, &night, Skip::NoVideo);
+        titles.health.plays(release(3).id, &night, true);
         let jobs = [job(3, None), job(40, Some(film))];
         let line = |jobs: &[Job], video: &str, ranked: &[u8]| -> Vec<(u8, Option<Skip>)> {
             let ranked = ranked.iter().map(|n| release(*n)).collect();
-            let line = titles.line(jobs, &video.parse().unwrap(), ranked, Player::External, false, None).into_iter();
+            let line = titles.line(jobs, &video.parse().unwrap(), ranked, here_with(&HashSet::new())).into_iter();
             line.map(|r| (r.name.trim_start_matches("release ").parse().unwrap(), r.failed)).collect()
         };
         let fine = |n: u8| (n, None);
@@ -561,6 +655,81 @@ mod tests {
         let top: Vec<(u8, Option<Skip>)> =
             [1].into_iter().chain(3..=12).map(fine).chain([(2, Some(Skip::NoVideo))]).collect();
         assert_eq!(line(&[], "tt0063350", &many), top);
+    }
+
+    #[test]
+    fn a_season_tries_its_quality_first_and_a_pack_here_leads_only_for_an_episode_it_has_all_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let titles = titles(&dir);
+        let (series, ada) = ("tt9999901".parse().unwrap(), UserId::from("ada"));
+        let (episode, before) = (video("tt9999901:1:2"), video("tt9999901:1:1"));
+        let season = |n: u8, name: &str, picked: bool| {
+            let job = TorrentId::from_bytes([n; 20]);
+            let source = choice::Source { release: ReleaseId::Torrent(job), job, name: name.into() };
+            titles.shelf.season_played(&series, 1, &source, picked, None, 1).unwrap();
+        };
+        let named = |n: u8, quality: &str, tier: u16| Release {
+            name: format!("Harbor.Lights.S01E02.{quality}.WEB.x264-{n}"),
+            swarm: Some(torrential_core::Swarm::Strong),
+            tier,
+            ..release(n)
+        };
+        let link = TitleLink { title: "tt9999901".parse().unwrap(), span: Span::Season(1), release: None };
+        let pack = Job { name: Some("Harbor.Lights.S01.720p.WEB.x264-1".into()), ..job(1, Some(link)) };
+        let ranked = || vec![named(5, "720p", 0), named(6, "1080p", 0), named(8, "1080p", 0), named(7, "1080p", 4)];
+        let whole = HashSet::from([release(1).id]);
+        let none = HashSet::new();
+        let line = |viewing: Viewing| -> Vec<u8> {
+            let line = titles.line(std::slice::from_ref(&pack), &episode, ranked(), viewing);
+            line.into_iter().map(|r| r.name.rsplit('-').next().unwrap().parse().unwrap()).collect()
+        };
+
+        assert_eq!(line(here_with(&none)), [1, 5, 6, 8, 7], "nothing was watched yet");
+        season(90, "Harbor.Lights.S01E01.1080p.WEB.x264-ONE", false);
+        assert_eq!(line(here_with(&none)), [6, 8, 1, 5, 7], "7 is in another language");
+        assert_eq!(line(here_with(&whole)), [1, 6, 8, 5, 7], "no one picked, and it is all here");
+        season(91, "Harbor.Lights.S01E01.1080p.WEB.x264-8", true);
+        assert_eq!(line(here_with(&whole)), [8, 6, 1, 5, 7], "someone picked 1080p from this group");
+        assert_eq!(line(Viewing { late: true, ..here_with(&none) }), [8, 1, 5, 6, 7], "too late to wait for it");
+        titles.health.failed(release(8).id, &before, Skip::Stalled, torrential_core::time::now());
+        assert_eq!(line(here_with(&none)), [6, 8, 1, 5, 7], "8 stalled one episode ago");
+        titles.health.failed(release(6).id, &episode, Skip::Stalled, torrential_core::time::now());
+        assert_eq!(line(here_with(&none)), [8, 1, 5, 7, 6], "6 failed this one");
+        let place = Watched {
+            video: episode.clone(),
+            position: 600.0,
+            duration: Some(2640.0),
+            release: Some(release(5).id),
+            at: 2,
+        };
+        titles.shelf.watch(&ada, &place).unwrap();
+        assert_eq!(line(Viewing { user: Some(&ada), ..here_with(&none) })[0], 5, "partway through it");
+        titles.shelf.watch(&ada, &Watched { position: 2630.0, ..place }).unwrap();
+        assert_eq!(line(Viewing { user: Some(&ada), ..here_with(&none) })[0], 8, "it is finished");
+    }
+
+    #[test]
+    fn a_pick_a_screen_cannot_decode_leaves_it_the_copy_here_that_it_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let titles = titles(&dir);
+        let link = |span| TitleLink { title: "tt9999901".parse().unwrap(), span, release: None };
+        let pack = |n: u8, name: &str| Job { name: Some(name.into()), ..job(n, Some(link(Span::Season(1)))) };
+        let (hevc, h264) = ("Harbor.Lights.S01.2160p.WEB.x265-1", "Harbor.Lights.S01.1080p.WEB.x264-2");
+        let jobs = [pack(1, hevc), pack(2, h264)];
+        let picked = TorrentId::from_bytes([1; 20]);
+        let source = choice::Source { release: ReleaseId::Torrent(picked), job: picked, name: hevc.into() };
+        titles.shelf.season_played(&"tt9999901".parse().unwrap(), 1, &source, true, None, 1).unwrap();
+        let browser = |playback| Player::Browser { playback, measured: None, decoders: None };
+        let first = |playback, whole: &[u8]| -> String {
+            let whole = whole.iter().map(|n| release(*n).id).collect();
+            let viewing = Viewing { player: browser(playback), ffmpeg: true, ..here_with(&whole) };
+            titles.line(&jobs, &video("tt9999901:1:2"), Vec::new(), viewing)[0].name.clone()
+        };
+        use torrential_core::Playback;
+        assert_eq!(first(Playback::HevcHdr, &[2]), hevc);
+        for whole in [&[1, 2][..], &[2], &[]] {
+            assert_eq!(first(Playback::H264, whole), h264, "{whole:?} are here whole");
+        }
     }
 
     #[test]
@@ -588,6 +757,7 @@ mod tests {
             live: None,
             mismatch: None,
             demoted: None,
+            tier: 0,
         };
         let by_link = ReleaseId::Locator(torrential_core::LocatorId::from_bytes([5; 20]));
         let by_hash = ReleaseId::Torrent(TorrentId::from_bytes([6; 20]));
@@ -617,7 +787,7 @@ mod tests {
         };
         let jobs =
             [job(50, "Night.1968.720p", by_link), job(6, "NightOfTheLivingDeadwithSpanishSubtitles_595", by_hash)];
-        let line = titles.line(&jobs, &video("tt0063350"), ranked, Player::External, false, None);
+        let line = titles.line(&jobs, &video("tt0063350"), ranked, here_with(&HashSet::new()));
         let rows: Vec<_> = line
             .iter()
             .map(|r| (r.id.to_ref()[..2].to_string(), r.name.as_str(), r.sources.clone(), r.size, r.published))

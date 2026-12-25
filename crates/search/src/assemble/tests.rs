@@ -158,6 +158,7 @@ fn merges_one_torrent_listed_by_two_sources() {
             live: None,
             mismatch: None,
             demoted: None,
+            tier: 0,
         }]
     );
     assert_eq!(result.total, 1);
