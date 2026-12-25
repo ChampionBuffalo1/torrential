@@ -3037,6 +3037,7 @@ async fn a_phone_and_a_tv_on_the_home_network_respect_the_configured_limit_and_a
         Preferences { screen: Some(Screen::Phone), playback: Some(Playback::H264), max_size: None, language: None };
     let outside = Outside { preferences: phone_screen, search: Some(search), ..Outside::default() };
     let h = Harness::with_outside(fake::Search::default(), outside);
+    h.swarm.set_rate(100 * GIB);
     h.play_for(&uhd, &[0], Some("tt0063350")).await.unwrap();
     h.until("the 4K copy is here", |jobs| jobs[0].status.name() == "done").await;
     let (phone, tv) = (On::device(&h).await, On::device(&h).await);
