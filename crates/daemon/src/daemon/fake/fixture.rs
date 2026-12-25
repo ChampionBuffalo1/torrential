@@ -380,7 +380,7 @@ pub fn seed(store: &mut Store, downloads: &Path, now: i64) -> Result<(), Error> 
                 "big_buck_bunny_1080p_h264.mov",
                 &[("big_buck_bunny_1080p_h264.mov", 725_106_140)],
             ),
-            intent: Intent::Done { finished_at: now - 5 * DAY },
+            intent: Intent::Done { finished_at: now - 5 * DAY, seeding: None },
             done_percent: 100,
             added_days_ago: 5,
         },
@@ -390,7 +390,7 @@ pub fn seed(store: &mut Store, downloads: &Path, now: i64) -> Result<(), Error> 
                 "archlinux-2026.09.01-x86_64.iso",
                 &[("archlinux-2026.09.01-x86_64.iso", 1_438_646_272)],
             ),
-            intent: Intent::Done { finished_at: now - 30 * DAY },
+            intent: Intent::Done { finished_at: now - 30 * DAY, seeding: None },
             done_percent: 100,
             added_days_ago: 31,
         },
@@ -418,7 +418,6 @@ pub fn seed(store: &mut Store, downloads: &Path, now: i64) -> Result<(), Error> 
             title: None,
             home: crate::daemon::book::Home::Folder,
             hidden: Default::default(),
-            seeding: None,
         };
         store.insert(&record, Some(&seed.torrent.bytes()), added_at)?;
         let resume = arrived.to_string();

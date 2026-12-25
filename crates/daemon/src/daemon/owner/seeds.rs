@@ -61,7 +61,6 @@ impl Owner {
         job.observed = Observed::Absent;
         job.seeded = false;
         job.verify = None;
-        job.verify_seeding = false;
         job.forget_sources();
         if in_engine {
             self.engine.send(id, move |e| e.remove(id));
@@ -80,7 +79,7 @@ impl Owner {
     fn finish_seeding(&mut self, id: TorrentId, reason: SeedingEnd, message: Option<&str>) {
         let lifetime = self.jobs.get(&id).and_then(|job| job.stats.lifetime);
         if let Some(job) = self.jobs.get_mut(&id) {
-            job.record.seeding = None;
+            job.record.set_seeding(None);
         }
         persist(&format!("clear the seeding mark of {}", Self::short(id)), self.store.set_seeding(id, None));
         self.detach_torrent(id);
@@ -108,7 +107,7 @@ impl Owner {
             .values()
             .filter(|job| job.seeded && matches!(job.observed, Observed::InEngine(Phase::Seeding | Phase::Checking)))
             .filter_map(|job| match job.record.intent {
-                Intent::Done { finished_at } => Some((finished_at, job.id())),
+                Intent::Done { finished_at, .. } => Some((finished_at, job.id())),
                 _ => None,
             })
             .collect();
@@ -210,10 +209,10 @@ impl Owner {
         log(&format!("{} stopped seeding: failed", Self::short(id)));
     }
 
-    pub(super) fn checked_seeded(&mut self, id: TorrentId, mode: Verify, damaged: u32, was_seeding: bool) {
+    pub(super) fn checked_seeded(&mut self, id: TorrentId, mode: Verify, damaged: u32) {
         let Some(job) = self.jobs.get(&id) else { return };
         let intent = job.record.intent.clone();
-        let mark = job.record.seeding;
+        let mark = job.record.seeding();
         let lifetime = job.stats.lifetime;
         let short = id.to_hex()[..6].to_string();
         let verified = job.record.verified;
@@ -223,8 +222,8 @@ impl Owner {
             persist(&format!("save the check of {short}"), store.record_check(id, intent, verified, piece_map, &files));
         };
         let leaving = match intent {
-            Intent::Done { .. } => match (damaged, mode) {
-                (0, _) if was_seeding && mark == Some(SeedingMark::On) => {
+            Intent::Done { .. } => match (damaged, mode.repair) {
+                (0, _) if mode.seeding && mark == Some(SeedingMark::On) => {
                     if let Some(job) = self.jobs.get_mut(&id)
                         && job.observed == Observed::InEngine(Phase::Checking)
                     {
@@ -234,21 +233,19 @@ impl Owner {
                     false
                 }
                 (0, _) => true,
-                (_, Verify::Repair) => {
+                (_, true) => {
                     record(&mut self.store, Some(&Intent::Running));
                     if let Some(job) = self.jobs.get_mut(&id) {
                         job.record.intent = Intent::Running;
-                        job.record.seeding = None;
                     }
                     self.note_reopened(id, lifetime);
                     true
                 }
-                (_, Verify::Report) => {
+                (_, false) => {
                     let failed = Intent::Failed { error: super::verification_failed(&short, damaged) };
                     record(&mut self.store, Some(&failed));
                     if let Some(job) = self.jobs.get_mut(&id) {
                         job.record.intent = failed;
-                        job.record.seeding = None;
                     }
                     self.note_failed(id, lifetime);
                     true
@@ -263,7 +260,7 @@ impl Owner {
             _ => false,
         };
         if leaving {
-            self.leave_after_check(id, was_seeding);
+            self.leave_after_check(id, mode.seeding);
         }
     }
 }

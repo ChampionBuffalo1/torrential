@@ -349,8 +349,8 @@ impl Owner {
         let deleter = Deleter::open(&config.plays.root, config.trash.clone(), config.trash_pause.clone(), &mut store)?;
         let mut jobs = BTreeMap::new();
         for mut stored in store.jobs()? {
-            if config.seeding.is_none() || !matches!(stored.record.intent, Intent::Done { .. }) {
-                stored.record.seeding = None;
+            if config.seeding.is_none() {
+                stored.record.set_seeding(None);
             }
             let metainfo = match &stored.metainfo {
                 Some(bytes) => Some(Arc::new(parse(bytes).map_err(|e| {
@@ -454,7 +454,7 @@ impl Owner {
         metrics::owner_queues(commands_pending, events_pending, self.metadata_waiters.len(), queued);
         let (mut active, mut waiting, mut paused) = (0usize, 0usize, 0usize);
         for job in self.jobs.values() {
-            match job.record.seeding {
+            match job.record.seeding() {
                 Some(SeedingMark::On) if job.observed == Observed::InEngine(Phase::Seeding) => active += 1,
                 Some(SeedingMark::On) => waiting += 1,
                 Some(SeedingMark::Paused) => paused += 1,
@@ -931,7 +931,6 @@ impl Owner {
             title,
             home,
             hidden,
-            seeding: None,
         };
         if dry_run {
             let job = JobEntry::new(record, metainfo, Observed::Absent).view(None);
@@ -996,7 +995,7 @@ impl Owner {
         let too_large = matches!(&job.record.intent, Intent::Failed { error } if error.code == ErrorCode::TooLarge);
         let recheck = matches!(job.record.intent, Intent::Done { .. })
             && job.verify.is_none()
-            && if job.record.seeding.is_some() {
+            && if job.record.seeding().is_some() {
                 matches!(self.seed_files_check(job), Ok(seeds::FilesCheck::Missing))
             } else {
                 self.lost_files(job)?
@@ -1054,7 +1053,7 @@ impl Owner {
         let new_cap = cap != job.record.cap;
         let reopen = too_large || recheck || (previous.is_some() && matches!(job.record.intent, Intent::Done { .. }));
         let was_seeded = self.jobs[&id].seeded;
-        let had_mark = self.jobs[&id].record.seeding.is_some();
+        let had_mark = self.jobs[&id].record.seeding().is_some();
         let lifetime = self.jobs[&id].stats.lifetime;
         if previous.is_some() {
             self.store.set_selection(id, &selection)?;
@@ -1082,7 +1081,6 @@ impl Owner {
         }
         if reopen {
             job.record.intent = Intent::Running;
-            job.record.seeding = None;
             job.retry_at = None;
         }
         if reopen && had_mark {
@@ -1456,14 +1454,14 @@ impl Owner {
             let mut leave = false;
             let result = match &job.record.intent {
                 Intent::Paused => ChangeResult::AlreadyPaused,
-                Intent::Done { .. } => match job.record.seeding {
+                Intent::Done { .. } => match job.record.seeding() {
                     Some(SeedingMark::On) => {
                         if let Err(e) = self.store.set_seeding(id, Some(SeedingMark::Paused)) {
                             let _ = reply.send(Err(e));
                             return;
                         }
                         let job = self.jobs.get_mut(&id).expect("resolved above");
-                        job.record.seeding = Some(SeedingMark::Paused);
+                        job.record.set_seeding(Some(SeedingMark::Paused));
                         leave = job.observed == Observed::InEngine(Phase::Seeding);
                         self.publish(id);
                         ChangeResult::Paused
@@ -1479,7 +1477,6 @@ impl Owner {
                     }
                     let job = self.jobs.get_mut(&id).expect("resolved above");
                     job.record.intent = Intent::Paused;
-                    job.record.seeding = None;
                     match job.observed {
                         Observed::InEngine(Phase::Paused | Phase::Pausing) => {}
                         Observed::InEngine(_) => {
@@ -1517,7 +1514,7 @@ impl Owner {
     fn resume(&mut self, ids: Option<&[TorrentId]>) -> Result<Vec<Change>, Error> {
         let resumable_download = |j: &JobEntry| matches!(j.record.intent, Intent::Paused | Intent::Failed { .. });
         let resumable_seed = |j: &JobEntry| {
-            matches!(j.record.intent, Intent::Done { .. }) && j.record.seeding == Some(SeedingMark::Paused)
+            matches!(j.record.intent, Intent::Done { .. }) && j.record.seeding() == Some(SeedingMark::Paused)
         };
         let fits = |j: &JobEntry| {
             j.selected_size().map_or(Ok(()), |size| admission::check_size(size, j.record.cap, Some(j.id())))
@@ -1539,10 +1536,10 @@ impl Owner {
         let mut changes = Vec::new();
         for id in ids {
             let job = &self.jobs[&id];
-            let result = match (&job.record.intent, job.record.seeding) {
+            let result = match (&job.record.intent, job.record.seeding()) {
                 (Intent::Done { .. }, Some(SeedingMark::Paused)) => {
                     self.store.set_seeding(id, Some(SeedingMark::On))?;
-                    self.jobs.get_mut(&id).expect("resolved above").record.seeding = Some(SeedingMark::On);
+                    self.jobs.get_mut(&id).expect("resolved above").record.set_seeding(Some(SeedingMark::On));
                     ChangeResult::Resumed
                 }
                 (Intent::Done { .. }, Some(SeedingMark::On)) => ChangeResult::AlreadyRunning,
@@ -1552,7 +1549,6 @@ impl Owner {
                     self.store.set_intent(id, &Intent::Running)?;
                     let job = self.jobs.get_mut(&id).expect("resolved above");
                     job.record.intent = Intent::Running;
-                    job.record.seeding = None;
                     ChangeResult::Resumed
                 }
             };
@@ -1614,7 +1610,7 @@ impl Owner {
                         Tombstone { id, name: job.record.name.clone(), path: view.path.clone(), removed_at: now };
                     let doom = self.doom(job, files);
                     self.tending.remove(&mut self.store, &tomb, doom, &self.reach)?;
-                    let mark = job.record.seeding.is_some();
+                    let mark = job.record.seeding().is_some();
                     let lifetime = job.stats.lifetime;
                     let job = self.jobs.remove(&id).expect("resolved above");
                     self.streamed.remove(&id);
@@ -1685,7 +1681,7 @@ impl Owner {
         let job = &self.jobs[&id];
         let wanted = job.wanted().unwrap_or_else(|| vec![true; metainfo.files.len()]);
         let in_engine = job.observed.in_engine();
-        let marked = matches!(job.record.intent, Intent::Done { .. }) && job.record.seeding.is_some();
+        let marked = job.record.seeding().is_some();
         let in_place_seeding = job.seeded && job.observed == Observed::InEngine(Phase::Seeding);
         let dir = job.record.dir.clone();
         if !in_engine {
@@ -1711,8 +1707,7 @@ impl Owner {
             job.seeded = true;
             job.retry_at = None;
         }
-        job.verify_seeding = in_place_seeding;
-        job.verify = Some(if repair { Verify::Repair } else { Verify::Report });
+        job.verify = Some(Verify { repair, seeding: in_place_seeding });
         job.observed = Observed::InEngine(Phase::Checking);
         self.publish(id);
         if marked {
@@ -1932,7 +1927,7 @@ impl Owner {
         let seeded = job.seeded;
         let verifying = job.verify.is_some();
         let observed = job.observed;
-        let had_mark = job.record.seeding.is_some();
+        let had_mark = job.record.seeding().is_some();
         let lifetime = job.stats.lifetime;
         let leaving = matches!(observed, Observed::InEngine(Phase::Pausing | Phase::Paused));
         if seeded && (!verifying || leaving) {
@@ -1950,7 +1945,6 @@ impl Owner {
             let job = self.jobs.get_mut(&id).expect("found above");
             metrics::job_failure(error.code);
             job.verify = None;
-            job.verify_seeding = false;
             job.forget_sources();
             let saving = matches!(job.record.intent, Intent::Failed { .. })
                 && matches!(job.observed, Observed::InEngine(Phase::Pausing | Phase::Paused));
@@ -1960,7 +1954,6 @@ impl Owner {
                 let intent = Intent::Failed { error };
                 persist(&format!("save that {} stopped", &id.to_hex()[..6]), self.store.set_intent(id, &intent));
                 job.record.intent = intent;
-                job.record.seeding = None;
             }
             if had_mark {
                 seeds::record_end(SeedingEnd::Failed, lifetime);
@@ -2088,9 +2081,8 @@ impl Owner {
             let seed = mark.is_some() && self.stopping.is_none();
             {
                 let job = self.jobs.get_mut(&id).expect("checked above");
-                job.record.intent = Intent::Done { finished_at };
+                job.record.intent = Intent::Done { finished_at, seeding: mark };
                 job.record.verified = verified;
-                job.record.seeding = mark;
                 if seed {
                     job.observed = Observed::InEngine(Phase::Seeding);
                     job.seeded = true;
@@ -2142,8 +2134,6 @@ impl Owner {
         let Some(job) = self.jobs.get_mut(&id) else { return };
         let Some(mode) = job.verify.take() else { return };
         let seeded = job.seeded;
-        let was_seeding = job.verify_seeding;
-        job.verify_seeding = false;
         job.record.verified = verified;
         job.stats.verified = verified;
         job.record.piece_map = piece_map;
@@ -2151,7 +2141,7 @@ impl Owner {
         job.record.files_verified = Some(files);
         self.engine.send(id, move |e| e.save_resume_data(id));
         if seeded {
-            self.checked_seeded(id, mode, damaged, was_seeding);
+            self.checked_seeded(id, mode, damaged);
             self.publish(id);
             return;
         }
@@ -2161,47 +2151,51 @@ impl Owner {
         let record = |store: &mut Store, intent: Option<&Intent>| {
             persist(&format!("save the check of {short}"), store.record_check(id, intent, verified, piece_map, &files));
         };
-        match (intent, damaged, mode) {
+        let detach = match (intent, damaged, mode.repair) {
             (Intent::Running, n, _) => {
                 if n > 0 {
                     record(&mut self.store, None);
                 }
                 job.observed = Observed::InEngine(Phase::Downloading);
                 self.engine.send(id, move |e| e.resume(id));
+                false
             }
             (Intent::Paused, n, _) => {
                 if n > 0 {
                     record(&mut self.store, None);
                 }
                 job.observed = Observed::InEngine(Phase::Paused);
+                false
             }
-            (Intent::Done { .. } | Intent::Failed { .. }, 0, _) => {
-                let finished_at = match job.record.intent {
-                    Intent::Done { finished_at } => finished_at,
-                    _ => now(),
-                };
-                let done = Intent::Done { finished_at };
+            (Intent::Done { .. }, 0, _) => true,
+            (Intent::Failed { .. }, 0, _) => {
+                let done = Intent::Done { finished_at: now(), seeding: None };
                 persist(&format!("save that {short} is done"), self.store.set_intent(id, &done));
-                let job = self.jobs.get_mut(&id).expect("checked above");
                 job.record.intent = done;
-                self.detach_torrent(id);
+                true
             }
-            (Intent::Done { .. } | Intent::Failed { .. }, _, Verify::Repair) => {
+            (Intent::Done { .. } | Intent::Failed { .. }, _, true) => {
                 record(&mut self.store, Some(&Intent::Running));
                 job.record.intent = Intent::Running;
                 job.observed = Observed::InEngine(Phase::Downloading);
                 self.engine.send(id, move |e| e.resume(id));
+                false
             }
-            (Intent::Failed { .. }, _, Verify::Report) => {
+            (Intent::Failed { .. }, _, false) => {
                 record(&mut self.store, None);
                 job.observed = Observed::InEngine(Phase::Paused);
+                false
             }
-            (Intent::Done { .. }, n, Verify::Report) => {
+            (Intent::Done { .. }, n, false) => {
                 let failed = Intent::Failed { error: verification_failed(&short, n) };
                 record(&mut self.store, Some(&failed));
                 job.record.intent = failed;
                 job.observed = Observed::InEngine(Phase::Paused);
+                false
             }
+        };
+        if detach {
+            self.detach_torrent(id);
         }
         self.publish(id);
     }

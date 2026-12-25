@@ -30,7 +30,7 @@ pub fn ratio(lifetime: Lifetime, selected_size: u64) -> f64 {
 pub enum Intent {
     Running,
     Paused,
-    Done { finished_at: i64 },
+    Done { finished_at: i64, seeding: Option<SeedingMark> },
     Failed { error: Error },
 }
 
@@ -58,15 +58,15 @@ pub enum Phase {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Verify {
-    Report,
-    Repair,
+pub struct Verify {
+    pub repair: bool,
+    pub seeding: bool,
 }
 
 pub fn status(intent: &Intent, observed: Observed) -> JobStatus {
     match (intent, observed) {
         (_, Observed::InEngine(Phase::Checking)) => JobStatus::Checking,
-        (Intent::Done { finished_at }, _) => JobStatus::Done { finished_at: *finished_at },
+        (Intent::Done { finished_at, .. }, _) => JobStatus::Done { finished_at: *finished_at },
         (Intent::Failed { error }, _) => JobStatus::Error { error: error.clone() },
         (Intent::Paused, _) => JobStatus::Paused,
         (Intent::Running, Observed::Absent | Observed::InEngine(Phase::Paused)) => JobStatus::Queued,
@@ -108,7 +108,22 @@ pub struct JobRecord {
     pub title: Option<Linked>,
     pub home: Home,
     pub hidden: Hidden,
-    pub seeding: Option<SeedingMark>,
+}
+
+impl JobRecord {
+    /// The seeding mark of a done job.
+    pub fn seeding(&self) -> Option<SeedingMark> {
+        match &self.intent {
+            Intent::Done { seeding, .. } => *seeding,
+            _ => None,
+        }
+    }
+
+    pub fn set_seeding(&mut self, mark: Option<SeedingMark>) {
+        if let Intent::Done { seeding, .. } = &mut self.intent {
+            *seeding = mark;
+        }
+    }
 }
 
 /// What the web app keeps a download from.
@@ -178,8 +193,6 @@ pub struct JobEntry {
     pub verify: Option<Verify>,
     /// The engine's torrent is seed-only, so it never downloads and is never reused for a download.
     pub seeded: bool,
-    /// Verification runs in place on a torrent that was already seeding.
-    pub verify_seeding: bool,
     /// When a waiting seed next looks at its files again.
     pub retry_at: Option<Instant>,
 }
@@ -197,7 +210,6 @@ impl JobEntry {
             unsourced_at: None,
             verify: None,
             seeded: false,
-            verify_seeding: false,
             retry_at: None,
         }
     }
@@ -299,11 +311,11 @@ impl JobEntry {
             }
             _ => None,
         };
-        let seeding = match (&self.record.intent, self.record.seeding) {
-            (Intent::Done { .. }, Some(mark)) => Some(JobSeeding {
+        let seeding = match &self.record.intent {
+            Intent::Done { seeding: Some(mark), .. } => Some(JobSeeding {
                 state: if active_seed {
                     SeedingState::Active
-                } else if mark == SeedingMark::Paused {
+                } else if *mark == SeedingMark::Paused {
                     SeedingState::Paused
                 } else {
                     SeedingState::Waiting
@@ -374,11 +386,11 @@ pub fn to_start<'a>(
 
 pub fn to_seed<'a>(jobs: impl Iterator<Item = &'a JobEntry>, max: usize) -> Vec<TorrentId> {
     let mut waiting: Vec<(i64, TorrentId)> = jobs
-        .filter(|job| job.record.seeding == Some(SeedingMark::On))
+        .filter(|job| job.record.seeding() == Some(SeedingMark::On))
         .filter(|job| !job.seeded && job.verify.is_none() && job.retry_at.is_none())
         .filter(|job| job.observed == Observed::Absent)
         .filter_map(|job| match job.record.intent {
-            Intent::Done { finished_at } => Some((finished_at, job.id())),
+            Intent::Done { finished_at, .. } => Some((finished_at, job.id())),
             _ => None,
         })
         .collect();
@@ -441,7 +453,6 @@ mod tests {
             title: None,
             home: Home::Folder,
             hidden: Hidden::default(),
-            seeding: None,
         };
         JobEntry::new(record, None, observed)
     }
@@ -456,7 +467,7 @@ mod tests {
         };
         assert_eq!(seen(&job), (Some("wg0".to_string()), 0, 0));
         assert_eq!(job.view(None).progress.down_rate, 6 << 20);
-        job.record.intent = Intent::Done { finished_at: 7 };
+        job.record.intent = Intent::Done { finished_at: 7, seeding: None };
         assert_eq!(seen(&job), (None, 0, 0), "a finished download needs no peers");
     }
 
@@ -532,7 +543,7 @@ mod tests {
 
     #[test]
     fn a_done_job_shows_its_seeding_state_and_counters_only_with_a_mark() {
-        let mut job = entry(1, 0, Intent::Done { finished_at: 7 }, Observed::Absent);
+        let mut job = entry(1, 0, Intent::Done { finished_at: 7, seeding: None }, Observed::Absent);
         assert_eq!(job.view(None).seeding, None);
         let film = MetaFile { path: "film.mp4".into(), size: 1000 };
         let metainfo = Metainfo::new(job.record.info_hash, "film.mp4".into(), vec![film], true, Vec::new()).unwrap();
@@ -540,7 +551,7 @@ mod tests {
         let lifetime = |uploaded, downloaded| Some(Lifetime { uploaded, downloaded, finished_for: Duration::ZERO });
 
         job.observed = Observed::InEngine(Phase::Seeding);
-        job.record.seeding = Some(SeedingMark::On);
+        job.record.set_seeding(Some(SeedingMark::On));
         job.stats.lifetime = lifetime(1200, 400);
         assert_eq!(
             job.view(None).seeding,
@@ -556,7 +567,7 @@ mod tests {
             job.view(None).seeding,
             Some(JobSeeding { state: SeedingState::Waiting, uploaded: None, ratio: None })
         );
-        job.record.seeding = Some(SeedingMark::Paused);
+        job.record.set_seeding(Some(SeedingMark::Paused));
         assert_eq!(
             job.view(None).seeding,
             Some(JobSeeding { state: SeedingState::Paused, uploaded: None, ratio: None })
@@ -579,7 +590,7 @@ mod tests {
         job.record.intent = Intent::Failed { error: Error::new(ErrorCode::DiskFull, "disk full") };
         job.observed = Observed::Absent;
         assert_eq!(job.view(None).progress.piece_map, map("2"), "out of the engine, the last save's");
-        job.record.intent = Intent::Done { finished_at: 7 };
+        job.record.intent = Intent::Done { finished_at: 7, seeding: None };
         assert_eq!(job.view(None).progress.piece_map, None);
     }
 }
