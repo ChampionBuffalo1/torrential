@@ -327,21 +327,25 @@ impl Db {
             ));
             return Ok(());
         }
-        if version == migrations.len() {
-            return Ok(());
+        if version < migrations.len() {
+            if version > 0 {
+                let backup = self.path.with_extension(format!("v{version}.bak"));
+                let _ = std::fs::remove_file(&backup);
+                conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()])
+                    .map_err(|e| migration_failed(&self.path, &format!("backup before migrating failed: {e}")))?;
+            }
+            let tx = conn.unchecked_transaction().map_err(|e| self.fail(e))?;
+            for migration in &migrations[version..] {
+                tx.execute_batch(migration)
+                    .map_err(|e| migration_failed(&self.path, &format!("migration failed: {e}")))?;
+            }
+            tx.pragma_update(None, "user_version", migrations.len() as i64).map_err(|e| self.fail(e))?;
+            tx.commit().map_err(|e| self.fail(e))?;
         }
-        if version > 0 {
-            let backup = self.path.with_extension(format!("v{version}.bak"));
-            let _ = std::fs::remove_file(&backup);
-            conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()])
-                .map_err(|e| migration_failed(&self.path, &format!("backup before migrating failed: {e}")))?;
+        if !has_columns_of(conn, migrations).map_err(|e| self.fail(e))? {
+            return Err(missing(&self.path));
         }
-        let tx = conn.unchecked_transaction().map_err(|e| self.fail(e))?;
-        for migration in &migrations[version..] {
-            tx.execute_batch(migration).map_err(|e| migration_failed(&self.path, &format!("migration failed: {e}")))?;
-        }
-        tx.pragma_update(None, "user_version", migrations.len() as i64).map_err(|e| self.fail(e))?;
-        tx.commit().map_err(|e| self.fail(e))
+        Ok(())
     }
 }
 
@@ -410,6 +414,15 @@ fn migration_failed(path: &Path, reason: &str) -> Error {
             "the state is never reset automatically; move {} aside to start fresh, or restore a backup",
             path.display()
         ))
+}
+
+fn missing(path: &Path) -> Error {
+    metrics::state_error(StateErrorKind::MigrationFailed);
+    Error::new(
+        ErrorCode::StateCorrupt,
+        format!("the state database {} is missing tables or columns this version needs", path.display()),
+    )
+    .with_hint("restore the backup from before the update, or move the database aside to start fresh")
 }
 
 /// A newer torrential migrated the database past `known`. It kept the database it migrated from
@@ -623,6 +636,25 @@ mod tests {
         for older in [MIGRATIONS, &newer[..]] {
             assert_eq!(connect_with(&path, older).err().unwrap().code, ErrorCode::StateCorrupt);
         }
+    }
+
+    #[test]
+    fn a_skipped_update_stops_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let with_notes = [MIGRATIONS, &["CREATE TABLE notes (note TEXT NOT NULL) STRICT;"]].concat();
+        drop(connect_with(&path, &with_notes).unwrap());
+        let with_other = [MIGRATIONS, &["ALTER TABLE jobs ADD COLUMN other TEXT;"]].concat();
+        let err = connect_with(&path, &with_other).err().unwrap();
+        assert_eq!(err.code, ErrorCode::StateCorrupt);
+        assert_eq!(
+            err.message,
+            format!("the state database {} is missing tables or columns this version needs", path.display())
+        );
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("restore the backup from before the update, or move the database aside to start fresh")
+        );
     }
 
     #[test]
