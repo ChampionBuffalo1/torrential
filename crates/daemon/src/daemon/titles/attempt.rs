@@ -46,7 +46,7 @@ const ANSWER_WITHIN: Duration = Duration::from_millis(100);
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// How many times as long as a silent source one that sends data gets for its first piece, which
 /// a season pack may make 16 MiB large.
-const ARRIVING: u32 = 3;
+const ARRIVING: u32 = 2;
 /// How long a title's search runs before a strong swarm from any index may go first. The quick
 /// indexes have answered by then, and a lawful catalog among them would lead.
 const STRONG_AFTER: Duration = Duration::from_millis(2500);
