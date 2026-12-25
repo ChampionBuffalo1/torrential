@@ -259,6 +259,7 @@ CREATE TABLE season_sources (
     job TEXT NOT NULL,                  -- the download it played from, which may be gone
     name TEXT NOT NULL,
     picked INTEGER NOT NULL CHECK (picked IN (0, 1)),
+    converts_for TEXT,                  -- who picked it though their screen does not decode it
     at INTEGER NOT NULL,
     PRIMARY KEY (title, season, role)
 ) STRICT;

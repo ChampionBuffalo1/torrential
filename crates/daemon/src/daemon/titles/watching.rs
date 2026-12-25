@@ -39,6 +39,11 @@ pub struct Started {
     pub known: Vec<ReleaseId>,
     /// Someone chose it by hand.
     pub picked: bool,
+    /// Their screen does not decode it, so the engine converts it.
+    pub converted: bool,
+    /// The season goes by it. A play that had to leave the season's source alone, for it does not
+    /// decode on that screen, says nothing for the others.
+    pub counts: bool,
 }
 
 /// The sources a person's play of a video came from: the one it plays, once it moves, and one yet
@@ -92,12 +97,17 @@ impl Watching {
         if *position - *from < WATCHED_AFTER {
             return;
         }
-        let Some((Started { source, picked, .. }, _)) = sources.waits.take() else { return };
+        let Started { source, picked, converted, counts, .. } = started;
+        let picked = *picked;
         sources.moved = Some(source.job);
-        let Some(episode) = video.episode else { return };
+        let Some(episode) = video.episode.filter(|_| *counts) else {
+            sources.waits = None;
+            return;
+        };
+        let converts_for = (picked && *converted).then_some(user);
         let noted = self.shelf.season(&video.title, episode.season).and_then(|season| {
             metrics::season_source(season.compare(&source.name));
-            self.shelf.season_played(&video.title, episode.season, &source, picked, *at)
+            self.shelf.season_played(&video.title, episode.season, source, picked, converts_for, *at)
         });
         match noted {
             Ok(()) if picked => {
@@ -105,8 +115,13 @@ impl Watching {
                 log(&format!("season {} of {} plays from {name} from now on", episode.season, video.title));
             }
             Ok(()) => {}
-            Err(error) => log(&format!("cannot note what {video} plays from: {}", error.message)),
+            // The next save tries again.
+            Err(error) => {
+                log(&format!("cannot note what {video} plays from: {}", error.message));
+                return;
+            }
         }
+        sources.waits = None;
     }
 
     fn keepers(&self) -> MutexGuard<'_, HashMap<(UserId, VideoRef), Screen>> {
@@ -215,7 +230,11 @@ mod tests {
         let starts = |n: u8, picked: bool| {
             let release = ReleaseId::Torrent(id(n));
             let source = Source { release, job: id(n), name: format!("release {n}") };
-            watching.starts(&ada, &video, Started { source, known: vec![release], picked });
+            watching.starts(
+                &ada,
+                &video,
+                Started { source, known: vec![release], picked, converted: false, counts: true },
+            );
         };
         let plays = |n: u8, position: f64| {
             let release = Some(ReleaseId::Torrent(id(n)));
@@ -244,6 +263,16 @@ mod tests {
         plays(2, 640.0);
         plays(2, 645.0);
         assert_eq!(chosen(), Some((id(2), true)));
+
+        let db = rusqlite::Connection::open(dir.path().join("state.db")).unwrap();
+        db.execute_batch("ALTER TABLE season_sources RENAME TO away").unwrap();
+        starts(3, true);
+        plays(3, 700.0);
+        plays(3, 705.0);
+        db.execute_batch("ALTER TABLE away RENAME TO season_sources").unwrap();
+        assert_eq!(chosen(), Some((id(2), true)));
+        plays(3, 710.0);
+        assert_eq!(chosen(), Some((id(3), true)), "a pick that could not be saved is saved later");
     }
 
     #[test]

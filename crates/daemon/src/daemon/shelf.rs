@@ -15,6 +15,9 @@ use super::titles::health::Failure;
 
 const WATCHED: &str = "SELECT video, position, duration, release, updated_at FROM watched";
 
+/// A source a season plays from, whether someone picked it, and [`Season::converts_for`].
+type SeasonRow = (Source, bool, Option<UserId>);
+
 /// Watch positions and the library, on a connection of its own to the engine's database. The
 /// owner saves and unsaves titles through it, so a save is ordered with what the owner does to
 /// their plays.
@@ -181,42 +184,49 @@ impl Shelf {
     /// Specials take a source from the other seasons and give them none.
     pub fn season(&self, title: &TitleId, season: u32) -> Result<Season, Error> {
         let chosen = self.season_row(
-            "SELECT release, job, name, picked FROM season_sources \
+            "SELECT release, job, name, picked, converts_for FROM season_sources \
              WHERE title = ?1 AND role = 'chosen' AND (season = ?2 OR season > 0) \
              ORDER BY season = ?2 AND picked DESC, picked DESC, season = ?2 DESC, at DESC, rowid DESC LIMIT 1",
             title,
             season,
         )?;
         let last = self.season_row(
-            "SELECT release, job, name, picked FROM season_sources \
+            "SELECT release, job, name, picked, converts_for FROM season_sources \
              WHERE title = ?1 AND role = 'last' AND season = ?2",
             title,
             season,
         )?;
-        let picked = chosen.as_ref().is_some_and(|(_, picked)| *picked);
-        Ok(Season { chosen: chosen.map(|(source, _)| source), picked, last: last.map(|(source, _)| source) })
+        let (chosen, picked, converts_for) = match chosen {
+            Some((source, picked, converts_for)) => (Some(source), picked, converts_for),
+            None => (None, false, None),
+        };
+        Ok(Season { chosen, picked, converts_for, last: last.map(|(source, ..)| source) })
     }
 
-    fn season_row(&self, sql: &str, title: &TitleId, season: u32) -> Result<Option<(Source, bool)>, Error> {
-        let row: Option<(String, String, String, bool)> = self
+    fn season_row(&self, sql: &str, title: &TitleId, season: u32) -> Result<Option<SeasonRow>, Error> {
+        let row: Option<(String, String, String, bool, Option<UserId>)> = self
             .conn()
-            .query_row(sql, params![title.as_str(), season], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .query_row(sql, params![title.as_str(), season], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
             .optional()
             .map_err(|e| self.fail(e))?;
-        let Some((release, job, name, picked)) = row else { return Ok(None) };
+        let Some((release, job, name, picked, converts_for)) = row else { return Ok(None) };
         let release = release_of(release).ok_or_else(|| self.unreadable("season source"))?;
         let job = job.parse().map_err(|_| self.unreadable("season source"))?;
-        Ok(Some((Source { release, job, name }, picked)))
+        Ok(Some((Source { release, job, name }, picked, converts_for)))
     }
 
     /// An episode of `season` of `title` played from `source`, which someone may have `picked`. The
-    /// first to play is what the season should play from until someone picks.
+    /// first to play is what the season should play from until someone picks. `converts_for` is as
+    /// [`Season::converts_for`].
     pub fn season_played(
         &self,
         title: &TitleId,
         season: u32,
         source: &Source,
         picked: bool,
+        converts_for: Option<&UserId>,
         now: i64,
     ) -> Result<(), Error> {
         let mut conn = self.conn();
@@ -224,8 +234,9 @@ impl Shelf {
         let write = |verb: &str, role: &str| {
             tx.execute(
                 &format!(
-                    "INSERT OR {verb} INTO season_sources (title, season, role, release, job, name, picked, at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+                    "INSERT OR {verb} INTO season_sources \
+                     (title, season, role, release, job, name, picked, converts_for, at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
                 ),
                 params![
                     title.as_str(),
@@ -235,6 +246,7 @@ impl Shelf {
                     source.job.to_hex(),
                     source.name,
                     picked,
+                    converts_for,
                     now
                 ],
             )
@@ -429,10 +441,10 @@ mod tests {
         let title = "tt9999901".parse().unwrap();
         let source = |name: &str| Source { release: ReleaseId::Torrent(job()), job: job(), name: name.into() };
         let played = |season: u32, name: &str, picked: bool, at: i64| {
-            shelf.season_played(&title, season, &source(name), picked, at).unwrap();
+            shelf.season_played(&title, season, &source(name), picked, None, at).unwrap();
         };
         let read = |season: u32| {
-            let Season { chosen, picked, last } = shelf.season(&title, season).unwrap();
+            let Season { chosen, picked, last, .. } = shelf.season(&title, season).unwrap();
             (chosen.map(|source| source.name), picked, last.map(|source| source.name))
         };
         let says = |chosen: &str, picked: bool, last: Option<&str>| (Some(chosen.into()), picked, last.map(Into::into));
