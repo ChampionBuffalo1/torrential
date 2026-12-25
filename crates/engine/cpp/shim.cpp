@@ -348,6 +348,9 @@ lt::session_params make_params(SessionSettings const& s) {
   // peer. A web seed then never qualifies, and a slow peer that took blocks
   // of the piece holds them for seconds before another peer is asked.
   p.set_int(lt::settings_pack::request_queue_time, 1);
+  // libtorrent calls every new peer over uTP first, and only calls one that never
+  // answers over TCP once this and a second try of 1.5 s run out. The default is 3 s.
+  p.set_int(lt::settings_pack::utp_connect_timeout, 1000);
   // On Windows libtorrent flushes the file to the disk after every write by
   // default, so a download goes only as fast as the disk takes those flushes,
   // and a pause or a stop waits while up to 100 MiB of queued writes go out
