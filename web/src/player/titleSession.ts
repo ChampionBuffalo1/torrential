@@ -14,6 +14,7 @@ import {
 import { jobNow, sending, useJob } from "../lib/jobs";
 import { viewer } from "./plan";
 import { type Session, useVideoSession } from "./session";
+import type { Why } from "../wire";
 
 /** A source the engine passed over, with its name when the engine had named it. */
 export interface Passed {
@@ -101,7 +102,7 @@ const CUT_OFF: ApiError = {
  * no longer wants the source it is trying.
  */
 export async function attempt(
-  request: { video: string; source?: string; replace?: string; leaving?: string },
+  request: { video: string; source?: string; replace?: string; leaving?: string; why?: Why },
   signal: AbortSignal,
   onStep: (attempt: Attempt) => void,
 ): Promise<{ started: Started; attempt: Attempt } | { error: ApiError; tried: Passed[]; attempt: Attempt }> {
@@ -139,7 +140,7 @@ export async function attempt(
 }
 
 /** Plays a film or an episode by title and reads its video. */
-export function useTitleSession(video: string, source: string | null): TitleSession {
+export function useTitleSession(video: string, source: string | null, picked: boolean): TitleSession {
   // Keeps the news of the downloads coming for `jobNow`.
   useJob(null);
   const begin = async (
@@ -153,7 +154,8 @@ export function useTitleSession(video: string, source: string | null): TitleSess
   };
   return useVideoSession<Attempt, Started>(
     beginning(video),
-    (signal, report) => begin({ video, source: source ?? undefined }, signal, report),
+    (signal, report) =>
+      begin({ video, source: source ?? undefined, why: picked ? "picked" : undefined }, signal, report),
     [video, source],
     (started) => started.hears,
     {

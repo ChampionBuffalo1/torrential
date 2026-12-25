@@ -129,6 +129,7 @@ pub const PREFETCH_TOTAL: &str = "torrential_prefetch_total";
 pub const TITLE_PLAY_RACES_TOTAL: &str = "torrential_title_play_races_total";
 pub const SEASON_SOURCE_TOTAL: &str = "torrential_season_source_total";
 pub const SOURCE_FAILURES_TOTAL: &str = "torrential_source_failures_total";
+pub const SOURCE_CHANGES_TOTAL: &str = "torrential_source_changes_total";
 pub const UPDATE_EVENTS_TOTAL: &str = "torrential_update_events_total";
 pub const INDEXER_PROBE_TOTAL: &str = "torrential_indexer_probe_total";
 // Play log and admin analytics.
@@ -1049,6 +1050,13 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "What was noted of title sources that did not play a video.",
         labels: &["event"],
+        buckets: &[],
+    },
+    Metric {
+        name: SOURCE_CHANGES_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Sources people changed to by hand and watched, by how the quality compares to the source before.",
+        labels: &["quality"],
         buckets: &[],
     },
     Metric {
@@ -3655,6 +3663,27 @@ impl SeasonQuality {
     }
 }
 
+/// How the resolution of a source someone changed to by hand compares to the one before.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SourceChange {
+    Higher,
+    Same,
+    Lower,
+    /// One of the two does not say.
+    Unknown,
+}
+
+impl SourceChange {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Higher => "higher",
+            Self::Same => "same",
+            Self::Lower => "lower",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SourceFailure {
     Failed,
@@ -3852,6 +3881,10 @@ pub fn title_play_race(winner: RaceWinner) {
 
 pub fn season_source(quality: SeasonQuality) {
     metrics::counter!(SEASON_SOURCE_TOTAL, "quality" => quality.as_str()).increment(1);
+}
+
+pub fn source_change(quality: SourceChange) {
+    metrics::counter!(SOURCE_CHANGES_TOTAL, "quality" => quality.as_str()).increment(1);
 }
 
 pub fn source_failure(event: SourceFailure) {

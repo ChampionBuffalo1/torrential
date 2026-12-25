@@ -23,7 +23,7 @@ use super::super::http::{Connection, Peer, Request};
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Shelving};
 use super::super::titles;
-use super::super::titles::attempt::{self, Outcome, PlayTitle, Played};
+use super::super::titles::attempt::{self, Outcome, PlayTitle, Played, Why};
 use super::super::titles::play_log::FailedWhy;
 use super::super::titles::prefetch::UpNext;
 use super::super::titles::watch_time::Watch;
@@ -253,6 +253,8 @@ pub(super) struct Play {
     replace: Option<TorrentId>,
     /// The download the person switches away from to `source`, which stops once the new one plays.
     leaving: Option<TorrentId>,
+    /// What made the web app ask, when the rest does not say it.
+    why: Option<Why>,
     /// The incognito session that plays it, whose end deletes a download this starts.
     incognito: Option<String>,
 }
@@ -267,11 +269,23 @@ pub async fn play(conn: &mut Connection<'_>, request: &Request, asker: &Asker) -
         Err(updating) => return fail(conn, request, &updating).await,
     };
     let ask = super::body::<Play>(request).and_then(
-        |Play { video, viewer, playback, source, replace, leaving, incognito }| {
+        |Play { video, viewer, playback, source, replace, leaving, why, incognito }| {
             let player = player(viewer.map(Measured::viewer).transpose()?, playback, asker, conn.peer);
             let (hidden, user) = (Hidden::new(false, incognito), Some(super::person(ctx, asker)?));
             let (plays, to) = (Plays::BROWSER, Destination::Plays);
-            Ok(PlayTitle { video, pin: source, replace, leaving, player, plays, to, hidden, user, held_only: false })
+            Ok(PlayTitle {
+                video,
+                pin: source,
+                replace,
+                leaving,
+                why,
+                player,
+                plays,
+                to,
+                hidden,
+                user,
+                held_only: false,
+            })
         },
     );
     let ask = match ask {

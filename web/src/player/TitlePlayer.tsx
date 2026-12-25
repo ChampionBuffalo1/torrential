@@ -18,7 +18,7 @@ import { isIncognito } from "../lib/incognito";
 import { useJob } from "../lib/jobs";
 import { sourceName } from "../lib/release";
 import { episodeOf, titleOf, videoOf } from "../lib/video";
-import { goBack, navigate, playPath, rename, titlePath } from "../router";
+import { goBack, navigate, openedAt, playPath, rename, titlePath } from "../router";
 import { useSearchStream } from "../search/useSearch";
 import { useTitle } from "../titles/useTitle";
 import { episodeCode, episodeName, findEpisode, playingOrder } from "../titles/words";
@@ -223,7 +223,10 @@ function SourceNotice({ recovery, switching, moved, onRetry, onCancel, onReturn 
   } else if (recovery.kind === "exhausted") {
     notice = (
       <>
-        <p className="py-1.5">No other source plays right now. Still waiting on this one.</p>
+        <p className="py-1.5">
+          {recovery.stalled ? "No other source this good" : "No other source"} plays right now. Still waiting on this
+          one.
+        </p>
         <Button variant="quiet" size="small" onClick={onRetry}>
           Look again
         </Button>
@@ -274,12 +277,28 @@ interface Props {
 export function TitlePlayer({ video, source }: Props) {
   const [visit, setVisit] = useState({ round: 0, source });
   const again = useCallback((source: string | null) => setVisit(({ round }) => ({ round: round + 1, source })), []);
-  return <Session key={visit.round} video={video} source={visit.source} onAgain={again} />;
+  // A link or a reload opens the source, and Try again asks for it once more. None of them picks it.
+  const [picked] = useState(() => source !== null && !openedAt(playPath(video, source)));
+  return (
+    <Session
+      key={visit.round}
+      video={video}
+      source={visit.source}
+      picked={picked && visit.round === 0}
+      onAgain={again}
+    />
+  );
 }
 
-function Session({ video, source, onAgain }: Props & { onAgain: (source: string | null) => void }) {
+interface SessionProps extends Props {
+  /** The person picked `source` from the list on the title's page. */
+  picked: boolean;
+  onAgain: (source: string | null) => void;
+}
+
+function Session({ video, source, picked, onAgain }: SessionProps) {
   const id = titleOf(video);
-  const session = useTitleSession(video, source);
+  const session = useTitleSession(video, source, picked);
   const [info] = useTitle(id);
   const page = info.kind === "ready" ? info.page : null;
   const back = useCallback(() => goBack(titlePath(id)), [id]);
@@ -339,12 +358,17 @@ function Session({ video, source, onAgain }: Props & { onAgain: (source: string 
   listens.current = hears;
 
   const recovering = recovery.kind === "switching";
+  const stalled = recovering && recovery.stalled;
   useEffect(() => {
     const from = live.current;
     if (!recovering || !from) return;
     const stop = new AbortController();
     (async () => {
-      const ended = await attempt({ video: from.started.video, replace: from.started.play.id }, stop.signal, () => {});
+      const ended = await attempt(
+        { video: from.started.video, replace: from.started.play.id, why: stalled ? "stalled" : undefined },
+        stop.signal,
+        () => {},
+      );
       if ("error" in ended) return dispatch({ type: "failed", error: ended.error });
       const { play } = ended.started;
       const media = await readMedia(play.id, play.video.index, stop.signal, () => {}, listens.current);
@@ -362,7 +386,7 @@ function Session({ video, source, onAgain }: Props & { onAgain: (source: string 
       if (!stop.signal.aborted) dispatch({ type: "failed", error: asApiError(thrown) });
     });
     return () => stop.abort();
-  }, [recovering]);
+  }, [recovering, stalled]);
   useEffect(() => {
     if (!moved) return;
     const timer = setTimeout(() => setMoved(false), SWITCHED_MS);
@@ -379,7 +403,12 @@ function Session({ video, source, onAgain }: Props & { onAgain: (source: string 
     let waiting: PlayInfo | null = null;
     (async () => {
       const ended = await attempt(
-        { video: from.started.video, source: to.id, leaving: from.started.play.id },
+        {
+          video: from.started.video,
+          source: to.id,
+          leaving: from.started.play.id,
+          why: before && idsOf(before.started).includes(to.id) ? undefined : "picked",
+        },
         stop.signal,
         () => {},
       );

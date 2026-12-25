@@ -309,6 +309,7 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
         pin: None,
         replace: None,
         leaving: None,
+        why: None,
         player: seed.player,
         plays: seed.plays,
         to: Destination::Plays,

@@ -223,6 +223,14 @@ function subscribe(onChange: () => void): () => void {
   };
 }
 
+/** The address the tab last loaded, rather than went to in the app. */
+const loaded = globalThis.location?.href;
+
+/** Whether the tab was opened or reloaded at `path`. */
+export function openedAt(path: string): boolean {
+  return loaded === new URL(path, location.href).href;
+}
+
 let cached: { href: string; route: Route } | null = null;
 
 function current(): Route {
