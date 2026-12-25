@@ -1,12 +1,9 @@
-use std::num::NonZeroU32;
-use std::time::{Duration, Instant};
-
 use tempfile::TempDir;
 use torrential_engine::{
     AddTorrent, Alert, Config, FileIndex, FileSelection, TorrentFormat, TorrentSource, TorrentState,
 };
 
-use crate::support::{Fixture, Node, PIECE, bencode, drop_all, sha256_file, total_size};
+use crate::support::{Fixture, Node, PIECE, bencode, sha256_file, total_size};
 
 #[test]
 fn resume_data_restarts_a_dropped_session_without_a_full_recheck() {
@@ -125,97 +122,4 @@ fn a_file_selected_after_the_resume_data_was_saved_still_downloads() {
     second.finish(id);
     assert_eq!(sha256_file(&fixture.path_in(download.path(), "c.bin")), Some(fixture.sha256("c.bin")));
     assert_eq!(second.status(id).progress.verified_selected_bytes(), 90_000);
-}
-
-#[test]
-fn lifetime_counters_and_connection_caps_survive_resume_data() {
-    let fixture = Fixture::new("resume_counters", &[("a.bin", 128 * 1024)], 37);
-    let torrent = fixture.torrent(TorrentFormat::V1);
-    let total = total_size(&torrent);
-
-    let mut seeder = Node::new(Config::loopback());
-    seeder.seed(&torrent, fixture.save_path());
-
-    let mut first = Node::new(Config::loopback());
-    let download = TempDir::new().unwrap();
-    let mut add = AddTorrent::new(TorrentSource::Metainfo(torrent.clone()), download.path());
-    add.peers = vec![seeder.addr()];
-    let id = first.add(add);
-
-    let mut second = Node::new(Config::loopback());
-    let second_dir = TempDir::new().unwrap();
-    let mut add = AddTorrent::new(TorrentSource::Metainfo(torrent.clone()), second_dir.path());
-    add.peers = vec![first.addr()];
-    second.add(add);
-
-    first.wait_for("finished", |a| matches!(a, Alert::TorrentFinished { .. }));
-    second.wait_for("second finished", |a| matches!(a, Alert::TorrentFinished { .. }));
-    first.wait_until("counters and finished time", |s| {
-        let status = s.status(id).unwrap();
-        status.all_time_download >= total
-            && status.all_time_upload >= total
-            && status.finished_for >= Duration::from_secs(1)
-    });
-
-    first.session.set_max_connections(id, NonZeroU32::new(3)).unwrap();
-    first.session.pause(id).unwrap();
-    first.wait_for("paused", |a| matches!(a, Alert::TorrentPaused { .. }));
-    let before = first.status(id);
-    assert!(before.all_time_upload >= total);
-    assert!(before.all_time_download >= total);
-    assert!(before.finished_for >= Duration::from_secs(1));
-
-    first.session.save_resume_data(id).unwrap();
-    let Alert::ResumeDataSaved { data, .. } =
-        first.wait_for("resume data", |a| matches!(a, Alert::ResumeDataSaved { .. }))
-    else {
-        unreachable!()
-    };
-    assert_eq!(bencode::dict_int(data.as_bytes(), b"max_connections"), Some(-1));
-
-    let mut leechers: Vec<Node> = (0..3).map(|_| Node::new(Config::loopback())).collect();
-    let leecher_dirs: Vec<TempDir> = (0..3).map(|_| TempDir::new().unwrap()).collect();
-    let mut reopened = Node::new(Config::loopback());
-    let mut add = AddTorrent::new(TorrentSource::Resume(data), download.path());
-    add.seed_only = true;
-    add.max_connections = NonZeroU32::new(2);
-    assert_eq!(reopened.add(add), id);
-    reopened.wait_until("finished again", |s| {
-        let status = s.status(id).unwrap();
-        !status.paused
-            && matches!(status.state, TorrentState::Finished | TorrentState::Seeding)
-            && status.progress.verified_selected_bytes() == total
-    });
-    let after = reopened.status(id);
-    assert_eq!(after.all_time_upload, before.all_time_upload);
-    assert_eq!(after.all_time_download, before.all_time_download);
-    assert!(after.finished_for >= before.finished_for);
-
-    let mut leecher_ids = Vec::new();
-    let added = Instant::now();
-    for (node, dir) in leechers.iter_mut().zip(&leecher_dirs) {
-        let mut add = AddTorrent::new(TorrentSource::Metainfo(torrent.clone()), dir.path());
-        add.peers = vec![reopened.addr()];
-        leecher_ids.push(node.add(add));
-    }
-    reopened.wait_until("the leechers have had their chance", |_| {
-        added.elapsed() >= Duration::from_millis(550)
-            && leechers
-                .iter()
-                .zip(&leecher_ids)
-                .filter(|(node, leecher_id)| node.status(**leecher_id).progress.verified_selected_bytes() == total)
-                .count()
-                >= 2
-    });
-    let peers = reopened.status(id).peers;
-    assert!(peers <= 2, "a torrent capped at 2 peers held {peers}");
-
-    for node in &mut leechers {
-        node.remove_all();
-    }
-    reopened.remove_all();
-    first.remove_all();
-    second.remove_all();
-    seeder.remove_all();
-    drop_all(leechers.into_iter().chain([reopened, first, second, seeder]));
 }

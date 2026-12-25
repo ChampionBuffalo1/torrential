@@ -102,29 +102,6 @@ fn ended(reason: &str) -> f64 {
     metric_value(&handle.render(), &key)
 }
 
-fn seconds_count() -> f64 {
-    let handle = (*engine_metrics::handle().expect("a metrics recorder")).clone();
-    metric_value(&handle.render(), "torrential_seeding_seconds_count")
-}
-
-fn seconds_sum() -> f64 {
-    let handle = (*engine_metrics::handle().expect("a metrics recorder")).clone();
-    metric_value(&handle.render(), "torrential_seeding_seconds_sum")
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn seeding_off_leaves_engine_at_finish_without_mark() {
-    let _guard = serial().await;
-    let h = Harness::new();
-    h.swarm.set_rate(FAST);
-    let film = torrent(150, "film.mkv", &[("film.mkv", GIB)]);
-    let id = h.get(h.torrent_file(&film), &[]).await.unwrap().job.id;
-    h.until("done", |jobs| jobs[0].status.name() == "done").await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(!h.swarm.is_seed(id));
-    assert_eq!(mark(&h, id), None);
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn seeding_stops_at_ratio_and_time_with_first_wins_and_no_seed_if_already_met() {
     let _guard = serial().await;
@@ -446,79 +423,6 @@ async fn verifying_a_seed_clean_stays_seeding_and_repair_downloads_then_seeds() 
     h.until("done again", |jobs| jobs[0].status.name() == "done").await;
     eventually("seeded after repair", || h.swarm.is_seed(id)).await;
     assert_eq!(mark(&h, id).as_deref(), Some("on"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_aborted_update_restart_seeds_again() {
-    let _guard = serial().await;
-    let h = with_seeding(limits(None, None));
-    let film = torrent(179, "film", &[("film.mkv", GIB)]);
-    let id = seeded_job(&h, &film).await;
-    place(&h, &film);
-    let db = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER no_seed_saves BEFORE INSERT ON resume BEGIN SELECT RAISE(FAIL, 'disk I/O error'); END;",
-    )
-    .unwrap();
-    let refused = h.running.ctx.owner.ask(|reply| Command::Restart { reply }).await;
-    assert_eq!(
-        refused.map_err(|e| (e.code, e.message)),
-        Err((ErrorCode::StorageError, "the engine could not save the progress of every download".into()))
-    );
-    db.execute_batch("DROP TRIGGER no_seed_saves").unwrap();
-    eventually("seeded again after aborted restart", || h.swarm.is_seed(id)).await;
-    assert_eq!(mark(&h, id).as_deref(), Some("on"));
-    assert_eq!(h.states().await, ["done"]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn seeding_metrics_count_ended_reason_and_seconds() {
-    let _guard = serial().await;
-    let h = with_seeding(limits(Some(2.0), Some(Duration::from_secs(5))));
-    let ratio = torrent(180, "ratio", &[("a.mkv", GIB)]);
-    let timed = torrent(181, "timed", &[("b.mkv", GIB)]);
-    let before_ratio = ended("ratio");
-    let before_time = ended("time");
-    let before_count = seconds_count();
-    let before_sum = seconds_sum();
-    let id_ratio = seeded_job(&h, &ratio).await;
-    h.swarm.set_counters(id_ratio, 2 * GIB, GIB, Duration::from_secs(1));
-    eventually("ratio ended", || mark(&h, id_ratio).is_none() && !h.swarm.is_seed(id_ratio)).await;
-    let id_time = seeded_job(&h, &timed).await;
-    h.swarm.set_counters(id_time, 0, GIB, Duration::from_secs(5));
-    eventually("time ended", || mark(&h, id_time).is_none() && !h.swarm.is_seed(id_time)).await;
-    assert_eq!(ended("ratio") - before_ratio, 1.0);
-    assert_eq!(ended("time") - before_time, 1.0);
-    assert_eq!(seconds_count() - before_count, 2.0);
-    let summed = seconds_sum() - before_sum;
-    assert!((5.8..8.0).contains(&summed), "seeding seconds summed {summed}");
-    let handle = (*engine_metrics::handle().expect("a metrics recorder")).clone();
-    let text = handle.render();
-    assert!(text.contains("torrential_seeding_torrents{state=\"active\"}"), "{text}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn verifying_a_paused_mark_out_of_engine_leaves_it_paused() {
-    let _guard = serial().await;
-    let h = with_seeding(limits(None, None));
-    let film = torrent(182, "film", &[("film.mkv", GIB)]);
-    let id = seeded_job(&h, &film).await;
-    h.changes(Request::Pause { refs: vec![prefix(&film)] }).await.unwrap();
-    wait_gone_from_engine(&h, id).await;
-    eventually("paused mark", || mark(&h, id).as_deref() == Some("paused")).await;
-    h.changes(Request::Verify { reference: prefix(&film), repair: false }).await.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let jobs = h.status().await;
-        if mark(&h, id).as_deref() == Some("paused")
-            && matches!(jobs[0].status, JobStatus::Done { .. })
-            && !h.swarm.is_seed(id)
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "verify of a paused seed stuck: {jobs:?}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

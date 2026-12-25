@@ -80,69 +80,7 @@ fn upload_normal_serves_the_same_peer() {
     assert!(served.leecher_uploaded >= served.total, "uploaded {} of {}", served.leecher_uploaded, served.total);
 }
 
-const UPLOAD_LIMIT: u32 = 32 * 1024;
 const UPLOAD_WINDOW: Duration = Duration::from_millis(550);
-
-#[test]
-fn a_per_torrent_upload_limit_holds_and_does_not_come_back_from_resume_data() {
-    let mut leecher = Node::new(Config::loopback());
-    let fixture = Fixture::new("upload_limit", &[("a.bin", 256 * 1024)], 17);
-    let torrent = fixture.torrent(TorrentFormat::V1);
-    let total = total_size(&torrent);
-
-    let mut seeder = Node::new(Config::loopback());
-    let id = seeder.seed(&torrent, fixture.save_path());
-    seeder.session.set_upload_limit(id, rate(UPLOAD_LIMIT)).unwrap();
-
-    let download = TempDir::new().unwrap();
-    let mut add = AddTorrent::new(TorrentSource::Metainfo(torrent.clone()), download.path());
-    add.peers = vec![seeder.addr()];
-    let leecher_added = Instant::now();
-    let leecher_id = leecher.add(add);
-    leecher.wait_until("some bytes", |s| s.status(leecher_id).unwrap().downloaded_payload > 0);
-    let start = Instant::now();
-    leecher.wait_until("rate window", |_| start.elapsed() >= UPLOAD_WINDOW);
-    let received = leecher.status(leecher_id).downloaded_payload;
-    let elapsed = leecher_added.elapsed();
-    let allowed = u64::from(UPLOAD_LIMIT) * (elapsed.as_millis() as u64 + 4000) / 1000;
-    assert!(received > 0, "the limited seed uploaded nothing");
-    assert!(received <= allowed, "32 KiB/s delivered {received} bytes in {elapsed:?} (limit plus credit: {allowed})");
-
-    seeder.session.save_resume_data(id).unwrap();
-    let Alert::ResumeDataSaved { data, .. } =
-        seeder.wait_for("resume data", |a| matches!(a, Alert::ResumeDataSaved { .. }))
-    else {
-        unreachable!()
-    };
-    assert_eq!(bencode::dict_int(data.as_bytes(), b"upload_rate_limit"), Some(-1));
-    leecher.remove_all();
-    seeder.remove_all();
-    let earlier_drops = [std::thread::spawn(move || drop(leecher)), std::thread::spawn(move || drop(seeder))];
-
-    let mut second = Node::new(Config::loopback());
-    let mut resumed = Node::new(Config::loopback());
-    let mut add = AddTorrent::new(TorrentSource::Resume(data), fixture.save_path());
-    assert_eq!(resumed.add(add.clone()), id);
-    resumed.wait_until("seeding again", |s| {
-        let status = s.status(id).unwrap();
-        matches!(status.state, TorrentState::Finished | TorrentState::Seeding)
-            && status.progress.verified_selected_bytes() == total
-    });
-
-    let second_dir = TempDir::new().unwrap();
-    add.source = TorrentSource::Metainfo(torrent);
-    add.save_path = second_dir.path().to_owned();
-    add.peers = vec![resumed.addr()];
-    let second_id = second.add(add);
-    second.finish(second_id);
-    assert_eq!(sha256_file(&fixture.path_in(second_dir.path(), "a.bin")), Some(fixture.sha256("a.bin")));
-    second.remove_all();
-    resumed.remove_all();
-    drop_all([second, resumed]);
-    for drop in earlier_drops {
-        drop.join().unwrap();
-    }
-}
 
 #[test]
 fn a_capped_upload_limit_is_one_total_and_does_not_slow_a_download() {

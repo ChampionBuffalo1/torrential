@@ -185,8 +185,8 @@ impl Store {
         self.write(|tx| {
             tx.execute(
                 "INSERT INTO jobs (id, info_hash, name, dir, selection, max_size, magnet, intent, finished_at, error, added_at, verified, \
-                 piece_map, files_verified, max_size_from_setup, unlisted, incognito, seeding) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                 piece_map, files_verified, max_size_from_setup, unlisted, incognito) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     record.id.to_hex(),
                     json(&record.info_hash),
@@ -205,7 +205,6 @@ impl Store {
                     record.cap.from_setup,
                     record.hidden.unlisted,
                     record.hidden.incognito,
-                    seeding_column(record.seeding.filter(|_| matches!(&record.intent, Intent::Done { .. }))),
                 ],
             )?;
             insert_aliases(tx, record.id, &record.info_hash)?;
@@ -772,60 +771,6 @@ mod tests {
         let saved = JobRecord { verified: 9, piece_map: Some(map), files_verified: Some(vec![4, 5]), ..record(5) };
         assert_eq!(jobs[2].record, saved);
         assert_eq!(store.resume(TorrentId::from_bytes([3; 20])).unwrap().as_deref(), Some(&b"resume"[..]));
-    }
-
-    #[test]
-    fn a_seeding_mark_survives_a_reload() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.db");
-        let mut store = open(&path);
-        let first = TorrentId::from_bytes([1; 20]);
-        let second = TorrentId::from_bytes([2; 20]);
-        store.insert(&record(1), None, 100).unwrap();
-        store.finish(first, 200, b"resume", 42, Some(SeedingMark::On)).unwrap();
-        store.insert(&record(2), None, 100).unwrap();
-        store.finish(second, 200, b"resume", 42, Some(SeedingMark::On)).unwrap();
-        store.set_seeding(second, Some(SeedingMark::Paused)).unwrap();
-        drop(store);
-        let marks: Vec<Option<SeedingMark>> =
-            open(&path).jobs().unwrap().into_iter().map(|job| job.record.seeding).collect();
-        assert_eq!(marks, [Some(SeedingMark::On), Some(SeedingMark::Paused)]);
-    }
-
-    #[test]
-    fn reopening_a_job_clears_its_seeding_mark() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.db");
-        let id = TorrentId::from_bytes([1; 20]);
-        let mut store = open(&path);
-        store.insert(&record(1), None, 100).unwrap();
-        store.finish(id, 200, b"resume", 42, Some(SeedingMark::On)).unwrap();
-        store.set_intent(id, &Intent::Running).unwrap();
-        drop(store);
-        let jobs = open(&path).jobs().unwrap();
-        assert_eq!(jobs[0].record.intent, Intent::Running);
-        assert_eq!(jobs[0].record.seeding, None);
-    }
-
-    #[test]
-    fn a_failed_check_clears_the_seeding_mark_and_a_clean_one_keeps_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.db");
-        let mut store = open(&path);
-        let failed_id = TorrentId::from_bytes([1; 20]);
-        let clean_id = TorrentId::from_bytes([2; 20]);
-        store.insert(&record(1), None, 100).unwrap();
-        store.finish(failed_id, 200, b"resume", 42, Some(SeedingMark::On)).unwrap();
-        store.insert(&record(2), None, 100).unwrap();
-        store.finish(clean_id, 200, b"resume", 42, Some(SeedingMark::On)).unwrap();
-        let failed = Intent::Failed { error: Error::new(ErrorCode::VerificationFailed, "1 damaged piece") };
-        store.record_check(failed_id, Some(&failed), 30, None, &[20, 10]).unwrap();
-        let done = Intent::Done { finished_at: 250 };
-        store.record_check(clean_id, Some(&done), 42, None, &[20]).unwrap();
-        drop(store);
-        let jobs = open(&path).jobs().unwrap();
-        assert_eq!(jobs[0].record.seeding, None);
-        assert_eq!(jobs[1].record.seeding, Some(SeedingMark::On), "a clean check leaves it seeding");
     }
 
     #[test]

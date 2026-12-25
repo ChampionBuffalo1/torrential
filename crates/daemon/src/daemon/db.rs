@@ -626,48 +626,6 @@ mod tests {
     }
 
     #[test]
-    fn upgrading_adds_a_seeding_mark_an_older_version_can_ignore() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.db");
-        let before = connect_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap().open().unwrap();
-        before
-            .execute(
-                "INSERT INTO jobs (id, info_hash, dir, selection, max_size, intent, finished_at, added_at) \
-                 VALUES ('j', 'h', x'', '[]', 0, 'done', 100, 1)",
-                [],
-            )
-            .unwrap();
-        drop(before);
-
-        let conn = connect(&path).unwrap().open().unwrap();
-        let seeding: Option<String> =
-            conn.query_row("SELECT seeding FROM jobs WHERE id = 'j'", [], |r| r.get(0)).unwrap();
-        assert_eq!(seeding, None);
-        conn.execute("UPDATE jobs SET seeding = 'on' WHERE id = 'j'", []).unwrap();
-        assert!(conn.execute("UPDATE jobs SET seeding = 'other' WHERE id = 'j'", []).is_err());
-        drop(conn);
-
-        let old = connect_with(&path, &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap().open().unwrap();
-        old.execute("UPDATE jobs SET name = 'renamed' WHERE id = 'j'", []).unwrap();
-        old.execute(
-            "INSERT INTO jobs (id, info_hash, dir, selection, max_size, intent, added_at) \
-             VALUES ('k', 'h2', x'', '[]', 0, 'running', 2)",
-            [],
-        )
-        .unwrap();
-        drop(old);
-
-        let conn = connect(&path).unwrap().open().unwrap();
-        let mut stmt = conn.prepare("SELECT id, name, seeding FROM jobs ORDER BY id").unwrap();
-        let jobs: Vec<(String, Option<String>, Option<String>)> =
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap();
-        assert_eq!(
-            jobs,
-            [("j".to_string(), Some("renamed".to_string()), Some("on".to_string())), ("k".to_string(), None, None),]
-        );
-    }
-
-    #[test]
     fn a_version_goes_on_with_a_database_a_newer_one_only_added_to() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");

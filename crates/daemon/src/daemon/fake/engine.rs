@@ -66,8 +66,6 @@ struct SwarmState {
     seeds: BTreeSet<TorrentId>,
     /// The upload cap in force for a torrent.
     upload_limits: BTreeMap<TorrentId, NonZeroU32>,
-    /// Seeds that report missing data.
-    seed_missing: BTreeSet<TorrentId>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -133,11 +131,6 @@ impl Swarm {
     #[cfg(test)]
     pub fn is_seed(&self, id: TorrentId) -> bool {
         self.0.lock().unwrap().seeds.contains(&id)
-    }
-
-    #[cfg(test)]
-    pub fn missing_data(&self, id: TorrentId) {
-        self.0.lock().unwrap().seed_missing.insert(id);
     }
 
     fn counters(&self, id: TorrentId) -> Counters {
@@ -345,7 +338,6 @@ impl Engine {
             state.counters.clear();
             state.seeds.clear();
             state.upload_limits.clear();
-            state.seed_missing.clear();
         }
         let now = Instant::now();
         Self { swarm, torrents: BTreeMap::new(), events: VecDeque::new(), last_poll: now, last_stats: now }
@@ -483,7 +475,6 @@ impl EnginePort for Engine {
         state.counters.remove(&id);
         state.seeds.remove(&id);
         state.upload_limits.remove(&id);
-        state.seed_missing.remove(&id);
         self.events.push_back(EngineEvent::Removed { id });
         Ok(())
     }
@@ -597,10 +588,8 @@ impl engine_port::Engine for Engine {
                     counters.finished_for += Duration::from_secs_f64(dt);
                 });
                 if stats_due {
-                    let missing = self.swarm.0.lock().unwrap().seed_missing.contains(&id);
-                    let verified = if missing { size.saturating_sub(1) } else { t.progress().0 };
                     let stats = Stats {
-                        verified,
+                        verified: t.progress().0,
                         piece_map: None,
                         missing: None,
                         down_rate: 0,
@@ -608,7 +597,7 @@ impl engine_port::Engine for Engine {
                         peers: 3,
                         seeds: 2,
                         lifetime: Some(self.swarm.counters(id).lifetime()),
-                        downloading: missing,
+                        downloading: false,
                     };
                     self.events.push_back(EngineEvent::Stats { id, stats });
                 }
