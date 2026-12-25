@@ -2861,17 +2861,22 @@ async fn this_mac_ranks_for_its_own_panel_and_its_browser_for_what_it_decodes_wh
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn another_device_ranks_for_the_screen_it_reports_and_config_yaml_only_for_this_mac() {
-    let tv = Preferences { screen: Some(Screen::Tv4k), playback: Some(Playback::H264), ..Preferences::default() };
-    let (h, _) = titles::night_with(Outside { display: Some(PANEL), preferences: tv, ..Outside::default() });
+async fn another_device_ranks_for_its_own_screen_under_the_config_limit_and_this_mac_for_its_config() {
+    let laptop = Preferences { screen: Some(Screen::Laptop), playback: Some(Playback::H264), ..Preferences::default() };
+    let (h, _) = titles::night_with(Outside { display: Some(PANEL), preferences: laptop, ..Outside::default() });
     let phone = On::device(&h).await;
     let listing = format!("/api/title/sources?video=tt0063350&{PHONE}");
     let on_phone = (json!({ "value": "720p", "source": "viewer" }), json!({ "value": "hevc", "source": "viewer" }));
     assert_eq!(listed_for(&h, &phone, &listing).await, on_phone);
     assert_eq!(
         listed_for(&h, &On::Mac, &listing).await,
-        (json!({ "value": "2160p", "source": "override" }), json!({ "value": "hevc", "source": "viewer" })),
+        (json!({ "value": "1080p", "source": "override" }), json!({ "value": "hevc", "source": "viewer" })),
         "the same numbers from this Mac rank for the screen in config.yaml"
+    );
+    let tv = "/api/title/sources?video=tt0063350&width=3840&height=2160&scale=1&playback=hevc-hdr";
+    assert_eq!(
+        listed_for(&h, &phone, tv).await,
+        (json!({ "value": "1080p", "source": "override" }), json!({ "value": "hevc-hdr", "source": "viewer" }))
     );
     let viewer = json!({ "width": 1170, "height": 2532, "scale": 3, "playback": "hevc" });
     play_on(&h, &phone, json!({ "video": "tt0063350", "viewer": viewer })).await;
@@ -3007,7 +3012,7 @@ async fn indexer(releases: &[(&fake::TorrentFile, u64, u32)]) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_phone_and_a_tv_on_the_home_network_each_get_the_copy_for_their_screen() {
+async fn a_phone_and_a_tv_on_the_home_network_respect_the_configured_limit_and_a_download_here_stays_first() {
     let uhd = torrent(0xc1, "Night of the Living Dead 1968 2160p UHD BluRay x265 HDR", &[("Night.mp4", MIB)]);
     let hd = torrent(0xc2, "Night of the Living Dead 1968 1080p BluRay x264", &[("Night.mp4", MIB)]);
     let sd = torrent(0xc3, "Night Of The Living Dead 1968 720p BRRip x264", &[("Night.mp4", MIB)]);
@@ -3032,7 +3037,9 @@ async fn a_phone_and_a_tv_on_the_home_network_each_get_the_copy_for_their_screen
         Preferences { screen: Some(Screen::Phone), playback: Some(Playback::H264), max_size: None, language: None };
     let outside = Outside { preferences: phone_screen, search: Some(search), ..Outside::default() };
     let h = Harness::with_outside(fake::Search::default(), outside);
+    h.swarm.set_rate(100 * GIB);
     h.play_for(&uhd, &[0], Some("tt0063350")).await.unwrap();
+    h.until("the 4K copy is here", |jobs| jobs[0].status.name() == "done").await;
     let (phone, tv) = (On::device(&h).await, On::device(&h).await);
 
     async fn listed(h: &Harness, on: &On, viewer: &str) -> Vec<String> {
@@ -3050,8 +3057,8 @@ async fn a_phone_and_a_tv_on_the_home_network_each_get_the_copy_for_their_screen
     );
     assert_eq!(
         listed(&h, &tv, "width=3840&height=2160&scale=1&playback=hevc-hdr").await,
-        [uhd.name.as_str(), &hd.name, &sd.name],
-        "phone and h264 in config.yaml are for this Mac"
+        [uhd.name.as_str(), &sd.name, &hd.name],
+        "the TV is held to the 720p limit, though the 4K copy here costs no download"
     );
 
     let _cast = h.running.ctx.gate.grant(uhd.info_hash.id(), 0, "Night.mp4").unwrap();

@@ -1,8 +1,8 @@
 //! The `preferences` block of `config.yaml`, which `torrential setup` writes. Each field
 //! overrides what torrential detects about the machine, for someone who watches on another
-//! screen or player. An absent field leaves the detected value. `screen` and `playback` rank
-//! only for this machine: a browser plays what it decodes, and another device's browser
-//! ranks for its own screen.
+//! screen or player. An absent field leaves the detected value. `screen` caps the resolution
+//! every player aims for, while a device with a smaller screen still aims for its own, and
+//! `playback` ranks only for this machine: a browser plays what it decodes.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,18 @@ pub struct Preferences {
 impl Preferences {
     pub fn is_empty(&self) -> bool {
         *self == Preferences::default()
+    }
+
+    /// The highest resolution this preference allows, when a screen is set.
+    pub fn limit(&self) -> Option<Resolution> {
+        self.screen.map(Screen::target)
+    }
+
+    pub fn over_limit(&self, resolution: Option<Resolution>) -> bool {
+        match (resolution, self.limit()) {
+            (Some(resolution), Some(limit)) => (resolution as u8) > (limit as u8),
+            _ => false,
+        }
     }
 }
 

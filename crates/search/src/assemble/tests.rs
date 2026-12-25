@@ -1343,6 +1343,19 @@ fn a_browser_plays_an_mp4_before_an_ogg_with_the_same_picture() {
 }
 
 #[test]
+fn a_screen_limit_ranks_a_1080p_source_before_a_better_seeded_4k_one() {
+    let uhd = "Night of the Living Dead (1968) 2160p BRRip x265 -YTS";
+    let hd = "Night of the Living Dead (1968) 1080p BRRip x264 -YTS";
+    let runs =
+        [fresh(&knaben(), vec![video(0x93, uhd, Some(500), 10_000_000_000), video(0x94, hd, Some(4), 4_000_000_000)])];
+    let limited = Profile {
+        preferences: Preferences { screen: Some(Screen::Laptop), ..Preferences::default() },
+        ..watching_on(3840, 2160, 1.0)
+    };
+    assert_eq!(played(&night(Namesakes::Leading, 1968), limited, &runs), [hd, uhd]);
+}
+
+#[test]
 fn a_phone_plays_720p_first_a_4k_tv_2160p_and_this_mac_its_1080p() {
     let uhd = "Night of the Living Dead (1968) 2160p BRRip 5.1 10Bit x265 -YTS";
     let hd = "Night of the Living Dead (1968) 1080p BRRip x264 -YTS";
@@ -1517,10 +1530,10 @@ fn a_plainly_named_release_plays_before_an_alternate_version() {
         played(&night(Namesakes::Leading, 1968), screen, &runs),
         [
             "Night of the Living Dead (1968)",
-            "Night of the Living Dead (1968) [colorised, 4k, 60FPS]",
             "Night Of The Living Dead (1968) Colorized",
             "Night Of The Living Dead 1968 Svengoolie",
             "Night Of The Living Dead (1968) Synthwave Horror Cut",
+            "Night of the Living Dead (1968) [colorised, 4k, 60FPS]",
             flesh,
         ]
     );

@@ -141,9 +141,11 @@ pub async fn sources(conn: &mut Connection<'_>, request: &Request, asker: &Asker
     };
     match asked {
         Ok((query, video, jobs, plays, user, whole)) => {
-            let (player, ffmpeg) = (query.profile.player, ctx.media.ffmpeg.converts());
+            let (player, ffmpeg, preferences) =
+                (query.profile.player, ctx.media.ffmpeg.converts(), query.profile.preferences);
             let line = |releases| {
-                let viewing = titles::Viewing { player, ffmpeg, user: Some(&user), whole: &whole, late: false };
+                let viewing =
+                    titles::Viewing { player, ffmpeg, user: Some(&user), whole: &whole, late: false, preferences };
                 let mut line = ctx.titles.line(&jobs, &video, releases, viewing);
                 line.retain(|release| plays.is_none_or(|plays| plays.decodes(release.quality())));
                 line

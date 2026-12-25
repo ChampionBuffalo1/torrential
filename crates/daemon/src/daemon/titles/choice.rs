@@ -39,13 +39,20 @@ pub struct Season {
 
 impl Season {
     /// What it goes by on the screen of `user`'s `player`. A source that would have to be converted
-    /// for it is not forced on anyone but the person who picked it so.
-    pub fn on(self, player: Player, user: Option<&UserId>) -> Self {
+    /// for it is not forced on anyone but the person who picked it so. An unpicked source above
+    /// the configured screen does not set the season's quality.
+    pub fn on(mut self, player: Player, user: Option<&UserId>, preferences: Preferences) -> Self {
+        let picked = self.picked;
         let plays = |source: &Source| player.plays(Quality::parse(&source.name));
-        if self.chosen.as_ref().is_none_or(plays) || (user.is_some() && self.converts_for.as_ref() == user) {
+        let fits = |source: &Source| !preferences.over_limit(Quality::parse(&source.name).resolution);
+        let within = |source: &Source| picked || fits(source);
+        if self.chosen.as_ref().is_none_or(|source| plays(source) && within(source))
+            || (user.is_some() && self.converts_for.as_ref() == user)
+        {
+            self.last = self.last.filter(within);
             return self;
         }
-        Self { last: self.last.filter(plays), ..Self::default() }
+        Self { last: self.last.filter(|source| plays(source) && fits(source)), ..Self::default() }
     }
 
     /// The quality it should play in, when that is known.
@@ -172,6 +179,7 @@ fn group(name: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use torrential_core::{Playback, Screen};
 
     fn source(name: &str) -> Source {
         let job = TorrentId::from_bytes([1; 20]);
@@ -211,17 +219,37 @@ mod tests {
 
     #[test]
     fn a_pick_a_screen_cannot_decode_counts_only_for_the_person_who_picked_it_so() {
-        use torrential_core::Playback;
         let (ada, bo) = (UserId::from("ada"), UserId::from("bo"));
         let h264 = Player::Browser { playback: Playback::H264, measured: None, decoders: None };
         let hevc = picked("Harbor.Lights.S01.2160p.WEB.x265");
-        assert_eq!(hevc.clone().on(h264, Some(&ada)), Season::default());
-        assert_eq!(hevc.clone().on(Player::External, Some(&ada)), hevc);
+        assert_eq!(hevc.clone().on(h264, Some(&ada), Preferences::default()), Season::default());
+        assert_eq!(hevc.clone().on(Player::External, Some(&ada), Preferences::default()), hevc);
         let converts = Season { converts_for: Some(ada.clone()), ..hevc };
-        assert_eq!(converts.clone().on(h264, Some(&ada)), converts);
-        assert_eq!(converts.on(h264, Some(&bo)), Season::default());
+        assert_eq!(converts.clone().on(h264, Some(&ada), Preferences::default()), converts);
+        assert_eq!(converts.on(h264, Some(&bo), Preferences::default()), Season::default());
         let plain = picked("Harbor.Lights.S01.1080p.WEB.x264");
-        assert_eq!(plain.clone().on(h264, None), plain);
+        assert_eq!(plain.clone().on(h264, None, Preferences::default()), plain);
+    }
+
+    #[test]
+    fn a_season_narrowed_to_a_limit_keeps_a_picked_source_but_drops_an_unpicked_one_above_it() {
+        let preferences = Preferences { screen: Some(Screen::Laptop), ..Preferences::default() };
+        let started = Season {
+            chosen: Some(source("Harbor.Lights.S01.2160p.WEB.x265")),
+            last: Some(source("Harbor.Lights.S01.2160p.WEB.x265")),
+            ..Season::default()
+        };
+        assert_eq!(started.clone().on(Player::External, None, preferences), Season::default());
+        let picked = Season { picked: true, ..started.clone() };
+        assert_eq!(picked.clone().on(Player::External, None, preferences), picked);
+        let h264 = Player::Browser { playback: Playback::H264, measured: None, decoders: None };
+        assert_eq!(picked.on(h264, None, preferences), Season::default());
+        let within = Season {
+            chosen: Some(source("Harbor.Lights.S01.1080p.WEB.x264")),
+            last: Some(source("Harbor.Lights.S01.1080p.WEB.x264")),
+            ..Season::default()
+        };
+        assert_eq!(within.clone().on(Player::External, None, preferences), within);
     }
 
     #[test]

@@ -215,7 +215,7 @@ cast:
 | `plays.prefetch_next` | `90%` | Starts downloading a show's next episode once this much of the current one has played, from `1%` to `99%`. Only its first seconds and its end come, so the next episode starts at once; the rest downloads as it plays. `off` waits until the next episode is played, apart from a season pack you already hold. Default: `off`. |
 | `plays.up_next_before` | `90s` | How long before an episode ends the Up next card shows, or from the credits when they start earlier. Default: `60s`. |
 | `plays.idle_after` | `2m` | How long a play keeps downloading after no one is streaming it. It pauses then, and resumes when someone plays it again. Default: `10m`. |
-| `preferences.screen` | `tv-4k` | The resolution search aims for: `phone` (720p), `laptop` (1080p), `tv` (1080p) or `tv-4k` (2160p). Default: this machine's largest display. |
+| `preferences.screen` | `tv-4k` | The highest quality that plays by default: `phone` (720p), `laptop` (1080p), `tv` (1080p) or `tv-4k` (2160p). A smaller screen gets less, and picking a source in More sources overrides it. Default: this machine's largest display. |
 | `preferences.playback` | `hevc-hdr` | The video formats your player handles: `hevc-hdr`, `hevc` or `h264`. Use `h264` for a player that can't play HEVC. Default: HEVC, plus HDR if the display supports it. |
 | `preferences.max_size` | `8GB` | Leaves out sources larger than this. Default: `none`, no limit. |
 | `player` | `mpv` | The player the terminal UI plays in: `iina`, `mpv`, `vlc`, or an absolute path to a program, which gets the video's URL as its last argument. Default: the first one installed. |

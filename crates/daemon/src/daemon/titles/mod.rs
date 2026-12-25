@@ -25,7 +25,7 @@ use torrential_core::{
     Category, EpisodeInfo, Error, ErrorCode, HexPrefix, Job, Kind, Language, Next, Player, Plays, Preferences, Profile,
     Quality, Release, ReleaseId, SearchQuery, Spoken, TitleDetails, TitleId, TorrentId, VideoRef,
 };
-use torrential_search::rank::{here_tier, picked_tier, unfit_tier};
+use torrential_search::rank::{here_tier, over_limit_tier, picked_tier, unfit_tier};
 
 use super::accounts::UserId;
 use super::ctx::Ctx;
@@ -76,6 +76,7 @@ pub struct Viewing<'a> {
     pub whole: &'a HashSet<ReleaseId>,
     /// The person has waited long enough, so the quality no longer counts.
     pub late: bool,
+    pub preferences: Preferences,
 }
 
 /// Every deadline of a title play, how many sources it tries, and the home lists' deadline.
@@ -180,10 +181,10 @@ impl Titles {
         jobs: &[Job],
         video: &VideoRef,
         ranked: Vec<Release>,
-        Viewing { player, ffmpeg, user, whole, late }: Viewing,
+        Viewing { player, ffmpeg, user, whole, late, preferences }: Viewing,
     ) -> Vec<Release> {
         let now = torrential_core::time::now();
-        let season = self.season(video).on(player, user);
+        let season = self.season(video).on(player, user, preferences);
         let quality = season.quality().filter(|_| !late);
         let own = self.own(user, video, jobs);
         let reuses = |release: &Release| player.reuses(Quality::parse(&release.name), ffmpeg);
@@ -205,7 +206,8 @@ impl Titles {
                 let mismatch = contents.get(&(id, video.clone())).cloned().flatten();
                 let failed = self.health.why(id, video, now);
                 let whole = whole.contains(&id);
-                let reused = here.contains(&id) && reuses(&release);
+                let here = here.contains(&id);
+                let reused = here && reuses(&release);
                 let decodes = player.plays(Quality::parse(&release.name));
                 let kin = match season.kin(&release) {
                     // The season has a source this player does not decode only when this person picked it.
@@ -215,6 +217,11 @@ impl Titles {
                 let away = |of_season: bool| {
                     quality.filter(|_| of_season).map_or(0, |quality| distance(quality, &release.name))
                 };
+                let partial_over_limit = here
+                    && !whole
+                    && !season.picked
+                    && own != Some(id)
+                    && preferences.over_limit(Quality::parse(&release.name).resolution);
                 let order = Order {
                     last_resort: match &failed {
                         Some(why) if !health::slow(why) => 2,
@@ -224,14 +231,17 @@ impl Titles {
                     },
                     differs: mismatch.is_some() && own != Some(id) && kin > 1,
                     not_own: own != Some(id),
-                    tier: match (reused, here.contains(&id)) {
-                        _ if season.picked && kin == 0 => 0,
-                        // It has yet to come here, and then costs a conversion.
-                        (true, _) if !decodes && !whole => unfit_tier(release.tier),
-                        (true, _) => here_tier(release.tier),
-                        (false, true) => u16::MAX,
-                        (false, false) if season.picked => picked_tier(release.tier),
-                        (false, false) => release.tier,
+                    tier: {
+                        let tier = match (reused, here) {
+                            _ if season.picked && kin == 0 => 0,
+                            // It has yet to come here, and then costs a conversion.
+                            (true, _) if !decodes && !whole => unfit_tier(release.tier),
+                            (true, _) => here_tier(release.tier),
+                            (false, true) => u16::MAX,
+                            (false, false) if season.picked => picked_tier(release.tier),
+                            (false, false) => release.tier,
+                        };
+                        if partial_over_limit { over_limit_tier(tier) } else { tier }
                     },
                     picked: away(season.picked),
                     not_whole: !whole,
@@ -492,7 +502,7 @@ pub(super) async fn sources(ctx: &Ctx, video: VideoRef, user: Option<&UserId>) -
     }
     let demoted: Vec<Release> = result.releases.iter().filter(|r| r.demoted.is_some()).cloned().collect();
     let whole = attempt::whole(ctx, Plays::BROWSER, &title, &jobs).await;
-    let viewing = Viewing { player: Player::External, ffmpeg, user, whole: &whole, late: false };
+    let viewing = Viewing { player: Player::External, ffmpeg, user, whole: &whole, late: false, preferences };
     result.releases = ctx.titles.line(&jobs, &title.video, result.releases, viewing);
     // Listed after the line even when ranked below its top, so the list says why each went last.
     for release in demoted {
@@ -602,7 +612,14 @@ mod tests {
     }
 
     fn here_with(whole: &HashSet<ReleaseId>) -> Viewing<'_> {
-        Viewing { player: Player::External, ffmpeg: false, user: None, whole, late: false }
+        Viewing {
+            player: Player::External,
+            ffmpeg: false,
+            user: None,
+            whole,
+            late: false,
+            preferences: Preferences::default(),
+        }
     }
 
     fn job(n: u8, title: Option<TitleLink>) -> Job {
