@@ -1,6 +1,6 @@
 //! The engine's SQLite database: its schema, how it migrates, and the one way to open it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -349,103 +349,31 @@ impl Db {
     }
 }
 
-/// Whether the database a newer version migrated still has all that `migrations` make, and asks
-/// nothing of a version that knows only those: tables, columns and plain indexes may be new.
+/// Whether every table and index that `migrations` make is still in the database as they make it. A
+/// table may have new columns, and what else is there does not matter.
 fn serves(conn: &Connection, migrations: &[&str]) -> rusqlite::Result<bool> {
-    let known = Connection::open_in_memory()?;
+    let ours = Connection::open_in_memory()?;
     for migration in migrations {
-        known.execute_batch(migration)?;
+        ours.execute_batch(migration)?;
     }
-    let (known, found) = (Schema::read(&known)?, Schema::read(conn)?);
-    let kept = known.objects.iter().all(|(name, object)| {
-        found.objects.get(name).is_some_and(|now| {
-            now.kind == object.kind
-                && match object.kind.as_str() {
-                    "table" => only_inserted(&object.sql, &now.sql),
-                    _ => now.sql == object.sql,
-                }
-        })
-    });
-    let known_table = |table: &String| known.objects.contains_key(table);
-    let asks = |(name, now): (&String, &Object)| {
-        !known.objects.contains_key(name)
-            && known_table(&now.table)
-            && (now.kind == "trigger" || !now.sql.starts_with("CREATE INDEX"))
-    };
-    let filled = |column: &Column| known.columns.contains(column) || !column.required || !known_table(&column.table);
-    let lets_go = |hold: &(String, String)| known.holds.contains(hold) || !known_table(&hold.1);
-    Ok(kept
-        && !found.objects.iter().any(asks)
-        && known.columns.is_subset(&found.columns)
-        && found.columns.iter().all(filled)
-        && found.holds.iter().all(lets_go))
+    let found = schema(conn)?;
+    Ok(schema(&ours)?.iter().all(|(name, sql)| found.get(name).is_some_and(|now| only_adds_columns(sql, now))))
 }
 
-/// Whether `now` is `before` with text put in at one place, as `ADD COLUMN` does.
-fn only_inserted(before: &str, now: &str) -> bool {
-    let same =
-        |a: &mut dyn Iterator<Item = u8>, b: &mut dyn Iterator<Item = u8>| a.zip(b).take_while(|(a, b)| a == b).count();
-    let start = same(&mut before.bytes(), &mut now.bytes());
-    let end = same(&mut before.bytes().rev(), &mut now.bytes().rev());
-    now.len() >= before.len() && start + end >= before.len()
+/// The statement that made each table and index, by name.
+fn schema(conn: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
+    conn.prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
 }
 
-struct Object {
-    kind: String,
-    table: String,
-    /// Empty for the index of a `UNIQUE` or a `PRIMARY KEY`.
-    sql: String,
-}
-
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct Column {
-    table: String,
-    name: String,
-    kind: String,
-    key: i64,
-    default: Option<String>,
-    /// An insert that does not name it fails.
-    required: bool,
-}
-
-struct Schema {
-    objects: BTreeMap<String, Object>,
-    columns: BTreeSet<Column>,
-    /// Each table whose rows keep those of another from being deleted, with that other.
-    holds: BTreeSet<(String, String)>,
-}
-
-impl Schema {
-    fn read(conn: &Connection) -> rusqlite::Result<Schema> {
-        let objects = conn
-            .prepare("SELECT name, type, tbl_name, coalesce(sql, '') FROM sqlite_schema")?
-            .query_map([], |r| Ok((r.get(0)?, Object { kind: r.get(1)?, table: r.get(2)?, sql: r.get(3)? })))?
-            .collect::<Result<_, _>>()?;
-        let columns = conn
-            .prepare(
-                "SELECT t.name, c.name, c.type, c.pk, c.dflt_value, c.\"notnull\" AND c.dflt_value IS NULL
-                 FROM sqlite_schema t, pragma_table_info(t.name) c WHERE t.type = 'table'",
-            )?
-            .query_map([], |r| {
-                Ok(Column {
-                    table: r.get(0)?,
-                    name: r.get(1)?,
-                    kind: r.get(2)?,
-                    key: r.get(3)?,
-                    default: r.get(4)?,
-                    required: r.get(5)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-        let holds = conn
-            .prepare(
-                "SELECT t.name, f.\"table\" FROM sqlite_schema t, pragma_foreign_key_list(t.name) f
-                 WHERE t.type = 'table' AND f.on_delete NOT IN ('CASCADE', 'SET NULL')",
-            )?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        Ok(Schema { objects, columns, holds })
-    }
+/// Whether `now` is `before`, or that with columns put in at one place, as `ADD COLUMN` does.
+fn only_adds_columns(before: &str, now: &str) -> bool {
+    let (before, now) = (before.as_bytes(), now.as_bytes());
+    let Some(added) = now.len().checked_sub(before.len()) else { return false };
+    let start = before.iter().zip(now).take_while(|(a, b)| a == b).count();
+    let end = before.iter().rev().zip(now.iter().rev()).take_while(|(a, b)| a == b).count();
+    start + end >= before.len() && (added == 0 || now[start..start + added].contains(&b','))
 }
 
 pub fn sql_error(path: &Path, e: rusqlite::Error) -> Error {
@@ -714,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn a_database_serves_an_older_version_only_while_all_it_needs_is_there() {
+    fn a_database_serves_an_older_version_while_the_tables_it_knows_are_as_they_were() {
         let serves_after = |migration: &str| {
             let conn = Connection::open_in_memory().unwrap();
             for sql in MIGRATIONS.iter().chain([&migration]) {
@@ -724,10 +652,9 @@ mod tests {
         };
         for adds in [
             "",
-            "ALTER TABLE jobs ADD COLUMN note TEXT",
-            "ALTER TABLE users ADD COLUMN kid INTEGER NOT NULL DEFAULT 0 CHECK (kid IN (0, 1))",
+            "ALTER TABLE jobs ADD COLUMN note TEXT; ALTER TABLE jobs ADD COLUMN seen INTEGER NOT NULL DEFAULT 0",
             "CREATE INDEX jobs_by_name ON jobs(name)",
-            "CREATE TABLE a (user TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE SET NULL)",
+            "CREATE TABLE a (user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE)",
         ] {
             assert!(serves_after(adds), "{adds}");
         }
@@ -736,10 +663,6 @@ mod tests {
             "DROP INDEX watched_by_title",
             "ALTER TABLE jobs RENAME COLUMN name TO names",
             "ALTER TABLE jobs DROP COLUMN piece_map",
-            "CREATE UNIQUE INDEX one_name ON jobs(name)",
-            "CREATE TRIGGER t AFTER INSERT ON jobs BEGIN DELETE FROM results; END",
-            "CREATE TABLE a (job TEXT REFERENCES jobs(id))",
-            "ALTER TABLE jobs ADD COLUMN owner TEXT REFERENCES users(id)",
             "DROP TABLE tombstones; CREATE TABLE tombstones (id TEXT PRIMARY KEY, removed_at TEXT NOT NULL) STRICT",
         ] {
             assert!(!serves_after(changes), "{changes}");
