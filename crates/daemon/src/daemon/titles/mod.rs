@@ -32,10 +32,8 @@ use super::shelf::{SeasonSource, Shelf};
 use crate::log::log;
 use catalog_port::CatalogPort;
 
-/// How long a release whose files will not do stays at the back of a video's line.
+/// How long a release that did not play a video stays at the back of its line.
 const FAILED_FOR: Duration = Duration::from_secs(6 * 60 * 60);
-/// How long one whose peers were slow does, since they may be back any minute.
-const SLOW_FOR: Duration = Duration::from_secs(10 * 60);
 /// Plays in a row a season's source fails before another takes over.
 const MISSES: u32 = 2;
 /// Ranked releases a play looks at. The rest rarely play better than these.
@@ -231,7 +229,7 @@ impl Titles {
         let here: BTreeSet<TorrentId> = jobs.iter().map(|job| job.id).collect();
         let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
         let failed_lately =
-            |id: &ReleaseId| failed.get(&(*id, video.clone())).filter(|(at, why)| at.elapsed() < sits_out(why));
+            |id: &ReleaseId| failed.get(&(*id, video.clone())).filter(|(at, _)| at.elapsed() < FAILED_FOR);
         let reuses = |release: &Release| player.reuses(Quality::parse(&release.name), ffmpeg);
         let contents = self.contents.lock().unwrap_or_else(PoisonError::into_inner);
         let reused =
@@ -437,10 +435,6 @@ type Failed = HashMap<(ReleaseId, VideoRef), (Instant, Skip)>;
 /// Whether a source failed for its peers, not for what it holds.
 fn slow(why: &Skip) -> bool {
     matches!(why, Skip::NoFileList { .. } | Skip::NoData { .. } | Skip::Stalled)
-}
-
-fn sits_out(why: &Skip) -> Duration {
-    if slow(why) { SLOW_FOR } else { FAILED_FOR }
 }
 
 fn dead(failed: &Failed, releases: &[ReleaseId]) -> bool {
