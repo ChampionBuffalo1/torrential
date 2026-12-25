@@ -235,8 +235,8 @@ impl Harness {
 
     /// Watches a few seconds of `video` from `t`, as the web app says it.
     async fn watch(&self, video: &str, t: &fake::TorrentFile) {
-        self.watch_at(video, t, 10.0).await;
-        self.watch_at(video, t, 14.0).await;
+        self.watch_at(video, t, 1.0).await;
+        self.watch_at(video, t, 4.0).await;
     }
 
     async fn watch_at(&self, video: &str, t: &fake::TorrentFile, position: f64) {
