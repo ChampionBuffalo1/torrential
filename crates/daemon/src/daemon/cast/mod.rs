@@ -58,7 +58,7 @@ const POLL: Duration = Duration::from_secs(1);
 /// How often a cast asks the TV its volume, in polls.
 const VOLUME_EVERY: u32 = 5;
 /// How long a TV may take to start playing once it has the URL. The first bytes are in by then.
-const START_WITHIN: Duration = Duration::from_secs(90);
+const START_WITHIN: Duration = Duration::from_secs(45);
 /// A TV that answers nothing for this long has gone.
 const LOST_AFTER: Duration = Duration::from_secs(15);
 /// A TV that answers but does not say what it does for this long has stopped playing the cast.
@@ -1407,6 +1407,7 @@ async fn pick(
         pin,
         replace: None,
         leaving: None,
+        why: None,
         player: player(&tv.tv),
         plays: Plays::tv(&tv.tv),
         to: Destination::Plays,

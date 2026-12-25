@@ -71,6 +71,14 @@ export function useJob(id: string | null): Job | null {
   return useSyncExternalStore(subscribe, () => find(id));
 }
 
+/** What `useJob` gives, outside of a render. Only news while a component reads jobs. */
+export const jobNow = find;
+
+/** Whether a download is here, or some of it comes in. */
+export function sending({ state, progress }: Job): boolean {
+  return state === "done" || state === "checking" || progress.down_rate > 0;
+}
+
 /** What each state of a download is called on a page. */
 export const STATE_WORDS: Record<JobState, string> = {
   queued: "Queued",

@@ -59,6 +59,10 @@ pub struct Release {
     /// Why it ranks after every other release. Only in a title's sources.
     #[serde(default)]
     pub demoted: Option<Demoted>,
+    /// How it ranks on what matters more than its quality, such as its language and whether it
+    /// fits the screen. Lower plays first. Only inside the engine.
+    #[serde(skip)]
+    pub tier: u16,
 }
 
 /// Why a release of a title ranks last, as its catalog shows it.
@@ -182,6 +186,7 @@ impl Serialize for Release {
             live,
             mismatch,
             demoted,
+            tier: _,
         } = self;
         ReleaseWire {
             id,
@@ -384,6 +389,7 @@ mod tests {
             live: None,
             mismatch: None,
             demoted: None,
+            tier: 0,
         }
     }
 

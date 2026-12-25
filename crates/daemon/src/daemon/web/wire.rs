@@ -27,6 +27,7 @@ use crate::daemon::accounts::Role;
 use crate::daemon::downloads::{PIECE_RUNS, Served};
 use crate::daemon::media::thumbnail;
 use crate::daemon::media::tracks::{Audio, Chapter, Media, Subtitle, Video};
+use crate::daemon::titles::attempt::Why;
 use crate::daemon::titles::play_log::FailedWhy;
 use crate::daemon::titles::prefetch::{NextState, UpNext};
 use crate::ffmpeg::fetch::Readiness;
@@ -57,6 +58,7 @@ fn declarations(cfg: &Config) -> Vec<String> {
         FfmpegLine::decl(cfg),
         Found::decl(cfg),
         Measured::decl(cfg),
+        Why::decl(cfg),
         Play::decl(cfg),
         PlayingLine::decl(cfg),
         Position::decl(cfg),

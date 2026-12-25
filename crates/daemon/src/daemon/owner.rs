@@ -147,6 +147,8 @@ pub struct PlayCommand {
     pub finish: Finish,
     /// As `GetCommand::hidden`.
     pub hidden: Hidden,
+    /// It starts beside another source and may never play, so no other play leaves to make room for it.
+    pub spare: bool,
 }
 
 /// A title play's test of one source.
@@ -258,6 +260,8 @@ struct Parked {
 
 struct MetadataWaiter {
     id: TorrentId,
+    /// Asks peers for the file list, when no download does.
+    magnet: Option<String>,
     deadline: Instant,
     reply: Reply<FilesInfo>,
 }
@@ -803,7 +807,7 @@ impl Owner {
     /// `get` as a person runs it, which makes a download under test theirs.
     fn get_by_hand(&mut self, get: GetCommand) -> Result<GetReply, Error> {
         let dry_run = get.dry_run;
-        let reply = self.get(get, None, Home::Folder)?;
+        let reply = self.get(get, None, Home::Folder, false)?;
         if !dry_run {
             self.adopt(&[reply.job.id]);
             self.keep_play(reply.job.id)?;
@@ -820,7 +824,8 @@ impl Owner {
     }
 
     /// `title` links a download this creates to the title it is for, and `home` says where its files live.
-    fn get(&mut self, get: GetCommand, title: Option<Linked>, home: Home) -> Result<GetReply, Error> {
+    /// `spare` is as [`PlayCommand::spare`].
+    fn get(&mut self, get: GetCommand, title: Option<Linked>, home: Home, spare: bool) -> Result<GetReply, Error> {
         let GetCommand { source, dir, files, max_size, setup_max_size, dry_run, hidden } = get;
         if !files.is_empty() {
             crate::selection::compile(&files)?;
@@ -878,6 +883,10 @@ impl Owner {
                 }
                 _ => (plan.space, Vec::new()),
             };
+            if spare && !leaving.is_empty() {
+                metrics::plays_refusal(PlaysRefusalReason::Spare);
+                return Err(Error::new(ErrorCode::DiskFull, "there is no room for a second source beside the first"));
+            }
             admission::check_disk(
                 self.reclaimable(space, &leaving),
                 plan.needed(0),
@@ -1082,7 +1091,7 @@ impl Owner {
     }
 
     fn play(&mut self, play: PlayCommand) -> Result<(Job, Arc<Metainfo>), Error> {
-        let PlayCommand { source, to, files, setup_max_size, title, finish, hidden } = play;
+        let PlayCommand { source, to, files, setup_max_size, title, finish, hidden, spare } = play;
         let id = match &source {
             Source::Download(id) if self.jobs.contains_key(id) => *id,
             Source::Download(id) => return Err(no_download(&id.to_hex())),
@@ -1133,6 +1142,7 @@ impl Owner {
         // A finished download is paused in the engine, so a prefetch can only fetch from it by
         // selecting the file, as a new download does.
         let selects = absent || done || !prefetch;
+        let chosen = job.filter(|_| selects && !selected).map(|job| job.record.selection.clone());
         for &i in &files {
             let pattern = globset::escape(&torrential_core::text::sanitize(&metainfo.files[i as usize].path));
             if !wanted[i as usize] && !patterns.contains(&pattern) && selects {
@@ -1158,7 +1168,7 @@ impl Owner {
             dry_run: false,
             hidden,
         };
-        let id = match free.and_then(|()| self.get(get, made, home)) {
+        let id = match free.and_then(|()| self.get(get, made, home, spare)) {
             Ok(reply) => reply.job.id,
             Err(error) => {
                 self.unmade(dir.as_deref(), home);
@@ -1166,6 +1176,10 @@ impl Owner {
             }
         };
         let watched_elsewhere = self.playing(id);
+        // From here on, whatever fails, the play's giving up puts the download back.
+        if let Some(play) = &title {
+            self.holds.test(id, play.hold, before, chosen, prefetch);
+        }
         self.pressed_play(id, finish)?;
         match (&title, &self.jobs[&id].record.title) {
             // A download played by hand is being watched, so no title play puts it back.
@@ -1179,10 +1193,11 @@ impl Owner {
         }
         let job = &self.jobs[&id];
         if matches!(job.record.intent, Intent::Paused | Intent::Failed { .. }) {
+            // Else a prefetch of a play idle for long is paused again at once.
+            if prefetch {
+                self.watched_now(id);
+            }
             self.resume(Some(&[id]))?;
-        }
-        if let Some(play) = title {
-            self.holds.test(id, play.hold, before);
         }
         if !prefetch {
             self.prefetching.remove(&id);
@@ -1232,6 +1247,11 @@ impl Owner {
     /// stays owed, and is tried again when the engine lets go of the download, at the next
     /// release, and when the engine stops.
     fn put_back(&mut self, id: TorrentId) {
+        if let Some(chosen) = self.holds.take_chosen(id)
+            && let Err(error) = self.unselect(id, chosen)
+        {
+            log(&format!("{id} goes on with a file that did not play: {}", error.message));
+        }
         let owed = |owner: &Self| owner.holds.owed(id, owner.jobs.get(&id), |job| owner.on_disk(job));
         match owed(self) {
             None | Some(PutBack::Nothing | PutBack::Wait) => {}
@@ -1246,6 +1266,23 @@ impl Owner {
         if matches!(owed(self), Some(PutBack::Nothing)) {
             self.holds.end(id);
         }
+    }
+
+    /// Selects what `id` had `chosen` before a play that came to nothing added a file to it. A
+    /// download that finished meanwhile keeps the file.
+    fn unselect(&mut self, id: TorrentId, chosen: Selection) -> Result<(), Error> {
+        let Some(job) = self.jobs.get(&id).filter(|job| !matches!(job.record.intent, Intent::Done { .. })) else {
+            return Ok(());
+        };
+        self.store.set_selection(id, &chosen)?;
+        let in_engine = job.observed.in_engine();
+        let job = self.jobs.get_mut(&id).expect("found above");
+        job.record.selection = chosen;
+        if in_engine && let Some(wanted) = job.wanted() {
+            self.engine.send(id, move |e| e.select(id, &wanted));
+        }
+        self.publish(id);
+        Ok(())
     }
 
     /// What `job` has on disk: bytes the engine verified, or anything at all where the download
@@ -1304,19 +1341,8 @@ impl Owner {
                         }
                         Ok(None) => {}
                     }
-                    if !self.probes.contains(&id) && !self.draining.contains(&id) {
-                        self.probes.insert(id);
-                        let probe = AddTorrent {
-                            id,
-                            source: AddSource::Magnet(magnet.uri),
-                            save_path: self.config.probe_dir.clone(),
-                            wanted: None,
-                            resume_data: None,
-                            paused: false,
-                        };
-                        self.add(probe, None);
-                    }
-                    self.metadata_waiters.push(MetadataWaiter { id, deadline, reply });
+                    self.metadata_waiters.push(MetadataWaiter { id, magnet: Some(magnet.uri), deadline, reply });
+                    self.probe(id);
                     return;
                 }
             },
@@ -1325,8 +1351,32 @@ impl Owner {
             Some(info) => {
                 let _ = reply.send(Ok(info));
             }
-            None => self.metadata_waiters.push(MetadataWaiter { id, deadline, reply }),
+            None => self.metadata_waiters.push(MetadataWaiter { id, magnet: None, deadline, reply }),
         }
+    }
+
+    /// Asks peers for the file list of `id` if someone waits for it and nothing asks yet. While the
+    /// engine still removes the torrent, this waits for [`EngineEvent::Removed`].
+    fn probe(&mut self, id: TorrentId) {
+        if self.stopping.is_some()
+            || self.jobs.contains_key(&id)
+            || self.probes.contains(&id)
+            || self.draining.contains(&id)
+        {
+            return;
+        }
+        let magnet = self.metadata_waiters.iter().filter(|w| w.id == id).find_map(|w| w.magnet.clone());
+        let Some(magnet) = magnet else { return };
+        self.probes.insert(id);
+        let probe = AddTorrent {
+            id,
+            source: AddSource::Magnet(magnet),
+            save_path: self.config.probe_dir.clone(),
+            wanted: None,
+            resume_data: None,
+            paused: false,
+        };
+        self.add(probe, None);
     }
 
     fn job_files(&self, id: TorrentId) -> Option<FilesInfo> {
@@ -1648,6 +1698,7 @@ impl Owner {
                 self.leave();
                 self.put_back(id);
                 self.finish_deletions();
+                self.probe(id);
             }
         }
         self.finish_stop_if_done();

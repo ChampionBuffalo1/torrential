@@ -390,6 +390,7 @@ pub(super) async fn play(ctx: &Ctx, request: PlayRequest) -> Result<PlayReply, E
         title: None,
         finish: Finish::Stream,
         hidden: Hidden::default(),
+        spare: false,
     };
     let (job, metainfo) = ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await?;
     let streams = streams(ctx, job.id, &metainfo, files);
@@ -593,7 +594,8 @@ pub(super) async fn start_unwatched(ctx: &Ctx, target: Target, hidden: Hidden) -
 async fn start_play(ctx: &Ctx, source: Source, files: Vec<u32>, hidden: Hidden) -> Result<Job, Error> {
     let setup_max_size = (ctx.preferences)().max_size;
     let to = Destination::Plays;
-    let play = PlayCommand { source, to, files, setup_max_size, title: None, finish: Finish::Stream, hidden };
+    let play =
+        PlayCommand { source, to, files, setup_max_size, title: None, finish: Finish::Stream, hidden, spare: false };
     let (job, _) = ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await?;
     Ok(job)
 }

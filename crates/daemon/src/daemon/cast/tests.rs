@@ -150,11 +150,11 @@ fn a_cast_gives_up_on_a_tv_that_stops_answering_fails_every_poll_or_never_plays(
     assert_eq!(why(&faulting, 60).as_deref(), Some("LG TV stopped saying what it plays"), "a fault is an answer");
 
     let mut loading = Contact::new(start);
-    (loading.answered, loading.said) = (after(89), after(89));
-    assert_eq!(why(&loading, 89), None);
-    assert_eq!(why(&loading, 90).as_deref(), Some("LG TV took the video but did not start playing it"));
+    (loading.answered, loading.said) = (after(44), after(44));
+    assert_eq!(why(&loading, 44), None);
+    assert_eq!(why(&loading, 45).as_deref(), Some("LG TV took the video but did not start playing it"));
     loading.played = true;
-    assert_eq!(why(&loading, 90), None);
+    assert_eq!(why(&loading, 45), None);
 }
 
 #[test]

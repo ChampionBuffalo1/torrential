@@ -1934,6 +1934,7 @@ async fn a_title_play_whose_download_goes_before_its_video_is_served_fails_with_
         pin: None,
         replace: None,
         leaving: None,
+        why: None,
         player: Player::External,
         plays: torrential_core::Plays::BROWSER,
         to: Destination::Plays,
@@ -2942,7 +2943,7 @@ async fn a_download_here_plays_first_only_where_the_browser_decodes_it_or_ffmpeg
     *h.outside.tools.lock().unwrap() = Tools { ffmpeg: Some(std::path::PathBuf::from("/bin/sh")), ffprobe: None };
     assert_eq!(first_tried(&h, &phone, &phone_screen).await, remux.name, "ffmpeg without ffprobe converts nothing");
     StandIns::install(&h, FILM, "");
-    assert_eq!(first_tried(&h, &phone, &phone_screen).await, hdr.name, "ffmpeg converts it for the phone");
+    assert_eq!(first_tried(&h, &phone, &phone_screen).await, remux.name, "one that needs no converting comes first");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2955,6 +2956,7 @@ async fn a_download_here_plays_first_where_the_ffmpeg_that_converts_it_can_still
     for h in [&fetches, &off] {
         h.swarm.publish(hdr.clone());
         h.play_for(&hdr, &[0], Some("tt0063350")).await.unwrap();
+        h.until("it is here", |jobs| jobs[0].status.name() == "done").await;
     }
     assert_eq!(first_tried(&fetches, &On::Mac, &h264).await, hdr.name, "fetching ffmpeg costs less than a download");
     assert_eq!(first_tried(&off, &On::Mac, &h264).await, night[2].name, "config.yaml turns fetching off");
@@ -3255,4 +3257,66 @@ async fn a_play_says_which_language_to_hear_the_chosen_one_before_the_films_own(
     assert_eq!(hears(Preferences::default()).await, json!(["en"]));
     let hindi = Preferences { language: Language::of("Hindi"), ..Preferences::default() };
     assert_eq!(hears(hindi).await, json!(["hi", "en"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_picked_by_hand_is_counted_by_its_quality_once_it_plays_and_going_back_is_not() {
+    let metrics = (*crate::daemon::metrics::handle().expect("a metrics recorder")).clone();
+    let counted = || {
+        let prefix = format!("{}{{quality=\"", torrential_core::metrics::SOURCE_CHANGES_TOTAL);
+        let text = metrics.render();
+        let mut counted: Vec<String> =
+            text.lines().filter_map(|line| line.strip_prefix(&prefix)).map(|line| line.replace("\"}", "")).collect();
+        counted.sort();
+        counted
+    };
+    let (h, night) = titles::night_with(Outside { timing: titles::PATIENT, ..Outside::default() });
+    h.swarm.publish(night[0].clone());
+    h.swarm.withhold(night[2].info_hash.id(), 0);
+    h.swarm.set_rate(10 * MIB);
+    let (hd, full_hd) = (night[0].info_hash.id().to_hex(), night[2].info_hash.id().to_hex());
+    let watch = |release: String| {
+        let h = &h;
+        async move {
+            for position in [600.0, 610.0] {
+                let place =
+                    json!({ "video": "tt0063350", "position": position, "duration": 5760.0, "release": release });
+                assert_eq!(post(h, "/api/watched", place).await.0, 200);
+            }
+        }
+    };
+
+    play_on(&h, &On::Mac, json!({ "video": "tt0063350", "source": hd })).await;
+    watch(hd.clone()).await;
+    assert_eq!(counted(), [""; 0], "a link names it");
+    let switch = json!({ "video": "tt0063350", "source": full_hd, "leaving": hd, "why": "picked" });
+    play_on(&h, &On::Mac, switch).await;
+    watch(hd.clone()).await;
+    assert_eq!(counted(), [""; 0], "the source before still plays");
+    watch(full_hd.clone()).await;
+    assert_eq!(counted(), ["higher 1"]);
+    play_on(&h, &On::Mac, json!({ "video": "tt0063350", "source": hd, "leaving": full_hd })).await;
+    watch(hd.clone()).await;
+    assert_eq!(counted(), ["higher 1"], "going back");
+    play_on(&h, &On::Mac, json!({ "video": "tt0063350", "source": full_hd, "why": "picked" })).await;
+    watch(full_hd).await;
+    assert_eq!(counted(), ["higher 1", "unknown 1"], "picked with none before it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_of_a_lower_resolution_takes_over_from_a_source_that_froze_unless_its_download_failed() {
+    let (h, night) = titles::night_with(Outside::default());
+    h.swarm.withhold(night[2].info_hash.id(), 0);
+    h.swarm.set_rate(100 * MIB);
+    let (froze, other) = (night[2].info_hash.id().to_hex(), night[3].info_hash.id().to_hex());
+    play_on(&h, &On::Mac, json!({ "video": "tt0063350", "source": froze })).await;
+
+    let stalled = json!({ "video": "tt0063350", "replace": froze, "why": "stalled" });
+    let headers = ["Content-Type: application/json"];
+    let (_, _, body) = fetch_on(&h, &On::Mac, "POST", "/api/title/play", &headers, &stalled.to_string()).await;
+    let end = lines(&body).pop().unwrap();
+    assert_eq!((&end["type"], &end["error"]["code"]), (&json!("failed"), &json!("no_source")), "{end}");
+
+    let failed = play_on(&h, &On::Mac, json!({ "video": "tt0063350", "replace": froze })).await;
+    assert_eq!(failed.last().unwrap()["play"]["id"], json!(other));
 }
