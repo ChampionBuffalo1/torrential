@@ -204,6 +204,11 @@ torrent:
 updates: notify
 cast:
   enabled: false
+# seeding:
+#   enabled: true
+#   ratio: 2
+#   time: 90m
+#   upload_limit: 500KB/s
 ```
 
 ### Every key
@@ -238,6 +243,10 @@ cast:
 | `torrent.first_bytes_wait` | `1m` | How long a play waits for a source's first video bytes once it starts downloading. Default: `30s`. |
 | `torrent.play_wait` | `5m` | How long a play goes on trying sources before it gives up. Default: `3m`. |
 | `torrent.tries` | `8` | How many sources a play tries, best first, before it gives up: 1 to 12. Default: `6`. |
+| `seeding.enabled` | `true` | Uploads pieces to peers, while downloading and after a download finishes. Off by default, and then no piece is ever uploaded. |
+| `seeding.ratio` | `2` | Stops seeding once uploaded bytes reach this many times the downloaded bytes over the download's life, never counting less than the files you selected. With `seeding.time`, stops at the first. With neither, seeds until paused or removed. Default: none. |
+| `seeding.time` | `90m` | Stops seeding after this long. Counts only while really seeding, also with no peers, and not while paused, waiting or with the engine off. A bare number is seconds, so write `90m`. Default: none. |
+| `seeding.upload_limit` | `500KB/s` | One total for all uploads, while downloading and seeding. `KB/s` is bytes and `Mbps` is bits, so `500kb/s` is kilobits, or `62.5 KB/s`. At least `50KB/s`, or `none`. Default: `500KB/s`. |
 | `server` | `true` | `true` makes the engine listen on the network even before any account exists. `install.sh --server` sets this. Default: `false`. |
 | `cast.enabled` | `false` | Turns off TV discovery and every TV-casting flow, including `torrential tv`. Local playback and ffmpeg still work. It does not change `preferences.screen` or the TV-browser layout. Default: `true`. |
 | `public_address` | `https://tv.example.com` | The `http://` or `https://` address, with no path, that people use to reach the server, such as a domain behind Caddy or a tailnet name with a port. Takes a list, such as `[https://tv.example.com, https://watch.example.org]`, for more than one; links name the first. |
@@ -254,9 +263,19 @@ cast:
 | `telemetry.keep` | `90 days` | How long hourly watch time is kept, or `forever`. Default: `400 days`. |
 | `telemetry.incognito` | `none` | `hours` counts incognito watching without the title. `none` doesn't count it at all. Default: `hours`. |
 
-## It never seeds
+## It doesn't seed unless you ask
 
-torrential never uploads a piece, and a download stops as soon as it finishes. It puts lawful sources such as archive.org first among equal matches. Download only what you have the right to.
+With `seeding.enabled` off, torrential never uploads a piece, and a download stops as soon as it finishes. With it on, it uploads while downloading too, and keeps seeding after a download finishes.
+
+At most 5 downloads seed at once; the others wait. While someone is watching, seeds together drop to 64 KiB/s.
+
+Keep `seeding.upload_limit` under about 70% of your uplink; on a 3 Mbps uplink that is `2Mbps`. Under `150KB/s`, downloads may slow. A low limit makes a ratio slow to reach: uploading 16 GB at 500 KB/s takes about 9 hours, so set `seeding.time` as well.
+
+Peers can see your address and that you share the file. With a VPN, set `torrent.interface`. An open `torrent.port` helps others reach you.
+
+A change needs an engine restart. Downloads that finished before seeding was turned on don't seed. The files must stay where they are: a moved file ends seeding, and a missing folder, such as an unplugged drive, waits. On Windows, pause first to move or delete the files. `torrential pause <id>` and `torrential resume <id>` work on a seeding download, which still reads as done.
+
+torrential puts lawful sources such as archive.org first among equal matches. Download only what you have the right to.
 
 ## License
 
