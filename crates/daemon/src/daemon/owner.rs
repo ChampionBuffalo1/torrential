@@ -902,6 +902,7 @@ impl Owner {
             title,
             home,
             hidden,
+            seeding: None,
         };
         if dry_run {
             let job = JobEntry::new(record, metainfo, Observed::Absent).view(None);
@@ -1864,7 +1865,7 @@ impl Owner {
         let finishing = job.observed == Observed::InEngine(Phase::Finishing { writes_stopped: true });
         if finishing && job.selected_size() == Some(verified) {
             let finished_at = now();
-            if let Err(error) = self.store.finish(id, finished_at, &data, verified) {
+            if let Err(error) = self.store.finish(id, finished_at, &data, verified, None) {
                 if let Some(stopping) = &mut self.stopping {
                     stopping.unsaved = true;
                 }

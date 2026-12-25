@@ -21,6 +21,12 @@ pub enum Intent {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeedingMark {
+    On,
+    Paused,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Observed {
     Absent,
     InEngine(Phase),
@@ -86,6 +92,7 @@ pub struct JobRecord {
     pub title: Option<Linked>,
     pub home: Home,
     pub hidden: Hidden,
+    pub seeding: Option<SeedingMark>,
 }
 
 /// What the web app keeps a download from.
@@ -374,6 +381,7 @@ mod tests {
             title: None,
             home: Home::Folder,
             hidden: Hidden::default(),
+            seeding: None,
         };
         JobEntry::new(record, None, observed)
     }
