@@ -139,14 +139,20 @@ export async function attempt(
 
 /** Plays a film or an episode by title and reads its video. */
 export function useTitleSession(video: string, source: string | null): TitleSession {
+  const begin = async (
+    request: Parameters<typeof attempt>[0],
+    signal: AbortSignal,
+    report: (progress: Attempt) => void,
+  ) => {
+    const ended = await attempt(request, signal, report);
+    if ("error" in ended) return { error: ended.error, progress: { ...ended.attempt, passed: ended.tried } };
+    return { started: ended.started, progress: ended.attempt };
+  };
   return useVideoSession<Attempt, Started>(
     beginning(video),
-    async (signal, report) => {
-      const ended = await attempt({ video, source: source ?? undefined }, signal, report);
-      if ("error" in ended) return { error: ended.error, progress: { ...ended.attempt, passed: ended.tried } };
-      return { started: ended.started, progress: ended.attempt };
-    },
+    (signal, report) => begin({ video, source: source ?? undefined }, signal, report),
     [video, source],
     (started) => started.hears,
+    (started, signal, report) => begin({ video: started.video, replace: started.play.id }, signal, report),
   );
 }

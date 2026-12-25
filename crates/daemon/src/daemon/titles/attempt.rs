@@ -35,7 +35,7 @@ use super::super::owner::{
 use super::super::search_port::{CheckPriority, CheckState, CheckStates, Progress};
 use super::super::shelf::SeasonSource;
 use super::prefetch::{self, Seed};
-use super::{Chosen, Resolved, contents};
+use super::{BLOCKED, Chosen, Resolved, Titles, contents};
 use crate::log::log;
 
 /// Sources whose file lists are asked for at once, so a play starts with the first that answers
@@ -46,9 +46,13 @@ pub const RACED: usize = 3;
 const ANSWER_WITHIN: Duration = Duration::from_millis(100);
 /// How often a trial looks for the first bytes of its video.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
-/// How many times as long as a silent source one that sends data gets for its first piece, which
+/// The percent of a silent source's wait that one that sends data gets for its first piece, which
 /// a season pack may make 16 MiB large.
-const ARRIVING: u32 = 2;
+const ARRIVING_PERCENT: u32 = 150;
+/// The share of the rate the video plays at under which a source counts as silent: it would stall.
+const TOO_THIN: u64 = 2;
+/// The share of a silent source's wait after which one that has stopped sending counts as silent.
+const STOPPED: u32 = 6;
 /// How long a title's search runs before a strong swarm from any index may go first. The quick
 /// indexes have answered by then, and a lawful catalog among them would lead.
 const STRONG_AFTER: Duration = Duration::from_millis(2500);
@@ -348,7 +352,6 @@ async fn walk_started(
         ask,
         title: &title,
         here: &here,
-        whole: &whole,
         end,
         beside,
         tried: Vec::new(),
@@ -371,15 +374,20 @@ async fn walk_started(
         .collect();
     let ffmpeg = ask.plays.remux && ctx.media.ffmpeg.converts();
     let held = ctx.titles.line(&healthy, &title.video, Vec::new(), ask.player, ffmpeg, ask.user.as_ref());
-    let reused = |r: &Release| ask.player.reuses(Quality::parse(&r.name), ffmpeg);
-    if let Some(release) = held.into_iter().find(|r| {
-        r.failed.is_none()
-            && (ask.pin.is_some() || whole.contains(&r.id) || !ctx.titles.dead(&[r.id]))
-            && ask.may_try(r, |id: &LocatorId| resolved_torrent(ctx, id))
-            && reused(r)
-    }) && let Some(outcome) = walk.try_source(release, 1, &mut report).await
-    {
-        return outcome;
+    let held: Vec<Release> = held
+        .into_iter()
+        .filter(|r| {
+            r.failed.is_none()
+                && (ask.pin.is_some() || whole.contains(&r.id) || ctx.titles.strikes(&[r.id]) == 0)
+                && ask.may_try(r, |id: &LocatorId| resolved_torrent(ctx, id))
+                && ask.player.reuses(Quality::parse(&r.name), ffmpeg)
+        })
+        .collect();
+    let of = held.len() as u32;
+    for release in held {
+        if let Some(outcome) = walk.try_source(release, of, &mut report).await {
+            return outcome;
+        }
     }
     if ask.held_only {
         let error = failure(&title.name(), &walk.tried, ask.pin.is_some(), ask.replace.is_some());
@@ -414,7 +422,7 @@ async fn walk_started(
         let line = ctx.titles.line(&jobs, &title.video, search.releases.clone(), ask.player, ffmpeg, ask.user.as_ref());
         let may_try = |release: &Release| ask.may_try(release, |id: &LocatorId| resolved_torrent(ctx, id));
         let blocked =
-            |release: &Release| ask.pin.is_none() && !whole.contains(&release.id) && ctx.titles.blocked(release.id);
+            |r: &Release| ask.pin.is_none() && !whole.contains(&r.id) && ctx.titles.strikes(&[r.id]) >= BLOCKED;
         let line = unblocked(line, search.sources_answered() || search.over(), may_try, blocked);
         next_up(line, tried, ctx.titles.timing.tries, may_try)
     };
@@ -634,8 +642,6 @@ struct Walk<'a, 'm> {
     title: &'a Resolved,
     /// The downloads on this machine.
     here: &'a BTreeSet<TorrentId>,
-    /// Those of them that have all of the video, though their peers were lately too slow.
-    whole: &'a HashSet<ReleaseId>,
     end: TokioInstant,
     /// For a prefetch, the download and file of the play on screen.
     beside: Option<(TorrentId, u32)>,
@@ -746,6 +752,16 @@ impl Walk<'_, '_> {
         self.ask.leaving.map_or(Chosen::Not, Chosen::Back)
     }
 
+    /// `release`, and the torrent it is when only a link to it was found: once that downloads it is
+    /// listed as the torrent.
+    fn known_as(&self, release: ReleaseId) -> Vec<ReleaseId> {
+        let torrent = match &release {
+            ReleaseId::Torrent(_) => None,
+            ReleaseId::Locator(link) => resolved_torrent(self.ctx, link).map(ReleaseId::Torrent),
+        };
+        [release].into_iter().chain(torrent).collect()
+    }
+
     /// Tries `release` as the next of `of` sources, and answers how the play ended once it is over:
     /// it plays, or the engine is going away. A source that does not play joins `tried`.
     async fn try_source(
@@ -769,8 +785,21 @@ impl Walk<'_, '_> {
         report(AttemptEvent::Trying { rank: self.tried.len() as u32 + 1, of, release: release.clone() });
         let asked = *self.asked.entry(release.id).or_insert_with(TokioInstant::now);
         let mut trial = Trial { owner: &ctx.owner, hold: None };
-        match trial.run(self, &release, asked, report).await {
-            Ok((job, file)) => {
+        let searching = !self.searched && !self.ask.held_only;
+        let others = self.ask.pin.is_none() && (searching || of as usize > self.tried.len() + 1);
+        // No one waits for a prefetch.
+        let mut left = self.beside.is_none().then(|| Left {
+            titles: &ctx.titles,
+            release: self.known_as(release.id),
+            video: self.title.video.clone(),
+            since: TokioInstant::now(),
+        });
+        let tested = trial.run(self, &release, asked, others, report).await;
+        if let Some(left) = &mut left {
+            left.release.clear();
+        }
+        match tested {
+            Ok((job, file, arrived)) => {
                 let id = job.id;
                 let user = self.ask.user.as_ref();
                 let prefetch = self.beside.is_some();
@@ -785,9 +814,8 @@ impl Walk<'_, '_> {
                     return Some(ended(report, Outcome::Failed { error, tried: std::mem::take(&mut self.tried) }));
                 }
                 metrics::title_play_attempt(AttemptResult::Played, AttemptReason::None);
-                let whole = self.whole.contains(&ReleaseId::Torrent(id));
-                ctx.titles.plays(release.id, &self.title.video, whole);
-                ctx.titles.plays(ReleaseId::Torrent(id), &self.title.video, whole);
+                ctx.titles.plays(release.id, &self.title.video, arrived);
+                ctx.titles.plays(ReleaseId::Torrent(id), &self.title.video, arrived);
                 if self.ask.hidden.incognito.is_none() {
                     log(&format!("{} plays from {}", self.title.name(), sanitize(&release.name)));
                 }
@@ -829,7 +857,7 @@ impl Walk<'_, '_> {
                             Err(_) => self.here.clone(),
                         };
                     let by = self.chosen(release.id, id);
-                    ctx.titles.settle(&video, played, by, &here, |source| {
+                    ctx.titles.settle(&video, played, by, &here, arrived, |source| {
                         self.ask.replace == Some(source.job)
                             || self.tried.iter().any(|t| {
                                 (t.release == source.release || t.release == ReleaseId::Torrent(source.job))
@@ -864,7 +892,9 @@ impl Walk<'_, '_> {
                 if self.ask.hidden.incognito.is_none() {
                     log(&format!("{} does not play from {}: {reason}", self.title.name(), sanitize(&release.name)));
                 }
-                ctx.titles.failed(release.id, &self.title.video, reason.clone());
+                for id in self.known_as(release.id) {
+                    ctx.titles.failed(id, &self.title.video, reason.clone());
+                }
                 ctx.search.forget_live(release.id);
                 report(AttemptEvent::Skipped { release: release.id, reason: reason.clone() });
                 self.tried.push(Tried { release: release.id, reason });
@@ -1015,13 +1045,33 @@ fn unblocked(
     if answered && !open.iter().any(may_try) { blocked } else { open }
 }
 
+/// Notes that a source was too slow when the person leaves after waiting on it for long, so they do
+/// not wait for it again. Once the trial is over its `release` is empty.
+struct Left<'a> {
+    titles: &'a Titles,
+    release: Vec<ReleaseId>,
+    video: VideoRef,
+    since: TokioInstant,
+}
+
+impl Drop for Left<'_> {
+    fn drop(&mut self) {
+        let waited = self.since.elapsed();
+        if waited >= self.titles.timing.silent {
+            for id in &self.release {
+                self.titles.failed(*id, &self.video, Skip::NoData { waited_s: seconds(waited) });
+            }
+        }
+    }
+}
+
 /// The downloads of `jobs` whose peers were lately too slow, but that have all of the video of
 /// `title` already.
 async fn whole(ctx: &Ctx, ask: &PlayTitle, title: &Resolved, jobs: &[Job]) -> HashSet<ReleaseId> {
     let number = title.video.episode.and_then(|episode| absolute(&title.details, episode));
     let mut whole = HashSet::new();
     for id in jobs.iter().map(|job| job.id) {
-        if !ctx.titles.dead(&[ReleaseId::Torrent(id)]) {
+        if ctx.titles.strikes(&[ReleaseId::Torrent(id)]) == 0 {
             continue;
         }
         let cached = ctx.owner.ask(|reply| Command::Cached { id, reply }).await;
@@ -1048,15 +1098,17 @@ struct Trial<'a> {
 }
 
 impl Trial<'_> {
-    /// Checks `release` step by step for `walk` and answers the download and the file that play.
-    /// Its file list has been on its way since `asked`.
+    /// Checks `release` step by step for `walk` and answers the download and the file that play, and
+    /// whether any of the file arrived meanwhile. Its file list has been on its way since `asked`.
+    /// With `others` to try, it gets less time to send something.
     async fn run(
         &mut self,
         walk: &mut Walk<'_, '_>,
         release: &Release,
         asked: TokioInstant,
+        others: bool,
         report: &mut (impl FnMut(AttemptEvent) + Send),
-    ) -> Result<(Job, u32), Box<Skip>> {
+    ) -> Result<(Job, u32, bool), Box<Skip>> {
         let (ctx, ask, title, end) = (walk.ctx, walk.ask, walk.title, walk.end);
         let timing = ctx.titles.timing;
         report(AttemptEvent::Check { check: Check::FileList });
@@ -1090,7 +1142,7 @@ impl Trial<'_> {
                 && let Ok(mut jobs) = ctx.owner.ask(|reply| Command::Status { refs: vec![id.to_hex()], reply }).await
                 && !jobs.is_empty()
             {
-                return Ok((jobs.remove(0), playable.video));
+                return Ok((jobs.remove(0), playable.video, false));
             }
         }
         // ffmpeg comes while the download starts, when the screen cannot read this file itself.
@@ -1109,6 +1161,9 @@ impl Trial<'_> {
             (Destination::Plays, None) => Finish::Stream,
             (Destination::Folder(_), None) => Finish::Keep,
         };
+        // The bytes of the video that were here before. A piece it shares with the episode beside it
+        // may be, and says nothing of its peers now.
+        let mut before = (!matches!(source, Source::Download(_))).then_some(0);
         let play = PlayCommand {
             source,
             to: ask.to.clone(),
@@ -1133,8 +1188,11 @@ impl Trial<'_> {
         report(AttemptEvent::Check { check: Check::FirstBytes });
         let begun = TokioInstant::now();
         let left = if head.is_some() { Duration::MAX } else { end.saturating_duration_since(begun) };
-        let quiet = timing.first_bytes.min(left);
-        let most = (timing.first_bytes * ARRIVING).min(left);
+        let quiet = if others && head.is_none() { timing.silent } else { timing.first_bytes };
+        let quiet = quiet.min(timing.first_bytes).min(left);
+        let most = (timing.first_bytes * ARRIVING_PERCENT / 100).max(quiet).min(left);
+        let enough = prefetch::rate(size, title.details.runtime_min) / TOO_THIN;
+        let start = prefetch::head_bytes(size, title.details.runtime_min);
         let (mut unheld, mut silent, mut looked) = (Duration::ZERO, Duration::ZERO, begun);
         let mut look = tokio::time::interval(LOOK_EVERY);
         loop {
@@ -1154,19 +1212,26 @@ impl Trial<'_> {
                 }
                 Err(error) => return Err(Skip::Failed { error }.into()),
             };
-            if now.progress.down_rate > 0 {
+            if now.progress.down_rate > enough {
                 silent = Duration::ZERO;
             }
-            let within = if silent < quiet { most } else { unheld };
-            let bytes = ctx
+            let within = if silent < quiet / STOPPED { most } else { quiet };
+            let file = playable.video;
+            let here = ctx
                 .engine
-                .ask(move |e| e.file_progress(id))
+                .ask(move |engine| Ok((engine.file_progress(id)?, engine.written(id, file, 0, start, 1)?)))
                 .await
                 .ok()
-                .and_then(|f| f.get(playable.video as usize).copied());
-            if let Some(outcome) = first_bytes(&now.status, bytes.unwrap_or(0), unheld, within) {
+                .filter(|_| now.status != JobStatus::Checking);
+            let (mut arrived, mut starts) = (before == Some(0), false);
+            if let Some((files, head)) = here {
+                let bytes = files.get(file as usize).copied().unwrap_or(0);
+                arrived = bytes > *before.get_or_insert(bytes);
+                starts = arrived || bytes >= size || head.iter().all(|slice| slice.is_complete());
+            }
+            if let Some(outcome) = first_bytes(&now.status, starts, unheld, within) {
                 walk.metrics.record_phase(Phase::FirstPiece, begun.elapsed());
-                return outcome.map(|()| (now, playable.video)).map_err(Box::new);
+                return outcome.map(|()| (now, file, arrived)).map_err(Box::new);
             }
         }
     }
@@ -1286,12 +1351,12 @@ fn video_of(
     }
 }
 
-/// Whether a download under test has started: the video has bytes, or the download is done. A
+/// Whether a download under test has started: the video `starts`, or the download is done. A
 /// download that fails, or that gets nothing `within` its start, will not do.
-fn first_bytes(status: &JobStatus, video_bytes: u64, waited: Duration, within: Duration) -> Option<Result<(), Skip>> {
+fn first_bytes(status: &JobStatus, starts: bool, waited: Duration, within: Duration) -> Option<Result<(), Skip>> {
     match status {
         JobStatus::Done { .. } => Some(Ok(())),
-        _ if video_bytes > 0 => Some(Ok(())),
+        _ if starts => Some(Ok(())),
         JobStatus::Error { error } => Some(Err(Skip::Failed { error: error.clone() })),
         _ if waited >= within => Some(Err(Skip::NoData { waited_s: seconds(waited) })),
         _ => None,
@@ -1525,15 +1590,15 @@ mod tests {
         let error = Error::new(ErrorCode::StorageError, "cannot write");
         let downloading = JobStatus::Downloading;
         let table = [
-            (JobStatus::Done { finished_at: 1 }, 0, 0, Some(Ok(()))),
-            (downloading.clone(), 1, 0, Some(Ok(()))),
-            (downloading.clone(), 0, 29, None),
-            (JobStatus::Metadata, 0, 29, None),
-            (downloading.clone(), 0, 30, Some(Err(Skip::NoData { waited_s: 30 }))),
-            (JobStatus::Error { error: error.clone() }, 0, 1, Some(Err(Skip::Failed { error }))),
+            (JobStatus::Done { finished_at: 1 }, false, 0, Some(Ok(()))),
+            (downloading.clone(), true, 0, Some(Ok(()))),
+            (downloading.clone(), false, 29, None),
+            (JobStatus::Metadata, false, 29, None),
+            (downloading.clone(), false, 30, Some(Err(Skip::NoData { waited_s: 30 }))),
+            (JobStatus::Error { error: error.clone() }, false, 1, Some(Err(Skip::Failed { error }))),
         ];
-        for (status, bytes, waited, expected) in table {
-            assert_eq!(first_bytes(&status, bytes, Duration::from_secs(waited), within), expected, "{status:?}");
+        for (status, starts, waited, expected) in table {
+            assert_eq!(first_bytes(&status, starts, Duration::from_secs(waited), within), expected, "{status:?}");
         }
     }
 

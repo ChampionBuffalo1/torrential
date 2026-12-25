@@ -226,6 +226,11 @@ pub fn head_bytes(size: u64, runtime_min: Option<u32>) -> u64 {
     share.max(HEAD_FLOOR).min(size)
 }
 
+/// The bytes a second a file of `size` plays at on average.
+pub fn rate(size: u64, runtime_min: Option<u32>) -> u64 {
+    size / (u64::from(runtime_min.filter(|min| *min > 0).unwrap_or(RUNTIME_MIN)) * 60)
+}
+
 /// Asks the engine for the first `head` bytes of `file` and its last bytes, and for nothing
 /// more of it.
 pub fn fetch_head(ctx: &Ctx, id: TorrentId, file: u32, head: u64, size: u64) {
@@ -301,8 +306,7 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
         to: Destination::Plays,
         hidden: seed.hidden,
         user: Some(user.clone()),
-        // A pack on screen that holds the next episode plays it, so no other source is fetched.
-        held_only: !prefetch.search || seed.span.covers(Some(next)),
+        held_only: !prefetch.search,
     };
     let played = match attempt::prefetch(&ctx, ask, (seed.job, seed.file)).await {
         Outcome::Played(played) => *played,
