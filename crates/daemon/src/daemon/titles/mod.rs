@@ -36,6 +36,8 @@ use catalog_port::CatalogPort;
 const FAILED_FOR: Duration = Duration::from_secs(6 * 60 * 60);
 /// Plays in a row a season's source fails before another takes over.
 const MISSES: u32 = 2;
+/// Videos a source is too slow for before no play tries it unasked.
+const BLOCKED: usize = 3;
 /// Ranked releases a play looks at. The rest rarely play better than these.
 pub const MOST_CONSIDERED: usize = 12;
 /// A play waits this long at most for the languages its title was made in, and goes on without
@@ -133,16 +135,22 @@ impl Titles {
     }
 
     /// Forgets that `release` failed to play `video`, for it plays now, and that its peers were
-    /// slow for any other.
-    fn plays(&self, release: ReleaseId, video: &VideoRef) {
+    /// slow for any other, unless the video was `whole` already and says nothing of them.
+    fn plays(&self, release: ReleaseId, video: &VideoRef, whole: bool) {
         let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
-        failed.retain(|(id, of), (_, why)| *id != release || (of != video && !slow(why)));
+        failed.retain(|(id, of), (_, why)| *id != release || (of != video && (whole || !slow(why))));
     }
 
     /// Whether the peers of `releases`, the same source under its names, were lately too slow for
     /// [`MISSES`] videos, with none played since.
     fn dead(&self, releases: &[ReleaseId]) -> bool {
         dead(&self.failed.lock().unwrap_or_else(PoisonError::into_inner), releases)
+    }
+
+    /// Whether the peers of `release` were lately too slow for [`BLOCKED`] videos, with none
+    /// played since.
+    fn blocked(&self, release: ReleaseId) -> bool {
+        slow_for(&self.failed.lock().unwrap_or_else(PoisonError::into_inner), &[release]) >= BLOCKED
     }
 
     /// `video` plays from `played`: settles what everyone's next plays of its season play from. A
@@ -438,13 +446,18 @@ fn slow(why: &Skip) -> bool {
 }
 
 fn dead(failed: &Failed, releases: &[ReleaseId]) -> bool {
+    slow_for(failed, releases) >= MISSES as usize
+}
+
+/// How many videos the peers of `releases` were lately too slow for.
+fn slow_for(failed: &Failed, releases: &[ReleaseId]) -> usize {
     let lately = |(at, why): &(Instant, Skip)| slow(why) && at.elapsed() < FAILED_FOR;
     let videos: HashSet<&VideoRef> = failed
         .iter()
         .filter(|((release, _), why)| releases.contains(release) && lately(why))
         .map(|((_, video), _)| video)
         .collect();
-    videos.len() >= MISSES as usize
+    videos.len()
 }
 
 /// How a play came to its source, as far as the source of its season goes.
@@ -725,7 +738,7 @@ mod tests {
         titles.failed(release(40).id, &night, Skip::NoData { waited_s: 30 });
         titles.failed(release(1).id, &video("tt0032138"), Skip::NoVideo);
         titles.failed(release(3).id, &night, Skip::NoVideo);
-        titles.plays(release(3).id, &night);
+        titles.plays(release(3).id, &night, false);
         let jobs = [job(3, None), job(40, Some(film))];
         let line = |jobs: &[Job], video: &str, ranked: &[u8]| -> Vec<(u8, Option<Skip>)> {
             let ranked = ranked.iter().map(|n| release(*n)).collect();
@@ -811,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn a_source_too_slow_for_two_videos_is_dead_until_it_plays_one() {
+    fn a_source_too_slow_for_two_videos_is_dead_and_for_three_blocked_until_it_plays_one() {
         let dir = tempfile::tempdir().unwrap();
         let titles = titles(&dir);
         let (pack, stalled) = (ReleaseId::Torrent(TorrentId::from_bytes([1; 20])), Skip::NoData { waited_s: 30 });
@@ -819,9 +832,13 @@ mod tests {
         titles.failed(pack, &video("tt9999901:1:1"), stalled.clone());
         titles.failed(pack, &video("tt9999901:1:2"), Skip::NoVideo);
         assert!(!titles.dead(&[pack]), "slow for one, and it lacks the other");
-        titles.failed(pack, &video("tt9999901:1:3"), stalled);
-        assert!(titles.dead(&[pack]));
-        titles.plays(pack, &video("tt9999901:1:4"));
+        titles.failed(pack, &video("tt9999901:1:3"), stalled.clone());
+        assert!(titles.dead(&[pack]) && !titles.blocked(pack));
+        titles.failed(pack, &video("tt9999901:1:4"), stalled);
+        assert!(titles.blocked(pack));
+        titles.plays(pack, &video("tt9999901:1:5"), true);
+        assert!(titles.blocked(pack), "that one was here already");
+        titles.plays(pack, &video("tt9999901:1:5"), false);
         assert!(!titles.dead(&[pack]));
         assert_eq!(titles.failed.lock().unwrap().len(), 1, "it still lacks the second");
     }

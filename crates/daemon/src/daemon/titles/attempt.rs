@@ -340,11 +340,13 @@ async fn walk_started(
         let already = play.started.elapsed().min(CHOOSE_BY);
         Some(TokioInstant::now() + (CHOOSE_BY - already))
     };
+    let whole = whole(ctx, ask, &title, &jobs).await;
     let mut walk = Walk {
         ctx,
         ask,
         title: &title,
         here: &here,
+        whole: &whole,
         end,
         beside,
         tried: Vec::new(),
@@ -370,7 +372,7 @@ async fn walk_started(
     let reused = |r: &Release| ask.player.reuses(Quality::parse(&r.name), ffmpeg);
     if let Some(release) = held.into_iter().find(|r| {
         r.failed.is_none()
-            && (ask.pin.is_some() || !ctx.titles.dead(&[r.id]))
+            && (ask.pin.is_some() || whole.contains(&r.id) || !ctx.titles.dead(&[r.id]))
             && ask.may_try(r, |id: &LocatorId| resolved_torrent(ctx, id))
             && reused(r)
     }) && let Some(outcome) = walk.try_source(release, 1, &mut report).await
@@ -408,9 +410,11 @@ async fn walk_started(
     };
     let line_up = |search: &Searching, tried: &[Tried]| {
         let line = ctx.titles.line(&jobs, &title.video, search.releases.clone(), ask.player, ffmpeg, ask.user.as_ref());
-        next_up(line, tried, ctx.titles.timing.tries, |release| {
-            ask.may_try(release, |id: &LocatorId| resolved_torrent(ctx, id))
-        })
+        let may_try = |release: &Release| ask.may_try(release, |id: &LocatorId| resolved_torrent(ctx, id));
+        let blocked =
+            |release: &Release| ask.pin.is_none() && !whole.contains(&release.id) && ctx.titles.blocked(release.id);
+        let line = unblocked(line, search.sources_answered() || search.over(), may_try, blocked);
+        next_up(line, tried, ctx.titles.timing.tries, may_try)
     };
     let mut locator_wait: Option<TokioInstant> = None;
     let mut locator_started: Option<TokioInstant> = None;
@@ -628,6 +632,8 @@ struct Walk<'a, 'm> {
     title: &'a Resolved,
     /// The downloads on this machine.
     here: &'a BTreeSet<TorrentId>,
+    /// Those of them that have all of the video, though their peers were lately too slow.
+    whole: &'a HashSet<ReleaseId>,
     end: TokioInstant,
     /// For a prefetch, the download and file of the play on screen.
     beside: Option<(TorrentId, u32)>,
@@ -777,8 +783,9 @@ impl Walk<'_, '_> {
                     return Some(ended(report, Outcome::Failed { error, tried: std::mem::take(&mut self.tried) }));
                 }
                 metrics::title_play_attempt(AttemptResult::Played, AttemptReason::None);
-                ctx.titles.plays(release.id, &self.title.video);
-                ctx.titles.plays(ReleaseId::Torrent(id), &self.title.video);
+                let whole = self.whole.contains(&ReleaseId::Torrent(id));
+                ctx.titles.plays(release.id, &self.title.video, whole);
+                ctx.titles.plays(ReleaseId::Torrent(id), &self.title.video, whole);
                 if self.ask.hidden.incognito.is_none() {
                     log(&format!("{} plays from {}", self.title.name(), sanitize(&release.name)));
                 }
@@ -986,6 +993,43 @@ fn next_up(line: Vec<Release>, tried: &[Tried], tries: usize, may_try: impl Fn(&
     let tried_ids: HashSet<ReleaseId> = tried.iter().map(|t| t.release).collect();
     let next = line.into_iter().filter(|r| !tried_ids.contains(&r.id) && may_try(r));
     next.take(tries.saturating_sub(tried.len())).collect()
+}
+
+/// `line` without its `blocked` sources. Once the search has `answered` with no other that the
+/// play `may_try`, as after the network was down for a while, they are all there is.
+fn unblocked(
+    line: Vec<Release>,
+    answered: bool,
+    may_try: impl Fn(&Release) -> bool,
+    blocked: impl Fn(&Release) -> bool,
+) -> Vec<Release> {
+    let (blocked, open): (Vec<Release>, Vec<Release>) = line.into_iter().partition(blocked);
+    if answered && !open.iter().any(may_try) { blocked } else { open }
+}
+
+/// The downloads of `jobs` whose peers were lately too slow, but that have all of the video of
+/// `title` already.
+async fn whole(ctx: &Ctx, ask: &PlayTitle, title: &Resolved, jobs: &[Job]) -> HashSet<ReleaseId> {
+    let number = title.video.episode.and_then(|episode| absolute(&title.details, episode));
+    let mut whole = HashSet::new();
+    for id in jobs.iter().map(|job| job.id) {
+        if !ctx.titles.dead(&[ReleaseId::Torrent(id)]) {
+            continue;
+        }
+        let cached = ctx.owner.ask(|reply| Command::Cached { id, reply }).await;
+        let Some(metainfo) = cached.ok().flatten() else { continue };
+        let playable = video_of(&metainfo, title.video.episode, number, ask.plays, ctx.media.ffmpeg.converts());
+        let Ok(Playable { video: index, .. }) = playable else { continue };
+        let Ok(file) = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await else { continue };
+        let here = file.complete || {
+            let progress = ctx.engine.ask(move |engine| engine.file_progress(id)).await;
+            progress.is_ok_and(|files| files.get(index as usize).is_some_and(|bytes| *bytes >= file.size))
+        };
+        if here {
+            whole.insert(ReleaseId::Torrent(id));
+        }
+    }
+    whole
 }
 
 /// The source under test. Dropped before it plays, it gives the source up.
