@@ -171,6 +171,7 @@ pub struct Tending {
     refused: Option<String>,
     /// Watched episodes that could not leave their pack.
     kept: BTreeSet<(TorrentId, u32)>,
+    unpunched: bool,
 }
 
 impl Tending {
@@ -184,12 +185,18 @@ impl Tending {
             tended_at: None,
             refused: None,
             kept: BTreeSet::new(),
+            unpunched: false,
         }
     }
 
     /// Whether an episode can leave its pack here.
     pub(super) fn punches(&self) -> bool {
-        self.deleter.punches
+        self.deleter.punches && !self.unpunched
+    }
+
+    /// The room of an episode could not be freed, so from now on only whole plays leave.
+    pub(super) fn unpunched(&mut self) {
+        self.unpunched = true;
     }
 
     pub(super) fn punch(

@@ -7,7 +7,7 @@ use torrential_core::catalog::Episode;
 use torrential_core::filetype::{FileType, Kind};
 use torrential_core::metrics::{self, PlaysEvictionReason};
 use torrential_core::text::sanitize;
-use torrential_core::{Error, Selection, TorrentId};
+use torrential_core::{Error, ErrorCode, Selection, TorrentId};
 
 use super::super::book::{Home, Intent, JobEntry, Observed, Phase};
 use super::super::files;
@@ -143,17 +143,30 @@ impl Owner {
     }
 
     /// Takes each of `episodes` out of its pack. One that cannot go stays until the engine starts
-    /// again.
+    /// again, unless only the record of it could not be written now.
     pub(super) fn send_episodes_away(&mut self, episodes: Vec<Watched>) {
         for Watched { id, file, .. } in episodes {
             match self.free_episode(id, file) {
-                Ok(name) => {
+                Ok((name, Ok(()))) => {
                     log(&format!("{name} left {} to make room, for everyone finished it", self.named(id)));
                     metrics::plays_eviction(PlaysEvictionReason::Episode);
                 }
+                // It is off the record already, so what stays on disk goes with the rest of the play.
+                Ok((name, Err(error))) => {
+                    log(&format!(
+                        "{name} is off the list of {}, but its room is not free, so whole plays leave from now on: {}",
+                        self.named(id),
+                        error.message
+                    ));
+                    self.tending.unpunched();
+                    self.publish(id);
+                    return;
+                }
                 Err(error) => {
                     log(&format!("a watched episode stays in {}: {}", self.named(id), error.message));
-                    self.tending.keep(id, file);
+                    if !matches!(error.code, ErrorCode::StateCorrupt | ErrorCode::StorageError) {
+                        self.tending.keep(id, file);
+                    }
                 }
             }
             self.publish(id);
@@ -162,8 +175,9 @@ impl Owner {
 
     /// Unselects `file` of `id` and frees what it takes up on disk, except the pieces it shares
     /// with the files beside it, which those need. The record goes first: a stop in between
-    /// leaves bytes no one counts, never a file the engine takes for whole.
-    fn free_episode(&mut self, id: TorrentId, file: u32) -> Result<String, Error> {
+    /// leaves bytes no one counts, never a file the engine takes for whole. Answers the file's name
+    /// and whether its room is free.
+    fn free_episode(&mut self, id: TorrentId, file: u32) -> Result<(String, Result<(), Error>), Error> {
         let job = &self.jobs[&id];
         let (Some(metainfo), Some(mut wanted), Home::Plays(play)) =
             (job.metainfo.clone(), job.wanted(), job.record.home)
@@ -193,11 +207,8 @@ impl Owner {
         job.stats.piece_map = None;
         let gone = &metainfo.files[index];
         let name = sanitize(&gone.path);
-        // It is off the record already, so what stays on disk goes with the rest of the play.
-        if let Err(error) = self.tending.punch(&dir, play.folder, &files::relative(&metainfo, gone), trimmed.hole) {
-            log(&format!("{name} is off the list, but its room is not free: {}", error.message));
-        }
-        Ok(name)
+        let freed = self.tending.punch(&dir, play.folder, &files::relative(&metainfo, gone), trimmed.hole);
+        Ok((name, freed))
     }
 }
 
