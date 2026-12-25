@@ -526,6 +526,7 @@ mod tests {
             place: torrential_core::Place::Folder,
             waiting_for: None,
             unlisted: false,
+            seeding: None,
         }
     }
 

@@ -7,8 +7,8 @@ use torrential_core::protocol::{
 use torrential_core::text::sanitize;
 use torrential_core::units::count;
 use torrential_core::{
-    Arch, AttemptEvent, Error, Job, JobStatus, Machine, Preferences, ReleaseId, SearchQuery, SearchResult, TitleCard,
-    TitleId, TorrentId, VideoRef,
+    Arch, AttemptEvent, Error, Job, JobStatus, Machine, Preferences, ReleaseId, SearchQuery, SearchResult,
+    SeedingState, TitleCard, TitleId, TorrentId, VideoRef,
 };
 
 use crate::format::{first_fit, home_path};
@@ -388,9 +388,11 @@ impl State {
             }
             Action::TogglePause => {
                 if let Some(job) = self.selected_job() {
-                    let action = match job.status {
-                        JobStatus::Paused | JobStatus::Error { .. } => JobAction::Resume,
-                        JobStatus::Done { .. } => {
+                    let action = match (&job.status, job.seeding.as_ref().map(|s| s.state)) {
+                        (JobStatus::Paused | JobStatus::Error { .. }, _) => JobAction::Resume,
+                        (JobStatus::Done { .. }, Some(SeedingState::Paused)) => JobAction::Resume,
+                        (JobStatus::Done { .. }, Some(_)) => JobAction::Pause,
+                        (JobStatus::Done { .. }, None) => {
                             self.say(Tone::Info, "This download is done.");
                             return Vec::new();
                         }

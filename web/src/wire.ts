@@ -110,6 +110,19 @@ down_rate: number, up_rate: number, peers: number, seeds: number,
  */
 eta: number | null, };
 
+export type SeedingState = "active" | "waiting" | "paused";
+
+export type JobSeeding = { state: SeedingState,
+/**
+ * Payload bytes uploaded over the life of the job, once the engine has reported them.
+ */
+uploaded?: number | null,
+/**
+ * Uploaded divided by downloaded, but never less than the selected size, once the engine
+ * has reported both.
+ */
+ratio?: number | null, };
+
 export type TitleLink = { title: string, span: string,
 /**
  * The search result the download came from.
@@ -141,7 +154,11 @@ waiting_for?: string | null,
 /**
  * Started from incognito or link mode in the web app, which leaves it off the Downloads page.
  */
-unlisted?: boolean, } & ({ "state": "queued" } | { "state": "metadata" } | { "state": "checking" } | { "state": "downloading" } | { "state": "paused" } | { "state": "done", finished_at: number, } | { "state": "error", error: Error, });
+unlisted?: boolean,
+/**
+ * Present while a finished download is seeded or waits to seed.
+ */
+seeding?: JobSeeding | null, } & ({ "state": "queued" } | { "state": "metadata" } | { "state": "checking" } | { "state": "downloading" } | { "state": "paused" } | { "state": "done", finished_at: number, } | { "state": "error", error: Error, });
 
 export type Event = { "event": "snapshot", jobs: Array<Job>, } | { "event": "job", job: Job, } | { "event": "removed", id: string, } | { "event": "heartbeat", at: number, } | { "event": "search_update", result: SearchResult, pending: Array<string>, };
 

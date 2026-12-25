@@ -33,7 +33,10 @@ pub use error::{Error, ErrorCode, Skip, SourceOutcome, SourceReport, Tried};
 pub use filetype::Container;
 pub use id::{HexPrefix, InfoHash, LocatorId, ReleaseId, TorrentId};
 pub use indexer::{ApiKey, Indexer, IndexerList};
-pub use job::{Eighths, FileRisk, Job, JobStatus, PieceMap, Place, Progress, Selection, Slice, TorrentFile};
+pub use job::{
+    Eighths, FileRisk, Job, JobSeeding, JobStatus, PieceMap, Place, Progress, SeedingState, Selection, Slice,
+    TorrentFile,
+};
 pub use language::{Heard, Language, Spoken};
 pub use preferences::{Decoders, Decoding, Playback, Preferences, Screen};
 pub use profile::{Arch, Display, Machine, Os, Player, Profile, Setting, Source, Viewer};

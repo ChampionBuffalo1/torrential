@@ -698,6 +698,9 @@ fn download_detail(buf: &mut Buffer, state: &State, job: &Job, g: &Grid, (y, vie
         }
         (_, Some(total)) => facts.push(format!("{} of {}", size(p.verified), size(total))),
     }
+    if let Some(seeding) = &job.seeding {
+        facts.push(seeding.summary(p.up_rate));
+    }
     if job.status == JobStatus::Downloading {
         facts.push(rate(p.down_rate));
     }
@@ -1054,7 +1057,7 @@ const HELP: [(&str, &[(&str, &str)]); 6] = [
 const NOTES: [&str; 4] = [
     "Typing filters the results already loaded.",
     "Downloads keep running after you quit.",
-    "Downloads stop at 100% and never seed.",
+    "Downloads seed only if you turn seeding on.",
     "Removing a download keeps its files.",
 ];
 

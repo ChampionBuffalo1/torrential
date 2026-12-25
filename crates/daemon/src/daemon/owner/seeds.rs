@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 use torrential_core::metrics::{self, SeedingEnd};
 use torrential_core::{Error, ErrorCode, PieceMap, TorrentId};
 
-use super::super::book::{Intent, JobEntry, Observed, Phase, SeedingMark, Verify};
+pub(super) use super::super::book::lifetime_or_zero;
+use super::super::book::{Intent, JobEntry, Observed, Phase, SeedingMark, Verify, ratio_base};
 use super::super::engine_port::{AddSource, AddTorrent, Lifetime};
 use super::super::files;
 use super::super::metainfo::Metainfo;
@@ -26,15 +27,11 @@ pub(super) fn record_end(reason: SeedingEnd, lifetime: Option<Lifetime>) {
     }
 }
 
-pub(super) fn lifetime_or_zero(lifetime: Option<Lifetime>) -> Lifetime {
-    lifetime.unwrap_or(Lifetime { uploaded: 0, downloaded: 0, finished_for: Duration::ZERO })
-}
-
 pub(super) fn limit_reached(limits: &Seeding, lifetime: Lifetime, selected_size: u64) -> Option<SeedingEnd> {
     if limits.time.is_some_and(|time| lifetime.finished_for >= time) {
         return Some(SeedingEnd::Time);
     }
-    let base = lifetime.downloaded.max(selected_size);
+    let base = ratio_base(lifetime, selected_size);
     if limits.ratio.is_some_and(|ratio| lifetime.uploaded as f64 >= ratio * base as f64) {
         return Some(SeedingEnd::Ratio);
     }

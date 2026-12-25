@@ -3,14 +3,32 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use torrential_core::{Error, InfoHash, Job, JobStatus, PieceMap, Place, Progress, Selection, TitleLink, TorrentId};
+use torrential_core::{
+    Error, InfoHash, Job, JobSeeding, JobStatus, PieceMap, Place, Progress, SeedingState, Selection, TitleLink,
+    TorrentId,
+};
 
 use super::admission::Cap;
-use super::engine_port::Stats;
+use super::engine_port::{Lifetime, Stats};
 use super::files;
 use super::metainfo::Metainfo;
 
 const ETA_AFTER: Duration = Duration::from_secs(10);
+
+pub fn lifetime_or_zero(lifetime: Option<Lifetime>) -> Lifetime {
+    lifetime.unwrap_or(Lifetime { uploaded: 0, downloaded: 0, finished_for: Duration::ZERO })
+}
+
+/// What uploaded bytes are measured against: what the job downloaded, but never less than the
+/// selected size, since files already on disk count too.
+pub fn ratio_base(lifetime: Lifetime, selected_size: u64) -> u64 {
+    lifetime.downloaded.max(selected_size)
+}
+
+pub fn ratio(lifetime: Lifetime, selected_size: u64) -> f64 {
+    let base = ratio_base(lifetime, selected_size);
+    if base == 0 { 0.0 } else { lifetime.uploaded as f64 / base as f64 }
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Intent {
@@ -273,7 +291,7 @@ impl JobEntry {
     /// to while it is down, which a download that needs peers waits for.
     pub fn view(&self, waiting_for: Option<&str>) -> Job {
         let status = status(&self.record.intent, self.observed);
-        let seeding = self.observed == Observed::InEngine(Phase::Seeding);
+        let active_seed = self.observed == Observed::InEngine(Phase::Seeding);
         let transferring = matches!(status, JobStatus::Metadata | JobStatus::Downloading);
         let interface_down = waiting_for.is_some();
         let waiting_for = waiting_for.filter(|_| transferring);
@@ -281,11 +299,25 @@ impl JobEntry {
         let verified = self.verified();
         // libtorrent's rates fade over seconds, and its peers on the interface that went down
         // stay connected until they time out, though nothing reaches them.
-        let s = if (transferring || seeding) && !interface_down { self.stats } else { Stats::default() };
+        let s = if (transferring || active_seed) && !interface_down { self.stats } else { Stats::default() };
         let eta = match size {
             Some(size) if s.down_rate > 0 && self.rate_settled && self.unsourced_at.is_none() => {
                 Some(size.saturating_sub(verified).div_ceil(s.down_rate))
             }
+            _ => None,
+        };
+        let seeding = match (&self.record.intent, self.record.seeding) {
+            (Intent::Done { .. }, Some(mark)) => Some(JobSeeding {
+                state: if active_seed {
+                    SeedingState::Active
+                } else if mark == SeedingMark::Paused {
+                    SeedingState::Paused
+                } else {
+                    SeedingState::Waiting
+                },
+                uploaded: self.stats.lifetime.map(|lifetime| lifetime.uploaded),
+                ratio: self.stats.lifetime.map(|lifetime| ratio(lifetime, size.unwrap_or(0))),
+            }),
             _ => None,
         };
         Job {
@@ -299,7 +331,7 @@ impl JobEntry {
                 size,
                 verified,
                 piece_map: self.piece_map(),
-                down_rate: if seeding { 0 } else { s.down_rate },
+                down_rate: if active_seed { 0 } else { s.down_rate },
                 up_rate: s.up_rate,
                 peers: s.peers,
                 seeds: s.seeds,
@@ -314,6 +346,7 @@ impl JobEntry {
             },
             waiting_for: waiting_for.map(str::to_string),
             unlisted: self.record.hidden.unlisted,
+            seeding,
         }
     }
 }
@@ -393,7 +426,7 @@ impl PlayName {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::engine_port::Missing;
+    use crate::daemon::engine_port::{Lifetime, Missing};
     use crate::daemon::metainfo::MetaFile;
     use torrential_core::ErrorCode;
 
@@ -502,6 +535,44 @@ mod tests {
         assert_eq!(ids, [3, 2]);
         let ids: Vec<u8> = to_start(jobs.iter(), 4, &none).iter().map(|id| id.as_bytes()[0]).collect();
         assert_eq!(ids, [3, 2, 6]);
+    }
+
+    #[test]
+    fn a_done_job_shows_its_seeding_state_and_counters_only_with_a_mark() {
+        let mut job = entry(1, 0, Intent::Done { finished_at: 7 }, Observed::Absent);
+        assert_eq!(job.view(None).seeding, None);
+        let film = MetaFile { path: "film.mp4".into(), size: 1000 };
+        let metainfo = Metainfo::new(job.record.info_hash, "film.mp4".into(), vec![film], true, Vec::new()).unwrap();
+        job.metainfo = Some(Arc::new(metainfo));
+        let lifetime = |uploaded, downloaded| Some(Lifetime { uploaded, downloaded, finished_for: Duration::ZERO });
+
+        job.observed = Observed::InEngine(Phase::Seeding);
+        job.record.seeding = Some(SeedingMark::On);
+        job.stats.lifetime = lifetime(1200, 400);
+        assert_eq!(
+            job.view(None).seeding,
+            Some(JobSeeding { state: SeedingState::Active, uploaded: Some(1200), ratio: Some(1.2) }),
+            "the selected size is the base when less was downloaded than that"
+        );
+        job.stats.lifetime = lifetime(3000, 2000);
+        assert_eq!(job.view(None).seeding.unwrap().ratio, Some(1.5), "downloaded is the base when it is larger");
+
+        job.observed = Observed::Absent;
+        job.stats.lifetime = None;
+        assert_eq!(
+            job.view(None).seeding,
+            Some(JobSeeding { state: SeedingState::Waiting, uploaded: None, ratio: None })
+        );
+        job.record.seeding = Some(SeedingMark::Paused);
+        assert_eq!(
+            job.view(None).seeding,
+            Some(JobSeeding { state: SeedingState::Paused, uploaded: None, ratio: None })
+        );
+        job.stats.lifetime = lifetime(1200, 400);
+        assert_eq!(
+            job.view(None).seeding,
+            Some(JobSeeding { state: SeedingState::Paused, uploaded: Some(1200), ratio: Some(1.2) })
+        );
     }
 
     #[test]

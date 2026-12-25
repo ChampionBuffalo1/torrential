@@ -540,6 +540,7 @@ mod tests {
             place: torrential_core::Place::Folder,
             waiting_for: None,
             unlisted: false,
+            seeding: None,
         };
         titles.failed(release(2).id, Skip::NoVideo);
         titles.failed(release(40).id, Skip::NoData { waited_s: 30 });
@@ -614,6 +615,7 @@ mod tests {
             place: torrential_core::Place::Folder,
             waiting_for: None,
             unlisted: false,
+            seeding: None,
         };
         let jobs =
             [job(50, "Night.1968.720p", by_link), job(6, "NightOfTheLivingDeadwithSpanishSubtitles_595", by_hash)];

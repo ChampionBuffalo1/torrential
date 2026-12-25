@@ -38,6 +38,64 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub unlisted: bool,
+    /// Present while a finished download is seeded or waits to seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seeding: Option<JobSeeding>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum SeedingState {
+    Active,
+    Waiting,
+    Paused,
+}
+
+impl SeedingState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Waiting => "waiting",
+            Self::Paused => "paused",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct JobSeeding {
+    pub state: SeedingState,
+    /// Payload bytes uploaded over the life of the job, once the engine has reported them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded: Option<u64>,
+    /// Uploaded divided by downloaded, but never less than the selected size, once the engine
+    /// has reported both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f64>,
+}
+
+impl JobSeeding {
+    /// The line `status` and the TUI show for a done download.
+    pub fn summary(&self, up_rate: u64) -> String {
+        let ratio = self.ratio.map(|ratio| format!("ratio {ratio:.2}"));
+        match self.state {
+            SeedingState::Active => {
+                let up = format!("{} up", crate::units::format_rate(up_rate));
+                match ratio {
+                    Some(ratio) => format!("{ratio} · {up}"),
+                    None => up,
+                }
+            }
+            state => {
+                let state = state.as_str();
+                match ratio {
+                    Some(ratio) => format!("{state} · {ratio}"),
+                    None => state.to_string(),
+                }
+            }
+        }
+    }
 }
 
 /// Where a download's files live, which says who deletes them.
@@ -64,7 +122,8 @@ pub enum JobStatus {
     Checking,
     Downloading,
     Paused,
-    /// Every selected piece passed its hash check and was written. Nothing uploads after this.
+    /// Every selected piece passed its hash check and was written. It may keep seeding while
+    /// seeding is on.
     Done {
         finished_at: i64,
     },
@@ -317,6 +376,7 @@ mod tests {
             place: Place::Folder,
             waiting_for: None,
             unlisted: false,
+            seeding: None,
         };
         let json = serde_json::to_value(&job).unwrap();
         let keys: std::collections::BTreeSet<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();

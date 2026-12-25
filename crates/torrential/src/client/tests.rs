@@ -320,6 +320,7 @@ fn job(hex: &str, name: Option<&str>, status: JobStatus, progress: Progress) -> 
         place: torrential_core::Place::Folder,
         waiting_for: None,
         unlisted: false,
+        seeding: None,
     }
 }
 
@@ -587,6 +588,44 @@ fn pause_resume_rm_and_verify() {
         ));
     }
     insta::assert_snapshot!(out);
+}
+
+#[test]
+fn status_detail_shows_how_a_done_download_is_seeding() {
+    let done = |seeding| {
+        let mut job = job(
+            ARCH,
+            Some("archlinux-2026.10.01-x86_64.iso"),
+            JobStatus::Done { finished_at: NOW },
+            Progress { up_rate: 340 * 1024, ..downloading() },
+        );
+        job.seeding = seeding;
+        job
+    };
+    let seeding = |state, ratio| Some(torrential_core::JobSeeding { state, uploaded: Some(340 << 20), ratio });
+    let cases = [
+        (done(seeding(torrential_core::SeedingState::Active, Some(1.2))), Some("ratio 1.20 · 340 KiB/s up")),
+        (done(seeding(torrential_core::SeedingState::Active, None)), Some("340 KiB/s up")),
+        (done(seeding(torrential_core::SeedingState::Waiting, Some(1.2))), Some("waiting · ratio 1.20")),
+        (done(seeding(torrential_core::SeedingState::Waiting, None)), Some("waiting")),
+        (done(seeding(torrential_core::SeedingState::Paused, Some(1.2))), Some("paused · ratio 1.20")),
+        (done(seeding(torrential_core::SeedingState::Paused, None)), Some("paused")),
+        (done(None), None),
+    ];
+    for (job, expected) in cases {
+        let doc = super::status::job(&job);
+        let Body::Fields { fields, .. } = &doc.body else { unreachable!() };
+        let shown = fields.iter().find(|(key, _)| *key == "seeding").map(|(_, value)| value.text.as_str());
+        assert_eq!(shown, expected, "{:?}", job.seeding);
+        let json: serde_json::Value =
+            serde_json::from_str(&render(Mode::Json, &doc, &Response::Jobs { jobs: vec![job.clone()] })).unwrap();
+        assert_eq!(json["jobs"][0].get("seeding").is_some(), expected.is_some());
+    }
+    let job = done(seeding(torrential_core::SeedingState::Active, Some(1.2)));
+    let json: serde_json::Value =
+        serde_json::from_str(&render(Mode::Json, &super::status::job(&job), &Response::Jobs { jobs: vec![job] }))
+            .unwrap();
+    assert_eq!(json["jobs"][0]["seeding"], serde_json::json!({"state": "active", "uploaded": 340 << 20, "ratio": 1.2}));
 }
 
 fn wait_transcript(mode: Mode, end: WaitEnd, frames: &[(u64, Job)], elapsed: u64) -> String {

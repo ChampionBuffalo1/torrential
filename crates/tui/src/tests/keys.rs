@@ -1,6 +1,7 @@
 use crossterm::event::KeyCode;
 use torrential_core::protocol::{Change, ChangeResult, GetOutcome, GetReply};
 
+use super::render::shot;
 use super::*;
 use crate::state::{Files, Focus, Upgrade};
 use torrential_core::protocol::JobAction;
@@ -477,6 +478,28 @@ fn a_started_toast_names_the_download_after_the_results_change() {
     let reply = GetReply { outcome: GetOutcome::Started, job, plan: None, previous_selection: None };
     state.update(Msg::Started { release: result_id("4c1e9a"), result: Ok(Box::new(reply)) });
     assert_eq!(state.toast.as_ref().unwrap().text, "Started night_of_the_living_dead");
+}
+
+#[test]
+fn space_pauses_and_resumes_a_seeding_download_but_not_an_unmarked_done_one() {
+    let mut state = with_downloads((100, 30));
+    let done = id("5e02c8");
+    state.downloads[3].progress.up_rate = 340 * 1024;
+    state.downloads[3].seeding =
+        Some(JobSeeding { state: SeedingState::Active, uploaded: Some(340 << 20), ratio: Some(1.2) });
+    press(&mut state, "jjj");
+    assert_eq!(cursor_name(&state), "big_buck_bunny_1080p_h264.mov");
+    assert!(shot(&state).contains("ratio 1.20 · 340 KiB/s up"), "{}", shot(&state));
+    assert_eq!(press(&mut state, " "), [Effect::Job { id: done, action: JobAction::Pause }]);
+
+    state.pending.clear();
+    state.downloads[3].seeding.as_mut().unwrap().state = SeedingState::Paused;
+    assert_eq!(press(&mut state, " "), [Effect::Job { id: done, action: JobAction::Resume }]);
+
+    state.pending.clear();
+    state.downloads[3].seeding = None;
+    assert_eq!(press(&mut state, " "), []);
+    assert_eq!(state.toast.as_ref().unwrap().text, "This download is done.");
 }
 
 #[test]

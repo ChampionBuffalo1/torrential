@@ -2,6 +2,7 @@
 //! values, histogram buckets, and the typed helpers that record them.
 
 use crate::error::{ErrorCode, SourceOutcome};
+use crate::job::SeedingState;
 
 pub const TITLE_PLAY_DURATION_SECONDS: &str = "torrential_title_play_duration_seconds";
 pub const TITLE_PLAY_TIME_TO_PLAYING_SECONDS: &str = "torrential_title_play_time_to_playing_seconds";
@@ -3708,23 +3709,6 @@ impl IndexerOutcome {
             Self::Refused => "refused",
             Self::Timeout => "timeout",
             Self::Error => "error",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SeedingState {
-    Active,
-    Waiting,
-    Paused,
-}
-
-impl SeedingState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Waiting => "waiting",
-            Self::Paused => "paused",
         }
     }
 }
