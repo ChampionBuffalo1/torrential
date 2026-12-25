@@ -28,10 +28,11 @@ impl Clock {
             Some(_) if season.picked && !brief => timing.quality,
             Some(_) => timing.second,
         };
+        let end = asked + timing.budget;
         Self {
-            second: asked + if brief { timing.second / 2 } else { timing.second },
-            quality: asked + quality,
-            end: asked + timing.budget,
+            second: (asked + if brief { timing.second / 2 } else { timing.second }).min(end),
+            quality: (asked + quality).min(end),
+            end,
         }
     }
 
@@ -66,5 +67,23 @@ mod tests {
         assert_eq!(waits(&started, false), [15_000, 15_000, 60_000]);
         assert_eq!(waits(&Season::default(), false), [15_000, 0, 60_000]);
         assert_eq!(waits(&picked, true), [7_500, 0, 60_000], "the video on screen stalled");
+    }
+
+    #[test]
+    fn waits_longer_than_the_budget_stop_at_the_end() {
+        let job = TorrentId::from_bytes([1; 20]);
+        let chosen = Some(Source { release: ReleaseId::Torrent(job), job, name: "Harbor.Lights.S01.1080p".into() });
+        let picked = Season { chosen, picked: true, ..Season::default() };
+        let asked = Instant::now();
+        let timing = Timing {
+            budget: Duration::from_secs(10),
+            second: Duration::from_secs(20),
+            quality: Duration::from_secs(30),
+            ..Timing::default()
+        };
+        let clock = Clock::new(asked, &picked, false, &timing);
+        assert_eq!(clock.end, asked + Duration::from_secs(10));
+        assert_eq!(clock.second, clock.end);
+        assert_eq!(clock.quality, clock.end);
     }
 }

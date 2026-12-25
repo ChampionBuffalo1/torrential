@@ -425,6 +425,8 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
                 file_list: settings.file_list_wait.unwrap_or(default.file_list),
                 first_bytes: settings.first_bytes_wait.unwrap_or(default.first_bytes),
                 budget: settings.play_wait.unwrap_or(default.budget),
+                second: settings.second_source_wait.unwrap_or(default.second),
+                quality: settings.picked_quality_wait.unwrap_or(default.quality),
                 tries: settings.tries.unwrap_or(default.tries),
                 prefetch_at: settings.prefetch_next,
                 up_next_before: settings.up_next_before.unwrap_or(default.up_next_before),
