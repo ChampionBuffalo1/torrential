@@ -10,10 +10,6 @@ use torrential_core::{Error, ErrorCode};
 
 use crate::log::log;
 
-/// The schema version is how many of these ran. An older version goes on with a database that still
-/// [`serves`] it, which it can tell only from the schema: a migration that changes what stored
-/// values mean has to rename their column or table too. Once released, a migration stays in the
-/// list, even when the change that needed it is reverted: databases already count it.
 pub(super) const MIGRATIONS: &[&str] = &[
     r#"
 CREATE TABLE jobs (
@@ -323,7 +319,7 @@ impl Db {
         let version = usize::try_from(version)
             .map_err(|_| corrupt(&self.path, &format!("schema version {version} is not valid")))?;
         if version > migrations.len() {
-            if !serves(conn, migrations).map_err(|e| self.fail(e))? {
+            if !has_columns_of(conn, migrations).map_err(|e| self.fail(e))? {
                 return Err(newer(&self.path, version, migrations.len()));
             }
             log(&format!(
@@ -349,9 +345,7 @@ impl Db {
     }
 }
 
-/// Whether every column that `migrations` make is still in the database as they make it. New tables
-/// and columns do not matter.
-fn serves(conn: &Connection, migrations: &[&str]) -> rusqlite::Result<bool> {
+fn has_columns_of(conn: &Connection, migrations: &[&str]) -> rusqlite::Result<bool> {
     let ours = Connection::open_in_memory()?;
     ours.execute_batch(&migrations.join("\n;"))?;
     Ok(columns(&ours)?.is_subset(&columns(conn)?))
@@ -601,7 +595,7 @@ mod tests {
         let path = dir.path().join("state.db");
         let add = "CREATE TABLE notes (
                        job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-                       note TEXT NOT NULL  -- what a person wrote; kept as it is
+                       note TEXT NOT NULL
                    ) STRICT;
                    ALTER TABLE jobs ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;";
         let newer = [MIGRATIONS, &[add]].concat();
@@ -625,7 +619,6 @@ mod tests {
         assert_eq!((count("jobs"), count("notes")), (1, 0), "what the older version did is there");
         drop(conn);
 
-        // Once it changes something, neither can.
         drop(connect_with(&path, &[&newer[..], &["ALTER TABLE jobs RENAME COLUMN name TO names"]].concat()).unwrap());
         for older in [MIGRATIONS, &newer[..]] {
             assert_eq!(connect_with(&path, older).err().unwrap().code, ErrorCode::StateCorrupt);
