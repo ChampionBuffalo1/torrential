@@ -211,8 +211,12 @@ impl Titles {
                     quality.filter(|_| of_season).map_or(0, |quality| distance(quality, &release.name))
                 };
                 let order = Order {
-                    last_resort: failed.as_ref().is_some_and(|why| !(whole && health::slow(why)))
-                        || (!whole && self.health.blocked(id, now)),
+                    last_resort: match &failed {
+                        Some(why) if !health::slow(why) => 2,
+                        _ if whole => 0,
+                        Some(_) => 1,
+                        None => u8::from(self.health.blocked(id, now)),
+                    },
                     differs: mismatch.is_some() && own != Some(id) && kin > 1,
                     not_own: own != Some(id),
                     tier: match (reused, here.contains(&id)) {

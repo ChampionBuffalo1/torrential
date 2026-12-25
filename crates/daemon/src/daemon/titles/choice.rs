@@ -108,8 +108,9 @@ pub fn near(wanted: Quality, name: &str) -> bool {
 /// The order of a title's sources. The first field that differs decides, and lower plays first.
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Order {
-    /// It failed this video lately, or it is blocked.
-    pub last_resort: bool,
+    /// 1 when it was too slow for this video lately or is blocked, and 2 when it failed the video
+    /// for what it holds, which another try does not change.
+    pub last_resort: u8,
     /// Its files differ from its listing.
     pub differs: bool,
     /// The person is not partway through the video in it.
