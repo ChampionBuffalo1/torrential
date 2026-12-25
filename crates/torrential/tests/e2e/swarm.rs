@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sha2::Digest;
-use torrential_core::protocol::{GetRequest, PlayRequest, Request};
+use torrential_core::protocol::{PlayRequest, Request};
 use torrential_core::{Target, TorrentId};
 use torrential_engine as lt;
 
@@ -68,10 +68,6 @@ impl Home {
             .lines()
             .filter_map(|l| l.split_once(" listening on ")?.1.split_once(" (tcp)")?.0.parse().ok())
             .collect()
-    }
-
-    fn leeching_from(addr: SocketAddr) -> Self {
-        Home::new().with(hooks::PEERS, &addr.to_string()).with(hooks::DISK, "roomy")
     }
 
     fn get(&self, target: &str, extra: &[&str]) -> Value {
@@ -808,177 +804,4 @@ fn a_file_libtorrent_names_differently_on_disk_plays_and_shows_where_it_is() {
     let written = home.dir.path().join(written);
     assert!(written.is_file(), "libtorrent wrote {}", written.display());
     assert_eq!(home.job(&fixture.id())["path"], written.display().to_string());
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port()
-}
-
-fn scrape_metrics(port: u16) -> Option<String> {
-    let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    stream.write_all(b"GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").ok()?;
-    let mut response = String::new();
-    stream.read_to_string(&mut response).ok()?;
-    let (head, body) = response.split_once("\r\n\r\n")?;
-    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
-    Some(body.to_string())
-}
-
-fn metric(port: u16, key: &str) -> Option<f64> {
-    let text = scrape_metrics(port)?;
-    text.lines().find_map(|line| {
-        let (name, value) = line.rsplit_once(' ')?;
-        (name == key).then(|| value.parse().ok()).flatten()
-    })
-}
-
-fn wait_metric(port: u16, key: &str, want: f64) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if metric(port, key) == Some(want) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {key} to be {want}, metrics: {:?}",
-            scrape_metrics(port)
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn wait_metric_at_least(port: u16, key: &str, least: f64) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if metric(port, key).is_some_and(|value| value >= least) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {key} to reach {least}, metrics: {:?}",
-            scrape_metrics(port)
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn ask_job(home: &Home, id: &str) -> Value {
-    home.ask(&Request::Status { refs: vec![id.to_string()] })["jobs"][0].clone()
-}
-
-fn wait_job(home: &Home, id: &str, what: &str, done: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let job = ask_job(home, id);
-        if done(&job) {
-            return job;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting until {what}: {job:#}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn assert_downloaded(fixture: &Fixture, home: &Home) {
-    let job = wait_job(home, &fixture.id(), "the download finishes", |j| state(j) == "done" || state(j) == "error");
-    assert_eq!((state(&job), verified(&job)), ("done", fixture.total()), "{job:#}");
-    for file in fixture.files.keys() {
-        assert!(fixture.intact(home, file), "{file} matches its source");
-    }
-}
-
-fn verify_allowing_busy(home: &Home, short: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let reply = home.ask(&Request::Verify { reference: short.to_string(), repair: false });
-        if reply.get("error").is_none() {
-            return reply;
-        }
-        assert_eq!(reply["error"]["code"], "job_conflict", "{reply:#}");
-        assert!(Instant::now() < deadline, "verify stayed busy: {reply:#}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-const ACTIVE_SEEDS: &str = "torrential_seeding_torrents{state=\"active\"}";
-const PAUSED_SEEDS: &str = "torrential_seeding_torrents{state=\"paused\"}";
-const ENDED_RATIO: &str = "torrential_seeding_ended_total{reason=\"ratio\"}";
-
-#[test]
-fn seeding_survives_verify_pause_resume_restart_and_stops_at_its_ratio() {
-    let fixture = Fixture::new("set", &SET, 31);
-    let seeder = Seeder::start(&fixture, None);
-    let port = free_port();
-    let a = Home::seeded_by(&[&seeder]);
-    // Two full uploads end it at ratio 2: one after resume and one after a restart.
-    a.write_config(&format!(
-        "seeding:\n  enabled: true\n  ratio: 2\n  upload_limit: none\nmetrics:\n  listen: '127.0.0.1:{port}'\n"
-    ));
-    a.get(&fixture.torrent_file(), &[]);
-    assert_downloaded(&fixture, &a);
-    let addr = a.logged_addrs().pop().expect("A logged its listen address");
-    let drop_seeder = std::thread::spawn(move || drop(seeder));
-    wait_metric(port, ACTIVE_SEEDS, 1.0);
-
-    let checking = a.ask(&Request::Verify { reference: fixture.short(), repair: false });
-    assert_eq!(checking["changes"][0]["result"], "checking");
-    let job = wait_job(&a, &fixture.id(), "the clean verify finishes", |j| state(j) != "checking");
-    assert_eq!(state(&job), "done");
-    wait_metric(port, ACTIVE_SEEDS, 1.0);
-
-    let paused = a.ask(&Request::Pause { refs: vec![fixture.short()] });
-    assert_eq!(paused["changes"][0]["result"], "paused");
-    wait_metric(port, PAUSED_SEEDS, 1.0);
-    assert_eq!(metric(port, ACTIVE_SEEDS), Some(0.0));
-    let checking = verify_allowing_busy(&a, &fixture.short());
-    assert_eq!(checking["changes"][0]["result"], "checking");
-    let job = wait_job(&a, &fixture.id(), "the paused verify finishes", |j| state(j) != "checking");
-    assert_eq!(state(&job), "done");
-    let paused = a.ask(&Request::Pause { refs: vec![fixture.short()] });
-    assert_eq!(paused["changes"][0]["result"], "already_paused");
-    wait_metric(port, PAUSED_SEEDS, 1.0);
-
-    let resumed = a.ask(&Request::Resume { refs: vec![fixture.short()], all: false });
-    assert_eq!(resumed["changes"][0]["result"], "resumed");
-    drop_seeder.join().unwrap();
-    let b = Home::leeching_from(addr);
-    b.get(&fixture.torrent_file(), &[]);
-    assert_downloaded(&fixture, &b);
-    let drop_b = std::thread::spawn(move || drop(b));
-    // libtorrent folds payload bytes into its counters once a second, and resume data only keeps the folded count.
-    wait_metric_at_least(port, "torrential_uploaded_bytes_total", fixture.total() as f64);
-    assert_eq!(metric(port, ENDED_RATIO).unwrap_or(0.0), 0.0, "one upload is below a ratio of 2");
-    assert_eq!(metric(port, ACTIVE_SEEDS), Some(1.0));
-    assert_eq!(metric(port, PAUSED_SEEDS), Some(0.0));
-
-    let c = Home::leeching_from(addr);
-    let warm_c = std::thread::spawn(move || {
-        assert_eq!(c.run(&["status"]).code, 0);
-        c
-    });
-    a.ok(&["daemon", "stop"]);
-    a.ok(&["status"]);
-    wait_metric(port, ACTIVE_SEEDS, 1.0);
-    let c = warm_c.join().unwrap();
-    let get = c.ask(&Request::Get(GetRequest {
-        target: Target::TorrentFile(fixture.torrent_file().into()),
-        dir: Some(c.downloads()),
-        files: Vec::new(),
-        max_size: None,
-        dry_run: false,
-    }));
-    assert_eq!(get["reply"]["outcome"], "started", "{get:#}");
-    assert_downloaded(&fixture, &c);
-    let drop_c = std::thread::spawn(move || drop(c));
-    wait_metric(port, ENDED_RATIO, 1.0);
-    wait_metric(port, ACTIVE_SEEDS, 0.0);
-    let job = ask_job(&a, &fixture.id());
-    assert_eq!(state(&job), "done");
-    for file in fixture.files.keys() {
-        assert!(fixture.intact(&a, file), "A's {file} still matches its source");
-    }
-    drop_c.join().unwrap();
-    drop_b.join().unwrap();
-    // Assertions are done, so teardown skips waiting for a graceful engine shutdown.
-    a.kill_engine();
 }

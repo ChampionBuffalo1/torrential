@@ -29,13 +29,12 @@ pub struct Node {
     pub log: Vec<Alert>,
     examined: usize,
     port: u16,
-    torrents: Vec<TorrentId>,
 }
 
 impl Node {
     pub fn new(config: Config) -> Node {
         let session = Session::new(config).expect("session starts");
-        let mut node = Node { session, log: Vec::new(), examined: 0, port: 0, torrents: Vec::new() };
+        let mut node = Node { session, log: Vec::new(), examined: 0, port: 0 };
         node.wait_for("listen socket", |a| matches!(a, Alert::ListenSucceeded { .. }));
         node.port = node.session.listen_port().unwrap().expect("listening");
         node
@@ -46,23 +45,7 @@ impl Node {
     }
 
     pub fn add(&mut self, add: AddTorrent) -> TorrentId {
-        let id = self.session.add(add).expect("torrent added").id();
-        if !self.torrents.contains(&id) {
-            self.torrents.push(id);
-        }
-        id
-    }
-
-    /// Removes every torrent and waits for the alerts. Dropping sessions only after both ends
-    /// removed their torrents avoids libtorrent's slow shutdown of sessions with live peers.
-    pub fn remove_all(&mut self) {
-        let ids = std::mem::take(&mut self.torrents);
-        for &id in &ids {
-            self.session.remove(id).unwrap();
-        }
-        for _ in &ids {
-            self.wait_for("removed", |a| matches!(a, Alert::TorrentRemoved { .. }));
-        }
+        self.session.add(add).expect("torrent added").id()
     }
 
     pub fn seed(&mut self, metainfo: &Metainfo, save_path: &Path) -> TorrentId {
@@ -131,16 +114,6 @@ impl Node {
             self.pump(Duration::from_millis(50));
         }
     }
-}
-
-/// Drops sessions in parallel so libtorrent's shutdown waits overlap. Torrents must already be
-/// removed with `Node::remove_all`.
-pub fn drop_all(nodes: impl IntoIterator<Item = Node>) {
-    std::thread::scope(|scope| {
-        for node in nodes {
-            scope.spawn(move || drop(node));
-        }
-    });
 }
 
 pub struct Fixture {
@@ -251,11 +224,6 @@ pub mod bencode {
         let colon = raw.iter().position(|&b| b == b':')?;
         let len: usize = std::str::from_utf8(&raw[..colon]).ok()?.parse().ok()?;
         raw.get(colon + 1..colon + 1 + len)
-    }
-
-    pub fn dict_int(data: &[u8], key: &[u8]) -> Option<i64> {
-        let raw = std::str::from_utf8(dict_value(data, key)?).ok()?;
-        raw.strip_prefix('i')?.strip_suffix('e')?.parse().ok()
     }
 
     fn skip(data: &[u8], pos: usize) -> Option<usize> {
