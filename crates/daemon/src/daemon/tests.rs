@@ -117,6 +117,7 @@ struct Outside {
     seeding: Option<Seeding>,
     seed_retry: Duration,
     stream_idle: Duration,
+    save_resume_every: Duration,
 }
 
 impl Default for Outside {
@@ -146,6 +147,7 @@ impl Default for Outside {
             seeding: None,
             seed_retry: SEED_RETRY,
             stream_idle: STREAM_IDLE,
+            save_resume_every: Duration::from_millis(100),
         }
     }
 }
@@ -155,7 +157,7 @@ fn config(dir: &std::path::Path, outside: &Outside) -> OwnerConfig {
         default_dir: dir.join("downloads"),
         probe_dir: dir.join("probes"),
         max_active: super::MAX_ACTIVE,
-        save_resume_every: Duration::from_millis(100),
+        save_resume_every: outside.save_resume_every,
         stall_after: STALL,
         writes_stop_within: WRITES_STOP_WITHIN,
         plays: Plays {

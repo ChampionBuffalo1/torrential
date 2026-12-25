@@ -186,8 +186,6 @@ pub struct JobEntry {
     pub verify_seeding: bool,
     /// When a waiting seed next looks at its files again.
     pub retry_at: Option<Instant>,
-    /// Ignore resume data from a torrent already taken out of the engine.
-    pub discard_save: bool,
 }
 
 impl JobEntry {
@@ -205,7 +203,6 @@ impl JobEntry {
             seeded: false,
             verify_seeding: false,
             retry_at: None,
-            discard_save: false,
         }
     }
 

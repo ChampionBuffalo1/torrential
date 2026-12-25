@@ -567,7 +567,7 @@ impl Owner {
             if job.observed.in_engine() {
                 job.observed = Observed::Absent;
                 self.engine.send(id, move |e| e.remove(id));
-                self.draining.insert(id);
+                self.drain(id);
                 self.streams.forget_seed(id);
                 for pause in &mut self.pauses {
                     pause.waiting.remove(&id);

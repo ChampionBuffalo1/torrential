@@ -28,6 +28,8 @@ pub trait Disk: Send + Sync {
     /// Which file or folder `path` names, following a link.
     fn identity(&self, path: &Path) -> std::io::Result<Identity>;
     fn exists(&self, path: &Path) -> bool;
+    /// Whether `path` resolves to a directory.
+    fn is_dir(&self, path: &Path) -> bool;
     /// Whether anything is at `path`, without following a link, or why the disk cannot say.
     fn found(&self, path: &Path) -> std::io::Result<bool>;
     fn is_link(&self, path: &Path) -> bool;
@@ -64,6 +66,10 @@ impl Disk for RealDisk {
 
     fn exists(&self, path: &Path) -> bool {
         path.symlink_metadata().is_ok()
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        path.metadata().is_ok_and(|meta| meta.is_dir())
     }
 
     fn found(&self, path: &Path) -> std::io::Result<bool> {
@@ -154,6 +160,10 @@ impl Disk for RoomyDisk {
 
     fn exists(&self, path: &Path) -> bool {
         RealDisk.exists(path)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        RealDisk.is_dir(path)
     }
 
     fn found(&self, path: &Path) -> std::io::Result<bool> {
@@ -292,6 +302,13 @@ impl Disk for FakeDisk {
         self.answer(path).is_ok() && self.0.lock().unwrap().paths.contains(path)
     }
 
+    fn is_dir(&self, path: &Path) -> bool {
+        self.answer(path).is_ok() && {
+            let files = self.0.lock().unwrap();
+            files.paths.contains(path) && !files.links.contains(path) && !files.lengths.contains_key(path)
+        }
+    }
+
     fn found(&self, path: &Path) -> std::io::Result<bool> {
         self.answer(path)?;
         RealDisk.found(path)
@@ -354,5 +371,17 @@ mod tests {
         assert_eq!(reserve(256_000_000_000), 5_120_000_000);
         assert_eq!(reserve(1_000_000_000_000), 10 * GIB);
         assert_eq!(reserve(4_000_000_000_000), 10 * GIB);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_is_not_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(RealDisk.is_dir(&folder));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &link).unwrap();
+        assert!(!RealDisk.is_dir(&link));
     }
 }

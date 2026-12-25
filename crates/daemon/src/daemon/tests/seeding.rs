@@ -346,8 +346,8 @@ async fn a_new_selection_reopens_a_seed_while_dry_and_refused_gets_leave_it_seed
     h.swarm.set_rate(0);
     let updated = h.get(Target::Prefix(prefix(&film)), &["film.mkv", "film.srt"]).await.unwrap();
     assert_eq!(updated.outcome, GetOutcome::Updated);
+    eventually("old seed left the engine", || !h.swarm.is_seed(id)).await;
     h.until("downloading the new file", |jobs| jobs[0].status.name() == "downloading").await;
-    assert!(!h.swarm.is_seed(id));
     h.swarm.set_rate(FAST);
     h.until("done again", |jobs| jobs[0].status.name() == "done").await;
     eventually("seeded again", || h.swarm.is_seed(id)).await;
@@ -528,12 +528,14 @@ async fn verify_report_damage_clears_mark_and_fails_the_job() {
     let film = torrent(183, "film", &[("film.mkv", GIB)]);
     let id = seeded_job(&h, &film).await;
     h.swarm.damage(id, 2);
-    let before = ended("reopened");
+    let before_failed = ended("failed");
+    let before_reopened = ended("reopened");
     h.changes(Request::Verify { reference: prefix(&film), repair: false }).await.unwrap();
     h.until("failed", |jobs| jobs[0].status.name() == "error").await;
     eventually("left engine", || !h.swarm.is_seed(id)).await;
     assert_eq!(mark(&h, id), None);
-    assert_eq!(ended("reopened") - before, 1.0);
+    assert_eq!(ended("failed") - before_failed, 1.0);
+    assert_eq!(ended("reopened") - before_reopened, 0.0);
     let jobs = h.status().await;
     let JobStatus::Error { error } = &jobs[0].status else { panic!("{jobs:?}") };
     assert_eq!(error.code, ErrorCode::VerificationFailed);
@@ -541,9 +543,26 @@ async fn verify_report_damage_clears_mark_and_fails_the_job() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rechecking_a_seed_with_lost_files_removes_it_without_saving() {
+async fn rechecking_a_seed_ignores_compression_and_removes_it_for_lost_files() {
     let _guard = serial().await;
     let h = with_seeding(limits(None, None));
+    let intact = torrent(188, "intact", &[("intact.mkv", GIB)]);
+    let id_intact = seeded_job(&h, &intact).await;
+    h.disk.directory(h.downloads());
+    let metadata = intact.metainfo().unwrap();
+    let intact_path = files::path(&metadata, &metadata.files[0], &h.downloads());
+    h.disk.file_with_allocated(&intact_path, GIB, GIB / 2);
+    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
+    let before_resume: Vec<u8> =
+        conn.query_row("SELECT bytes FROM resume WHERE job = ?1", [id_intact.to_hex()], |r| r.get(0)).unwrap();
+    let reply = h.get(Target::Prefix(prefix(&intact)), &[]).await.unwrap();
+    assert_eq!(reply.outcome, GetOutcome::Existing);
+    assert_eq!(mark(&h, id_intact).as_deref(), Some("on"));
+    assert!(h.swarm.is_seed(id_intact));
+    let after_resume: Vec<u8> =
+        conn.query_row("SELECT bytes FROM resume WHERE job = ?1", [id_intact.to_hex()], |r| r.get(0)).unwrap();
+    assert_eq!(after_resume, before_resume, "the seeding counts were kept");
+
     let film = torrent(184, "film", &[("film.mkv", GIB)]);
     let id = seeded_job(&h, &film).await;
     let before = ended("reopened");
@@ -551,11 +570,12 @@ async fn rechecking_a_seed_with_lost_files_removes_it_without_saving() {
     let reply = h.get(Target::Prefix(prefix(&film)), &[]).await.unwrap();
     assert!(matches!(reply.outcome, GetOutcome::Queued | GetOutcome::Started), "{:?}", reply.outcome);
     assert_eq!(reply.job.progress.verified, 0);
-    h.until("downloading from scratch", |jobs| jobs[0].status.name() == "downloading").await;
-    assert_eq!(h.status().await[0].progress.verified, 0);
+    h.until("downloading from scratch", |jobs| jobs.iter().any(|j| j.id == id && j.status.name() == "downloading"))
+        .await;
+    let jobs = h.status().await;
+    assert_eq!(jobs.iter().find(|j| j.id == id).unwrap().progress.verified, 0);
     assert_eq!(mark(&h, id), None);
     assert_eq!(ended("reopened") - before, 1.0);
-    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
     let saved: i64 = conn.query_row("SELECT COUNT(*) FROM resume WHERE job = ?1", [id.to_hex()], |r| r.get(0)).unwrap();
     assert_eq!(saved, 0, "the dropped resume data did not come back");
 }
@@ -634,4 +654,69 @@ async fn a_failed_save_while_stopping_a_verifying_seed_keeps_it_done_and_seeds_a
     eventually("seeded again after the aborted restart", || h.swarm.is_seed(id)).await;
     assert_eq!(mark(&h, id).as_deref(), Some("on"));
     assert_eq!(h.states().await, ["done"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_resume_data_after_remove_does_not_touch_the_new_download() {
+    let _guard = serial().await;
+    let gate = Gate::holding(|event| match event {
+        EngineEvent::ResumeData { id, .. } | EngineEvent::Removed { id } => *id == TorrentId::from_bytes([189; 20]),
+        _ => false,
+    });
+    let h = Harness::with_outside(
+        fake::Search::new(vec![]),
+        Outside { gate: Some(gate.clone()), save_resume_every: Duration::from_secs(60), ..Outside::default() },
+    );
+    let film = torrent(189, "film.mkv", &[("film.mkv", GIB)]);
+    h.swarm.set_rate(GIB / 2);
+    let id = h.get(h.torrent_file(&film), &[]).await.unwrap().job.id;
+    h.until("partly downloaded", |jobs| jobs[0].progress.verified >= GIB / 4).await;
+    h.swarm.set_rate(0);
+    gate.close();
+    h.changes(Request::Pause { refs: vec![prefix(&film)] }).await.unwrap();
+    gate.until_held(1).await;
+    h.changes(Request::Remove { refs: vec![prefix(&film)], delete: false }).await.unwrap();
+    gate.until_held(2).await;
+    let again = h.get(h.torrent_file(&film), &[]).await.unwrap();
+    assert_eq!(again.outcome, GetOutcome::Queued);
+    assert_eq!(again.job.progress.verified, 0);
+    gate.open();
+    h.until("new download starts", |jobs| jobs.iter().any(|j| j.id == id && j.status.name() == "downloading")).await;
+    let jobs = h.status().await;
+    assert_eq!(jobs.iter().find(|j| j.id == id).unwrap().progress.verified, 0);
+    let conn = rusqlite::Connection::open(h.dir.path().join("state.db")).unwrap();
+    let saved: i64 = conn.query_row("SELECT COUNT(*) FROM resume WHERE job = ?1", [id.to_hex()], |r| r.get(0)).unwrap();
+    assert_eq!(saved, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_a_seed_verify_finishes_and_keeps_it_done_with_its_mark() {
+    let _guard = serial().await;
+    let gate = Gate::holding(|event| matches!(event, EngineEvent::Checked { .. } | EngineEvent::ResumeData { .. }));
+    let mut h = Harness::with_outside(
+        fake::Search::new(vec![]),
+        Outside {
+            seeding: Some(limits(None, None)),
+            seed_retry: Duration::from_millis(25),
+            stream_idle: Duration::from_millis(120),
+            save_resume_every: Duration::from_secs(60),
+            gate: Some(gate.clone()),
+            ..Outside::default()
+        },
+    );
+    let film = torrent(190, "film", &[("film.mkv", GIB)]);
+    let id = seeded_job(&h, &film).await;
+    gate.close();
+    h.changes(Request::Verify { reference: prefix(&film), repair: false }).await.unwrap();
+    gate.until_held(1).await;
+    let ctx = h.running.ctx.clone();
+    let restart = tokio::spawn(async move { ctx.owner.ask(|reply| Command::Restart { reply }).await });
+    gate.until_held(2).await;
+    assert!(!restart.is_finished());
+    gate.open();
+    let restarted = tokio::time::timeout(Duration::from_secs(2), restart).await.unwrap().unwrap();
+    assert!(restarted.is_ok(), "{restarted:?}");
+    let ended = tokio::time::timeout(Duration::from_secs(2), &mut h.running.owner).await.unwrap().unwrap();
+    assert_eq!(ended, super::super::owner::Ended::Restart);
+    assert_eq!(db_row(&h, id), ("done".into(), Some("on".into())));
 }

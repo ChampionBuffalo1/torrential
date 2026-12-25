@@ -16,7 +16,7 @@ use torrential_core::{
 use super::accounts::UserId;
 use super::admission::{self, Cap, Plan};
 use super::book::{self, Hidden, Home, Intent, JobEntry, JobRecord, Linked, Observed, Phase, SeedingMark, Verify};
-use super::engine_port::{Activity, AddSource, AddTorrent, EngineEvent, EngineHandle, Stats};
+use super::engine_port::{Activity, AddSource, AddTorrent, EngineEvent, EngineHandle};
 use super::files;
 use super::magnet::{self, Magnet};
 use super::metainfo::{Metainfo, ParseTorrent};
@@ -937,7 +937,7 @@ impl Owner {
         self.tombstones.retain(|t| t.id != id);
         if self.probes.remove(&id) {
             self.engine.send(id, move |e| e.remove(id));
-            self.draining.insert(id);
+            self.drain(id);
         }
         self.jobs.insert(id, JobEntry::new(record, metainfo, Observed::Absent));
         self.schedule();
@@ -985,8 +985,13 @@ impl Owner {
         }
         let job = &self.jobs[&id];
         let too_large = matches!(&job.record.intent, Intent::Failed { error } if error.code == ErrorCode::TooLarge);
-        let recheck =
-            matches!(job.record.intent, Intent::Done { .. }) && job.verify.is_none() && self.lost_files(job)?;
+        let recheck = matches!(job.record.intent, Intent::Done { .. })
+            && job.verify.is_none()
+            && if job.record.seeding.is_some() {
+                matches!(self.seed_files_check(job), Ok(seeds::FilesCheck::Missing))
+            } else {
+                self.lost_files(job)?
+            };
         let unchanged = selection == Selection::All || selection == job.record.selection;
         if unchanged && cap == job.record.cap && !too_large && !recheck {
             let plan = self.current_plan(job);
@@ -1531,6 +1536,16 @@ impl Owner {
         Ok(removing)
     }
 
+    fn drain(&mut self, id: TorrentId) {
+        self.draining.insert(id);
+        if let Some(stopping) = &mut self.stopping {
+            stopping.waiting.remove(&id);
+        }
+        for pause in &mut self.pauses {
+            pause.waiting.remove(&id);
+        }
+    }
+
     fn remove(&mut self, removing: Vec<Removing>, files: Disposal) -> Result<Vec<Change>, Error> {
         let now = now();
         let mut changes = Vec::new();
@@ -1560,16 +1575,10 @@ impl Owner {
                     }
                     if job.observed.in_engine() {
                         self.engine.send(id, move |e| e.remove(id));
-                        self.draining.insert(id);
+                        self.drain(id);
                     }
                     if self.draining.contains(&id) {
                         self.tending.letting_go(id, Self::writes(&job));
-                    }
-                    self.pauses.iter_mut().for_each(|p| {
-                        p.waiting.remove(&id);
-                    });
-                    if let Some(stopping) = &mut self.stopping {
-                        stopping.waiting.remove(&id);
                     }
                     self.tombstones.retain(|t| t.id != id);
                     self.tombstones.push(tomb);
@@ -1654,7 +1663,6 @@ impl Owner {
             job.retry_at = None;
         }
         job.verify_seeding = in_place_seeding;
-        job.discard_save = false;
         job.verify = Some(if repair { Verify::Repair } else { Verify::Report });
         job.observed = Observed::InEngine(Phase::Checking);
         self.publish(id);
@@ -1665,6 +1673,23 @@ impl Owner {
     }
 
     fn engine_event(&mut self, event: EngineEvent) {
+        let id = match &event {
+            EngineEvent::Metadata { id, .. }
+            | EngineEvent::Activity { id, .. }
+            | EngineEvent::Stats { id, .. }
+            | EngineEvent::Finished { id }
+            | EngineEvent::Paused { id }
+            | EngineEvent::ResumeData { id, .. }
+            | EngineEvent::Checked { id, .. }
+            | EngineEvent::Failed { id, .. } => Some(*id),
+            EngineEvent::Interface { .. } | EngineEvent::Removed { .. } => None,
+        };
+        if id.is_some_and(|id| self.draining.contains(&id)) {
+            self.finish_pauses();
+            self.finish_stop_if_done();
+            self.schedule();
+            return;
+        }
         match event {
             EngineEvent::Metadata { id, metainfo } => {
                 if self.probes.remove(&id) {
@@ -1673,7 +1698,7 @@ impl Owner {
                         self.store.cache_metainfo(id, &metainfo.bytes, now()),
                     );
                     self.engine.send(id, move |e| e.remove(id));
-                    self.draining.insert(id);
+                    self.drain(id);
                     let info =
                         FilesInfo { id, metainfo: Arc::new(metainfo), source: MetadataSource::Peers, download: None };
                     self.reply_metadata_waiters(id, Ok(info));
@@ -1745,7 +1770,7 @@ impl Owner {
                 if self.probes.remove(&id) {
                     metrics::job_failure(error.code);
                     self.engine.send(id, move |e| e.remove(id));
-                    self.draining.insert(id);
+                    self.drain(id);
                     self.reply_metadata_waiters(id, Err(error));
                 } else if self.jobs.get(&id).is_some_and(|j| j.observed.in_engine()) {
                     self.fail(id, error);
@@ -1829,7 +1854,7 @@ impl Owner {
             && job.observed.in_engine()
         {
             self.engine.send(id, move |e| e.remove(id));
-            self.draining.insert(id);
+            self.drain(id);
         }
         let _ = self.updates.send(Update::Removed(id));
         let info = self.job_files(original);
@@ -1898,7 +1923,7 @@ impl Owner {
             job.seeded = false;
         }
         if had_mark {
-            seeds::record_end(SeedingEnd::Reopened, lifetime);
+            seeds::record_end(SeedingEnd::Failed, lifetime);
         }
         let save = job.metainfo.is_some() && !saving && !disk;
         job.observed = match job.observed {
@@ -2010,9 +2035,6 @@ impl Owner {
             stopping.waiting.remove(&id);
         }
         let Some(job) = job else { return };
-        if job.discard_save {
-            return;
-        }
         let seeded = job.seeded;
         let verified = if seeded { job.record.verified } else { verified.unwrap_or_else(|| job.verified()) };
         let piece_map = if seeded { job.record.piece_map } else { piece_map.or_else(|| job.piece_map()) };
@@ -2041,7 +2063,7 @@ impl Owner {
                 job.observed = Observed::Absent;
                 job.seeded = false;
                 self.engine.send(id, move |e| e.remove(id));
-                self.draining.insert(id);
+                self.drain(id);
                 self.publish(id);
                 return;
             }
@@ -2084,7 +2106,7 @@ impl Owner {
             job.forget_sources();
             self.streams.forget_seed(id);
             self.engine.send(id, move |e| e.remove(id));
-            self.draining.insert(id);
+            self.drain(id);
             self.publish(id);
         }
     }
@@ -2138,7 +2160,7 @@ impl Owner {
                 job.record.intent = done;
                 job.observed = Observed::Absent;
                 self.engine.send(id, move |e| e.remove(id));
-                self.draining.insert(id);
+                self.drain(id);
             }
             (Intent::Done { .. } | Intent::Failed { .. }, _, Verify::Repair) => {
                 record(&mut self.store, Some(&Intent::Running));
@@ -2151,13 +2173,7 @@ impl Owner {
                 job.observed = Observed::InEngine(Phase::Paused);
             }
             (Intent::Done { .. }, n, Verify::Report) => {
-                let error = Error::new(
-                    ErrorCode::VerificationFailed,
-                    format!("{} in the selected files", torrential_core::units::count(n as usize, "damaged piece")),
-                )
-                .with_hint(format!("run torrential verify {short} --repair to download them again"))
-                .with_next(format!("torrential verify {short} --repair"));
-                let failed = Intent::Failed { error };
+                let failed = Intent::Failed { error: verification_failed(&short, n) };
                 record(&mut self.store, Some(&failed));
                 job.record.intent = failed;
                 job.observed = Observed::InEngine(Phase::Paused);
@@ -2207,7 +2223,6 @@ impl Owner {
             self.engine.send(id, move |e| e.resume(id));
             let job = self.jobs.get_mut(&id).expect("scheduled");
             job.observed = Observed::InEngine(Phase::Downloading);
-            job.discard_save = false;
             self.publish(id);
             return;
         }
@@ -2248,13 +2263,8 @@ impl Owner {
             self.engine.send(id, move |e| e.stream(id));
         }
         let job = self.jobs.get_mut(&id).expect("scheduled");
-        let reset_stats = job.discard_save;
         job.observed = Observed::InEngine(phase);
         job.seeded = false;
-        job.discard_save = false;
-        if reset_stats {
-            job.stats = Stats::default();
-        }
         self.publish(id);
     }
 
@@ -2328,7 +2338,7 @@ impl Owner {
         for id in abandoned {
             self.probes.remove(&id);
             self.engine.send(id, move |e| e.remove(id));
-            self.draining.insert(id);
+            self.drain(id);
         }
     }
 
@@ -2486,6 +2496,15 @@ fn count_refusal(home: Home, reason: PlaysRefusalReason) {
     if matches!(home, Home::Plays(_)) {
         metrics::plays_refusal(reason);
     }
+}
+
+fn verification_failed(short: &str, damaged: u32) -> Error {
+    Error::new(
+        ErrorCode::VerificationFailed,
+        format!("{} in the selected files", torrential_core::units::count(damaged as usize, "damaged piece")),
+    )
+    .with_hint(format!("run torrential verify {short} --repair to download them again"))
+    .with_next(format!("torrential verify {short} --repair"))
 }
 
 /// One key for a file however its path is written, such as `films/../films/a.mkv`. Default macOS

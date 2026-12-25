@@ -273,7 +273,7 @@ Keep `seeding.upload_limit` under about 70% of your uplink; on a 3 Mbps uplink t
 
 Peers can see your address and that you share the file. With a VPN, set `torrent.interface`. An open `torrent.port` helps others reach you.
 
-A change needs an engine restart. Downloads that finished before seeding was turned on don't seed. The files must stay where they are: a moved file ends seeding, and a missing folder, such as an unplugged drive, waits. On Windows, pause first to move or delete the files. `torrential pause <id>` and `torrential resume <id>` work on a seeding download, which still reads as done.
+A change needs an engine restart. Downloads that finished before seeding was turned on don't seed. The files must stay where they are: a moved file ends seeding for that download, and so does unplugging its drive while it seeds. If its folder is missing when the engine starts, it waits for the folder. On Windows, pause first to move or delete the files. `torrential pause <id>` and `torrential resume <id>` work on a seeding download, which still reads as done.
 
 torrential puts lawful sources such as archive.org first among equal matches. Download only what you have the right to.
 

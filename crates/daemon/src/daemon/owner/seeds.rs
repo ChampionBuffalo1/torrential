@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use torrential_core::metrics::{self, SeedingEnd};
-use torrential_core::{Error, ErrorCode, PieceMap, TorrentId};
+use torrential_core::{Error, PieceMap, TorrentId};
 
 pub(super) use super::super::book::lifetime_or_zero;
 use super::super::book::{Intent, JobEntry, Observed, Phase, SeedingMark, Verify, ratio_base};
@@ -38,7 +38,8 @@ pub(super) fn limit_reached(limits: &Seeding, lifetime: Lifetime, selected_size:
     None
 }
 
-enum FilesCheck {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FilesCheck {
     Ready,
     Missing,
     Wait,
@@ -62,12 +63,11 @@ impl Owner {
         job.seeded = false;
         job.verify = None;
         job.verify_seeding = false;
-        job.discard_save = true;
         job.forget_sources();
         self.streams.forget_seed(id);
         if in_engine {
             self.engine.send(id, move |e| e.remove(id));
-            self.draining.insert(id);
+            self.drain(id);
         }
     }
 
@@ -147,14 +147,16 @@ impl Owner {
         due
     }
 
+    pub(super) fn seed_files_check(&self, job: &JobEntry) -> Result<FilesCheck, Error> {
+        let Some(metainfo) = job.metainfo.clone() else { return Ok(FilesCheck::Wait) };
+        let Ok(wanted) = files::wanted(&metainfo, &job.record.selection) else { return Ok(FilesCheck::Wait) };
+        let (dir, look_dir) = (job.record.dir.clone(), job.record.dir.clone());
+        self.reach.ask(&dir, move |disk| check_files(disk, &metainfo, &look_dir, &wanted))
+    }
+
     pub(super) fn start_seed(&mut self, id: TorrentId) {
         let Some(job) = self.jobs.get(&id) else { return };
-        let Some(metainfo) = job.metainfo.clone() else { return };
-        let Ok(wanted) = files::wanted(&metainfo, &job.record.selection) else { return };
-        let dir = job.record.dir.clone();
-        let (look_metainfo, look_dir, look_wanted) = (metainfo.clone(), dir.clone(), wanted.clone());
-        let check = self.reach.ask(&dir, move |disk| check_files(disk, &look_metainfo, &look_dir, &look_wanted));
-        match check {
+        match self.seed_files_check(job) {
             Ok(FilesCheck::Ready) => {}
             Ok(FilesCheck::Missing) => {
                 self.end_seeding(id, SeedingEnd::FilesMissing);
@@ -165,6 +167,10 @@ impl Owner {
                 return;
             }
         }
+        let Some(job) = self.jobs.get(&id) else { return };
+        let Some(metainfo) = job.metainfo.clone() else { return };
+        let Ok(wanted) = files::wanted(&metainfo, &job.record.selection) else { return };
+        let dir = job.record.dir.clone();
         let resume_data = match self.store.resume(id) {
             Ok(data) => data,
             Err(_) => {
@@ -186,13 +192,15 @@ impl Owner {
             job.retry_at = None;
             job.observed = Observed::InEngine(Phase::Seeding);
             job.seeded = true;
-            job.discard_save = false;
         }
         self.publish(id);
         self.apply_seed_hold(Instant::now());
     }
 
     fn leave_after_check(&mut self, id: TorrentId, was_seeding: bool) {
+        if self.jobs.get(&id).is_none_or(|job| job.observed != Observed::InEngine(Phase::Checking)) {
+            return;
+        }
         if was_seeding {
             self.leave_engine(id);
         } else if let Some(job) = self.jobs.get_mut(&id) {
@@ -203,6 +211,11 @@ impl Owner {
     pub(super) fn note_reopened(&self, id: TorrentId, lifetime: Option<Lifetime>) {
         record_end(SeedingEnd::Reopened, lifetime);
         log(&format!("{} stopped seeding: reopened", Self::short(id)));
+    }
+
+    pub(super) fn note_failed(&self, id: TorrentId, lifetime: Option<Lifetime>) {
+        record_end(SeedingEnd::Failed, lifetime);
+        log(&format!("{} stopped seeding: failed", Self::short(id)));
     }
 
     #[expect(clippy::too_many_arguments, reason = "each argument is one field of the check event")]
@@ -227,7 +240,9 @@ impl Owner {
         if let Intent::Done { finished_at } = &intent {
             match (damaged, mode) {
                 (0, _) if was_seeding && self.jobs[&id].record.seeding == Some(SeedingMark::On) => {
-                    if let Some(job) = self.jobs.get_mut(&id) {
+                    if let Some(job) = self.jobs.get_mut(&id)
+                        && job.observed == Observed::InEngine(Phase::Checking)
+                    {
                         job.observed = Observed::InEngine(Phase::Seeding);
                     }
                     self.apply_seed_hold(Instant::now());
@@ -252,23 +267,14 @@ impl Owner {
                     self.leave_after_check(id, was_seeding);
                 }
                 (_, Verify::Report) => {
-                    let error = Error::new(
-                        ErrorCode::VerificationFailed,
-                        format!(
-                            "{} in the selected files",
-                            torrential_core::units::count(damaged as usize, "damaged piece")
-                        ),
-                    )
-                    .with_hint(format!("run torrential verify {short} --repair to download them again"))
-                    .with_next(format!("torrential verify {short} --repair"));
-                    let failed = Intent::Failed { error };
+                    let failed = Intent::Failed { error: super::verification_failed(&short, damaged) };
                     record(&mut self.store, Some(&failed));
                     if let Some(job) = self.jobs.get_mut(&id) {
                         job.record.intent = failed;
                         job.record.seeding = None;
                     }
                     if marked {
-                        self.note_reopened(id, lifetime);
+                        self.note_failed(id, lifetime);
                     }
                     self.leave_after_check(id, was_seeding);
                 }
@@ -289,7 +295,7 @@ impl Owner {
 }
 
 fn check_files(disk: &dyn Disk, metainfo: &Metainfo, dir: &Path, wanted: &[bool]) -> FilesCheck {
-    if !disk.exists(dir) {
+    if !disk.is_dir(dir) {
         return FilesCheck::Wait;
     }
     let mut missing = false;
@@ -306,4 +312,48 @@ fn check_files(disk: &dyn Disk, metainfo: &Metainfo, dir: &Path, wanted: &[bool]
         }
     }
     if missing { FilesCheck::Missing } else { FilesCheck::Ready }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::metainfo::MetaFile;
+    use super::*;
+    use crate::disk::{FakeDisk, Space};
+    use torrential_core::InfoHash;
+
+    fn metainfo() -> Metainfo {
+        Metainfo::new(
+            InfoHash::V1([7; 20]),
+            "set".into(),
+            vec![MetaFile { path: "a.mkv".into(), size: 100 }],
+            false,
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    fn fake_disk() -> FakeDisk {
+        FakeDisk::new(Space { device: 0, total: 1 << 40, free: 1 << 39 })
+    }
+
+    #[test]
+    fn seed_files_need_a_folder_and_matching_file_lengths() {
+        let disk = fake_disk();
+        let metainfo = metainfo();
+        let wanted = [true];
+        let dir = Path::new("/d");
+        assert!(matches!(check_files(&disk, &metainfo, dir, &wanted), FilesCheck::Wait));
+        disk.directory(dir);
+        assert!(matches!(check_files(&disk, &metainfo, dir, &wanted), FilesCheck::Missing));
+        let path = files::path(&metainfo, &metainfo.files[0], dir);
+        disk.file_with_allocated(&path, 100, 40);
+        assert!(matches!(check_files(&disk, &metainfo, dir, &wanted), FilesCheck::Ready));
+        disk.file_with_allocated(&path, 99, 40);
+        assert!(matches!(check_files(&disk, &metainfo, dir, &wanted), FilesCheck::Missing));
+
+        let linked = fake_disk();
+        linked.link(dir);
+        linked.file_with_allocated(&path, 100, 40);
+        assert!(matches!(check_files(&linked, &metainfo, dir, &wanted), FilesCheck::Wait));
+    }
 }

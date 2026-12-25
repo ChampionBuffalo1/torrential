@@ -822,7 +822,6 @@ mod tests {
         store.record_check(failed_id, Some(&failed), 30, None, &[20, 10]).unwrap();
         let done = Intent::Done { finished_at: 250 };
         store.record_check(clean_id, Some(&done), 42, None, &[20]).unwrap();
-        store.set_intent(clean_id, &done).unwrap();
         drop(store);
         let jobs = open(&path).jobs().unwrap();
         assert_eq!(jobs[0].record.seeding, None);
