@@ -29,12 +29,13 @@ pub struct Node {
     pub log: Vec<Alert>,
     examined: usize,
     port: u16,
+    torrents: Vec<TorrentId>,
 }
 
 impl Node {
     pub fn new(config: Config) -> Node {
         let session = Session::new(config).expect("session starts");
-        let mut node = Node { session, log: Vec::new(), examined: 0, port: 0 };
+        let mut node = Node { session, log: Vec::new(), examined: 0, port: 0, torrents: Vec::new() };
         node.wait_for("listen socket", |a| matches!(a, Alert::ListenSucceeded { .. }));
         node.port = node.session.listen_port().unwrap().expect("listening");
         node
@@ -45,7 +46,23 @@ impl Node {
     }
 
     pub fn add(&mut self, add: AddTorrent) -> TorrentId {
-        self.session.add(add).expect("torrent added").id()
+        let id = self.session.add(add).expect("torrent added").id();
+        if !self.torrents.contains(&id) {
+            self.torrents.push(id);
+        }
+        id
+    }
+
+    /// Removes every torrent and waits for the alerts. Dropping sessions only after both ends
+    /// removed their torrents avoids libtorrent's slow shutdown of sessions with live peers.
+    pub fn remove_all(&mut self) {
+        let ids = std::mem::take(&mut self.torrents);
+        for &id in &ids {
+            self.session.remove(id).unwrap();
+        }
+        for _ in &ids {
+            self.wait_for("removed", |a| matches!(a, Alert::TorrentRemoved { .. }));
+        }
     }
 
     pub fn seed(&mut self, metainfo: &Metainfo, save_path: &Path) -> TorrentId {
@@ -114,6 +131,16 @@ impl Node {
             self.pump(Duration::from_millis(50));
         }
     }
+}
+
+/// Drops sessions in parallel so libtorrent's shutdown waits overlap. Torrents must already be
+/// removed with `Node::remove_all`.
+pub fn drop_all(nodes: impl IntoIterator<Item = Node>) {
+    std::thread::scope(|scope| {
+        for node in nodes {
+            scope.spawn(move || drop(node));
+        }
+    });
 }
 
 pub struct Fixture {
