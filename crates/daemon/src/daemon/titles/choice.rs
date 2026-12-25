@@ -1,8 +1,10 @@
 //! What a season should play from, and the one order its sources are tried in.
 
 use torrential_core::metrics::SeasonQuality;
-use torrential_core::{Language, Preferences, Quality, Release, ReleaseId, Spoken, Swarm, TorrentId};
+use torrential_core::{Language, Player, Preferences, Quality, Release, ReleaseId, Spoken, Swarm, TorrentId};
 use torrential_search::rank::steps_from;
+
+use super::super::accounts::UserId;
 
 /// A source an episode played from.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -25,11 +27,23 @@ pub struct Season {
     /// What it should play from: what someone picked, or else what it started from.
     pub chosen: Option<Source>,
     pub picked: bool,
+    /// Who picked it though their screen does not decode it, so the engine converts it for them.
+    pub converts_for: Option<UserId>,
     /// What its latest episode played from.
     pub last: Option<Source>,
 }
 
 impl Season {
+    /// What it goes by on the screen of `user`'s `player`. A source that would have to be converted
+    /// for it is not forced on anyone but the person who picked it so.
+    pub fn on(self, player: Player, user: Option<&UserId>) -> Self {
+        let plays = |source: &Source| player.plays(Quality::parse(&source.name));
+        if self.chosen.as_ref().is_none_or(plays) || (user.is_some() && self.converts_for.as_ref() == user) {
+            return self;
+        }
+        Self { last: self.last.filter(plays), ..Self::default() }
+    }
+
     /// The quality it should play in, when that is known.
     pub fn quality(&self) -> Option<Quality> {
         let quality = Quality::parse(&self.chosen.as_ref()?.name);
@@ -128,6 +142,8 @@ pub struct Order {
     /// See [`Season::kin`].
     pub kin: u8,
     pub not_here: bool,
+    /// The player cannot decode it, so the engine converts it.
+    pub converted: bool,
     /// Its place in the search.
     pub rank: usize,
 }
@@ -149,7 +165,7 @@ mod tests {
     }
 
     fn picked(name: &str) -> Season {
-        Season { chosen: Some(source(name)), picked: true, last: None }
+        Season { chosen: Some(source(name)), picked: true, ..Season::default() }
     }
 
     #[test]
@@ -177,6 +193,21 @@ mod tests {
         assert_eq!(picked(two).language(), None);
         let started = Season { picked: false, ..picked("Harbor.Lights.S01.1080p.ITA.WEB.x264") };
         assert_eq!(started.language(), None);
+    }
+
+    #[test]
+    fn a_pick_a_screen_cannot_decode_counts_only_for_the_person_who_picked_it_so() {
+        use torrential_core::Playback;
+        let (ada, bo) = (UserId::from("ada"), UserId::from("bo"));
+        let h264 = Player::Browser { playback: Playback::H264, measured: None, decoders: None };
+        let hevc = picked("Harbor.Lights.S01.2160p.WEB.x265");
+        assert_eq!(hevc.clone().on(h264, Some(&ada)), Season::default());
+        assert_eq!(hevc.clone().on(Player::External, Some(&ada)), hevc);
+        let converts = Season { converts_for: Some(ada.clone()), ..hevc };
+        assert_eq!(converts.clone().on(h264, Some(&ada)), converts);
+        assert_eq!(converts.on(h264, Some(&bo)), Season::default());
+        let plain = picked("Harbor.Lights.S01.1080p.WEB.x264");
+        assert_eq!(plain.clone().on(h264, None), plain);
     }
 
     #[test]

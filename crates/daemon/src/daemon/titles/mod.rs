@@ -25,7 +25,7 @@ use torrential_core::{
     Category, EpisodeInfo, Error, ErrorCode, HexPrefix, Job, Kind, Language, Next, Player, Plays, Preferences, Profile,
     Quality, Release, ReleaseId, SearchQuery, Spoken, TitleDetails, TitleId, TorrentId, VideoRef,
 };
-use torrential_search::rank::{here_tier, picked_tier};
+use torrential_search::rank::{here_tier, picked_tier, unfit_tier};
 
 use super::accounts::UserId;
 use super::ctx::Ctx;
@@ -183,7 +183,7 @@ impl Titles {
         Viewing { player, ffmpeg, user, whole, late }: Viewing,
     ) -> Vec<Release> {
         let now = torrential_core::time::now();
-        let season = self.season(video);
+        let season = self.season(video).on(player, user);
         let quality = season.quality().filter(|_| !late);
         let own = self.own(user, video, jobs);
         let reuses = |release: &Release| player.reuses(Quality::parse(&release.name), ffmpeg);
@@ -206,7 +206,12 @@ impl Titles {
                 let failed = self.health.why(id, video, now);
                 let whole = whole.contains(&id);
                 let reused = here.contains(&id) && reuses(&release);
-                let kin = if reuses(&release) { season.kin(&release) } else { 3 };
+                let decodes = player.plays(Quality::parse(&release.name));
+                let kin = match season.kin(&release) {
+                    // The season has a source this player does not decode only when this person picked it.
+                    kin if decodes || kin == 0 => kin,
+                    _ => 3,
+                };
                 let away = |of_season: bool| {
                     quality.filter(|_| of_season).map_or(0, |quality| distance(quality, &release.name))
                 };
@@ -221,6 +226,8 @@ impl Titles {
                     not_own: own != Some(id),
                     tier: match (reused, here.contains(&id)) {
                         _ if season.picked && kin == 0 => 0,
+                        // It has yet to come here, and then costs a conversion.
+                        (true, _) if !decodes && !whole => unfit_tier(release.tier),
                         (true, _) => here_tier(release.tier),
                         (false, true) => u16::MAX,
                         (false, false) if season.picked => picked_tier(release.tier),
@@ -232,6 +239,7 @@ impl Titles {
                     struck: !whole && self.health.struck(id, now),
                     kin,
                     not_here: !reused,
+                    converted: !decodes,
                     rank,
                 };
                 (order, Release { failed, mismatch, ..release })
@@ -658,7 +666,7 @@ mod tests {
         let season = |n: u8, name: &str, picked: bool| {
             let job = TorrentId::from_bytes([n; 20]);
             let source = choice::Source { release: ReleaseId::Torrent(job), job, name: name.into() };
-            titles.shelf.season_played(&series, 1, &source, picked, 1).unwrap();
+            titles.shelf.season_played(&series, 1, &source, picked, None, 1).unwrap();
         };
         let named = |n: u8, quality: &str, tier: u16| Release {
             name: format!("Harbor.Lights.S01E02.{quality}.WEB.x264-{n}"),
@@ -698,6 +706,30 @@ mod tests {
         assert_eq!(line(Viewing { user: Some(&ada), ..here_with(&none) })[0], 5, "partway through it");
         titles.shelf.watch(&ada, &Watched { position: 2630.0, ..place }).unwrap();
         assert_eq!(line(Viewing { user: Some(&ada), ..here_with(&none) })[0], 8, "it is finished");
+    }
+
+    #[test]
+    fn a_pick_a_screen_cannot_decode_leaves_it_the_copy_here_that_it_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let titles = titles(&dir);
+        let link = |span| TitleLink { title: "tt9999901".parse().unwrap(), span, release: None };
+        let pack = |n: u8, name: &str| Job { name: Some(name.into()), ..job(n, Some(link(Span::Season(1)))) };
+        let (hevc, h264) = ("Harbor.Lights.S01.2160p.WEB.x265-1", "Harbor.Lights.S01.1080p.WEB.x264-2");
+        let jobs = [pack(1, hevc), pack(2, h264)];
+        let picked = TorrentId::from_bytes([1; 20]);
+        let source = choice::Source { release: ReleaseId::Torrent(picked), job: picked, name: hevc.into() };
+        titles.shelf.season_played(&"tt9999901".parse().unwrap(), 1, &source, true, None, 1).unwrap();
+        let browser = |playback| Player::Browser { playback, measured: None, decoders: None };
+        let first = |playback, whole: &[u8]| -> String {
+            let whole = whole.iter().map(|n| release(*n).id).collect();
+            let viewing = Viewing { player: browser(playback), ffmpeg: true, ..here_with(&whole) };
+            titles.line(&jobs, &video("tt9999901:1:2"), Vec::new(), viewing)[0].name.clone()
+        };
+        use torrential_core::Playback;
+        assert_eq!(first(Playback::HevcHdr, &[2]), hevc);
+        for whole in [&[1, 2][..], &[2], &[]] {
+            assert_eq!(first(Playback::H264, whole), h264, "{whole:?} are here whole");
+        }
     }
 
     #[test]

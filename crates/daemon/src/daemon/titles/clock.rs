@@ -53,7 +53,7 @@ mod tests {
             let job = TorrentId::from_bytes([1; 20]);
             Some(Source { release: ReleaseId::Torrent(job), job, name: name.into() })
         };
-        let picked = Season { chosen: source("Harbor.Lights.S01.1080p"), picked: true, last: None };
+        let picked = Season { chosen: source("Harbor.Lights.S01.1080p"), picked: true, ..Season::default() };
         let fell_back = Season { last: source("Harbor.Lights.S01.720p"), ..picked.clone() };
         let started = Season { picked: false, ..picked.clone() };
         let asked = Instant::now();

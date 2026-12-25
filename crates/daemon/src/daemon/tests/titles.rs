@@ -29,8 +29,8 @@ use super::super::owner::{Command, Finish, Hold, MetaTarget, Origin, PlayCommand
 use super::super::search_port::Progress;
 use super::super::titles::attempt::{self, PlayTitle};
 use super::super::titles::{Timing, catalog_port};
-use super::web::post;
-use super::{Gate, Gated, Harness, MIB, Outside, TIMING, prefix, torrent};
+use super::web::{magnet_link, post};
+use super::{Gate, Gated, Harness, MIB, Outside, Player as Reader, ROOMY, TIMING, prefix, torrent};
 
 /// A search result for a test torrent, listed by `source`.
 pub(super) fn listed(t: &fake::TorrentFile, source: &str, seeders: Option<u32>) -> Release {
@@ -146,6 +146,7 @@ impl Harness {
             title: title.map(|title| TitlePlay { link: link(title), hold }),
             finish: Finish::Stream,
             hidden: Default::default(),
+            spare: false,
         };
         (play, hold)
     }
@@ -1010,6 +1011,12 @@ async fn while_the_torrent_interface_is_down_a_title_play_fails_at_once_unless_i
         ]
     );
     assert_eq!((h.search.searches(), h.status().await.len()), (0, 1), "no source was looked for or tried");
+
+    let stalled = night[2].info_hash.id();
+    h.play_title("tt0063350", None, Some(stalled)).await;
+    let video = "tt0063350".parse().unwrap();
+    let why = h.running.ctx.titles.health.why(ReleaseId::Torrent(stalled), &video, torrential_core::time::now());
+    assert_eq!(why, None, "it could not have sent anything");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1176,13 +1183,17 @@ async fn a_paused_download_a_trial_resumes_is_paused_again_when_it_does_not_star
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn replace_plays_another_source_and_then_pauses_the_one_that_stalled() {
+async fn replace_plays_another_source_and_the_one_that_stalled_stops_once_no_one_streams_it() {
     let (h, night) = night();
     h.swarm.withhold(night[2].info_hash.id(), 0);
     h.swarm.set_rate(100 * MIB);
     let first = h.play_title("tt0063350", None, None).await;
     assert_eq!(first.last().unwrap(), "playing tt0063350 a3a3a3 file 0 at null");
     let stalled = night[2].info_hash.id();
+    // Someone else watches it, from the first byte to one that is long in coming.
+    let mut bo = Reader::connect(&h).await;
+    let path = format!("/{}/0/Night.1968.1080p.mp4", stalled.to_hex());
+    let bo = tokio::spawn(async move { bo.get(&path, "bytes=0-").await });
     assert_eq!(
         h.play_title("tt0063350", None, Some(stalled)).await,
         [
@@ -1196,9 +1207,18 @@ async fn replace_plays_another_source_and_then_pauses_the_one_that_stalled() {
         ],
         "the sources that failed a moment ago go last"
     );
-    let states: Vec<(String, &str)> =
-        h.status().await.iter().map(|j| (j.id.to_hex()[..6].to_string(), j.status.name())).collect();
-    assert_eq!(states, [("a3a3a3".to_string(), "paused"), ("a4a4a4".to_string(), "downloading")]);
+    let state = || async { h.job(&night[2]).await.unwrap().status.name() };
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(state().await, "downloading", "someone else watches it");
+    let video = "tt0063350".parse().unwrap();
+    let why = h.running.ctx.titles.health.why(ReleaseId::Torrent(stalled), &video, torrential_core::time::now());
+    assert_eq!(why, None, "it still sends");
+    bo.abort();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while state().await != "paused" {
+        assert!(std::time::Instant::now() < deadline, "no one watches it any more");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     assert!(h.search.forgotten().contains(&ReleaseId::Torrent(stalled)), "the stalled source's live count is dropped");
 }
 
@@ -1274,9 +1294,6 @@ async fn replace_skips_a_release_whose_torrent_file_turns_out_to_be_the_stalled_
             "playing tt0063350 e2e2e2 file 0 at null",
         ]
     );
-    let states: Vec<(String, &str)> =
-        h.status().await.iter().map(|j| (j.id.to_hex()[..6].to_string(), j.status.name())).collect();
-    assert_eq!(states, [("e1e1e1".to_string(), "paused"), ("e2e2e2".to_string(), "downloading")]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1698,9 +1715,11 @@ async fn the_next_episode_does_not_wait_on_the_pack_that_stalled() {
     );
     h.swarm.publish(stalled.clone());
     h.swarm.publish(other.clone());
+    h.swarm.withhold(stalled.info_hash.id(), 2);
     h.swarm.set_rate(100 * GIB);
     let steps = h.play_title("tt9999901:1:1", Some(&stalled), None).await;
     assert_eq!(steps.last().unwrap(), "playing tt9999901:1:1 b9b9b9 file 0 at null");
+    h.until("no one has the rest of it", |jobs| jobs[0].status.name() == "error").await;
     let steps = h.play_title("tt9999901:1:1", None, Some(stalled.info_hash.id())).await;
     assert_eq!(steps.last().unwrap(), "playing tt9999901:1:1 bababa file 0 at null");
     let steps = h.play_title("tt9999901:1:2", None, None).await;
@@ -1732,6 +1751,51 @@ async fn a_second_source_starts_beside_a_slow_one_and_the_first_to_start_plays()
     assert_eq!(steps.last().unwrap(), "playing tt0063350 bdbdbd file 0 at null");
     h.until("the slow one stops", |jobs| jobs.iter().filter(|job| job.status.name() == "downloading").count() <= 1)
         .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_source_takes_no_play_out_of_a_full_plays_folder() {
+    let slow = torrent(0xc8, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-ONE", &[("Night.1968.mp4", GIB)]);
+    let other = torrent(0xc9, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-TWO", &[("Night.1968.mp4", GIB)]);
+    let older = torrent(0xca, "older", &[("older.mp4", GIB)]);
+    let catalog = vec![listed(&slow, "knaben", Some(40)), listed(&other, "knaben", Some(30))];
+    let timing = Timing { second: Duration::from_millis(500), ..PATIENT };
+    let h = Harness::with_outside(
+        fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
+        Outside { timing, plays_max: 2 * GIB, ..Outside::default() },
+    );
+    for t in [&slow, &other, &older] {
+        h.swarm.publish(t.clone());
+    }
+    h.swarm.set_rate(100 * GIB);
+    assert_eq!(post(&h, "/api/play", json!({ "ref": magnet_link(&older) })).await.0, 200);
+    h.until("the older play is here", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
+    h.swarm.set_rate(0);
+    let late = async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        h.swarm.set_rate(GIB);
+    };
+    let (steps, ()) = tokio::join!(h.play_title("tt0063350", None, None), late);
+    assert_eq!(steps.last().unwrap(), "playing tt0063350 c8c8c8 file 0 at null", "{steps:?}");
+    assert_eq!(h.job(&older).await.unwrap().status.name(), "done");
+    assert!(h.job(&other).await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_disk_is_not_held_against_a_source() {
+    let film = torrent(0xcb, "Night.of.the.Living.Dead.1968.1080p.WEB.x264", &[("Night.1968.mp4", 2 * GIB)]);
+    let search = fake::Search::scripted(
+        vec![listed(&film, "knaben", Some(40))],
+        vec![fake::Source::answers("knaben", 0)],
+        BTreeMap::new(),
+    );
+    let h = Harness::with_outside(search, Outside { timing: PATIENT, ..Outside::default() });
+    h.swarm.publish(film.clone());
+    h.disk.set_free(crate::disk::reserve(ROOMY.total) + GIB);
+    let steps = h.play_title("tt0063350", None, None).await;
+    assert!(steps.last().unwrap().starts_with("failed disk_full"), "{steps:?}");
+    let (video, now) = ("tt0063350".parse().unwrap(), torrential_core::time::now());
+    assert_eq!(h.running.ctx.titles.health.why(ReleaseId::Torrent(film.info_hash.id()), &video, now), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1963,7 +2027,7 @@ async fn a_pack_here_plays_when_the_search_for_the_picked_quality_cannot_start()
     let job = TorrentId::from_bytes([9; 20]);
     let name = "Harbor.Lights.S01E01.1080p.WEB.x264".into();
     let source = super::super::titles::choice::Source { release: ReleaseId::Torrent(job), job, name };
-    h.running.ctx.titles.shelf.season_played(&"tt9999901".parse().unwrap(), 1, &source, true, 1).unwrap();
+    h.running.ctx.titles.shelf.season_played(&"tt9999901".parse().unwrap(), 1, &source, true, None, 1).unwrap();
     let steps = h.play_title("tt9999901:1:2", None, None).await;
     assert!(steps.last().unwrap().starts_with("playing tt9999901:1:2"), "{steps:?}");
 }

@@ -151,6 +151,8 @@ pub struct PlayCommand {
     pub finish: Finish,
     /// As `GetCommand::hidden`.
     pub hidden: Hidden,
+    /// It starts beside another source and may never play, so no other play leaves to make room for it.
+    pub spare: bool,
 }
 
 /// A title play's test of one source.
@@ -904,7 +906,7 @@ impl Owner {
     /// `get` as a person runs it, which makes a download under test theirs.
     fn get_by_hand(&mut self, get: GetCommand) -> Result<GetReply, Error> {
         let dry_run = get.dry_run;
-        let reply = self.get(get, None, Home::Folder)?;
+        let reply = self.get(get, None, Home::Folder, false)?;
         if !dry_run {
             self.adopt(&[reply.job.id]);
             self.keep_play(reply.job.id)?;
@@ -921,7 +923,8 @@ impl Owner {
     }
 
     /// `title` links a download this creates to the title it is for, and `home` says where its files live.
-    fn get(&mut self, get: GetCommand, title: Option<Linked>, home: Home) -> Result<GetReply, Error> {
+    /// `spare` is as [`PlayCommand::spare`].
+    fn get(&mut self, get: GetCommand, title: Option<Linked>, home: Home, spare: bool) -> Result<GetReply, Error> {
         let GetCommand { source, dir, files, max_size, setup_max_size, dry_run, hidden } = get;
         if !files.is_empty() {
             crate::selection::compile(&files)?;
@@ -978,6 +981,10 @@ impl Owner {
                 }
                 _ => (plan.space, Leaving::default()),
             };
+            if spare && leaving != Leaving::default() {
+                metrics::plays_refusal(PlaysRefusalReason::Spare);
+                return Err(Error::new(ErrorCode::DiskFull, "there is no room for a second source beside the first"));
+            }
             admission::check_disk(
                 self.reclaimable(space, &leaving),
                 plan.needed(0),
@@ -1183,7 +1190,7 @@ impl Owner {
     }
 
     fn play(&mut self, play: PlayCommand) -> Result<(Job, Arc<Metainfo>), Error> {
-        let PlayCommand { source, to, files, setup_max_size, title, finish, hidden } = play;
+        let PlayCommand { source, to, files, setup_max_size, title, finish, hidden, spare } = play;
         let id = match &source {
             Source::Download(id) if self.jobs.contains_key(id) => *id,
             Source::Download(id) => return Err(no_download(&id.to_hex())),
@@ -1261,7 +1268,7 @@ impl Owner {
             dry_run: false,
             hidden,
         };
-        let id = match free.and_then(|()| self.get(get, made, home)) {
+        let id = match free.and_then(|()| self.get(get, made, home, spare)) {
             Ok(reply) => reply.job.id,
             Err(error) => {
                 self.unmade(dir.as_deref(), home);
@@ -1269,6 +1276,10 @@ impl Owner {
             }
         };
         let watched_elsewhere = self.playing(id);
+        // From here on, whatever fails, the play's giving up puts the download back.
+        if let Some(play) = &title {
+            self.holds.test(id, play.hold, before, chosen, prefetch);
+        }
         self.pressed_play(id, finish)?;
         match (&title, &self.jobs[&id].record.title) {
             // A download played by hand is being watched, so no title play puts it back.
@@ -1287,9 +1298,6 @@ impl Owner {
                 self.watched_now(id);
             }
             self.resume(Some(&[id]))?;
-        }
-        if let Some(play) = title {
-            self.holds.test(id, play.hold, before, chosen, prefetch);
         }
         if !prefetch {
             self.prefetching.remove(&id);

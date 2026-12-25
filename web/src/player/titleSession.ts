@@ -11,6 +11,7 @@ import {
   type Skip,
   type TitleCard,
 } from "../api";
+import { jobNow, sending, useJob } from "../lib/jobs";
 import { viewer } from "./plan";
 import { type Session, useVideoSession } from "./session";
 
@@ -139,6 +140,8 @@ export async function attempt(
 
 /** Plays a film or an episode by title and reads its video. */
 export function useTitleSession(video: string, source: string | null): TitleSession {
+  // Keeps the news of the downloads coming for `jobNow`.
+  useJob(null);
   const begin = async (
     request: Parameters<typeof attempt>[0],
     signal: AbortSignal,
@@ -153,6 +156,12 @@ export function useTitleSession(video: string, source: string | null): TitleSess
     (signal, report) => begin({ video, source: source ?? undefined }, signal, report),
     [video, source],
     (started) => started.hears,
-    (started, signal, report) => begin({ video: started.video, replace: started.play.id }, signal, report),
+    {
+      silent: ({ play }) => {
+        const job = jobNow(play.id);
+        return job !== null && !sending(job);
+      },
+      begin: (started, signal, report) => begin({ video: started.video, replace: started.play.id }, signal, report),
+    },
   );
 }

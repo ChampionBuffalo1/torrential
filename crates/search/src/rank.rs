@@ -474,6 +474,11 @@ pub fn here_tier(tier: u16) -> u16 {
     tier & !(TOO_RICH | CANNOT_PLAY | UNPROVEN | UNDECODABLE)
 }
 
+/// `tier` for a download that has yet to arrive and that the player does not decode.
+pub fn unfit_tier(tier: u16) -> u16 {
+    here_tier(tier) | CANNOT_PLAY
+}
+
 /// Whether nothing but its bitrate speaks against a release of `tier`.
 pub fn proper(tier: u16) -> bool {
     tier & !(TOO_RICH | UNPROVEN) == 0

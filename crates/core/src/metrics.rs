@@ -3428,6 +3428,8 @@ impl PlaysEvictionReason {
 pub enum PlaysRefusalReason {
     OverCap,
     DiskFull,
+    /// A second source beside another, for which other plays would have to leave.
+    Spare,
 }
 
 impl PlaysRefusalReason {
@@ -3435,6 +3437,7 @@ impl PlaysRefusalReason {
         match self {
             Self::OverCap => "over_cap",
             Self::DiskFull => "disk_full",
+            Self::Spare => "spare",
         }
     }
 }
