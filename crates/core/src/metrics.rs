@@ -126,6 +126,7 @@ pub const DISK_REACH_UNREACHABLE: &str = "torrential_disk_reach_unreachable";
 pub const DISK_REACH_EVENTS_TOTAL: &str = "torrential_disk_reach_events_total";
 pub const WATCH_TIME_FLUSH_TOTAL: &str = "torrential_watch_time_flush_total";
 pub const PREFETCH_TOTAL: &str = "torrential_prefetch_total";
+pub const TITLE_PLAY_RACES_TOTAL: &str = "torrential_title_play_races_total";
 pub const SEASON_SOURCE_TOTAL: &str = "torrential_season_source_total";
 pub const UPDATE_EVENTS_TOTAL: &str = "torrential_update_events_total";
 pub const INDEXER_PROBE_TOTAL: &str = "torrential_indexer_probe_total";
@@ -1024,6 +1025,13 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "Next episode prefetch outcomes.",
         labels: &["outcome"],
+        buckets: &[],
+    },
+    Metric {
+        name: TITLE_PLAY_RACES_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Title plays that started while two sources were tested at once, by which of them played.",
+        labels: &["winner"],
         buckets: &[],
     },
     Metric {
@@ -3586,6 +3594,22 @@ impl WrongPasswordOutcome {
     }
 }
 
+/// Which of the two sources a title play tested at once started first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RaceWinner {
+    First,
+    Second,
+}
+
+impl RaceWinner {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Second => "second",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SeasonSourceOutcome {
     /// The season had none, so it plays from this one.
@@ -3784,6 +3808,10 @@ pub fn wrong_password(outcome: WrongPasswordOutcome) {
 
 pub fn prefetch(outcome: PrefetchOutcome) {
     metrics::counter!(PREFETCH_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn title_play_race(winner: RaceWinner) {
+    metrics::counter!(TITLE_PLAY_RACES_TOTAL, "winner" => winner.as_str()).increment(1);
 }
 
 pub fn season_source(outcome: SeasonSourceOutcome) {

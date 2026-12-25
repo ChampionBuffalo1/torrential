@@ -2,18 +2,20 @@
 //! will not start, clean up after it, and play the first that works.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use crate::playback::stream::{self, Playable};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::Instant as TokioInstant;
 use torrential_core::catalog::Episode;
 use torrential_core::filetype;
 use torrential_core::metrics::{
     self, AttemptReason, AttemptResult, Cached, Confidence, FetchKind, FetchOutcome, Phase, PlayPath, PlayResult,
-    Trigger,
+    RaceWinner, Trigger,
 };
 use torrential_core::text::sanitize;
 use torrential_core::title::{Span, absolute};
@@ -382,9 +384,21 @@ async fn walk_started(
         })
         .collect();
     let of = held.len() as u32;
-    for release in held {
-        if let Some(outcome) = walk.try_source(release, of, &mut report).await {
-            return outcome;
+    let mut held = held.into_iter();
+    let mut race = Race::default();
+    loop {
+        if race.tests.is_empty() {
+            let Some(release) = held.next() else { break };
+            walk.begin(release, of, &mut race, &mut report);
+        }
+        let search_at = race.tests[0].since + ctx.titles.timing.search_beside;
+        tokio::select! {
+            event = race.next() => {
+                if let Some(outcome) = walk.hear(event, &mut race, &mut report).await {
+                    return outcome;
+                }
+            }
+            () = tokio::time::sleep_until(search_at), if walk.races() && waiting_for.is_none() => break,
         }
     }
     if ask.held_only {
@@ -396,9 +410,29 @@ async fn walk_started(
     }
 
     let search_started = TokioInstant::now();
-    let query = match ctx.titles.query(&title, (ctx.preferences)(), ask.player).await {
+    let query = {
+        let query = ctx.titles.query(&title, (ctx.preferences)(), ask.player);
+        tokio::pin!(query);
+        loop {
+            tokio::select! {
+                query = &mut query => break query,
+                event = race.next() => {
+                    if let Some(outcome) = walk.hear(event, &mut race, &mut report).await {
+                        return outcome;
+                    }
+                }
+            }
+        }
+    };
+    let query = match query {
         Ok(query) => query,
         Err(error) => {
+            while !race.tests.is_empty() {
+                let event = race.next().await;
+                if let Some(outcome) = walk.hear(event, &mut race, &mut report).await {
+                    return outcome;
+                }
+            }
             walk.metrics.record_phase(Phase::SearchWait, search_started.elapsed());
             return ended(&mut report, Outcome::Failed { error, tried: walk.tried });
         }
@@ -429,7 +463,7 @@ async fn walk_started(
     loop {
         let now = TokioInstant::now();
         let ran = search.started.elapsed();
-        let first = line_up(&search, &walk.tried).into_iter().next();
+        let first = line_up(&search, &race.taken(&walk.tried)).into_iter().next();
         let (verified, network_down) = first.as_ref().map_or((false, false), |release| {
             search.checks.get(&release.id).map_or((false, false), |info| (info.verified, info.network_down))
         });
@@ -468,6 +502,11 @@ async fn walk_started(
         let choose_at = if spent { None } else { walk.choose_deadline() };
         let locator_at = locator.then_some(locator_wait).flatten();
         tokio::select! {
+            event = race.next() => {
+                if let Some(outcome) = walk.hear(event, &mut race, &mut report).await {
+                    return outcome;
+                }
+            }
             () = search.next() => {}
             () = tokio::time::sleep_until(strong_after), if ran < STRONG_AFTER => {}
             () = sleep_until_opt(choose_at) => {}
@@ -477,44 +516,67 @@ async fn walk_started(
     }
     walk.metrics.record_phase(Phase::SearchWait, search_started.elapsed());
     if search.releases.is_empty()
+        && race.tests.is_empty()
         && let Some(error) = search.error.take()
     {
         return ended(&mut report, Outcome::Failed { error, tried: walk.tried });
     }
     report(AttemptEvent::Searched { found: search.releases.len() as u32, sources: search.sources.clone() });
-    while TokioInstant::now() < end {
-        let cached = cached_from_sources(&search.sources);
-        walk.metrics.cached = cached;
-        let candidates = line_up(&search, &walk.tried);
-        let Some(release) = candidates.first().cloned() else {
-            if search.over() || walk.choose_spent(TokioInstant::now()) {
+    // The search takes the source under test off the screen.
+    if let Some(test) = race.tests.first() {
+        test.announce(&mut report);
+    }
+    loop {
+        let now = TokioInstant::now();
+        let second_at = race.tests.last().map(|test| test.since + ctx.titles.timing.second);
+        let room = match race.tests.len() {
+            _ if now >= end || race.heard.is_some() => false,
+            0 => true,
+            1 => walk.races() && second_at.is_some_and(|at| now >= at),
+            _ => false,
+        };
+        if room {
+            walk.metrics.cached = cached_from_sources(&search.sources);
+            let taken = race.taken(&walk.tried);
+            let candidates = line_up(&search, &taken);
+            if !candidates.is_empty() {
+                let of = (taken.len() + candidates.len()) as u32;
+                let first = {
+                    let first = walk.first_listed(&candidates);
+                    tokio::pin!(first);
+                    loop {
+                        tokio::select! {
+                            first = &mut first => break Ok(first),
+                            event = race.next() => break Err(event),
+                            () = search.next() => {}
+                        }
+                    }
+                };
+                match first {
+                    Ok(first) => {
+                        let release = candidates.get(first).unwrap_or(&candidates[0]).clone();
+                        walk.begin(release, of, &mut race, &mut report);
+                    }
+                    Err(event) => race.heard = Some(event),
+                }
+                continue;
+            }
+            if race.tests.is_empty() && (search.over() || walk.choose_spent(now)) {
                 break;
             }
-            search.next().await;
-            continue;
-        };
-        let of = (walk.tried.len() + candidates.len()) as u32;
-        let first = {
-            let first = walk.first_listed(&candidates);
-            tokio::pin!(first);
-            loop {
-                tokio::select! {
-                    first = &mut first => break first,
-                    () = search.next() => {}
+        } else if race.tests.is_empty() && race.heard.is_none() {
+            break;
+        }
+        let waits = race.tests.len() == 1 && walk.races() && now < end;
+        let second_at = second_at.filter(|at| waits && *at > now);
+        tokio::select! {
+            event = race.next() => {
+                if let Some(outcome) = walk.hear(event, &mut race, &mut report).await {
+                    return outcome;
                 }
             }
-        };
-        let release = candidates.get(first).cloned().unwrap_or(release);
-        let trial = walk.try_source(release, of, &mut report);
-        tokio::pin!(trial);
-        let over = loop {
-            tokio::select! {
-                over = &mut trial => break over,
-                () = search.next() => {}
-            }
-        };
-        if let Some(outcome) = over {
-            return outcome;
+            () = search.next() => {}
+            () = sleep_until_opt(second_at) => {}
         }
     }
     let error = failure(&title.name(), &walk.tried, ask.pin.is_some(), ask.replace.is_some());
@@ -656,7 +718,7 @@ struct Walk<'a, 'm> {
     trial_started: bool,
 }
 
-impl Walk<'_, '_> {
+impl<'a> Walk<'a, '_> {
     fn choose_deadline(&self) -> Option<TokioInstant> {
         if self.choose_by.is_none() {
             return None;
@@ -760,15 +822,31 @@ impl Walk<'_, '_> {
         [release].into_iter().chain(torrent).collect()
     }
 
-    /// Tries `release` as the next of `of` sources, and answers how the play ended once it is over:
-    /// it plays, or the engine is going away. A source that does not play joins `tried`.
-    async fn try_source(
+    /// Whether a second source may start beside one that is slow to. No one waits for a prefetch,
+    /// and a play to keep leaves nothing else in its folder.
+    fn races(&self) -> bool {
+        self.ask.pin.is_none()
+            && self.beside.is_none()
+            && !self.ask.held_only
+            && matches!(self.ask.to, Destination::Plays)
+    }
+
+    /// Starts to test `release`, one of `of` sources, beside those in `race`.
+    fn begin(
         &mut self,
         release: Release,
         of: u32,
+        race: &mut Race<'a>,
         report: &mut (impl FnMut(AttemptEvent) + Send),
-    ) -> Option<Outcome> {
-        let ctx = self.ctx;
+    ) {
+        let scene = Scene {
+            ctx: self.ctx,
+            ask: self.ask,
+            title: self.title,
+            here: self.here,
+            end: self.end,
+            beside: self.beside,
+        };
         let path = match release.id {
             ReleaseId::Torrent(id) if self.here.contains(&id) => PlayPath::Held,
             ReleaseId::Locator(_) => PlayPath::Locator,
@@ -780,119 +858,185 @@ impl Walk<'_, '_> {
             self.metrics.cached = Cached::Local;
         }
         self.metrics.first_trial();
-        report(AttemptEvent::Trying { rank: self.tried.len() as u32 + 1, of, release: release.clone() });
+        let rank = (self.tried.len() + race.tests.len()) as u32 + 1;
         let asked = *self.asked.entry(release.id).or_insert_with(TokioInstant::now);
-        let mut trial = Trial { owner: &ctx.owner, hold: None };
         let searching = !self.searched && !self.ask.held_only;
-        let others = self.ask.pin.is_none() && (searching || of as usize > self.tried.len() + 1);
+        let others = self.ask.pin.is_none() && (searching || of > rank);
         // No one waits for a prefetch.
-        let mut left = self.beside.is_none().then(|| Left {
-            titles: &ctx.titles,
+        let left = self.beside.is_none().then(|| Left {
+            titles: &scene.ctx.titles,
             release: self.known_as(release.id),
             video: self.title.video.clone(),
             since: TokioInstant::now(),
         });
-        let tested = trial.run(self, &release, asked, others, report).await;
-        if let Some(left) = &mut left {
-            left.release.clear();
+        let (steps, checks) = mpsc::unbounded_channel();
+        let tested = release.clone();
+        let running = Box::pin(async move {
+            let mut trial = Trial { owner: &scene.ctx.owner, hold: None, phases: Vec::new() };
+            let result = trial.run(scene, &tested, asked, others, &steps).await;
+            Box::new((trial, result))
+        });
+        let since = TokioInstant::now();
+        let test =
+            Test { release, rank, of, path, since, check: None, left, checks, running: Some(running), over: None };
+        if race.tests.is_empty() {
+            test.announce(report);
         }
-        match tested {
-            Ok((job, file, arrived)) => {
-                let id = job.id;
-                let user = self.ask.user.as_ref();
-                let prefetch = self.beside.is_some();
-                let played = async {
-                    ctx.owner.ask(|reply| Command::Played { id, reply }).await?;
-                    match user.filter(|_| !prefetch) {
-                        Some(user) => ctx.titles.shelf.join(user, id, torrential_core::time::now()),
-                        None => Ok(()),
+        race.tests.push(test);
+    }
+
+    /// Takes in what the sources in `race` have to say, of which the person sees the first, and
+    /// answers how the play ended once it is over: it plays, or the engine is going away. The first
+    /// to start plays, and any that began before it was too slow.
+    async fn hear(
+        &mut self,
+        event: Event<'a>,
+        race: &mut Race<'a>,
+        report: &mut (impl FnMut(AttemptEvent) + Send),
+    ) -> Option<Outcome> {
+        let (at, (mut trial, result)) = match event {
+            Event::Check(at, check) => {
+                race.tests[at].check = Some(check);
+                if at == 0 {
+                    report(AttemptEvent::Check { check });
+                }
+                return None;
+            }
+            Event::Over(at, over) => (at, *over),
+        };
+        let mut test = race.tests.remove(at);
+        test.judged();
+        for (phase, elapsed) in std::mem::take(&mut trial.phases) {
+            self.metrics.record_phase(phase, elapsed);
+        }
+        match result {
+            Ok(started) => {
+                if at > 0 || !race.tests.is_empty() {
+                    metrics::title_play_race(if at > 0 { RaceWinner::Second } else { RaceWinner::First });
+                }
+                for (other, mut slower) in race.tests.drain(..).enumerate() {
+                    slower.judged();
+                    if other < at {
+                        let waited_s = seconds(slower.since.elapsed());
+                        self.pass_over(&slower.release, Skip::NoData { waited_s }, report);
                     }
-                };
-                if let Err(error) = played.await {
-                    return Some(ended(report, Outcome::Failed { error, tried: std::mem::take(&mut self.tried) }));
                 }
-                metrics::title_play_attempt(AttemptResult::Played, AttemptReason::None);
-                ctx.titles.plays(release.id, &self.title.video, arrived);
-                ctx.titles.plays(ReleaseId::Torrent(id), &self.title.video, arrived);
-                if self.ask.hidden.incognito.is_none() {
-                    log(&format!("{} plays from {}", self.title.name(), sanitize(&release.name)));
+                if at > 0 {
+                    test.announce(report);
                 }
-                trial.hold = None;
-                let video = self.title.video.clone();
-                if let Some(user) = user.filter(|_| !prefetch)
-                    && matches!(self.ask.to, Destination::Plays)
-                    && self.ask.hidden.incognito.is_none()
-                {
-                    let ask = self.ask;
-                    let span =
-                        release.span.unwrap_or_else(|| self.title.video.episode.map_or(Span::Film, Span::Episode));
-                    let seed =
-                        Seed { player: ask.player, plays: ask.plays, hidden: ask.hidden.clone(), job: id, file, span };
-                    ctx.titles.prefetch.seed(user, &video, seed);
-                }
-                if !prefetch
-                    && matches!(self.ask.to, Destination::Plays)
-                    && self.ask.hidden.incognito.is_none()
-                    && let Some(episode) = video.episode
-                {
-                    let played = SeasonSource {
-                        season: episode.season,
-                        release: release.id,
-                        job: id,
-                        name: release.name.clone(),
-                        pack: !matches!(release.span, None | Some(Span::Episode(_))),
-                        misses: 0,
-                    };
-                    // As they are now: another play may have brought the season's source meanwhile.
-                    let here: BTreeSet<TorrentId> =
-                        match ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await {
-                            Ok(jobs) => jobs.iter().map(|job| job.id).collect(),
-                            Err(_) => self.here.clone(),
-                        };
-                    let by = self.chosen(release.id, id);
-                    ctx.titles.settle(&video, played, by, &here, arrived, |source| {
-                        self.ask.replace == Some(source.job)
-                            || self.tried.iter().any(|t| {
-                                (t.release == source.release || t.release == ReleaseId::Torrent(source.job))
-                                    && matches!(
-                                        t.reason,
-                                        Skip::NoFileList { .. }
-                                            | Skip::NoData { .. }
-                                            | Skip::Stalled
-                                            | Skip::Failed { .. }
-                                    )
-                            })
-                    });
-                }
-                let resume_at = resume_at(ctx, user, &video);
-                let hears = ctx.titles.hears(self.title, (ctx.preferences)()).await;
-                let tried = std::mem::take(&mut self.tried);
-                let played = Played { name: self.title.name(), video, release, job: id, file, resume_at, hears, tried };
-                let outcome = ended(report, Outcome::Played(Box::new(played)));
-                if let Some(old) = self.ask.replace.filter(|old| *old != id) {
-                    let _ = ctx.owner.ask(|reply| Command::Pause { refs: vec![old.to_hex()], reply }).await;
-                }
-                if let Some(old) = self.ask.leaving.filter(|old| *old != id) {
-                    ctx.owner.tell(Command::LetGo { id: old });
-                }
-                Some(outcome)
+                self.metrics.path = test.path;
+                self.won(test.release.clone(), trial, started, report).await
             }
             Err(reason) => {
-                let reason = *reason;
-                metrics::title_play_attempt(AttemptResult::Skipped, skip_reason(&reason));
                 trial.give_up().await;
-                if self.ask.hidden.incognito.is_none() {
-                    log(&format!("{} does not play from {}: {reason}", self.title.name(), sanitize(&release.name)));
+                if at > 0 {
+                    test.announce(report);
                 }
-                for id in self.known_as(release.id) {
-                    ctx.titles.failed(id, &self.title.video, reason.clone());
+                self.pass_over(&test.release, *reason, report);
+                if let Some(first) = race.tests.first() {
+                    first.announce(report);
                 }
-                ctx.search.forget_live(release.id);
-                report(AttemptEvent::Skipped { release: release.id, reason: reason.clone() });
-                self.tried.push(Tried { release: release.id, reason });
                 None
             }
         }
+    }
+
+    /// `release` does not play, for `reason`. It joins `tried`.
+    fn pass_over(&mut self, release: &Release, reason: Skip, report: &mut (impl FnMut(AttemptEvent) + Send)) {
+        metrics::title_play_attempt(AttemptResult::Skipped, skip_reason(&reason));
+        if self.ask.hidden.incognito.is_none() {
+            log(&format!("{} does not play from {}: {reason}", self.title.name(), sanitize(&release.name)));
+        }
+        for id in self.known_as(release.id) {
+            self.ctx.titles.failed(id, &self.title.video, reason.clone());
+        }
+        self.ctx.search.forget_live(release.id);
+        report(AttemptEvent::Skipped { release: release.id, reason: reason.clone() });
+        self.tried.push(Tried { release: release.id, reason });
+    }
+
+    /// `release` plays: ends its trial and the play.
+    async fn won(
+        &mut self,
+        release: Release,
+        mut trial: Trial<'a>,
+        (job, file, arrived): (Job, u32, bool),
+        report: &mut (impl FnMut(AttemptEvent) + Send),
+    ) -> Option<Outcome> {
+        let ctx = self.ctx;
+        let id = job.id;
+        let user = self.ask.user.as_ref();
+        let prefetch = self.beside.is_some();
+        let played = async {
+            ctx.owner.ask(|reply| Command::Played { id, reply }).await?;
+            match user.filter(|_| !prefetch) {
+                Some(user) => ctx.titles.shelf.join(user, id, torrential_core::time::now()),
+                None => Ok(()),
+            }
+        };
+        if let Err(error) = played.await {
+            return Some(ended(report, Outcome::Failed { error, tried: std::mem::take(&mut self.tried) }));
+        }
+        metrics::title_play_attempt(AttemptResult::Played, AttemptReason::None);
+        ctx.titles.plays(release.id, &self.title.video, arrived);
+        ctx.titles.plays(ReleaseId::Torrent(id), &self.title.video, arrived);
+        if self.ask.hidden.incognito.is_none() {
+            log(&format!("{} plays from {}", self.title.name(), sanitize(&release.name)));
+        }
+        trial.hold = None;
+        let video = self.title.video.clone();
+        if let Some(user) = user.filter(|_| !prefetch)
+            && matches!(self.ask.to, Destination::Plays)
+            && self.ask.hidden.incognito.is_none()
+        {
+            let ask = self.ask;
+            let span = release.span.unwrap_or_else(|| self.title.video.episode.map_or(Span::Film, Span::Episode));
+            let seed = Seed { player: ask.player, plays: ask.plays, hidden: ask.hidden.clone(), job: id, file, span };
+            ctx.titles.prefetch.seed(user, &video, seed);
+        }
+        if !prefetch
+            && matches!(self.ask.to, Destination::Plays)
+            && self.ask.hidden.incognito.is_none()
+            && let Some(episode) = video.episode
+        {
+            let played = SeasonSource {
+                season: episode.season,
+                release: release.id,
+                job: id,
+                name: release.name.clone(),
+                pack: !matches!(release.span, None | Some(Span::Episode(_))),
+                misses: 0,
+            };
+            // As they are now: another play may have brought the season's source meanwhile.
+            let here: BTreeSet<TorrentId> =
+                match ctx.owner.ask(|reply| Command::Status { refs: Vec::new(), reply }).await {
+                    Ok(jobs) => jobs.iter().map(|job| job.id).collect(),
+                    Err(_) => self.here.clone(),
+                };
+            let by = self.chosen(release.id, id);
+            ctx.titles.settle(&video, played, by, &here, arrived, |source| {
+                self.ask.replace == Some(source.job)
+                    || self.tried.iter().any(|t| {
+                        (t.release == source.release || t.release == ReleaseId::Torrent(source.job))
+                            && matches!(
+                                t.reason,
+                                Skip::NoFileList { .. } | Skip::NoData { .. } | Skip::Stalled | Skip::Failed { .. }
+                            )
+                    })
+            });
+        }
+        let resume_at = resume_at(ctx, user, &video);
+        let hears = ctx.titles.hears(self.title, (ctx.preferences)()).await;
+        let tried = std::mem::take(&mut self.tried);
+        let played = Played { name: self.title.name(), video, release, job: id, file, resume_at, hears, tried };
+        let outcome = ended(report, Outcome::Played(Box::new(played)));
+        if let Some(old) = self.ask.replace.filter(|old| *old != id) {
+            let _ = ctx.owner.ask(|reply| Command::Pause { refs: vec![old.to_hex()], reply }).await;
+        }
+        if let Some(old) = self.ask.leaving.filter(|old| *old != id) {
+            ctx.owner.tell(Command::LetGo { id: old });
+        }
+        Some(outcome)
     }
 }
 
@@ -1082,28 +1226,126 @@ async fn whole(ctx: &Ctx, ask: &PlayTitle, title: &Resolved, jobs: &[Job]) -> Ha
     whole
 }
 
-/// The source under test. Dropped before it plays, it gives the source up.
+/// What every source of a play is tested for.
+#[derive(Clone, Copy)]
+struct Scene<'a> {
+    ctx: &'a Ctx,
+    ask: &'a PlayTitle,
+    title: &'a Resolved,
+    here: &'a BTreeSet<TorrentId>,
+    end: TokioInstant,
+    beside: Option<(TorrentId, u32)>,
+}
+
+/// The download and the file that play, and whether any of the file arrived during the trial, or
+/// why the source does not play.
+type Tested = Result<(Job, u32, bool), Box<Skip>>;
+
+type Running<'a> = Pin<Box<dyn Future<Output = Box<(Trial<'a>, Tested)>> + Send + 'a>>;
+
+/// A source under test. Dropped, it is given up.
+struct Test<'a> {
+    release: Release,
+    rank: u32,
+    of: u32,
+    path: PlayPath,
+    since: TokioInstant,
+    /// The last step it reached.
+    check: Option<Check>,
+    left: Option<Left<'a>>,
+    checks: mpsc::UnboundedReceiver<Check>,
+    running: Option<Running<'a>>,
+    /// How it ended, until every step before that is heard.
+    over: Option<Box<(Trial<'a>, Tested)>>,
+}
+
+impl Test<'_> {
+    /// Puts it on the screen as the source under test.
+    fn announce(&self, report: &mut impl FnMut(AttemptEvent)) {
+        report(AttemptEvent::Trying { rank: self.rank, of: self.of, release: self.release.clone() });
+        if let Some(check) = self.check {
+            report(AttemptEvent::Check { check });
+        }
+    }
+
+    /// How it did is known, so leaving now says nothing of it.
+    fn judged(&mut self) {
+        if let Some(left) = &mut self.left {
+            left.release.clear();
+        }
+    }
+}
+
+/// What the test at a place in a race has to say.
+enum Event<'a> {
+    Check(usize, Check),
+    Over(usize, Box<(Trial<'a>, Tested)>),
+}
+
+/// The sources under test at once, in the order they began.
+#[derive(Default)]
+struct Race<'a> {
+    tests: Vec<Test<'a>>,
+    /// An event taken from `next` and yet to be heard.
+    heard: Option<Event<'a>>,
+}
+
+impl<'a> Race<'a> {
+    /// The next thing a test has to say. With no test it never returns.
+    async fn next(&mut self) -> Event<'a> {
+        if let Some(event) = self.heard.take() {
+            return event;
+        }
+        std::future::poll_fn(|cx| {
+            for (at, test) in self.tests.iter_mut().enumerate() {
+                if let Some(running) = &mut test.running
+                    && let Poll::Ready(over) = running.as_mut().poll(cx)
+                {
+                    test.running = None;
+                    test.over = Some(over);
+                }
+                if let Ok(check) = test.checks.try_recv() {
+                    return Poll::Ready(Event::Check(at, check));
+                }
+                if let Some(over) = test.over.take() {
+                    return Poll::Ready(Event::Over(at, over));
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// The sources that are not to be tried next: those `tried`, and those under test.
+    fn taken(&self, tried: &[Tried]) -> Vec<Tried> {
+        let testing = self.tests.iter().map(|test| Tried { release: test.release.id, reason: Skip::Stalled });
+        tried.iter().cloned().chain(testing).collect()
+    }
+}
+
+/// The trial of a source. Dropped before it plays, it gives the source up.
 struct Trial<'a> {
     owner: &'a OwnerHandle,
     /// Its hold on the download, from before it asks for one until that download plays.
     hold: Option<Hold>,
+    phases: Vec<(Phase, Duration)>,
 }
 
 impl Trial<'_> {
-    /// Checks `release` step by step for `walk` and answers the download and the file that play, and
+    /// Checks `release` for `scene`, telling `steps` each step, and answers the download and the file that play, and
     /// whether any of the file arrived meanwhile. Its file list has been on its way since `asked`.
     /// With `others` to try, it gets less time to send something.
     async fn run(
         &mut self,
-        walk: &mut Walk<'_, '_>,
+        scene: Scene<'_>,
         release: &Release,
         asked: TokioInstant,
         others: bool,
-        report: &mut (impl FnMut(AttemptEvent) + Send),
-    ) -> Result<(Job, u32, bool), Box<Skip>> {
-        let (ctx, ask, title, end) = (walk.ctx, walk.ask, walk.title, walk.end);
+        steps: &mpsc::UnboundedSender<Check>,
+    ) -> Tested {
+        let Scene { ctx, ask, title, here, end, beside } = scene;
         let timing = ctx.titles.timing;
-        report(AttemptEvent::Check { check: Check::FileList });
+        let _ = steps.send(Check::FileList);
         let deadline = end.min(asked + timing.file_list).max(TokioInstant::now() + ANSWER_WITHIN);
         let files_result = files(ctx, release, deadline).await;
         let (source, metainfo) = match files_result {
@@ -1112,7 +1354,7 @@ impl Trial<'_> {
             Err(_) => return Err(Skip::NoFileList { waited_s: seconds(asked.elapsed()) }.into()),
         };
         // A download here is listed at the size of its chosen files, not of its torrent.
-        let here = matches!(release.id, ReleaseId::Torrent(id) if walk.here.contains(&id));
+        let here = matches!(release.id, ReleaseId::Torrent(id) if here.contains(&id));
         let listing = Release { size: release.size.filter(|_| !here), ..release.clone() };
         ctx.titles.listed(&listing, &metainfo, title.video.episode);
         // A release found by its .torrent link names no torrent until the file is read.
@@ -1125,8 +1367,8 @@ impl Trial<'_> {
         let number = title.video.episode.and_then(|episode| absolute(&title.details, episode));
         let playable = video_of(&metainfo, title.video.episode, number, ask.plays, remux)?;
         let size = metainfo.files[playable.video as usize].size;
-        let head = walk.beside.map(|_| prefetch::head_bytes(size, title.details.runtime_min));
-        if let (Some((current, file)), Some(head), Source::Download(id)) = (walk.beside, head, &source) {
+        let head = beside.map(|_| prefetch::head_bytes(size, title.details.runtime_min));
+        if let (Some((current, file)), Some(head), Source::Download(id)) = (beside, head, &source) {
             if *id == current {
                 prefetch::after(ctx, current, file, metainfo.files[file as usize].size).await;
             }
@@ -1142,7 +1384,7 @@ impl Trial<'_> {
             let _ = ctx.media.ffmpeg.fetch();
         }
 
-        report(AttemptEvent::Check { check: Check::Start });
+        let _ = steps.send(Check::Start);
         let span = release.span.unwrap_or_else(|| title.video.episode.map_or(Span::Film, Span::Episode));
         let link = TitleLink { title: title.video.title.clone(), span, release: Some(release.id) };
         let hold = Hold::fresh();
@@ -1167,7 +1409,7 @@ impl Trial<'_> {
         };
         let start_started = TokioInstant::now();
         let start_result = ctx.owner.ask(|reply| Command::Play { play: Box::new(play), reply }).await;
-        walk.metrics.record_phase(Phase::Start, start_started.elapsed());
+        self.phases.push((Phase::Start, start_started.elapsed()));
         let (job, _) = start_result.map_err(|error| match error.code {
             ErrorCode::TooLarge | ErrorCode::DiskFull => Skip::TooLarge { error },
             _ => Skip::Failed { error },
@@ -1177,7 +1419,7 @@ impl Trial<'_> {
             None => downloads::fetch_end(ctx, job.id, playable.video, size),
         }
 
-        report(AttemptEvent::Check { check: Check::FirstBytes });
+        let _ = steps.send(Check::FirstBytes);
         let begun = TokioInstant::now();
         let left = if head.is_some() { Duration::MAX } else { end.saturating_duration_since(begun) };
         let quiet = if others && head.is_none() { timing.silent } else { timing.first_bytes };
@@ -1222,7 +1464,7 @@ impl Trial<'_> {
                 starts = arrived || bytes >= size || head.iter().all(|slice| slice.is_complete());
             }
             if let Some(outcome) = first_bytes(&now.status, starts, unheld, within) {
-                walk.metrics.record_phase(Phase::FirstPiece, begun.elapsed());
+                self.phases.push((Phase::FirstPiece, begun.elapsed()));
                 return outcome.map(|()| (now, file, arrived)).map_err(Box::new);
             }
         }

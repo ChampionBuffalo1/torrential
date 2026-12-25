@@ -80,6 +80,10 @@ pub struct Timing {
     pub first_bytes: Duration,
     /// For the first bytes of a source that sends nothing while there are others to try.
     pub silent: Duration,
+    /// How long a source is tested before a second one starts beside it.
+    pub second: Duration,
+    /// How long a download here is tested before the search for others starts.
+    pub search_beside: Duration,
     /// For the whole play.
     pub budget: Duration,
     /// Sources a play tries, best first, before it gives up. At most [`MOST_CONSIDERED`].
@@ -99,6 +103,8 @@ impl Default for Timing {
             file_list: Duration::from_secs(20),
             first_bytes: Duration::from_secs(30),
             silent: Duration::from_secs(20),
+            second: Duration::from_secs(15),
+            search_beside: Duration::from_secs(8),
             budget: Duration::from_secs(180),
             tries: 6,
             home: Duration::from_secs(3),
