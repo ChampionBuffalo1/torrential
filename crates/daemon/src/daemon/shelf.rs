@@ -25,7 +25,7 @@ pub struct SeasonSource {
     pub pack: bool,
     /// Someone picked it, or it has the quality of one they did.
     pub picked: bool,
-    /// How many plays in a row it failed, or, for a picked episode, found nothing of its quality.
+    /// How many plays in a row it failed.
     pub misses: u32,
 }
 

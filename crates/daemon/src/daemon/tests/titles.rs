@@ -1653,6 +1653,41 @@ async fn a_second_source_starts_beside_a_slow_one_and_the_first_to_start_plays()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn after_a_pick_in_1080p_the_next_episode_leaves_the_720p_pack_here() {
+    let file = |e: u32, quality: &str| format!("Harbor.Lights.S01E0{e}.{quality}.WEB.x264-ONE.mp4");
+    let files = [(file(1, "720p"), 128 * MIB), (file(2, "720p"), 128 * MIB)];
+    let files: Vec<(&str, u64)> = files.iter().map(|(name, size)| (name.as_str(), *size)).collect();
+    let pack = torrent(0xd5, "Harbor.Lights.S01.720p.WEB.x264-ONE", &files);
+    let single = |n: u8, e: u32| {
+        let name = file(e, "1080p");
+        torrent(n, name.trim_end_matches(".mp4"), &[(&name, 128 * MIB)])
+    };
+    let (first, second) = (single(0xd6, 1), single(0xd7, 2));
+    let found = |t: &fake::TorrentFile| Release {
+        swarm: Some(torrential_core::Swarm::Strong),
+        ..listed(t, "knaben", Some(40))
+    };
+    let h = Harness::with_outside(
+        fake::Search::scripted(
+            vec![found(&pack), found(&first), found(&second)],
+            vec![fake::Source::answers("knaben", 0)],
+            BTreeMap::new(),
+        ),
+        Outside { timing: PATIENT, ..Outside::default() },
+    );
+    for t in [&pack, &first, &second] {
+        h.swarm.publish(t.clone());
+    }
+    h.swarm.set_rate(100 * GIB);
+    for (pin, id) in [(&pack, "d5d5d5"), (&first, "d6d6d6")] {
+        let steps = h.play_title("tt9999901:1:1", Some(pin), None).await;
+        assert_eq!(steps.last().unwrap(), &format!("playing tt9999901:1:1 {id} file 0 at null"));
+    }
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 d7d7d7 file 0 at null", "{steps:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn another_source_is_found_while_the_pack_here_is_slow() {
     let pack = |n: u8, group: &str| {
         let name = format!("Harbor.Lights.S01.1080p.WEB.x264-{group}");

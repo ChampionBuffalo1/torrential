@@ -23,6 +23,7 @@ use torrential_core::{
     Category, EpisodeInfo, Error, ErrorCode, HexPrefix, Job, Kind, Language, Next, Player, Preferences, Profile,
     Quality, Release, ReleaseId, SearchQuery, Skip, Spoken, Swarm, TitleDetails, TitleId, TorrentId, VideoRef,
 };
+use torrential_search::rank::besides_fit;
 
 use super::accounts::UserId;
 use super::ctx::Ctx;
@@ -38,6 +39,8 @@ const FAILED_FOR: Duration = Duration::from_secs(6 * 60 * 60);
 const MISSES: u32 = 2;
 /// Videos a source is too slow for before no play tries it unasked.
 const BLOCKED: usize = 3;
+/// Releases of the quality someone picked that a play tries before a download here of another.
+const PICK_TRIES: usize = 2;
 /// Ranked releases a play looks at. The rest rarely play better than these.
 pub const MOST_CONSIDERED: usize = 12;
 /// A play waits this long at most for the languages its title was made in, and goes on without
@@ -160,8 +163,8 @@ impl Titles {
     /// source someone picked takes over at once. One a play fell back to takes over only from a
     /// single episode, from a download not `here` any more, or from one that has now failed
     /// [`MISSES`] plays in a row, as `failed` says of this one. Only a play whose video `arrived` ends
-    /// the row. A single episode someone picked also stays while plays find nothing of its quality,
-    /// for [`MISSES`] in a row. One someone goes back to from the source they had just picked puts back what the
+    /// the row. One someone picked stays while plays find nothing else of its quality, so the next
+    /// ones look for it too. One someone goes back to from the source they had just picked puts back what the
     /// season played from.
     fn settle(
         &self,
@@ -190,10 +193,11 @@ impl Titles {
                 Some(now) if by == Chosen::Back(now.job) && picked_over.contains_key(&season) => {
                     (picked_over.remove(&season), SeasonSourceOutcome::Returned)
                 }
+                Some(now) if off_pick(&now, &played.name) => (None, SeasonSourceOutcome::Passed),
                 Some(now) => {
-                    let off = off_pick(&now, &played.name);
-                    let misses = now.misses + u32::from(off || failed(&now));
-                    if (!off && (!now.pack || !here.contains(&now.job)))
+                    let misses = now.misses + u32::from(failed(&now));
+                    if !now.pack
+                        || !here.contains(&now.job)
                         || misses >= MISSES
                         || self.strikes(&[now.release, ReleaseId::Torrent(now.job)]) >= MISSES as usize
                     {
@@ -219,8 +223,8 @@ impl Titles {
         }
     }
 
-    /// Whether someone picked a single episode of `video`'s season in another quality than the
-    /// release `name` has, so others are looked for before it plays.
+    /// Whether someone picked a source of `video`'s season in another quality than the release
+    /// `name` has, so others are looked for before it plays.
     fn off_pick(&self, video: &VideoRef, name: &str) -> bool {
         let source = video.episode.and_then(|e| self.shelf.season_source(&video.title, e.season).ok().flatten());
         source.is_some_and(|source| off_pick(&source, name))
@@ -283,14 +287,13 @@ impl Titles {
                 .filter(|_| matches!(release.swarm, Some(Swarm::Strong | Swarm::Fair)) && reuses(release));
             source.map_or(Alike::No, |source| Alike::of(&source.name, &release.name))
         };
-        let best = ranked.iter().map(|release| release.tier).min();
-        // After someone picked a single episode, a good release of its quality goes ahead of a
-        // download here of another.
-        let off_pick = |release: &Release| {
-            let fine = matches!(release.swarm, Some(Swarm::Strong | Swarm::Fair)) && Some(release.tier) == best;
-            source.as_ref().is_some_and(|source| {
-                off_pick(source, &release.name) || (picked_alone(source) && !fine && !reused(release))
-            })
+        // A release of the quality someone picked goes ahead of a download here of another, unless
+        // something but its size for this screen speaks against it.
+        let best = ranked.iter().map(|release| besides_fit(release.tier)).min();
+        let of_pick = |release: &Release| {
+            let fine = !matches!(release.swarm, None | Some(Swarm::Unknown)) && Some(besides_fit(release.tier)) == best;
+            source.as_ref().is_some_and(|source| picks(source) && !off_pick(source, &release.name))
+                && (fine || reused(release))
         };
         let mut found_as = HashSet::new();
         let held: Vec<Release> = watched_last
@@ -311,7 +314,11 @@ impl Titles {
                 ranked
                     .into_iter()
                     .enumerate()
-                    .filter(|(rank, release)| *rank < MOST_CONSIDERED || shared(&release.id))
+                    .filter(|(rank, release)| {
+                        *rank < MOST_CONSIDERED
+                            || shared(&release.id)
+                            || (*rank < 2 * MOST_CONSIDERED && of_pick(release))
+                    })
                     .map(|(_, release)| release)
                     .filter(|release| !found_as.contains(&release.id)),
             )
@@ -337,7 +344,7 @@ impl Titles {
                 release.failed.is_some(),
                 differs,
                 release.failed.is_none() && strikes(&failed, &[release.id]) > 0,
-                !proven && off_pick(release),
+                !proven && !of_pick(release),
                 !reused(release),
                 !(proven && plays),
                 !(shared && plays),
@@ -345,6 +352,15 @@ impl Titles {
                 alike(release),
             )
         });
+        let failed_picks = line.iter().filter(|release| release.failed.is_some() && of_pick(release)).count();
+        let ahead = PICK_TRIES.saturating_sub(failed_picks);
+        let usable =
+            |release: &Release| release.failed.is_none() && reused(release) && strikes(&failed, &[release.id]) == 0;
+        if source.as_ref().is_some_and(picks)
+            && let Some(at) = line.iter().position(usable).filter(|at| *at > ahead)
+        {
+            line[ahead..=at].rotate_right(1);
+        }
         line
     }
 
@@ -459,14 +475,14 @@ impl Alike {
     }
 }
 
-/// Whether `source` is a single episode someone picked, of a known quality.
-fn picked_alone(source: &SeasonSource) -> bool {
-    source.picked && !source.pack && Quality::parse(&source.name).resolution.is_some()
+/// Whether someone picked `source`, or one it stands for, and its quality is known.
+fn picks(source: &SeasonSource) -> bool {
+    source.picked && Quality::parse(&source.name).resolution.is_some()
 }
 
-/// Whether the release `name` has another quality than the single episode someone picked, `source`.
+/// Whether the release `name` has another quality than `source`, which someone picked.
 fn off_pick(source: &SeasonSource, name: &str) -> bool {
-    picked_alone(source) && Alike::of(&source.name, name) == Alike::No
+    picks(source) && Alike::of(&source.name, name) == Alike::No
 }
 
 /// The group that made a release, which its name ends with, as in `Show.S01.1080p.WEB.x264-GROUP`.
@@ -723,11 +739,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn sources_go_downloads_here_first_then_the_top_twelve_and_those_that_failed_lately_last_with_why() {
-        let dir = tempfile::tempdir().unwrap();
-        let titles = titles(&dir);
-        let release = |n: u8| Release {
+    fn release(n: u8) -> Release {
+        Release {
             id: ReleaseId::Torrent(TorrentId::from_bytes([n; 20])),
             name: format!("release {n}"),
             size: None,
@@ -749,9 +762,11 @@ mod tests {
             mismatch: None,
             demoted: None,
             tier: 0,
-        };
-        let film = TitleLink { title: "tt0063350".parse().unwrap(), span: Span::Film, release: None };
-        let job = |n: u8, title: Option<TitleLink>| Job {
+        }
+    }
+
+    fn job(n: u8, title: Option<TitleLink>) -> Job {
+        Job {
             id: TorrentId::from_bytes([n; 20]),
             info_hash: InfoHash::V1([n; 20]),
             name: Some(format!("release {n}")),
@@ -765,7 +780,14 @@ mod tests {
             place: torrential_core::Place::Folder,
             waiting_for: None,
             unlisted: false,
-        };
+        }
+    }
+
+    #[test]
+    fn sources_go_downloads_here_first_then_the_top_twelve_and_those_that_failed_lately_last_with_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let titles = titles(&dir);
+        let film = TitleLink { title: "tt0063350".parse().unwrap(), span: Span::Film, release: None };
         let night = video("tt0063350");
         titles.failed(release(2).id, &night, Skip::NoVideo);
         titles.failed(release(40).id, &night, Skip::NoData { waited_s: 30 });
@@ -866,7 +888,7 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_episode_has_the_next_ones_looked_for_in_its_quality_until_two_are_not_found() {
+    fn the_quality_someone_picked_is_looked_for_until_they_pick_another() {
         let dir = tempfile::tempdir().unwrap();
         let titles = titles(&dir);
         let source = |n: u8, quality: &str, pack: bool, picked: bool| SeasonSource {
@@ -890,9 +912,27 @@ mod tests {
         assert!(titles.off_pick(&video("tt9999901:1:2"), &pack.name));
         let next = settle("tt9999901:1:2", source(3, "1080p", false, false));
         assert_eq!((next.job, next.picked), (TorrentId::from_bytes([3; 20]), true), "the next one stands for the pick");
-        assert_eq!(settle("tt9999901:1:3", pack.clone()).misses, 1, "nothing in 1080p was found once");
-        assert_eq!(settle("tt9999901:1:4", pack.clone()), pack, "nor the next time");
-        assert!(!titles.off_pick(&video("tt9999901:1:5"), &pack.name));
+        for episode in ["tt9999901:1:3", "tt9999901:1:4", "tt9999901:1:5"] {
+            assert_eq!(settle(episode, pack.clone()), next, "nothing in 1080p was found, and the next one looks again");
+        }
+        let season = TitleLink { title: "tt9999901".parse().unwrap(), span: Span::Season(1), release: None };
+        let line = |ranked: Vec<Release>| -> Vec<ReleaseId> {
+            let jobs = [Job { name: Some(pack.name.clone()), ..job(1, Some(season.clone())) }];
+            let line = titles.line(&jobs, &video("tt9999901:1:6"), ranked, Player::External, false, None);
+            line.into_iter().map(|release| release.id).collect()
+        };
+        let found = |n: u8, quality: &str| Release {
+            name: format!("Harbor.Lights.S01E06.{quality}.WEB.x264-{n}"),
+            swarm: Some(Swarm::Fair),
+            ..release(n)
+        };
+        assert_eq!(line(vec![found(5, "720p"), found(6, "1080p")]), [6, 1, 5].map(|n| release(n).id));
+        let many = vec![found(6, "1080p"), found(7, "1080p"), found(8, "1080p")];
+        assert_eq!(line(many), [6, 7, 1, 8].map(|n| release(n).id), "the pack here waits for two at most");
+        assert_eq!(line(vec![found(5, "720p")]), [1, 5].map(|n| release(n).id), "only 720p is left");
+        let again = settle("tt9999901:1:6", SeasonSource { picked: true, ..pack.clone() });
+        assert_eq!(again.job, pack.job);
+        assert!(!titles.off_pick(&video("tt9999901:1:7"), &pack.name), "720p was picked now");
     }
 
     #[test]

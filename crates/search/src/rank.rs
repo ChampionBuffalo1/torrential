@@ -448,6 +448,14 @@ fn video_search(candidates: &[Candidate]) -> bool {
     candidates.iter().filter(|c| is_video(c)).count() * 2 > candidates.len()
 }
 
+/// The bit of a release's tier that says it does not fit the screen.
+const UNFIT: u16 = 1 << 10;
+
+/// `tier` whether or not the release fits the screen.
+pub fn besides_fit(tier: u16) -> u16 {
+    tier & !UNFIT
+}
+
 /// What of a title's release counts before everything else, the first the most: that it was not
 /// moved last, is no cam, fits the screen, is in the language the title should play in, has known
 /// seeders or a known resolution or is in the public domain, and has a codec the player decodes.

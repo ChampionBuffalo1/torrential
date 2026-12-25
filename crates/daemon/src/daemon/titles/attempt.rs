@@ -380,7 +380,7 @@ async fn walk_started(
     let held: Vec<Release> = held
         .into_iter()
         .filter(|r| {
-            let others = walk.races() && waiting_for.is_none() && !whole.contains(&r.id);
+            let others = ask.pin.is_none() && waiting_for.is_none() && !whole.contains(&r.id);
             r.failed.is_none()
                 && !(others && last != Some(r.id) && ctx.titles.off_pick(&title.video, &r.name))
                 && (ask.pin.is_some() || whole.contains(&r.id) || ctx.titles.strikes(&[r.id]) == 0)
@@ -522,6 +522,7 @@ async fn walk_started(
     walk.metrics.record_phase(Phase::SearchWait, search_started.elapsed());
     if search.releases.is_empty()
         && race.tests.is_empty()
+        && line_up(&search, &walk.tried).is_empty()
         && let Some(error) = search.error.take()
     {
         return ended(&mut report, Outcome::Failed { error, tried: walk.tried });
