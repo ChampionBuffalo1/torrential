@@ -78,21 +78,28 @@ impl Shelf {
         done.map(drop).map_err(|e| self.fail(e))
     }
 
-    /// The episodes of `title` that everyone who started them finished, each with when someone last
-    /// watched it. One that someone who watched the title lately has yet to come to is not among
+    /// The episodes of `title` that everyone who started them finished or gave the title up since,
+    /// each with when someone last finished it. One that someone who watched the title lately has yet to come to is not among
     /// them.
     pub fn finished(&self, title: &TitleId, now: i64) -> Result<BTreeMap<Episode, i64>, Error> {
         let mut episodes = BTreeMap::<Episode, Option<i64>>::new();
-        for watched in self.read(&format!("{WATCHED} WHERE title = ?1 ORDER BY updated_at"), [title.as_str()])? {
-            let Some(episode) = watched.video.episode else { continue };
-            let last = episodes.entry(episode).or_insert(Some(watched.at));
-            *last = last.filter(|_| watched.finished()).map(|_| watched.at);
-        }
+        let mut watching = Vec::new();
         for user in self.watchers(title)? {
             let watched = self.watched(&user, title)?;
-            let Some(latest) = watched.last().filter(|latest| now - latest.at < STILL_WATCHING_S) else { continue };
+            let still = watched.last().is_some_and(|latest| now - latest.at < STILL_WATCHING_S);
+            for one in &watched {
+                let Some(episode) = one.video.episode.filter(|_| one.finished() || still) else { continue };
+                let last = episodes.entry(episode).or_insert(Some(one.at));
+                *last = last.filter(|_| one.finished()).map(|last| last.max(one.at));
+            }
+            if still {
+                watching.push(watched);
+            }
+        }
+        for watched in watching {
+            let latest = watched.last().and_then(|latest| latest.video.episode);
             let seen: BTreeSet<Episode> = watched.iter().filter_map(|watched| watched.video.episode).collect();
-            episodes.retain(|episode, _| latest.video.episode >= Some(*episode) || seen.contains(episode));
+            episodes.retain(|episode, _| latest >= Some(*episode) || seen.contains(episode));
         }
         Ok(episodes.into_iter().filter_map(|(episode, at)| Some((episode, at?))).collect())
     }
@@ -473,8 +480,12 @@ mod tests {
         shelf.watch(&bo(), &at("tt9999901:1:1", 2630.0, whole, 20)).unwrap();
         shelf.watch(&ada(), &at("tt9999901:1:2", 2640.0, whole, 40)).unwrap();
         shelf.watch(&bo(), &at("tt9999901:1:2", 60.0, whole, 30)).unwrap();
-        let finished = shelf.finished(&"tt9999901".parse().unwrap(), 50).unwrap();
-        assert_eq!(finished.into_iter().collect::<Vec<_>>(), [(Episode { season: 1, episode: 1 }, 20)]);
+        let finished = |now: i64| -> Vec<(u32, i64)> {
+            let finished = shelf.finished(&"tt9999901".parse().unwrap(), now).unwrap();
+            finished.into_iter().map(|(episode, at)| (episode.episode, at)).collect()
+        };
+        assert_eq!(finished(50), [(1, 20)]);
+        assert_eq!(finished(30 + STILL_WATCHING_S), [(1, 20), (2, 40)], "bo gave it up");
     }
 
     #[test]
