@@ -1199,7 +1199,7 @@ impl<'a> Walk<'a, '_> {
             let converted = !self.ask.player.plays(Quality::parse(&release.name));
             let counts = picked || self.counts;
             let changed =
-                (ask.why == Some(Why::Picked)).then(|| choice::change(self.before, Quality::parse(&release.name)));
+                (self.ask.why == Some(Why::Picked)).then(|| choice::change(self.before, Quality::parse(&release.name)));
             ctx.titles.watching.starts(user, &video, Started { source, known, picked, converted, counts, changed });
         }
         let resume_at = resume_at(ctx, user, &video);
