@@ -1,5 +1,6 @@
 //! The engine's SQLite database: its schema, how it migrates, and the one way to open it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,9 +10,10 @@ use torrential_core::{Error, ErrorCode};
 
 use crate::log::log;
 
-/// The schema version is how many of these ran. One that only adds, as [`only_adds`] tells, leaves
-/// the database usable by the versions before it. Once released, a migration stays in the list,
-/// even when the change that needed it is reverted: databases already count it.
+/// The schema version is how many of these ran. An older version goes on with a database that still
+/// [`serves`] it, which it can tell only from the schema: a migration that changes what stored
+/// values mean has to rename their column or table too. Once released, a migration stays in the
+/// list, even when the change that needed it is reverted: databases already count it.
 pub(super) const MIGRATIONS: &[&str] = &[
     r#"
 CREATE TABLE jobs (
@@ -321,7 +323,7 @@ impl Db {
         let version = usize::try_from(version)
             .map_err(|_| corrupt(&self.path, &format!("schema version {version} is not valid")))?;
         if version > migrations.len() {
-            if self.usable_from(conn)?.is_none_or(|from| from > migrations.len()) {
+            if !serves(conn, migrations).map_err(|e| self.fail(e))? {
                 return Err(newer(&self.path, version, migrations.len()));
             }
             log(&format!(
@@ -342,57 +344,108 @@ impl Db {
         for migration in &migrations[version..] {
             tx.execute_batch(migration).map_err(|e| migration_failed(&self.path, &format!("migration failed: {e}")))?;
         }
-        // Outside the migrations, since adding one for it would make this version impossible to undo.
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS usable_from (one INTEGER PRIMARY KEY CHECK (one = 1), version INTEGER NOT NULL) STRICT",
-        )
-        .map_err(|e| self.fail(e))?;
-        tx.execute(
-            "INSERT OR REPLACE INTO usable_from (one, version) VALUES (1, ?1)",
-            [usable_from(migrations) as i64],
-        )
-        .map_err(|e| self.fail(e))?;
         tx.pragma_update(None, "user_version", migrations.len() as i64).map_err(|e| self.fail(e))?;
         tx.commit().map_err(|e| self.fail(e))
     }
+}
 
-    /// The oldest schema version that can use this database, when the torrential that migrated it
-    /// said so.
-    fn usable_from(&self, conn: &Connection) -> Result<Option<usize>, Error> {
-        let noted: bool = conn
-            .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'usable_from')", [], |r| r.get(0))
-            .map_err(|e| self.fail(e))?;
-        if !noted {
-            return Ok(None);
-        }
-        let version: i64 =
-            conn.query_row("SELECT version FROM usable_from", [], |r| r.get(0)).map_err(|e| self.fail(e))?;
-        Ok(usize::try_from(version).ok())
+/// Whether the database a newer version migrated still has all that `migrations` make, and asks
+/// nothing of a version that knows only those: tables, columns and plain indexes may be new.
+fn serves(conn: &Connection, migrations: &[&str]) -> rusqlite::Result<bool> {
+    let known = Connection::open_in_memory()?;
+    for migration in migrations {
+        known.execute_batch(migration)?;
     }
+    let (known, found) = (Schema::read(&known)?, Schema::read(conn)?);
+    let kept = known.objects.iter().all(|(name, object)| {
+        found.objects.get(name).is_some_and(|now| {
+            now.kind == object.kind
+                && match object.kind.as_str() {
+                    "table" => only_inserted(&object.sql, &now.sql),
+                    _ => now.sql == object.sql,
+                }
+        })
+    });
+    let known_table = |table: &String| known.objects.contains_key(table);
+    let asks = |(name, now): (&String, &Object)| {
+        !known.objects.contains_key(name)
+            && known_table(&now.table)
+            && (now.kind == "trigger" || !now.sql.starts_with("CREATE INDEX"))
+    };
+    let filled = |column: &Column| known.columns.contains(column) || !column.required || !known_table(&column.table);
+    let lets_go = |hold: &(String, String)| known.holds.contains(hold) || !known_table(&hold.1);
+    Ok(kept
+        && !found.objects.iter().any(asks)
+        && known.columns.is_subset(&found.columns)
+        && found.columns.iter().all(filled)
+        && found.holds.iter().all(lets_go))
 }
 
-/// The oldest schema version that can use a database all of `migrations` ran on.
-fn usable_from(migrations: &[&str]) -> usize {
-    migrations.iter().rposition(|sql| !only_adds(sql)).map_or(0, |last| last + 1)
+/// Whether `now` is `before` with text put in at one place, as `ADD COLUMN` does.
+fn only_inserted(before: &str, now: &str) -> bool {
+    let same =
+        |a: &mut dyn Iterator<Item = u8>, b: &mut dyn Iterator<Item = u8>| a.zip(b).take_while(|(a, b)| a == b).count();
+    let start = same(&mut before.bytes(), &mut now.bytes());
+    let end = same(&mut before.bytes().rev(), &mut now.bytes().rev());
+    now.len() >= before.len() && start + end >= before.len()
 }
 
-/// Whether a version that does not know `migration` can go on using the database: it only adds
-/// tables, plain indexes and columns, and no new row keeps an old one from being deleted. SQLite
-/// itself refuses a new column that old inserts would have to fill.
-fn only_adds(migration: &str) -> bool {
-    let sql: Vec<&str> = migration.lines().map(|line| line.split("--").next().unwrap_or(line)).collect();
-    sql.join(" ").split(';').map(|statement| statement.split_whitespace().collect::<Vec<_>>()).all(|words| {
-        let adds =
-            matches!(words[..], [] | ["CREATE", "TABLE" | "INDEX", ..] | ["ALTER", "TABLE", _, "ADD", "COLUMN", ..]);
-        let statement = words.join(" ");
-        let lets_go = statement.split("REFERENCES ").skip(1).all(|target| {
-            target
-                .split(',')
-                .next()
-                .is_some_and(|key| key.contains("ON DELETE CASCADE") || key.contains("ON DELETE SET NULL"))
-        });
-        adds && lets_go
-    })
+struct Object {
+    kind: String,
+    table: String,
+    /// Empty for the index of a `UNIQUE` or a `PRIMARY KEY`.
+    sql: String,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Column {
+    table: String,
+    name: String,
+    kind: String,
+    key: i64,
+    default: Option<String>,
+    /// An insert that does not name it fails.
+    required: bool,
+}
+
+struct Schema {
+    objects: BTreeMap<String, Object>,
+    columns: BTreeSet<Column>,
+    /// Each table whose rows keep those of another from being deleted, with that other.
+    holds: BTreeSet<(String, String)>,
+}
+
+impl Schema {
+    fn read(conn: &Connection) -> rusqlite::Result<Schema> {
+        let objects = conn
+            .prepare("SELECT name, type, tbl_name, coalesce(sql, '') FROM sqlite_schema")?
+            .query_map([], |r| Ok((r.get(0)?, Object { kind: r.get(1)?, table: r.get(2)?, sql: r.get(3)? })))?
+            .collect::<Result<_, _>>()?;
+        let columns = conn
+            .prepare(
+                "SELECT t.name, c.name, c.type, c.pk, c.dflt_value, c.\"notnull\" AND c.dflt_value IS NULL
+                 FROM sqlite_schema t, pragma_table_info(t.name) c WHERE t.type = 'table'",
+            )?
+            .query_map([], |r| {
+                Ok(Column {
+                    table: r.get(0)?,
+                    name: r.get(1)?,
+                    kind: r.get(2)?,
+                    key: r.get(3)?,
+                    default: r.get(4)?,
+                    required: r.get(5)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let holds = conn
+            .prepare(
+                "SELECT t.name, f.\"table\" FROM sqlite_schema t, pragma_foreign_key_list(t.name) f
+                 WHERE t.type = 'table' AND f.on_delete NOT IN ('CASCADE', 'SET NULL')",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(Schema { objects, columns, holds })
+    }
 }
 
 pub fn sql_error(path: &Path, e: rusqlite::Error) -> Error {
@@ -661,26 +714,36 @@ mod tests {
     }
 
     #[test]
-    fn only_a_migration_that_adds_leaves_the_database_usable_by_older_versions() {
+    fn a_database_serves_an_older_version_only_while_all_it_needs_is_there() {
+        let serves_after = |migration: &str| {
+            let conn = Connection::open_in_memory().unwrap();
+            for sql in MIGRATIONS.iter().chain([&migration]) {
+                conn.execute_batch(sql).unwrap();
+            }
+            serves(&conn, MIGRATIONS).unwrap()
+        };
         for adds in [
+            "",
             "ALTER TABLE jobs ADD COLUMN note TEXT",
-            "CREATE INDEX jobs_by_name ON jobs(name);",
-            "CREATE TABLE a (user TEXT REFERENCES users(id) ON DELETE SET NULL, at INTEGER) STRICT;",
+            "ALTER TABLE users ADD COLUMN kid INTEGER NOT NULL DEFAULT 0 CHECK (kid IN (0, 1))",
+            "CREATE INDEX jobs_by_name ON jobs(name)",
+            "CREATE TABLE a (user TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE SET NULL)",
         ] {
-            assert!(only_adds(adds), "{adds}");
+            assert!(serves_after(adds), "{adds}");
         }
         for changes in [
-            "DROP TABLE results;",
-            "UPDATE jobs SET name = NULL",
-            "ALTER TABLE jobs RENAME COLUMN name TO title",
+            "DROP TABLE results",
+            "DROP INDEX watched_by_title",
+            "ALTER TABLE jobs RENAME COLUMN name TO names",
+            "ALTER TABLE jobs DROP COLUMN piece_map",
             "CREATE UNIQUE INDEX one_name ON jobs(name)",
-            "CREATE TABLE a (job TEXT REFERENCES jobs(id), user TEXT REFERENCES users(id) ON DELETE CASCADE)",
-            "CREATE TABLE a (at INTEGER); DELETE FROM results;",
+            "CREATE TRIGGER t AFTER INSERT ON jobs BEGIN DELETE FROM results; END",
+            "CREATE TABLE a (job TEXT REFERENCES jobs(id))",
+            "ALTER TABLE jobs ADD COLUMN owner TEXT REFERENCES users(id)",
+            "DROP TABLE tombstones; CREATE TABLE tombstones (id TEXT PRIMARY KEY, removed_at TEXT NOT NULL) STRICT",
         ] {
-            assert!(!only_adds(changes), "{changes}");
+            assert!(!serves_after(changes), "{changes}");
         }
-        let log = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE play_log")).unwrap();
-        assert!(only_adds(MIGRATIONS[log]), "a shipped migration that only adds reads as one");
     }
 
     #[test]
@@ -689,7 +752,7 @@ mod tests {
         let path = dir.path().join("state.db");
         drop(connect(&path).unwrap());
         let conn = Connection::open(&path).unwrap();
-        conn.pragma_update(None, "user_version", 99).unwrap();
+        conn.execute_batch("DROP TABLE results; PRAGMA user_version = 99").unwrap();
         drop(conn);
         let known = MIGRATIONS.len();
         let err = connect(&path).err().unwrap();
