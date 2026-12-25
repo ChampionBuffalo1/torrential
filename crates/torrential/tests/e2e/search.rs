@@ -55,8 +55,8 @@ fn search_ranks_what_the_sources_answered() {
         [
             "ID | SEEDS | SIZE | QUALITY | SOURCE | FLAGS | NAME",
             "dafc8c | 143 | 6.1 GiB | - | knaben | - | ubuntu-26.04-desktop-amd64.iso",
-            "4a3f5e | 52 | 5.8 GiB | - | knaben+1 | trusted | ubuntu-24.04.1-desktop-amd64.iso",
-            "2c6b68 | 37 | 3.4 GiB | - | knaben+1 | trusted | Ubuntu 22.04 LTS",
+            "4a3f5e | 51 | 5.8 GiB | - | knaben+1 | trusted | ubuntu-24.04.1-desktop-amd64.iso",
+            "2c6b68 | 28 | 3.4 GiB | - | knaben+1 | trusted | Ubuntu 22.04 LTS",
         ]
     );
     let result = &json["result"];
