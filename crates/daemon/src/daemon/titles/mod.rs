@@ -160,7 +160,8 @@ impl Titles {
     /// source someone picked takes over at once. One a play fell back to takes over only from a
     /// single episode, from a download not `here` any more, or from one that has now failed
     /// [`MISSES`] plays in a row, as `failed` says of this one. Only a play whose video `arrived` ends
-    /// the row. One someone goes back to from the source they had just picked puts back what the
+    /// the row. A single episode someone picked also stays while plays find nothing of its quality,
+    /// for [`MISSES`] in a row. One someone goes back to from the source they had just picked puts back what the
     /// season played from.
     fn settle(
         &self,
@@ -177,7 +178,10 @@ impl Titles {
             let (source, outcome) = match now.filter(|now| now.season == played.season) {
                 None => (Some(played), SeasonSourceOutcome::First),
                 Some(now) if now.job == played.job => {
-                    (arrived.then_some(SeasonSource { misses: 0, ..now }), SeasonSourceOutcome::Kept)
+                    let picked = by == Chosen::Picked;
+                    let misses = if arrived { 0 } else { now.misses };
+                    let source = SeasonSource { misses, picked: now.picked || picked, ..now };
+                    ((arrived || picked).then_some(source), SeasonSourceOutcome::Kept)
                 }
                 Some(now) if by == Chosen::Picked => {
                     picked_over.insert(season, now);
@@ -187,13 +191,14 @@ impl Titles {
                     (picked_over.remove(&season), SeasonSourceOutcome::Returned)
                 }
                 Some(now) => {
-                    let misses = now.misses + u32::from(failed(&now));
-                    if !now.pack
-                        || !here.contains(&now.job)
+                    let off = off_pick(&now, &played.name);
+                    let misses = now.misses + u32::from(off || failed(&now));
+                    if (!off && (!now.pack || !here.contains(&now.job)))
                         || misses >= MISSES
                         || self.strikes(&[now.release, ReleaseId::Torrent(now.job)]) >= MISSES as usize
                     {
-                        (Some(played), SeasonSourceOutcome::Replaced)
+                        let picked = now.picked && Alike::of(&now.name, &played.name) != Alike::No;
+                        (Some(SeasonSource { picked, ..played }), SeasonSourceOutcome::Replaced)
                     } else if misses > now.misses {
                         (Some(SeasonSource { misses, ..now }), SeasonSourceOutcome::Missed)
                     } else {
@@ -212,6 +217,13 @@ impl Titles {
         if let Err(error) = settled {
             log(&format!("cannot note what {video} plays from: {}", error.message));
         }
+    }
+
+    /// Whether someone picked a single episode of `video`'s season in another quality than the
+    /// release `name` has, so others are looked for before it plays.
+    fn off_pick(&self, video: &VideoRef, name: &str) -> bool {
+        let source = video.episode.and_then(|e| self.shelf.season_source(&video.title, e.season).ok().flatten());
+        source.is_some_and(|source| off_pick(&source, name))
     }
 
     /// Notes how `release`'s files, now known, differ from its listing.
@@ -271,6 +283,15 @@ impl Titles {
                 .filter(|_| matches!(release.swarm, Some(Swarm::Strong | Swarm::Fair)) && reuses(release));
             source.map_or(Alike::No, |source| Alike::of(&source.name, &release.name))
         };
+        let best = ranked.iter().map(|release| release.tier).min();
+        // After someone picked a single episode, a good release of its quality goes ahead of a
+        // download here of another.
+        let off_pick = |release: &Release| {
+            let fine = matches!(release.swarm, Some(Swarm::Strong | Swarm::Fair)) && Some(release.tier) == best;
+            source.as_ref().is_some_and(|source| {
+                off_pick(source, &release.name) || (picked_alone(source) && !fine && !reused(release))
+            })
+        };
         let mut found_as = HashSet::new();
         let held: Vec<Release> = watched_last
             .into_iter()
@@ -316,6 +337,7 @@ impl Titles {
                 release.failed.is_some(),
                 differs,
                 release.failed.is_none() && strikes(&failed, &[release.id]) > 0,
+                !proven && off_pick(release),
                 !reused(release),
                 !(proven && plays),
                 !(shared && plays),
@@ -435,6 +457,16 @@ impl Alike {
             _ => Alike::Quality,
         }
     }
+}
+
+/// Whether `source` is a single episode someone picked, of a known quality.
+fn picked_alone(source: &SeasonSource) -> bool {
+    source.picked && !source.pack && Quality::parse(&source.name).resolution.is_some()
+}
+
+/// Whether the release `name` has another quality than the single episode someone picked, `source`.
+fn off_pick(source: &SeasonSource, name: &str) -> bool {
+    picked_alone(source) && Alike::of(&source.name, name) == Alike::No
 }
 
 /// The group that made a release, which its name ends with, as in `Show.S01.1080p.WEB.x264-GROUP`.
@@ -765,6 +797,7 @@ mod tests {
             job: TorrentId::from_bytes([90; 20]),
             name: "Harbor.Lights.S01.1080p.WEB.x264-ONE".into(),
             pack: true,
+            picked: false,
             misses: 0,
         };
         titles.shelf.set_season_source(&"tt9999901".parse().unwrap(), &source, 1).unwrap();
@@ -792,7 +825,15 @@ mod tests {
             let season = video.episode.unwrap().season;
             let job = TorrentId::from_bytes([n; 20]);
             let release = ReleaseId::Torrent(job);
-            let played = SeasonSource { season, release, job, name: format!("release {n}"), pack, misses: 0 };
+            let played = SeasonSource {
+                season,
+                release,
+                job,
+                name: format!("release {n}"),
+                pack,
+                picked: by == Chosen::Picked,
+                misses: 0,
+            };
             titles.settle(&video, played, by, &here, true, |_| failed);
             titles.shelf.season_source(&video.title, season).unwrap().unwrap().name
         };
@@ -822,6 +863,36 @@ mod tests {
             titles.failed(ReleaseId::Torrent(id(6)), &video(episode), Skip::Stalled);
         }
         assert_eq!(play("tt9999901:1:4", 9, true, false, false), "release 9", "6 failed for others twice");
+    }
+
+    #[test]
+    fn a_picked_episode_has_the_next_ones_looked_for_in_its_quality_until_two_are_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let titles = titles(&dir);
+        let source = |n: u8, quality: &str, pack: bool, picked: bool| SeasonSource {
+            season: 1,
+            release: release(n).id,
+            job: TorrentId::from_bytes([n; 20]),
+            name: format!("Harbor.Lights.{quality}.WEB.x264-{n}"),
+            pack,
+            picked,
+            misses: 0,
+        };
+        let here: BTreeSet<TorrentId> = [1, 2].map(|n| TorrentId::from_bytes([n; 20])).into();
+        let settle = |episode: &str, played: SeasonSource| {
+            let by = if played.picked { Chosen::Picked } else { Chosen::Not };
+            titles.settle(&video(episode), played, by, &here, true, |_| false);
+            titles.shelf.season_source(&"tt9999901".parse().unwrap(), 1).unwrap().unwrap()
+        };
+        let pack = source(1, "720p", true, false);
+        settle("tt9999901:1:1", pack.clone());
+        settle("tt9999901:1:1", source(2, "1080p", false, true));
+        assert!(titles.off_pick(&video("tt9999901:1:2"), &pack.name));
+        let next = settle("tt9999901:1:2", source(3, "1080p", false, false));
+        assert_eq!((next.job, next.picked), (TorrentId::from_bytes([3; 20]), true), "the next one stands for the pick");
+        assert_eq!(settle("tt9999901:1:3", pack.clone()).misses, 1, "nothing in 1080p was found once");
+        assert_eq!(settle("tt9999901:1:4", pack.clone()), pack, "nor the next time");
+        assert!(!titles.off_pick(&video("tt9999901:1:5"), &pack.name));
     }
 
     #[test]

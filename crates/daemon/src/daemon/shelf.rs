@@ -23,7 +23,9 @@ pub struct SeasonSource {
     pub name: String,
     /// It holds more than one episode.
     pub pack: bool,
-    /// How many plays in a row it failed.
+    /// Someone picked it, or it has the quality of one they did.
+    pub picked: bool,
+    /// How many plays in a row it failed, or, for a picked episode, found nothing of its quality.
     pub misses: u32,
 }
 
@@ -194,30 +196,30 @@ impl Shelf {
         let row = self
             .conn()
             .query_row(
-                "SELECT release, job, name, pack, misses, season FROM season_sources WHERE title = ?1 \
+                "SELECT release, job, name, pack, misses, season, picked FROM season_sources WHERE title = ?1 \
                  ORDER BY season = ?2 DESC, chosen_at DESC, rowid DESC LIMIT 1",
                 params![title.as_str(), season],
                 |r| {
                     let (release, job): (String, String) = (r.get(0)?, r.get(1)?);
-                    Ok((release, job, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                    Ok((release, job, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
                 },
             )
             .optional()
             .map_err(|e| self.fail(e))?;
-        let Some((release, job, name, pack, misses, season)) = row else { return Ok(None) };
+        let Some((release, job, name, pack, misses, season, picked)) = row else { return Ok(None) };
         let release =
             serde_json::from_value(serde_json::Value::String(release)).map_err(|_| self.unreadable("season source"))?;
         let job = job.parse().map_err(|_| self.unreadable("season source"))?;
-        Ok(Some(SeasonSource { season, release, job, name, pack, misses }))
+        Ok(Some(SeasonSource { season, release, job, name, pack, picked, misses }))
     }
 
     pub fn set_season_source(&self, title: &TitleId, source: &SeasonSource, now: i64) -> Result<(), Error> {
-        let SeasonSource { season, release, job, name, pack, misses } = source;
+        let SeasonSource { season, release, job, name, pack, picked, misses } = source;
         self.conn()
             .execute(
-                "INSERT OR REPLACE INTO season_sources (title, season, release, job, name, pack, misses, chosen_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![title.as_str(), season, release.to_ref(), job.to_hex(), name, pack, misses, now],
+                "INSERT OR REPLACE INTO season_sources (title, season, release, job, name, pack, misses, chosen_at, picked) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![title.as_str(), season, release.to_ref(), job.to_hex(), name, pack, misses, now, picked],
             )
             .map(drop)
             .map_err(|e| self.fail(e))

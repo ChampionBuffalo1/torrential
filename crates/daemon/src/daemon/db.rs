@@ -258,6 +258,7 @@ CREATE TABLE season_sources (
     job TEXT NOT NULL,                  -- the download it plays from, which may be gone
     name TEXT NOT NULL,
     pack INTEGER NOT NULL CHECK (pack IN (0, 1)),
+    picked INTEGER NOT NULL CHECK (picked IN (0, 1)),
     misses INTEGER NOT NULL DEFAULT 0,  -- plays in a row it failed
     chosen_at INTEGER NOT NULL,
     PRIMARY KEY (title, season)

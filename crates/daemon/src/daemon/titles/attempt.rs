@@ -374,10 +374,15 @@ async fn walk_started(
         .collect();
     let ffmpeg = ask.plays.remux && ctx.media.ffmpeg.converts();
     let held = ctx.titles.line(&healthy, &title.video, Vec::new(), ask.player, ffmpeg, ask.user.as_ref());
+    let watched = ctx.titles.watched(ask.user.as_ref(), &title.video.title).unwrap_or_default();
+    let last = watched.iter().find(|watched| watched.video == title.video).and_then(|watched| watched.release);
+    let last = last.map(|last| listed_as(last, &jobs));
     let held: Vec<Release> = held
         .into_iter()
         .filter(|r| {
+            let others = walk.races() && waiting_for.is_none() && !whole.contains(&r.id);
             r.failed.is_none()
+                && !(others && last != Some(r.id) && ctx.titles.off_pick(&title.video, &r.name))
                 && (ask.pin.is_some() || whole.contains(&r.id) || ctx.titles.strikes(&[r.id]) == 0)
                 && ask.may_try(r, |id: &LocatorId| resolved_torrent(ctx, id))
                 && ask.player.reuses(Quality::parse(&r.name), ffmpeg)
@@ -999,12 +1004,14 @@ impl<'a> Walk<'a, '_> {
             && self.ask.hidden.incognito.is_none()
             && let Some(episode) = video.episode
         {
+            let by = self.chosen(release.id, id);
             let played = SeasonSource {
                 season: episode.season,
                 release: release.id,
                 job: id,
                 name: release.name.clone(),
                 pack: !matches!(release.span, None | Some(Span::Episode(_))),
+                picked: by == Chosen::Picked,
                 misses: 0,
             };
             // As they are now: another play may have brought the season's source meanwhile.
@@ -1013,7 +1020,6 @@ impl<'a> Walk<'a, '_> {
                     Ok(jobs) => jobs.iter().map(|job| job.id).collect(),
                     Err(_) => self.here.clone(),
                 };
-            let by = self.chosen(release.id, id);
             ctx.titles.settle(&video, played, by, &here, arrived, |source| {
                 self.ask.replace == Some(source.job)
                     || self.tried.iter().any(|t| {
