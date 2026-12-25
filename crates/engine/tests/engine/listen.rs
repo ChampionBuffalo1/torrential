@@ -98,3 +98,29 @@ fn trackers_are_told_the_fixed_port() {
     assert!(request.starts_with("GET /announce?"), "{request}");
     assert!(request.contains(&format!("&port={port}&")), "{request}");
 }
+
+#[test]
+fn a_torrent_sends_no_request_to_this_machine_through_the_unspecified_address() {
+    let service = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://0.0.0.0:{}", service.local_addr().unwrap().port());
+    let (heard, requests) = mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in service.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            if let Ok(n @ 1..) = stream.read(&mut buf) {
+                let _ = heard.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+            }
+        }
+    });
+    let fixture = Fixture::new("local", &[("a.bin", 40_000)], 6);
+    let mut node = Node::new(Config::loopback());
+    let download = TempDir::new().unwrap();
+    let mut add = AddTorrent::new(TorrentSource::Metainfo(fixture.torrent(TorrentFormat::V1)), download.path());
+    add.trackers = vec![format!("{url}/announce")];
+    add.web_seeds = vec![format!("{url}/files/")];
+
+    node.add(add);
+    node.idle(Duration::from_secs(3));
+
+    assert_eq!(requests.try_recv().ok(), None);
+}

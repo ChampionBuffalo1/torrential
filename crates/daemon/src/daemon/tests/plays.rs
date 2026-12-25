@@ -913,6 +913,7 @@ async fn a_new_play_on_a_full_disk_stops_for_want_of_room_when_the_older_play_ca
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
+    let metrics = (*crate::daemon::metrics::handle().expect("a metrics recorder")).clone();
     let h = Harness::with_outside(fake::Search::new(vec![]), Outside { plays_max: 3 * GIB, ..Outside::default() });
     h.swarm.set_rate(2 * GIB);
     let older = torrent(0xb7, "older", &[("older.mp4", 8 * GIB)]);
@@ -930,6 +931,8 @@ async fn a_new_play_on_a_full_disk_stops_for_want_of_room_when_the_older_play_ca
     shut(0o755);
     let JobStatus::Error { error } = &jobs[0].status else { panic!("{jobs:#?}") };
     assert_eq!((jobs.len(), jobs[0].name.as_deref(), error.code), (1, Some("newer"), ErrorCode::DiskFull));
+    let text = metrics.render();
+    assert_eq!(super::metrics::refusal_count(&text, "disk_full"), 1.0, "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

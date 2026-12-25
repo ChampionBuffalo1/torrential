@@ -179,7 +179,7 @@ fn job_refs(references: &[String], cwd: &Path) -> Result<Vec<String>, Error> {
             Target::Prefix(prefix) => Ok(prefix),
             Target::InfoHash(_) => Ok(reference.trim().to_string()),
             Target::Magnet(magnet) => Ok(magnet),
-            Target::TorrentUrl(_) => Err(not_a_download("a .torrent URL")),
+            Target::TorrentUrl(_) | Target::PublicTorrentUrl(_) => Err(not_a_download("a .torrent URL")),
             Target::TorrentFile(_) => Err(not_a_download("a .torrent file")),
             Target::Title(video) => Err(torrential_core::target::not_a_torrent(&video, "this command")),
         })

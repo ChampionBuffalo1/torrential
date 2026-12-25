@@ -35,6 +35,7 @@ impl Writes {
     }
 }
 
+/// Writes `bytes` to `path` whole, and flushes them, so a power cut leaves the old file or the new one.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let kept = std::fs::metadata(path).ok().map(|m| m.permissions());
     let partial = temporary(path);
@@ -52,12 +53,24 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             if let Some(permissions) = kept {
                 file.set_permissions(permissions)?;
             }
-            file.write_all(bytes)
+            file.write_all(bytes)?;
+            file.sync_all()
         })
-        .and_then(|()| std::fs::rename(&partial, path))
+        .and_then(|()| replace(&partial, path))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&partial);
         })
+}
+
+/// Moves `partial` over `path` and flushes the folder, so the move outlasts a power cut. The new file
+/// is in place by then, so a file system that cannot flush a folder fails no save.
+fn replace(partial: &Path, path: &Path) -> io::Result<()> {
+    std::fs::rename(partial, path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::File::open(dir).and_then(|folder| folder.sync_all());
+    }
+    Ok(())
 }
 
 /// Removes the file at `path`. A file that is not there is already removed.
@@ -88,7 +101,8 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         #[cfg(windows)]
         owner_only(&partial)?;
         file.write_all(bytes)?;
-        std::fs::rename(&partial, path)
+        file.sync_all()?;
+        replace(&partial, path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&partial);

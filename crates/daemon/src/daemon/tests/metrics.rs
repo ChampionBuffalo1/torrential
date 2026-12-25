@@ -34,7 +34,7 @@ async fn a_title_play_renders_its_metrics_without_sensitive_labels() {
     }
 }
 
-fn refusal_count(text: &str, reason: &str) -> f64 {
+pub(super) fn refusal_count(text: &str, reason: &str) -> f64 {
     let prefix = format!("{}{{reason=\"{reason}\"}} ", torrential_core::metrics::PLAYS_REFUSALS_TOTAL);
     text.lines().find_map(|line| line.strip_prefix(&prefix)).map_or(0.0, |value| value.parse().unwrap())
 }
@@ -71,6 +71,20 @@ async fn plays_refused_for_want_of_storage_are_counted_by_reason() {
     assert_eq!((status, &body["error"]["code"]), (507, &json!("disk_full")), "{body}");
     let text = handle.render();
     assert_eq!((refusal_count(&text, "over_cap"), refusal_count(&text, "disk_full")), (1.0, 1.0), "{text}");
+
+    let episodes = [("e01.mp4", MIB), ("e02.mp4", 4 * GIB), ("e03.mp4", 70 * GIB)];
+    let season = torrent(0xc4, "season", &episodes);
+    h.swarm.publish(season.clone());
+    let episode = |file: u32| json!({ "ref": super::web::magnet_link(&season), "file": file });
+    let (status, body) = super::web::post(&h, "/api/play", episode(0)).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = super::web::post(&h, "/api/play", episode(1)).await;
+    assert_eq!((status, &body["error"]["code"]), (507, &json!("disk_full")), "{body}");
+    let (status, body) = super::web::post(&h, "/api/play", episode(2)).await;
+    assert_eq!((status, &body["error"]["code"]), (413, &json!("too_large")), "{body}");
+    let text = handle.render();
+    let counted = ["over_cap", "disk_full", "download_cap"].map(|reason| refusal_count(&text, reason));
+    assert_eq!(counted, [1.0, 2.0, 1.0], "more episodes of a play already there: {text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
