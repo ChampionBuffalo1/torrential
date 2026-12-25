@@ -23,8 +23,9 @@ use super::super::admission::GIB;
 use super::super::downloads::{self, Answer};
 use super::super::engine_port::EngineEvent;
 use super::super::fake::{self, Swarm};
+use super::super::magnet;
 use super::super::owner::plays::Destination;
-use super::super::owner::{Command, Finish, Hold, Origin, PlayCommand, Source, TitlePlay};
+use super::super::owner::{Command, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
 use super::super::search_port::Progress;
 use super::super::titles::attempt::{self, PlayTitle};
 use super::super::titles::{Timing, catalog_port};
@@ -1785,6 +1786,23 @@ async fn a_pack_too_slow_for_three_episodes_is_tried_only_when_there_is_no_other
         let trying: Vec<&String> = steps.iter().filter(|step| step.starts_with("trying")).collect();
         assert_eq!(trying, [&format!("trying 1 of 1 {}", tried.name)]);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_list_asked_for_again_as_the_first_wait_ends_still_comes() {
+    let h = Harness::new();
+    let pack = pack();
+    let ask = |within: Duration| {
+        let target = MetaTarget::Magnet(magnet::from_hash(pack.info_hash));
+        downloads::metadata(&h.running.ctx, target, std::time::Instant::now() + within)
+    };
+    assert_eq!(ask(Duration::from_millis(200)).await.unwrap_err().code, ErrorCode::MetadataTimeout);
+    let late = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        h.swarm.publish(pack.clone());
+    };
+    let (found, ()) = tokio::join!(ask(Duration::from_secs(10)), late);
+    assert_eq!(found.unwrap().id, pack.info_hash.id());
 }
 
 /// Harbor Lights in 720p as a pack, and in 1080p as an episode at a time.
