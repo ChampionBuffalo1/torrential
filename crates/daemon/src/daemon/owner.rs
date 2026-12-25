@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -2263,7 +2263,17 @@ fn pauses_once_here(selects: bool, selected: bool, watched_elsewhere: bool) -> b
     selects || (selected && !watched_elsewhere)
 }
 
-// Default macOS filesystems ignore case.
+/// One key for a file however its path is written, such as `films/../films/a.mkv`. Default macOS
+/// filesystems ignore case.
 fn claim_key(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain.to_string_lossy().to_lowercase()
 }

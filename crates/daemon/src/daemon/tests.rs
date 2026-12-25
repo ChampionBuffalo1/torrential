@@ -955,7 +955,7 @@ async fn an_engine_that_finishes_short_of_the_selection_gets_it_again_and_finish
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_download_cannot_take_files_another_download_claims_whatever_their_case() {
+async fn a_download_cannot_take_files_another_download_claims_however_they_are_written() {
     let h = Harness::new();
     h.swarm.set_rate(100 * GIB);
     let first = torrent(50, "pack", &[("same.bin", GIB)]);
@@ -975,6 +975,9 @@ async fn a_download_cannot_take_files_another_download_claims_whatever_their_cas
             Some("choose another folder with --dir, or remove 333333 with torrential rm 333333")
         )
     );
+    let roundabout = h.downloads().join("..").join("downloads");
+    let respelled = GetRequest { dir: Some(roundabout), ..request(&h, h.torrent_file(&third)) };
+    assert_eq!(h.get_with(respelled).await.unwrap_err().code, ErrorCode::PathConflict);
 
     h.swarm.withhold(first.info_hash.id(), 0);
     h.changes(Request::Resume { refs: vec![prefix(&first)], all: false }).await.unwrap();
