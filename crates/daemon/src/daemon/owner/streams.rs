@@ -275,6 +275,14 @@ impl Streams {
     pub(super) fn forget_seed(&mut self, id: TorrentId) {
         self.seed_limits.remove(&id);
     }
+
+    /// How far `id` runs ahead of its players, if anyone is watching it.
+    fn watched(&self, id: &TorrentId, now: Instant) -> Option<Duration> {
+        let readers = self.readers.get(id).into_iter().flatten().filter_map(Weak::upgrade);
+        let readings: Vec<Reading> = readers.map(|reading| *reading.lock().expect("no holder panics")).collect();
+        let ended = self.ended.get(id).and_then(|ended| *ended.lock().expect("no holder panics"));
+        watched(&readings, ended, now, self.idle)
+    }
 }
 
 impl Owner {
@@ -293,16 +301,11 @@ impl Owner {
             return;
         }
         let Owner { jobs, streams, engine, .. } = self;
-        let any_watched = {
-            let watched_id = |id: &TorrentId| -> bool {
-                let readers = streams.readers.get(id).into_iter().flatten().filter_map(Weak::upgrade);
-                let readings: Vec<Reading> =
-                    readers.map(|reading| *reading.lock().expect("no holder panics")).collect();
-                let ended = streams.ended.get(id).and_then(|ended| *ended.lock().expect("no holder panics"));
-                watched(&readings, ended, now, streams.idle).is_some()
-            };
-            streams.readers.keys().chain(streams.ended.keys()).any(|id| jobs.contains_key(id) && watched_id(id))
-        };
+        let any_watched = streams
+            .readers
+            .keys()
+            .chain(streams.ended.keys())
+            .any(|id| jobs.contains_key(id) && streams.watched(id, now).is_some());
         let desired = if any_watched && !seeds.is_empty() {
             NonZeroU32::new((TRICKLE.get() / u32::try_from(seeds.len()).unwrap_or(u32::MAX)).max(1))
         } else {
@@ -385,15 +388,12 @@ impl Owner {
             return;
         }
         streams.decided_at = Some(now);
-        let idle = streams.idle;
-        let lead = |id: &TorrentId| -> Option<Duration> {
-            let readers = streams.readers.get(id).into_iter().flatten().filter_map(Weak::upgrade);
-            let readings: Vec<Reading> = readers.map(|reading| *reading.lock().expect("no holder panics")).collect();
-            let ended = streams.ended.get(id).and_then(|ended| *ended.lock().expect("no holder panics"));
-            watched(&readings, ended, now, idle)
-        };
-        let downloading: Vec<(TorrentId, Option<Duration>)> =
-            self.jobs.values().filter(|job| downloading(job)).map(|job| (job.id(), lead(&job.id()))).collect();
+        let downloading: Vec<(TorrentId, Option<Duration>)> = self
+            .jobs
+            .values()
+            .filter(|job| downloading(job))
+            .map(|job| (job.id(), streams.watched(&job.id(), now)))
+            .collect();
         let before = streams.others;
         streams.others = decide(before, downloading.iter().filter_map(|(_, lead)| *lead));
         match (before, streams.others) {
@@ -432,6 +432,7 @@ impl Owner {
             }
         }
         streams.held = held;
+        let idle = streams.idle;
         streams.ended.retain(|_, ended| {
             Arc::strong_count(ended) > 1
                 || ended.lock().expect("no holder panics").is_some_and(|at| now.duration_since(at) < idle)

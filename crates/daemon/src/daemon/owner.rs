@@ -1085,7 +1085,7 @@ impl Owner {
             job.record.seeding = None;
             job.retry_at = None;
         }
-        if reopen && (was_seeded || had_mark) {
+        if reopen && had_mark {
             self.note_reopened(id, lifetime);
         }
         if reopen && was_seeded {
@@ -1588,6 +1588,7 @@ impl Owner {
 
     fn drain(&mut self, id: TorrentId) {
         self.draining.insert(id);
+        self.streams.forget_seed(id);
         if let Some(stopping) = &mut self.stopping {
             stopping.waiting.remove(&id);
         }
@@ -1615,9 +1616,7 @@ impl Owner {
                     self.tending.remove(&mut self.store, &tomb, doom, &self.reach)?;
                     let mark = job.record.seeding.is_some();
                     let lifetime = job.stats.lifetime;
-                    let mut job = self.jobs.remove(&id).expect("resolved above");
-                    job.seeded = false;
-                    self.streams.forget_seed(id);
+                    let job = self.jobs.remove(&id).expect("resolved above");
                     self.streamed.remove(&id);
                     self.holds.end(id);
                     if mark {
@@ -1734,7 +1733,10 @@ impl Owner {
             | EngineEvent::Failed { id, .. } => Some(*id),
             EngineEvent::Interface { .. } | EngineEvent::Removed { .. } => None,
         };
-        if id.is_some_and(|id| self.draining.contains(&id)) {
+        // The removed torrent's last events, unless a check already added the torrent again.
+        if id.is_some_and(|id| {
+            self.draining.contains(&id) && !self.jobs.get(&id).is_some_and(|job| job.observed.in_engine())
+        }) {
             self.finish_pauses();
             self.finish_stop_if_done();
             self.schedule();
@@ -1782,7 +1784,7 @@ impl Owner {
                             end = Some(SeedingEnd::FilesMissing);
                         } else if let Some(limits) = &self.config.seeding {
                             let selected = job.selected_size().unwrap_or(0);
-                            let lifetime = seeds::lifetime_or_zero(stats.lifetime);
+                            let lifetime = stats.lifetime.unwrap_or_default();
                             end = seeds::limit_reached(limits, lifetime, selected);
                         }
                     }
@@ -1900,7 +1902,6 @@ impl Owner {
 
     fn drop_duplicate(&mut self, id: TorrentId, original: TorrentId) {
         persist(&format!("save the removal of {}", &id.to_hex()[..6]), self.store.remove_duplicate(id));
-        self.streams.forget_seed(id);
         if let Some(job) = self.jobs.remove(&id)
             && job.observed.in_engine()
         {
@@ -1935,74 +1936,52 @@ impl Owner {
         let lifetime = job.stats.lifetime;
         let leaving = matches!(observed, Observed::InEngine(Phase::Pausing | Phase::Paused));
         if seeded && (!verifying || leaving) {
-            if let Some(stopping) = &mut self.stopping {
-                stopping.waiting.remove(&id);
-            }
-            for pause in &mut self.pauses {
-                pause.waiting.remove(&id);
-            }
             if observed == Observed::InEngine(Phase::Seeding) {
                 self.end_seeding_with_message(id, SeedingEnd::Failed, &error.message);
             } else {
-                log(&format!(
-                    "{} stopped seeding: its counts could not be saved: {}",
-                    &id.to_hex()[..6],
-                    error.message
-                ));
+                log(&format!("{} left the engine without saving its counts: {}", &id.to_hex()[..6], error.message));
                 self.detach_torrent(id);
                 self.publish(id);
                 self.finish_pauses();
             }
             return;
         }
-        let job = self.jobs.get_mut(&id).expect("found above");
-        metrics::job_failure(error.code);
-        job.verify = None;
-        job.verify_seeding = false;
-        job.forget_sources();
-        let saving = matches!(job.record.intent, Intent::Failed { .. })
-            && matches!(job.observed, Observed::InEngine(Phase::Pausing | Phase::Paused));
-        // libtorrent counts hash-checked pieces even when their disk writes fail.
-        let disk = matches!(error.code, ErrorCode::DiskFull | ErrorCode::StorageError);
-        if !saving {
-            let intent = Intent::Failed { error };
-            persist(&format!("save that {} stopped", &id.to_hex()[..6]), self.store.set_intent(id, &intent));
-            job.record.intent = intent;
-            job.record.seeding = None;
-        }
-        if seeded {
-            job.seeded = false;
-        }
-        if had_mark {
-            seeds::record_end(SeedingEnd::Failed, lifetime);
-        }
-        let save = job.metainfo.is_some() && !saving && !disk;
-        job.observed = match job.observed {
+        let (save, observed) = {
+            let job = self.jobs.get_mut(&id).expect("found above");
+            metrics::job_failure(error.code);
+            job.verify = None;
+            job.verify_seeding = false;
+            job.forget_sources();
+            let saving = matches!(job.record.intent, Intent::Failed { .. })
+                && matches!(job.observed, Observed::InEngine(Phase::Pausing | Phase::Paused));
+            // libtorrent counts hash-checked pieces even when their disk writes fail.
+            let disk = matches!(error.code, ErrorCode::DiskFull | ErrorCode::StorageError);
+            if !saving {
+                let intent = Intent::Failed { error };
+                persist(&format!("save that {} stopped", &id.to_hex()[..6]), self.store.set_intent(id, &intent));
+                job.record.intent = intent;
+                job.record.seeding = None;
+            }
+            if had_mark {
+                seeds::record_end(SeedingEnd::Failed, lifetime);
+            }
+            (job.metainfo.is_some() && !saving && !disk, job.observed)
+        };
+        match observed {
             Observed::InEngine(Phase::Paused | Phase::Finishing { writes_stopped: true }) if save => {
                 self.engine.send(id, move |e| e.save_resume_data(id));
-                Observed::InEngine(Phase::Paused)
+                self.jobs.get_mut(&id).expect("found above").observed = Observed::InEngine(Phase::Paused);
             }
             Observed::InEngine(Phase::Pausing | Phase::Finishing { writes_stopped: false }) if save => {
-                Observed::InEngine(Phase::Pausing)
+                self.jobs.get_mut(&id).expect("found above").observed = Observed::InEngine(Phase::Pausing);
             }
             Observed::InEngine(Phase::Downloading) if save => {
                 self.engine.send(id, move |e| e.pause(id));
-                Observed::InEngine(Phase::Pausing)
+                self.jobs.get_mut(&id).expect("found above").observed = Observed::InEngine(Phase::Pausing);
             }
-            Observed::InEngine(_) => {
-                self.engine.send(id, move |e| e.remove(id));
-                self.draining.insert(id);
-                self.streams.forget_seed(id);
-                if let Some(stopping) = &mut self.stopping {
-                    stopping.waiting.remove(&id);
-                }
-                for pause in &mut self.pauses {
-                    pause.waiting.remove(&id);
-                }
-                Observed::Absent
-            }
-            Observed::Absent => Observed::Absent,
-        };
+            Observed::InEngine(_) => self.detach_torrent(id),
+            Observed::Absent => {}
+        }
         self.publish(id);
     }
 
@@ -2106,20 +2085,22 @@ impl Owner {
                 self.fail(id, error);
                 return;
             }
-            let job = self.jobs.get_mut(&id).expect("checked above");
-            job.record.intent = Intent::Done { finished_at };
-            job.record.verified = verified;
-            job.record.seeding = mark;
-            if mark.is_none() || self.stopping.is_some() {
-                job.observed = Observed::Absent;
-                job.seeded = false;
-                self.engine.send(id, move |e| e.remove(id));
-                self.drain(id);
+            let seed = mark.is_some() && self.stopping.is_none();
+            {
+                let job = self.jobs.get_mut(&id).expect("checked above");
+                job.record.intent = Intent::Done { finished_at };
+                job.record.verified = verified;
+                job.record.seeding = mark;
+                if seed {
+                    job.observed = Observed::InEngine(Phase::Seeding);
+                    job.seeded = true;
+                }
+            }
+            if !seed {
+                self.detach_torrent(id);
                 self.publish(id);
                 return;
             }
-            job.observed = Observed::InEngine(Phase::Seeding);
-            job.seeded = true;
             self.engine.send(id, move |e| e.seed(id));
             self.publish(id);
             self.apply_seed_hold(Instant::now());
@@ -2152,12 +2133,7 @@ impl Owner {
             self.detach_torrent(id);
             self.publish(id);
         } else if job.held_for_save() {
-            job.observed = Observed::Absent;
-            job.seeded = false;
-            job.forget_sources();
-            self.streams.forget_seed(id);
-            self.engine.send(id, move |e| e.remove(id));
-            self.drain(id);
+            self.detach_torrent(id);
             self.publish(id);
         }
     }
@@ -2175,8 +2151,7 @@ impl Owner {
         job.record.files_verified = Some(files);
         self.engine.send(id, move |e| e.save_resume_data(id));
         if seeded {
-            let files = self.jobs.get(&id).and_then(|job| job.record.files_verified.clone()).unwrap_or_default();
-            self.checked_seeded(id, mode, damaged, verified, piece_map, &files, was_seeding);
+            self.checked_seeded(id, mode, damaged, was_seeding);
             self.publish(id);
             return;
         }
@@ -2209,9 +2184,7 @@ impl Owner {
                 persist(&format!("save that {short} is done"), self.store.set_intent(id, &done));
                 let job = self.jobs.get_mut(&id).expect("checked above");
                 job.record.intent = done;
-                job.observed = Observed::Absent;
-                self.engine.send(id, move |e| e.remove(id));
-                self.drain(id);
+                self.detach_torrent(id);
             }
             (Intent::Done { .. } | Intent::Failed { .. }, _, Verify::Repair) => {
                 record(&mut self.store, Some(&Intent::Running));
@@ -2315,7 +2288,6 @@ impl Owner {
         }
         let job = self.jobs.get_mut(&id).expect("scheduled");
         job.observed = Observed::InEngine(phase);
-        job.seeded = false;
         self.publish(id);
     }
 

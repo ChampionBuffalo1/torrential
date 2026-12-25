@@ -305,7 +305,7 @@ impl Disk for FakeDisk {
     fn is_dir(&self, path: &Path) -> bool {
         self.answer(path).is_ok() && {
             let files = self.0.lock().unwrap();
-            files.paths.contains(path) && !files.links.contains(path) && !files.lengths.contains_key(path)
+            files.paths.contains(path) && !files.lengths.contains_key(path)
         }
     }
 
@@ -371,17 +371,5 @@ mod tests {
         assert_eq!(reserve(256_000_000_000), 5_120_000_000);
         assert_eq!(reserve(1_000_000_000_000), 10 * GIB);
         assert_eq!(reserve(4_000_000_000_000), 10 * GIB);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_dangling_link_is_not_a_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("folder");
-        std::fs::create_dir(&folder).unwrap();
-        assert!(RealDisk.is_dir(&folder));
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(dir.path().join("missing"), &link).unwrap();
-        assert!(!RealDisk.is_dir(&link));
     }
 }

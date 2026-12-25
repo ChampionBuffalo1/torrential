@@ -15,10 +15,6 @@ use super::metainfo::Metainfo;
 
 const ETA_AFTER: Duration = Duration::from_secs(10);
 
-pub fn lifetime_or_zero(lifetime: Option<Lifetime>) -> Lifetime {
-    lifetime.unwrap_or(Lifetime { uploaded: 0, downloaded: 0, finished_for: Duration::ZERO })
-}
-
 /// What uploaded bytes are measured against: what the job downloaded, but never less than the
 /// selected size, since files already on disk count too.
 pub fn ratio_base(lifetime: Lifetime, selected_size: u64) -> u64 {

@@ -2,9 +2,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use torrential_core::metrics::{self, SeedingEnd};
-use torrential_core::{Error, PieceMap, TorrentId};
+use torrential_core::{Error, TorrentId};
 
-pub(super) use super::super::book::lifetime_or_zero;
 use super::super::book::{Intent, JobEntry, Observed, Phase, SeedingMark, Verify, ratio_base};
 use super::super::engine_port::{AddSource, AddTorrent, Lifetime};
 use super::super::files;
@@ -48,7 +47,7 @@ pub(super) enum FilesCheck {
 impl Owner {
     pub(super) fn finish_mark(&self, job: &JobEntry, selected_size: u64) -> Option<SeedingMark> {
         let limits = self.config.seeding.as_ref()?;
-        let lifetime = lifetime_or_zero(job.stats.lifetime);
+        let lifetime = job.stats.lifetime.unwrap_or_default();
         limit_reached(limits, lifetime, selected_size).is_none().then_some(SeedingMark::On)
     }
 
@@ -64,7 +63,6 @@ impl Owner {
         job.verify = None;
         job.verify_seeding = false;
         job.forget_sources();
-        self.streams.forget_seed(id);
         if in_engine {
             self.engine.send(id, move |e| e.remove(id));
             self.drain(id);
@@ -86,12 +84,6 @@ impl Owner {
         }
         persist(&format!("clear the seeding mark of {}", Self::short(id)), self.store.set_seeding(id, None));
         self.detach_torrent(id);
-        if let Some(stopping) = &mut self.stopping {
-            stopping.waiting.remove(&id);
-        }
-        for pause in &mut self.pauses {
-            pause.waiting.remove(&id);
-        }
         record_end(reason, lifetime);
         let message = message.unwrap_or_else(|| reason.as_str());
         log(&format!("{} stopped seeding: {message}", Self::short(id)));
@@ -218,53 +210,38 @@ impl Owner {
         log(&format!("{} stopped seeding: failed", Self::short(id)));
     }
 
-    #[expect(clippy::too_many_arguments, reason = "each argument is one field of the check event")]
-    pub(super) fn checked_seeded(
-        &mut self,
-        id: TorrentId,
-        mode: Verify,
-        damaged: u32,
-        verified: u64,
-        piece_map: Option<PieceMap>,
-        files: &[u64],
-        was_seeding: bool,
-    ) {
+    pub(super) fn checked_seeded(&mut self, id: TorrentId, mode: Verify, damaged: u32, was_seeding: bool) {
         let Some(job) = self.jobs.get(&id) else { return };
         let intent = job.record.intent.clone();
-        let marked = job.record.seeding.is_some();
+        let mark = job.record.seeding;
         let lifetime = job.stats.lifetime;
         let short = id.to_hex()[..6].to_string();
+        let verified = job.record.verified;
+        let piece_map = job.record.piece_map;
+        let files = job.record.files_verified.clone().unwrap_or_default();
         let record = |store: &mut Store, intent: Option<&Intent>| {
-            persist(&format!("save the check of {short}"), store.record_check(id, intent, verified, piece_map, files));
+            persist(&format!("save the check of {short}"), store.record_check(id, intent, verified, piece_map, &files));
         };
-        if let Intent::Done { finished_at } = &intent {
-            match (damaged, mode) {
-                (0, _) if was_seeding && self.jobs[&id].record.seeding == Some(SeedingMark::On) => {
+        let leaving = match intent {
+            Intent::Done { .. } => match (damaged, mode) {
+                (0, _) if was_seeding && mark == Some(SeedingMark::On) => {
                     if let Some(job) = self.jobs.get_mut(&id)
                         && job.observed == Observed::InEngine(Phase::Checking)
                     {
                         job.observed = Observed::InEngine(Phase::Seeding);
                     }
                     self.apply_seed_hold(Instant::now());
+                    false
                 }
-                (0, _) => {
-                    let done = Intent::Done { finished_at: *finished_at };
-                    persist(&format!("save that {short} is done"), self.store.set_intent(id, &done));
-                    if let Some(job) = self.jobs.get_mut(&id) {
-                        job.record.intent = done;
-                    }
-                    self.leave_after_check(id, was_seeding);
-                }
+                (0, _) => true,
                 (_, Verify::Repair) => {
                     record(&mut self.store, Some(&Intent::Running));
                     if let Some(job) = self.jobs.get_mut(&id) {
                         job.record.intent = Intent::Running;
                         job.record.seeding = None;
                     }
-                    if marked {
-                        self.note_reopened(id, lifetime);
-                    }
-                    self.leave_after_check(id, was_seeding);
+                    self.note_reopened(id, lifetime);
+                    true
                 }
                 (_, Verify::Report) => {
                     let failed = Intent::Failed { error: super::verification_failed(&short, damaged) };
@@ -273,22 +250,19 @@ impl Owner {
                         job.record.intent = failed;
                         job.record.seeding = None;
                     }
-                    if marked {
-                        self.note_failed(id, lifetime);
-                    }
-                    self.leave_after_check(id, was_seeding);
+                    self.note_failed(id, lifetime);
+                    true
                 }
+            },
+            Intent::Running => {
+                if damaged > 0 {
+                    record(&mut self.store, None);
+                }
+                true
             }
-        } else if matches!(intent, Intent::Running) {
-            if damaged > 0 {
-                record(&mut self.store, None);
-            }
-            if let Some(job) = self.jobs.get_mut(&id) {
-                job.record.seeding = None;
-            }
-            if marked {
-                self.note_reopened(id, lifetime);
-            }
+            _ => false,
+        };
+        if leaving {
             self.leave_after_check(id, was_seeding);
         }
     }
@@ -350,10 +324,5 @@ mod tests {
         assert!(matches!(check_files(&disk, &metainfo, dir, &wanted), FilesCheck::Ready));
         disk.file_with_allocated(&path, 99, 40);
         assert!(matches!(check_files(&disk, &metainfo, dir, &wanted), FilesCheck::Missing));
-
-        let linked = fake_disk();
-        linked.link(dir);
-        linked.file_with_allocated(&path, 100, 40);
-        assert!(matches!(check_files(&linked, &metainfo, dir, &wanted), FilesCheck::Wait));
     }
 }

@@ -36,7 +36,7 @@ pub enum Activity {
     Downloading,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Lifetime {
     pub uploaded: u64,
     pub downloaded: u64,

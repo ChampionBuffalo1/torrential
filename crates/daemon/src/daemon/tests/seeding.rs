@@ -25,18 +25,6 @@ fn limits(ratio: Option<f64>, time: Option<Duration>) -> Seeding {
     Seeding { ratio, time, upload_limit: NonZeroU32::new(500_000) }
 }
 
-fn with_seeding(seeding: Seeding) -> Harness {
-    Harness::with_outside(
-        fake::Search::new(vec![]),
-        Outside {
-            seeding: Some(seeding),
-            seed_retry: Duration::from_millis(25),
-            stream_idle: Duration::from_millis(120),
-            ..Outside::default()
-        },
-    )
-}
-
 fn outside(seeding: Option<Seeding>) -> Outside {
     Outside {
         seeding,
@@ -44,6 +32,10 @@ fn outside(seeding: Option<Seeding>) -> Outside {
         stream_idle: Duration::from_millis(120),
         ..Outside::default()
     }
+}
+
+fn with_seeding(seeding: Seeding) -> Harness {
+    Harness::with_outside(fake::Search::new(vec![]), outside(Some(seeding)))
 }
 
 fn place(h: &Harness, t: &fake::TorrentFile) {
@@ -491,14 +483,7 @@ async fn an_evicted_seed_that_stays_in_the_plays_folder_seeds_again() {
         Gate::holding(|event| matches!(event, EngineEvent::Removed { id } if *id == TorrentId::from_bytes([185; 20])));
     let h = Harness::with_outside(
         fake::Search::new(vec![]),
-        Outside {
-            seeding: Some(limits(None, None)),
-            seed_retry: Duration::from_millis(25),
-            stream_idle: Duration::from_millis(120),
-            plays_max: 2 * MIB,
-            gate: Some(gate.clone()),
-            ..Outside::default()
-        },
+        Outside { plays_max: 2 * MIB, gate: Some(gate.clone()), ..outside(Some(limits(None, None))) },
     );
     h.swarm.set_rate(FAST);
     let older = torrent(185, "older.mkv", &[("older.mkv", 2 * MIB)]);
@@ -538,13 +523,7 @@ async fn a_failed_save_while_stopping_a_verifying_seed_keeps_it_done_and_seeds_a
     let gate = Gate::holding(|event| matches!(event, EngineEvent::Checked { .. }));
     let h = Harness::with_outside(
         fake::Search::new(vec![]),
-        Outside {
-            seeding: Some(limits(None, None)),
-            seed_retry: Duration::from_millis(25),
-            stream_idle: Duration::from_millis(120),
-            gate: Some(gate.clone()),
-            ..Outside::default()
-        },
+        Outside { gate: Some(gate.clone()), ..outside(Some(limits(None, None))) },
     );
     let film = torrent(187, "film", &[("film.mkv", GIB)]);
     let id = seeded_job(&h, &film).await;
@@ -600,12 +579,9 @@ async fn a_stop_during_a_seed_verify_finishes_and_keeps_it_done_with_its_mark() 
     let mut h = Harness::with_outside(
         fake::Search::new(vec![]),
         Outside {
-            seeding: Some(limits(None, None)),
-            seed_retry: Duration::from_millis(25),
-            stream_idle: Duration::from_millis(120),
             save_resume_every: Duration::from_secs(60),
             gate: Some(gate.clone()),
-            ..Outside::default()
+            ..outside(Some(limits(None, None)))
         },
     );
     let film = torrent(190, "film", &[("film.mkv", GIB)]);
