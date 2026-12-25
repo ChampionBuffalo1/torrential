@@ -14,8 +14,8 @@ use torrential_core::error::Details;
 use torrential_core::protocol::{Request, Response, TitleRequest};
 use torrential_core::title::Span;
 use torrential_core::{
-    AttemptEvent, Category, Check, Error, ErrorCode, Job, Live, LocatorId, Player, Release, ReleaseId, SearchQuery,
-    TitleLink, TorrentId,
+    AttemptEvent, Category, Check, Error, ErrorCode, Job, Live, LocatorId, Player, Preferences, Release, ReleaseId,
+    Screen, SearchQuery, TitleLink, TorrentId,
 };
 use torrential_search::CheckState;
 
@@ -1903,6 +1903,71 @@ async fn picks_1080p(h: &Harness, pack: &fake::TorrentFile, first: &fake::Torren
         h.play_title("tt9999901:1:1", Some(source), None).await;
         h.watch("tt9999901:1:1", source).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_keeps_a_picked_4k_season_but_not_an_unpicked_one() {
+    let uhd = torrent(
+        0xe1,
+        "Harbor.Lights.S01E02.2160p.WEB.x265-ONE",
+        &[("Harbor.Lights.S01E02.2160p.WEB.x265-ONE.mp4", 2 * GIB)],
+    );
+    let hd = torrent(
+        0xe2,
+        "Harbor.Lights.S01E02.1080p.WEB.x264-ONE",
+        &[("Harbor.Lights.S01E02.1080p.WEB.x264-ONE.mp4", GIB)],
+    );
+    let catalog = vec![listed(&hd, "knaben", Some(40)), listed(&uhd, "knaben", Some(40))];
+    let job = TorrentId::from_bytes([0xe0; 20]);
+    let source = super::super::titles::choice::Source {
+        release: ReleaseId::Torrent(job),
+        job,
+        name: "Harbor.Lights.S01E01.2160p.WEB.x265-ONE".into(),
+    };
+    for picked in [false, true] {
+        let search = fake::Search::scripted(catalog.clone(), vec![fake::Source::answers("knaben", 0)], BTreeMap::new());
+        let preferences = Preferences { screen: Some(Screen::Laptop), ..Preferences::default() };
+        let h = Harness::with_outside(search, Outside { preferences, ..Outside::default() });
+        for t in [&uhd, &hd] {
+            h.swarm.publish(t.clone());
+        }
+        h.swarm.set_rate(100 * GIB);
+        h.running.ctx.titles.shelf.season_played(&"tt9999901".parse().unwrap(), 1, &source, picked, None, 1).unwrap();
+        let steps = h.play_title("tt9999901:1:2", None, None).await;
+        let first = steps.iter().find(|step| step.starts_with("trying 1 of ")).unwrap();
+        let expected = if picked { uhd.name.as_str() } else { hd.name.as_str() };
+        assert!(first.ends_with(expected), "picked {picked}: {steps:?}");
+    }
+
+    let pack = torrent(
+        0xe3,
+        "Harbor.Lights.S01.2160p.WEB.x265-ONE",
+        &[
+            ("Harbor.Lights.S01E01.2160p.WEB.x265-ONE.mp4", 128 * MIB),
+            ("Harbor.Lights.S01E02.2160p.WEB.x265-ONE.mp4", 128 * MIB),
+        ],
+    );
+    let search = fake::Search::scripted(
+        vec![listed(&hd, "knaben", Some(40)), listed(&pack, "knaben", Some(40))],
+        vec![fake::Source::answers("knaben", 0)],
+        BTreeMap::new(),
+    );
+    let preferences = Preferences { screen: Some(Screen::Laptop), ..Preferences::default() };
+    let h = Harness::with_outside(search, Outside { preferences, ..Outside::default() });
+    for t in [&pack, &hd] {
+        h.swarm.publish(t.clone());
+    }
+    h.swarm.set_rate(100 * GIB);
+    assert_eq!(
+        h.play_title("tt9999901:1:1", None, None).await.last().unwrap(),
+        "playing tt9999901:1:1 e3e3e3 file 0 at null"
+    );
+    h.until("the first episode is here", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
+    h.watch("tt9999901:1:1", &pack).await;
+    let searches = h.search.searches();
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 e2e2e2 file 0 at null", "{steps:?}");
+    assert_eq!(h.search.searches(), searches + 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

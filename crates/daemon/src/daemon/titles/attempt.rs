@@ -364,8 +364,9 @@ async fn walk_started(
         ctx.search.forget_live(replaced);
     }
     let everyones = ctx.titles.season(&title.video);
-    let prefers = everyones.prefers((ctx.preferences)());
-    let season = everyones.clone().on(ask.player, ask.user.as_ref());
+    let preferences = (ctx.preferences)();
+    let prefers = everyones.prefers(preferences);
+    let season = everyones.clone().on(ask.player, ask.user.as_ref(), preferences);
     let counts = season.chosen.is_some() || everyones.chosen.is_none();
     let clock = match beside {
         Some(_) => Clock::unhurried(TokioInstant::now(), prefetch::QUALITY_WITHIN, prefetch::BUDGET),
@@ -412,7 +413,7 @@ async fn walk_started(
         .collect();
     let ffmpeg = ask.plays.remux && ctx.media.ffmpeg.converts();
     let user = ask.user.as_ref();
-    let viewing = |late: bool| Viewing { player: ask.player, ffmpeg, user, whole: &whole, late };
+    let viewing = |late: bool| Viewing { player: ask.player, ffmpeg, user, whole: &whole, late, preferences };
     let held = ctx.titles.line(&healthy, &title.video, Vec::new(), viewing(false));
     let held = held.into_iter().filter(|r| {
         (r.failed.is_none() || whole.contains(&r.id))
@@ -910,9 +911,16 @@ impl<'a> Walk<'a, '_> {
     fn at_once(&self, release: &Release) -> bool {
         let health = &self.ctx.titles.health;
         let now = torrential_core::time::now();
+        let whole = self.whole.contains(&release.id);
+        let here = matches!(release.id, ReleaseId::Torrent(id) if self.here.contains(&id));
+        let partial_over_limit = here
+            && !whole
+            && !self.season.picked
+            && self.own != Some(release.id)
+            && self.prefers.over_limit(Quality::parse(&release.name).resolution);
         self.wanted(release)
-            && (self.whole.contains(&release.id)
-                || !(health.struck(release.id, now) || health.blocked(release.id, now)))
+            && !partial_over_limit
+            && (whole || !(health.struck(release.id, now) || health.blocked(release.id, now)))
     }
 
     /// Whether the next source is the one most likely to start: beside one that should play, `under`

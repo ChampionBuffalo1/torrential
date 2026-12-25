@@ -462,21 +462,27 @@ fn video_search(candidates: &[Candidate]) -> bool {
 const UNDECODABLE: u16 = 1;
 const UNPROVEN: u16 = 1 << 1;
 const TOO_RICH: u16 = 1 << 10;
-const CANNOT_PLAY: u16 = 1 << 11;
+const OVER_LIMIT: u16 = 1 << 11;
+const CANNOT_PLAY: u16 = 1 << 12;
 
 /// `tier` for a person who picked the quality, whose screen may show less than it.
 pub fn picked_tier(tier: u16) -> u16 {
-    tier & !TOO_RICH
+    tier & !(TOO_RICH | OVER_LIMIT)
 }
 
 /// `tier` for a download here that plays on the screen: it takes no room and nothing to find.
 pub fn here_tier(tier: u16) -> u16 {
-    tier & !(TOO_RICH | CANNOT_PLAY | UNPROVEN | UNDECODABLE)
+    tier & !(TOO_RICH | OVER_LIMIT | CANNOT_PLAY | UNPROVEN | UNDECODABLE)
 }
 
 /// `tier` for a download that has yet to arrive and that the player does not decode.
 pub fn unfit_tier(tier: u16) -> u16 {
     here_tier(tier) | CANNOT_PLAY
+}
+
+/// `tier` for a release above the configured screen limit.
+pub fn over_limit_tier(tier: u16) -> u16 {
+    tier | OVER_LIMIT
 }
 
 /// Whether nothing but its bitrate speaks against a release of `tier`.
@@ -485,12 +491,14 @@ pub fn proper(tier: u16) -> bool {
 }
 
 /// What of a title's release counts before everything else, the first the most: that it was not
-/// moved last, is no cam, can play, shows no more than the screen does, is in the language the title should play in, has known
-/// seeders or a known resolution or is in the public domain, and has a codec the player decodes.
+/// moved last, is no cam, can play, shows no more than the screen does or than the configured
+/// limit allows, is in the language the title should play in, has known seeders or a known
+/// resolution or is in the public domain, and has a codec the player decodes.
 fn tier(c: &Candidate, title: &TitleFit, profile: &Profile) -> u16 {
     let opened = opened(profile.player, &c.videos);
     let resolution = opened.map(|video| Resolution::of_width(video.width)).or(c.resolution);
     let demoted = c.release.demoted.as_ref().map_or(0, |d| 1 + u16::from(d.rejected));
+    let over_limit = profile.preferences.over_limit(resolution);
     let unproven =
         c.release.seeders.is_none() && resolution.is_none() && !c.release.flags.contains(&Flag::PublicDomain);
     let undecodable = decoding(profile.player, codec(c, opened)) == 2;
@@ -498,6 +506,7 @@ fn tier(c: &Candidate, title: &TitleFit, profile: &Profile) -> u16 {
         (demoted, 2),
         (u16::from(c.release.flags.contains(&Flag::Cam)), 1),
         (u16::from(!can_play(profile, c.release.size, c.quality)), 1),
+        (u16::from(over_limit), 1),
         (u16::from(too_rich(profile, title.mbps)), 1),
         (u16::from(title.audio.elsewhere), 8),
         (u16::from(unproven), 1),

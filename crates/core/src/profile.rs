@@ -70,13 +70,13 @@ impl Viewer {
 }
 
 /// What a title plays in, which decides whose screen and formats its sources are ranked for.
-/// config.yaml's `screen` and `playback` describe this machine's display and the player it opens,
-/// so they rank for nothing else.
+/// config.yaml's `screen` caps every player's resolution, while its `playback` describes the
+/// player this machine opens.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Player {
     /// The player `torrential play` and the terminal UI open on this machine, which searches rank
-    /// for too: config.yaml's `screen` and `playback`, else what the engine detected.
+    /// for too: config.yaml's `screen` limit and `playback`, else what the engine detected.
     #[default]
     External,
     /// A browser on this machine. It shows this machine's display, or the screen in config.yaml,
@@ -89,7 +89,8 @@ pub enum Player {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decoders: Option<Decoders>,
     },
-    /// A browser on another device, such as a phone or a TV: the screen and formats it reported.
+    /// A browser on another device, such as a phone or a TV: the screen and formats it reported,
+    /// held to config.yaml's `screen` limit.
     Device(Viewer),
 }
 
@@ -246,14 +247,20 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// The resolution ranking aims for: another device's screen, else the preferred screen's,
-    /// else the detected display's, else the screen a browser here measured.
+    /// The resolution ranking aims for: another device's screen, held to the configured `screen`
+    /// when that is lower, else the configured screen, else the detected display, else the screen a
+    /// browser here measured.
     pub fn screen(&self) -> Option<Setting<Resolution>> {
+        let limit = self.preferences.limit();
         if let Some(screen) = self.player.screen() {
-            return Some(Setting { value: screen, source: Source::Viewer });
+            let lowered = limit.filter(|_| self.preferences.over_limit(Some(screen)));
+            return Some(match lowered {
+                Some(value) => Setting { value, source: Source::Override },
+                None => Setting { value: screen, source: Source::Viewer },
+            });
         }
-        match (self.preferences.screen, self.display(), self.player.measured()) {
-            (Some(screen), ..) => Some(Setting { value: screen.target(), source: Source::Override }),
+        match (limit, self.display(), self.player.measured()) {
+            (Some(limit), ..) => Some(Setting { value: limit, source: Source::Override }),
             (None, Some(display), _) => Some(Setting { value: display.target(), source: Source::Detected }),
             (None, None, Some(measured)) => Some(Setting { value: measured, source: Source::Viewer }),
             (None, None, None) => None,
@@ -477,9 +484,10 @@ mod tests {
     }
 
     #[test]
-    fn another_device_ranks_for_its_own_screen_a_browser_for_what_it_decodes_and_config_for_this_machine() {
+    fn every_device_aims_for_its_own_screen_at_most_the_limit_and_a_browser_for_what_it_decodes() {
         let tv_h264 =
             Preferences { screen: Some(Screen::Tv4k), playback: Some(Playback::H264), ..Preferences::default() };
+        let laptop = Preferences { screen: Some(Screen::Laptop), ..Preferences::default() };
         let read = |p: Profile| (p.screen().map(|s| (s.value, s.source)), p.playback().map(|p| (p.value, p.source)));
         let browser = |playback| Player::Browser { playback, measured: None, decoders: None };
 
@@ -504,6 +512,19 @@ mod tests {
         assert_eq!(
             read(watching_on(tv_4k(), Preferences::default())),
             (Some((Resolution::P2160, Source::Viewer)), Some((Playback::HevcHdr, Source::Viewer)))
+        );
+        assert_eq!(
+            read(watching_on(tv_4k(), laptop)),
+            (Some((Resolution::P1080, Source::Override)), Some((Playback::HevcHdr, Source::Viewer)))
+        );
+        assert_eq!(
+            read(watching_on(phone(), laptop)),
+            (Some((Resolution::P720, Source::Viewer)), Some((Playback::Hevc, Source::Viewer)))
+        );
+        assert_eq!(
+            read(watching_on(phone(), Preferences { screen: Some(Screen::Phone), ..Preferences::default() })),
+            (Some((Resolution::P720, Source::Viewer)), Some((Playback::Hevc, Source::Viewer))),
+            "a limit equal to its screen did not lower it"
         );
     }
 
