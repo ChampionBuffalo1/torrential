@@ -563,10 +563,12 @@ impl Owner {
         for id in ids {
             let Some(job) = self.jobs.get_mut(&id) else { continue };
             metrics::plays_eviction(PlaysEvictionReason::MaxQuota);
+            job.seeded = false;
             if job.observed.in_engine() {
                 job.observed = Observed::Absent;
                 self.engine.send(id, move |e| e.remove(id));
                 self.draining.insert(id);
+                self.streams.forget_seed(id);
                 for pause in &mut self.pauses {
                     pause.waiting.remove(&id);
                 }

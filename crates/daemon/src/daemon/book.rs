@@ -40,6 +40,7 @@ pub enum Phase {
     Pausing,
     Paused,
     Finishing { writes_stopped: bool },
+    Seeding,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,9 +57,10 @@ pub fn status(intent: &Intent, observed: Observed) -> JobStatus {
         (Intent::Paused, _) => JobStatus::Paused,
         (Intent::Running, Observed::Absent | Observed::InEngine(Phase::Paused)) => JobStatus::Queued,
         (Intent::Running, Observed::InEngine(Phase::Metadata)) => JobStatus::Metadata,
-        (Intent::Running, Observed::InEngine(Phase::Downloading | Phase::Pausing | Phase::Finishing { .. })) => {
-            JobStatus::Downloading
-        }
+        (
+            Intent::Running,
+            Observed::InEngine(Phase::Downloading | Phase::Pausing | Phase::Finishing { .. } | Phase::Seeding),
+        ) => JobStatus::Downloading,
     }
 }
 
@@ -160,6 +162,14 @@ pub struct JobEntry {
     unsourced: Duration,
     unsourced_at: Option<Instant>,
     pub verify: Option<Verify>,
+    /// The engine's torrent is seed-only, so it never downloads and is never reused for a download.
+    pub seeded: bool,
+    /// Verification runs in place on a torrent that was already seeding.
+    pub verify_seeding: bool,
+    /// When a waiting seed next looks at its files again.
+    pub retry_at: Option<Instant>,
+    /// Ignore resume data from a torrent already taken out of the engine.
+    pub discard_save: bool,
 }
 
 impl JobEntry {
@@ -174,6 +184,10 @@ impl JobEntry {
             unsourced: Duration::ZERO,
             unsourced_at: None,
             verify: None,
+            seeded: false,
+            verify_seeding: false,
+            retry_at: None,
+            discard_save: false,
         }
     }
 
@@ -239,8 +253,11 @@ impl JobEntry {
 
     pub fn piece_map(&self) -> Option<PieceMap> {
         match (&self.record.intent, self.observed) {
-            (_, Observed::InEngine(_)) => self.stats.piece_map.or(self.record.piece_map),
+            (Intent::Done { .. }, Observed::InEngine(Phase::Checking)) => {
+                self.stats.piece_map.or(self.record.piece_map)
+            }
             (Intent::Done { .. }, _) => None,
+            (_, Observed::InEngine(_)) => self.stats.piece_map.or(self.record.piece_map),
             _ => self.record.piece_map,
         }
     }
@@ -256,13 +273,15 @@ impl JobEntry {
     /// to while it is down, which a download that needs peers waits for.
     pub fn view(&self, waiting_for: Option<&str>) -> Job {
         let status = status(&self.record.intent, self.observed);
+        let seeding = self.observed == Observed::InEngine(Phase::Seeding);
         let transferring = matches!(status, JobStatus::Metadata | JobStatus::Downloading);
+        let interface_down = waiting_for.is_some();
         let waiting_for = waiting_for.filter(|_| transferring);
         let size = self.selected_size();
         let verified = self.verified();
         // libtorrent's rates fade over seconds, and its peers on the interface that went down
         // stay connected until they time out, though nothing reaches them.
-        let s = if transferring && waiting_for.is_none() { self.stats } else { Stats::default() };
+        let s = if (transferring || seeding) && !interface_down { self.stats } else { Stats::default() };
         let eta = match size {
             Some(size) if s.down_rate > 0 && self.rate_settled && self.unsourced_at.is_none() => {
                 Some(size.saturating_sub(verified).div_ceil(s.down_rate))
@@ -280,7 +299,7 @@ impl JobEntry {
                 size,
                 verified,
                 piece_map: self.piece_map(),
-                down_rate: s.down_rate,
+                down_rate: if seeding { 0 } else { s.down_rate },
                 up_rate: s.up_rate,
                 peers: s.peers,
                 seeds: s.seeds,
@@ -310,8 +329,9 @@ pub fn to_start<'a>(
     for job in jobs {
         let streamed = streamed.contains(&job.id());
         if job.observed.occupies_slot() {
-            active += usize::from(!streamed);
+            active += usize::from(!streamed && !job.seeded);
         } else if job.record.intent == Intent::Running
+            && !job.seeded
             && matches!(job.observed, Observed::Absent | Observed::InEngine(Phase::Paused))
         {
             if streamed {
@@ -324,6 +344,20 @@ pub fn to_start<'a>(
     waiting.sort();
     now.extend(waiting.into_iter().take(max_active.saturating_sub(active)).map(|(_, id)| id));
     now
+}
+
+pub fn to_seed<'a>(jobs: impl Iterator<Item = &'a JobEntry>, max: usize) -> Vec<TorrentId> {
+    let mut waiting: Vec<(i64, TorrentId)> = jobs
+        .filter(|job| job.record.seeding == Some(SeedingMark::On))
+        .filter(|job| !job.seeded && job.verify.is_none() && job.retry_at.is_none())
+        .filter(|job| job.observed == Observed::Absent)
+        .filter_map(|job| match job.record.intent {
+            Intent::Done { finished_at } => Some((finished_at, job.id())),
+            _ => None,
+        })
+        .collect();
+    waiting.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    waiting.into_iter().take(max).map(|(_, id)| id).collect()
 }
 
 pub use crate::folder::Identity;

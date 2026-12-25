@@ -33,6 +33,8 @@ pub trait Disk: Send + Sync {
     fn is_link(&self, path: &Path) -> bool;
     /// Space already allocated to a regular file, without following a symbolic link.
     fn allocated_file_bytes(&self, path: &Path) -> Option<u64>;
+    /// The length of the regular file at `path`, or `None` when there is no file there.
+    fn file_len(&self, path: &Path) -> std::io::Result<Option<u64>>;
     /// Holds the folder `path` names open, following a link to it.
     fn open_folder(&self, path: &Path) -> std::io::Result<Folder>;
 }
@@ -79,6 +81,14 @@ impl Disk for RealDisk {
     fn allocated_file_bytes(&self, path: &Path) -> Option<u64> {
         let meta = path.symlink_metadata().ok()?;
         meta.is_file().then(|| allocated(path, &meta).min(meta.len()))
+    }
+
+    fn file_len(&self, path: &Path) -> std::io::Result<Option<u64>> {
+        match path.symlink_metadata() {
+            Ok(meta) => Ok(meta.is_file().then_some(meta.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     fn open_folder(&self, path: &Path) -> std::io::Result<Folder> {
@@ -158,6 +168,10 @@ impl Disk for RoomyDisk {
         RealDisk.allocated_file_bytes(path)
     }
 
+    fn file_len(&self, path: &Path) -> std::io::Result<Option<u64>> {
+        RealDisk.file_len(path)
+    }
+
     fn open_folder(&self, path: &Path) -> std::io::Result<Folder> {
         RealDisk.open_folder(path)
     }
@@ -175,6 +189,7 @@ struct FakeFiles {
     paths: BTreeSet<PathBuf>,
     links: BTreeSet<PathBuf>,
     allocated: std::collections::BTreeMap<PathBuf, u64>,
+    lengths: std::collections::BTreeMap<PathBuf, u64>,
     /// Folders where every look waits on a FIFO until a test lets it go, as macOS has a new program
     /// wait to open ~/Downloads until the person answers its prompt, and as a network share that
     /// dropped leaves every call waiting.
@@ -190,6 +205,7 @@ impl FakeDisk {
             paths: BTreeSet::new(),
             links: BTreeSet::new(),
             allocated: std::collections::BTreeMap::new(),
+            lengths: std::collections::BTreeMap::new(),
             stalled: std::collections::BTreeMap::new(),
         })))
     }
@@ -211,13 +227,20 @@ impl FakeDisk {
         let mut files = self.0.lock().unwrap();
         files.paths.insert(path.clone());
         files.allocated.remove(&path);
+        files.lengths.remove(&path);
     }
 
     pub fn file(&self, path: impl Into<PathBuf>, allocated: u64) {
+        self.file_with_allocated(path, allocated, allocated);
+    }
+
+    /// A file of `length` bytes taking up `allocated` blocks, as a compressed file does.
+    pub fn file_with_allocated(&self, path: impl Into<PathBuf>, length: u64, allocated: u64) {
         let path = path.into();
         let mut files = self.0.lock().unwrap();
         files.paths.insert(path.clone());
-        files.allocated.insert(path, allocated);
+        files.allocated.insert(path.clone(), allocated);
+        files.lengths.insert(path, length);
     }
 
     pub fn link(&self, path: impl Into<PathBuf>) {
@@ -281,6 +304,11 @@ impl Disk for FakeDisk {
     fn allocated_file_bytes(&self, path: &Path) -> Option<u64> {
         self.answer(path).ok()?;
         self.0.lock().unwrap().allocated.get(path).copied()
+    }
+
+    fn file_len(&self, path: &Path) -> std::io::Result<Option<u64>> {
+        self.answer(path)?;
+        Ok(self.0.lock().unwrap().lengths.get(path).copied())
     }
 
     fn open_folder(&self, path: &Path) -> std::io::Result<Folder> {

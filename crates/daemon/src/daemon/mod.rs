@@ -176,13 +176,20 @@ impl Ports {
         // The engine's web-seed lookups share the search's, so servers asked for with a `.torrent` are not asked again.
         let web_seeds = search.web_seeds();
         let search: Arc<dyn SearchPort> = Arc::new(search);
+        let upload = match &settings.seeding {
+            None => torrential_engine::UploadPolicy::Off,
+            Some(seeding) => match seeding.upload_limit {
+                Some(rate) => torrential_engine::UploadPolicy::Capped(rate),
+                None => torrential_engine::UploadPolicy::Normal,
+            },
+        };
         Ok(Self {
             engine: Box::new(Libtorrent::start(
                 &paths.state,
                 network,
                 settings.torrent_interface.clone(),
                 settings.torrent_port.map(std::num::NonZeroU16::get),
-                torrential_engine::UploadPolicy::Off,
+                upload,
             )?),
             web_seeds,
             search,
@@ -294,6 +301,8 @@ pub fn start(
     ports.search.set_dht(engine.dht());
     let playing = playing::Playing::new();
     let locators = ports.search.locators();
+    let upload_limit =
+        config.seeding.as_ref().and_then(|seeding| seeding.upload_limit).map_or(0, |rate| u64::from(rate.get()));
     let owner = Owner::new(
         store,
         shelf.clone(),
@@ -337,6 +346,7 @@ pub fn start(
     }
     let http = runtime.spawn(http::accept(ctx.clone(), players, reach));
     let metrics = metrics::spawn(runtime, listen.metrics);
+    torrential_core::metrics::upload_limit(upload_limit);
     Ok(Running { ctx, owner: task, engine: thread, http, metrics })
 }
 
@@ -385,6 +395,25 @@ fn fail_start(paths: Option<&Paths>, error: &Error) -> u8 {
 fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server: bool) -> Result<Ended, Startup> {
     let mut settings = Config::load(paths, env)?;
     settings.exposure.server |= server;
+    match &settings.seeding {
+        Some(seeding) => {
+            match seeding.upload_limit {
+                Some(rate) => log(&format!(
+                    "seeding is on, uploading at most {} in total",
+                    torrential_core::units::format_rate(u64::from(rate.get()))
+                )),
+                None => log("seeding is on, uploading with no limit"),
+            }
+            if seeding.upload_is_low() {
+                log("seeding.upload_limit is low, so downloads may be slower while uploading");
+            }
+        }
+        None => {
+            if settings.seeding_off {
+                log("seeding is off");
+            }
+        }
+    }
     let turnstile = env.turnstile()?;
     let io = |what: &str, e: std::io::Error| Error::new(ErrorCode::StateCorrupt, format!("cannot {what}: {e}"));
     paths.make_state().map_err(|e| io(&format!("create {}", paths.state.display()), e))?;
@@ -451,6 +480,9 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
         trash: trash(env, paths),
         deletion_pause: pause(hooks::DELETION_PAUSE),
         trash_pause: owner::deleter::TrashPause::sleep(pause(hooks::TRASH_PAUSE)),
+        seeding: settings.seeding.clone(),
+        seed_retry: owner::SEED_RETRY,
+        stream_idle: owner::STREAM_IDLE,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
