@@ -55,6 +55,9 @@ pub enum Target {
     Magnet(String),
     /// An `http` or `https` URL that serves a `.torrent` file.
     TorrentUrl(String),
+    /// A [`Target::TorrentUrl`] from the web app, which may lead only to the public internet.
+    #[serde(skip)]
+    PublicTorrentUrl(String),
     /// An absolute path to a `.torrent` file.
     TorrentFile(PathBuf),
     /// A film or an episode, such as `tt0063350` or `tt0903747:3:5`. A title ID is never an ID

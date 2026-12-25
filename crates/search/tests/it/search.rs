@@ -682,6 +682,26 @@ async fn a_torrent_fetch_failure_never_quotes_the_link() {
 }
 
 #[tokio::test]
+async fn a_public_link_cannot_name_this_machine_and_an_indexers_link_can() {
+    let torrent = named_torrent("big-buck-bunny.mp4");
+    let server = Server::start(vec![("/dl/ok", vec![ok(torrent.clone())])]).await;
+    let search = Search::new(&SearchConfig::default(), ResultCache::new()).unwrap();
+    let port = server.base.rsplit(':').next().unwrap();
+
+    for host in ["127.0.0.1", "127.1", "0.0.0.0", "[::1]", "[::ffff:127.0.0.1]", "localhost"] {
+        let link = format!("http://{host}:{port}/dl/ok?apikey=k3y");
+        let refused = search.fetch_public_torrent(&link).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::FetchFailed, "{host}: {refused:?}");
+        assert!(refused.message.contains("on the public internet"), "{host}: {refused:?}");
+        assert!(!serde_json::to_string(&refused).unwrap().contains("k3y"), "{refused:?}");
+    }
+    assert_eq!(server.hits("/dl/ok"), 0);
+
+    let link = format!("{}/dl/ok?apikey=k3y", server.base);
+    assert_eq!(search.fetch_torrent(&link).await.unwrap(), Fetched::Torrent(torrent));
+}
+
+#[tokio::test]
 async fn a_torrent_link_that_redirects_to_a_magnet_link_fetches_that_link() {
     let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Big%20Buck%20Bunny";
     let torrent = named_torrent("big-buck-bunny.mp4");

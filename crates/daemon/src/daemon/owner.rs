@@ -685,7 +685,7 @@ impl Owner {
                 let hash = magnet::parse(&uri)?.info_hash;
                 self.find_job(&hash)?.ok_or_else(|| no_download(&hash.id().to_hex()))
             }
-            Target::TorrentUrl(_) | Target::TorrentFile(_) => Err(Error::new(
+            Target::TorrentUrl(_) | Target::PublicTorrentUrl(_) | Target::TorrentFile(_) => Err(Error::new(
                 ErrorCode::InvalidRef,
                 format!("{command} takes a download ID, not a .torrent file or URL"),
             )
