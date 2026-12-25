@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use torrential_core::metrics;
+use torrential_core::metrics::{self, SourceChange};
 use torrential_core::watching::WORTH_SAVING;
 use torrential_core::{Error, ReleaseId, TorrentId, VideoRef, Watched};
 
@@ -44,6 +44,8 @@ pub struct Started {
     /// The season goes by it. A play that had to leave the season's source alone, for it does not
     /// decode on that screen, says nothing for the others.
     pub counts: bool,
+    /// How it compares to the source before, when the person changed it by hand.
+    pub changed: Option<SourceChange>,
 }
 
 /// The sources a person's play of a video came from: the one it plays, once it moves, and one yet
@@ -96,6 +98,9 @@ impl Watching {
         *from = from.min(*position);
         if *position - *from < WATCHED_AFTER {
             return;
+        }
+        if let Some(quality) = started.changed.take() {
+            metrics::source_change(quality);
         }
         let Started { source, picked, converted, counts, .. } = started;
         let picked = *picked;
@@ -233,7 +238,7 @@ mod tests {
             watching.starts(
                 &ada,
                 &video,
-                Started { source, known: vec![release], picked, converted: false, counts: true },
+                Started { source, known: vec![release], picked, converted: false, counts: true, changed: None },
             );
         };
         let plays = |n: u8, position: f64| {

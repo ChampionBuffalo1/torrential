@@ -8,6 +8,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use crate::playback::stream::{self, Playable};
+use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::Instant as TokioInstant;
@@ -15,14 +16,14 @@ use torrential_core::catalog::Episode;
 use torrential_core::filetype;
 use torrential_core::metrics::{
     self, AttemptReason, AttemptResult, Cached, Confidence, FetchKind, FetchOutcome, Phase, PlayPath, PlayResult,
-    RaceWinner, Trigger,
+    RaceWinner, SourceChange, Trigger,
 };
 use torrential_core::text::sanitize;
 use torrential_core::title::{Span, absolute};
 use torrential_core::{
     AttemptEvent, Check, Error, ErrorCode, InfoHash, Job, JobStatus, Language, Live, LocatorId, Opens, Player, Plays,
-    Preferences, Quality, Release, ReleaseId, Skip, SourceOutcome, SourceReport, Swarm, TitleLink, TorrentId, Tried,
-    VideoRef,
+    Preferences, Quality, Release, ReleaseId, Resolution, Skip, SourceOutcome, SourceReport, Swarm, TitleLink,
+    TorrentId, Tried, VideoRef,
 };
 
 use super::super::accounts::UserId;
@@ -64,6 +65,17 @@ const LISTED_AFTER: Duration = Duration::from_secs(4);
 /// How long the gate waits on an unresolved locator before choosing now anyway.
 const LOCATOR_AFTER: Duration = Duration::from_secs(3);
 
+/// What made the web app ask, when the request does not say it otherwise.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum Why {
+    /// The person picked `source`. Going back to the source before is not a pick.
+    Picked,
+    /// The video froze on `replace`, whose download goes on, so nothing of a lower resolution takes over.
+    Stalled,
+}
+
 /// What a caller asks a title play for.
 #[derive(Clone)]
 pub struct PlayTitle {
@@ -75,6 +87,7 @@ pub struct PlayTitle {
     /// The download the person switches away from. It plays on until the new source does, and is
     /// then let go.
     pub leaving: Option<TorrentId>,
+    pub why: Option<Why>,
     /// What the title plays in, which its sources are ranked for.
     pub player: Player,
     /// What the screen plays, which a source's file must suit.
@@ -359,6 +372,13 @@ async fn walk_started(
         None => Clock::new(play.started, &season, ask.replace.is_some(), &ctx.titles.timing),
     };
     let end = clock.end;
+    let before = match ask.replace.or(ask.leaving) {
+        Some(id) => jobs.iter().find(|j| j.id == id).and_then(|j| Quality::parse(j.name.as_deref()?).resolution),
+        None => everyones.quality().and_then(|quality| quality.resolution),
+    };
+    let may_try = |release: &Release| {
+        ask.may_try(release, |id: &LocatorId| resolved_torrent(ctx, id)) && ask.good_enough(release, before)
+    };
     let mut walk = Walk {
         ctx,
         ask,
@@ -367,6 +387,7 @@ async fn walk_started(
         own: ctx.titles.own(ask.user.as_ref(), &title.video, &jobs),
         whole: &whole,
         season,
+        before,
         prefers,
         counts,
         clock,
@@ -395,7 +416,7 @@ async fn walk_started(
     let held = ctx.titles.line(&healthy, &title.video, Vec::new(), viewing(false));
     let held = held.into_iter().filter(|r| {
         (r.failed.is_none() || whole.contains(&r.id))
-            && ask.may_try(r, |id: &LocatorId| resolved_torrent(ctx, id))
+            && may_try(r)
             && ask.player.reuses(Quality::parse(&r.name), ffmpeg)
     });
     if waiting_for.is_some() {
@@ -482,7 +503,6 @@ async fn walk_started(
     // The sources left to try, best first, however many the play may still try.
     let line_up = |search: &Searching, late: bool| {
         let line = ctx.titles.line(&jobs, &title.video, search.releases.clone(), viewing(late));
-        let may_try = |release: &Release| ask.may_try(release, |id: &LocatorId| resolved_torrent(ctx, id));
         let now = torrential_core::time::now();
         let blocked = |r: &Release| ask.pin.is_none() && !whole.contains(&r.id) && ctx.titles.health.blocked(r.id, now);
         let line = unblocked(line, search.sources_answered() || search.over(), may_try, blocked);
@@ -762,6 +782,8 @@ struct Walk<'a, 'm> {
     whole: &'a HashSet<ReleaseId>,
     /// As it is for this screen.
     season: Season,
+    /// The resolution of the source it takes over from, or else the one the season should play in.
+    before: Option<Resolution>,
     prefers: Preferences,
     /// Whether the season goes by what plays, see [`Started::counts`].
     counts: bool,
@@ -1176,7 +1198,9 @@ impl<'a> Walk<'a, '_> {
             let picked = self.picked(id);
             let converted = !self.ask.player.plays(Quality::parse(&release.name));
             let counts = picked || self.counts;
-            ctx.titles.watching.starts(user, &video, Started { source, known, picked, converted, counts });
+            let changed =
+                (ask.why == Some(Why::Picked)).then(|| choice::change(self.before, Quality::parse(&release.name)));
+            ctx.titles.watching.starts(user, &video, Started { source, known, picked, converted, counts, changed });
         }
         let resume_at = resume_at(ctx, user, &video);
         let hears = ctx.titles.hears(self.title, self.prefers.clone()).await;
@@ -1218,6 +1242,17 @@ impl PlayTitle {
             }
         };
         !replaces && pinned && self.plays.decodes(Quality::parse(&release.name))
+    }
+
+    /// Whether `release` may take over from a source that froze, in the resolution `before`.
+    fn good_enough(&self, release: &Release, before: Option<Resolution>) -> bool {
+        self.why != Some(Why::Stalled)
+            || before.is_none_or(|before| {
+                matches!(
+                    choice::change(Some(before), Quality::parse(&release.name)),
+                    SourceChange::Higher | SourceChange::Same
+                )
+            })
     }
 }
 
@@ -1854,6 +1889,7 @@ mod tests {
             pin: pin.map(|n| release(n).id),
             replace: replace.map(|n| TorrentId::from_bytes([n; 20])),
             leaving: None,
+            why: None,
             player: Player::External,
             plays: Plays::BROWSER,
             to: Destination::Plays,
@@ -1887,6 +1923,7 @@ mod tests {
             pin: pin.map(|n| release(n).id),
             replace: None,
             leaving: None,
+            why: None,
             player: Player::External,
             plays: Plays::BROWSER,
             to: Destination::Plays,

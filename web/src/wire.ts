@@ -541,6 +541,8 @@ scale: number, playback: Playback,
  */
 decoders?: Decoders, };
 
+export type Why = "picked" | "stalled";
+
 export type PlayTitle = {
 /**
  * `tt0063350`, `tt0903747:3:5`, or a series for its next episode.
@@ -566,6 +568,10 @@ replace?: string,
  * The download the person switches away from to `source`, which stops once the new one plays.
  */
 leaving?: string,
+/**
+ * What made the web app ask, when the rest does not say it.
+ */
+why?: Why,
 /**
  * The incognito session that plays it, whose end deletes a download this starts.
  */

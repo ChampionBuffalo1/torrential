@@ -1,7 +1,11 @@
 //! What a season should play from, and the one order its sources are tried in.
 
-use torrential_core::metrics::SeasonQuality;
-use torrential_core::{Language, Player, Preferences, Quality, Release, ReleaseId, Spoken, Swarm, TorrentId};
+use std::cmp::Ordering;
+
+use torrential_core::metrics::{SeasonQuality, SourceChange};
+use torrential_core::{
+    Language, Player, Preferences, Quality, Release, ReleaseId, Resolution, Spoken, Swarm, TorrentId,
+};
 use torrential_search::rank::steps_from;
 
 use super::super::accounts::UserId;
@@ -76,10 +80,10 @@ impl Season {
         let found = Quality::parse(name);
         match found.resolution.map(|found| (found as u8).cmp(&(wanted.resolution.unwrap_or(found) as u8))) {
             None => SeasonQuality::Unknown,
-            Some(std::cmp::Ordering::Less) => SeasonQuality::Lower,
-            Some(std::cmp::Ordering::Greater) => SeasonQuality::Higher,
-            Some(std::cmp::Ordering::Equal) if found.hdr != wanted.hdr => SeasonQuality::OtherHdr,
-            Some(std::cmp::Ordering::Equal) => SeasonQuality::Wanted,
+            Some(Ordering::Less) => SeasonQuality::Lower,
+            Some(Ordering::Greater) => SeasonQuality::Higher,
+            Some(Ordering::Equal) if found.hdr != wanted.hdr => SeasonQuality::OtherHdr,
+            Some(Ordering::Equal) => SeasonQuality::Wanted,
         }
     }
 
@@ -102,6 +106,16 @@ impl Season {
         } else {
             3
         }
+    }
+}
+
+/// How a source compares to one in the resolution `before`.
+pub fn change(before: Option<Resolution>, found: Quality) -> SourceChange {
+    match before.zip(found.resolution).map(|(before, found)| (found as u8).cmp(&(before as u8))) {
+        None => SourceChange::Unknown,
+        Some(Ordering::Greater) => SourceChange::Higher,
+        Some(Ordering::Equal) => SourceChange::Same,
+        Some(Ordering::Less) => SourceChange::Lower,
     }
 }
 

@@ -1407,6 +1407,7 @@ async fn pick(
         pin,
         replace: None,
         leaving: None,
+        why: None,
         player: player(&tv.tv),
         plays: Plays::tv(&tv.tv),
         to: Destination::Plays,
