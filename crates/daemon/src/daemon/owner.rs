@@ -861,9 +861,10 @@ impl Owner {
         if let (Some(plan), Some(metainfo)) = (&plan, metainfo.as_deref()) {
             if matches!(home, Home::Plays(_)) && self.config.plays.refuse_oversized {
                 admission::check_plays_max(plan.selected_size, self.config.plays.max)
-                    .inspect_err(|_| metrics::plays_refusal(PlaysRefusalReason::OverCap))?;
+                    .inspect_err(|_| count_refusal(home, PlaysRefusalReason::OverCap))?;
             }
-            admission::check_size(plan.selected_size, cap, None)?;
+            admission::check_size(plan.selected_size, cap, None)
+                .inspect_err(|_| count_refusal(home, PlaysRefusalReason::DownloadCap))?;
             if !dry_run {
                 admission::check_conflicts(plan)?;
                 self.check_claims(id, metainfo, &dir, &plan.wanted, None)?;
@@ -882,11 +883,7 @@ impl Owner {
                 plan.needed(0),
                 self.others_remaining(space.device, id, &leaving),
             )
-            .inspect_err(|_| {
-                if matches!(home, Home::Plays(_)) {
-                    metrics::plays_refusal(PlaysRefusalReason::DiskFull);
-                }
-            })?;
+            .inspect_err(|_| count_refusal(home, PlaysRefusalReason::DiskFull))?;
             self.send_away(leaving);
         }
         let record = JobRecord {
@@ -996,15 +993,18 @@ impl Owner {
             let job = self.jobs[&id].view(self.waiting_for.as_deref());
             return Ok(GetReply { outcome: GetOutcome::Updated, job, plan: None, previous_selection: previous });
         };
+        let home = if dry_run { Home::Folder } else { job.record.home };
         let plan = self.plan(&metainfo, &selection, &job.record.dir)?;
-        admission::check_size(plan.selected_size, cap, None)?;
+        admission::check_size(plan.selected_size, cap, None)
+            .inspect_err(|_| count_refusal(home, PlaysRefusalReason::DownloadCap))?;
         if !dry_run {
             admission::check_conflicts(&plan)?;
             self.check_claims(id, &metainfo, &job.record.dir, &plan.wanted, None)?;
         }
         let needed = plan.needed(if recheck { 0 } else { job.verified() });
         // A running download gets the files at once, so only room the disk has now counts.
-        admission::check_disk(plan.space, needed, self.others_remaining(plan.space.device, id, &[]))?;
+        admission::check_disk(plan.space, needed, self.others_remaining(plan.space.device, id, &[]))
+            .inspect_err(|_| count_refusal(home, PlaysRefusalReason::DiskFull))?;
         if dry_run {
             let mut preview = job.clone();
             preview.record.selection = selection;
@@ -2017,6 +2017,7 @@ impl Owner {
         {
             // Plays leaving the plays folder make room: it is checked again once they are gone.
             if !self.reclaiming(space) {
+                count_refusal(job.record.home, PlaysRefusalReason::DiskFull);
                 self.fail(id, error);
             }
             return;
@@ -2261,6 +2262,14 @@ fn refuse(command: Command, error: Error) {
 /// one already fetching that file for no one.
 fn pauses_once_here(selects: bool, selected: bool, watched_elsewhere: bool) -> bool {
     selects || (selected && !watched_elsewhere)
+}
+
+/// Counts a play refused for want of storage or for its size. A download in a folder the person
+/// chose is no play.
+fn count_refusal(home: Home, reason: PlaysRefusalReason) {
+    if matches!(home, Home::Plays(_)) {
+        metrics::plays_refusal(reason);
+    }
 }
 
 /// One key for a file however its path is written, such as `films/../films/a.mkv`. Default macOS
