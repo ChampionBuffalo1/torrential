@@ -20,9 +20,10 @@
 #   -e TORRENTIAL_TURNSTILE_SITE_KEY=… -e TORRENTIAL_TURNSTILE_SECRET_KEY=…
 #
 # To upgrade, pull the new image and recreate the container on the same /data. As it starts, the
-# engine copies its database to /data/state/state.v<N>.bak, then migrates it. To roll back, stop
-# the container, replace /data/state/state.db with that copy, delete state.db-wal and state.db-shm
-# if they are there, and run the older image.
+# engine copies its database to /data/state/state.v<N>.bak, then migrates it. To roll back, run the
+# older image. If it says the database is from a newer torrential, stop the container, replace
+# /data/state/state.db with that copy, delete state.db-wal and state.db-shm if they are there, and
+# start it again.
 
 FROM --platform=$BUILDPLATFORM debian:13-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && mkdir -p /out/data

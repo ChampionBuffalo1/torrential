@@ -59,7 +59,7 @@ docker exec -it torrential torrential users add <name> --admin
 
 Templates for [Unraid](docker/unraid/torrential.xml) and [TrueNAS](docker/truenas/torrential.yaml) set the same up. Its config file is `/data/config/config.yaml`.
 
-To upgrade, pull the new image and recreate the container on the same `/data`. As it starts, the engine copies its database to `/data/state/state.v<N>.bak`, then migrates it in one step, which leaves the database as it was if it fails. To roll back, stop the container, replace `/data/state/state.db` with that copy, delete `state.db-wal` and `state.db-shm` if they are there, and run the older image.
+To upgrade, pull the new image and recreate the container on the same `/data`. As it starts, the engine copies its database to `/data/state/state.v<N>.bak`, then migrates it in one step, which leaves the database as it was if it fails. To roll back, run the older image. If it says the database is from a newer torrential, stop the container, replace `/data/state/state.db` with that copy, delete `state.db-wal` and `state.db-shm` if they are there, and start it again.
 
 To watch away from home, install [Tailscale](https://tailscale.com) on the server and on your devices. They then reach it at the server's tailnet name, which works from any network with no port opened. With a domain of your own, put [Caddy](https://caddyserver.com) in front, which gets the HTTPS certificate, and set `public_address` in the config file to that address:
 

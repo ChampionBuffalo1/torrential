@@ -231,10 +231,10 @@ async fn read_torrent(ctx: &Ctx, path: &std::path::Path) -> Result<Metainfo, Err
     parse(ctx, &tokio::fs::read(path).await.map_err(unreadable)?)
 }
 
-async fn fetch(ctx: &Ctx, url: String) -> Result<Source, Error> {
+async fn fetch(ctx: &Ctx, fetched: BoxFuture<'_, Result<Fetched, Error>>) -> Result<Source, Error> {
     let started = Instant::now();
     let result = async {
-        match ctx.search.fetch_torrent(url).await? {
+        match fetched.await? {
             Fetched::Torrent(bytes) => {
                 let metainfo = parse(ctx, &bytes)?;
                 ctx.owner.tell(Command::Cache { metainfo: metainfo.clone() });
@@ -271,7 +271,8 @@ pub(super) async fn resolve(ctx: &Ctx, target: Target, command: &'static str) ->
             }
         }
         Target::Magnet(uri) => Ok(Source::Magnet(magnet::parse(&uri)?)),
-        Target::TorrentUrl(url) => fetch(ctx, url).await,
+        Target::TorrentUrl(url) => fetch(ctx, ctx.search.fetch_torrent(url)).await,
+        Target::PublicTorrentUrl(url) => fetch(ctx, ctx.search.fetch_public_torrent(url)).await,
         Target::TorrentFile(path) => {
             Ok(Source::Torrent { metainfo: read_torrent(ctx, &path).await?, origin: Origin::File })
         }
@@ -330,7 +331,7 @@ pub(super) async fn release_source(
         }
     }
     if let Some(url) = ctx.search.torrent_url(&release)? {
-        match fetch(ctx, url).await {
+        match fetch(ctx, ctx.search.fetch_torrent(url)).await {
             Ok(source) => return Ok(source),
             Err(error) if !magnet.as_ref().is_some_and(Magnet::has_trackers) => return Err(error),
             Err(error) => log(&format!("{} falls back to its magnet: {}", release.id.to_ref(), error.message)),

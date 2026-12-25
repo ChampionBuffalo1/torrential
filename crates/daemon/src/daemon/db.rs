@@ -1,11 +1,14 @@
 //! The engine's SQLite database: its schema, how it migrates, and the one way to open it.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::Connection;
 use torrential_core::metrics::{self, StateErrorKind};
 use torrential_core::{Error, ErrorCode};
+
+use crate::log::log;
 
 pub(super) const MIGRATIONS: &[&str] = &[
     r#"
@@ -338,24 +341,49 @@ impl Db {
         let version = usize::try_from(version)
             .map_err(|_| corrupt(&self.path, &format!("schema version {version} is not valid")))?;
         if version > migrations.len() {
-            return Err(newer(&self.path, version, migrations.len()));
-        }
-        if version == migrations.len() {
+            if !has_columns_of(conn, migrations).map_err(|e| self.fail(e))? {
+                return Err(newer(&self.path, version, migrations.len()));
+            }
+            log(&format!(
+                "a newer torrential added to the state database (schema version {version}), which this version can still use"
+            ));
             return Ok(());
         }
-        if version > 0 {
-            let backup = self.path.with_extension(format!("v{version}.bak"));
-            let _ = std::fs::remove_file(&backup);
-            conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()])
-                .map_err(|e| migration_failed(&self.path, &format!("backup before migrating failed: {e}")))?;
+        if version < migrations.len() {
+            if version > 0 {
+                let backup = self.path.with_extension(format!("v{version}.bak"));
+                let _ = std::fs::remove_file(&backup);
+                conn.execute("VACUUM INTO ?1", [backup.to_string_lossy()])
+                    .map_err(|e| migration_failed(&self.path, &format!("backup before migrating failed: {e}")))?;
+            }
+            let tx = conn.unchecked_transaction().map_err(|e| self.fail(e))?;
+            for migration in &migrations[version..] {
+                tx.execute_batch(migration)
+                    .map_err(|e| migration_failed(&self.path, &format!("migration failed: {e}")))?;
+            }
+            tx.pragma_update(None, "user_version", migrations.len() as i64).map_err(|e| self.fail(e))?;
+            tx.commit().map_err(|e| self.fail(e))?;
         }
-        let tx = conn.unchecked_transaction().map_err(|e| self.fail(e))?;
-        for migration in &migrations[version..] {
-            tx.execute_batch(migration).map_err(|e| migration_failed(&self.path, &format!("migration failed: {e}")))?;
+        if !has_columns_of(conn, migrations).map_err(|e| self.fail(e))? {
+            return Err(missing(&self.path));
         }
-        tx.pragma_update(None, "user_version", migrations.len() as i64).map_err(|e| self.fail(e))?;
-        tx.commit().map_err(|e| self.fail(e))
+        Ok(())
     }
+}
+
+fn has_columns_of(conn: &Connection, migrations: &[&str]) -> rusqlite::Result<bool> {
+    let ours = Connection::open_in_memory()?;
+    ours.execute_batch(&migrations.join("\n;"))?;
+    Ok(columns(&ours)?.is_subset(&columns(conn)?))
+}
+
+fn columns(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    conn.prepare(
+        "SELECT concat_ws(' ', t.name, c.name, c.type, c.\"notnull\", c.pk, c.dflt_value)
+         FROM sqlite_schema t, pragma_table_info(t.name) c WHERE t.type = 'table'",
+    )?
+    .query_map([], |r| r.get(0))?
+    .collect()
 }
 
 pub fn sql_error(path: &Path, e: rusqlite::Error) -> Error {
@@ -408,6 +436,15 @@ fn migration_failed(path: &Path, reason: &str) -> Error {
             "the state is never reset automatically; move {} aside to start fresh, or restore a backup",
             path.display()
         ))
+}
+
+fn missing(path: &Path) -> Error {
+    metrics::state_error(StateErrorKind::MigrationFailed);
+    Error::new(
+        ErrorCode::StateCorrupt,
+        format!("the state database {} is missing tables or columns this version needs", path.display()),
+    )
+    .with_hint("restore the backup from before the update, or move the database aside to start fresh")
 }
 
 /// A newer torrential migrated the database past `known`. It kept the database it migrated from
@@ -588,12 +625,67 @@ mod tests {
     }
 
     #[test]
+    fn a_version_goes_on_with_a_database_a_newer_one_only_added_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let add = "CREATE TABLE notes (
+                       job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                       note TEXT NOT NULL
+                   ) STRICT;
+                   ALTER TABLE jobs ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;";
+        let newer = [MIGRATIONS, &[add]].concat();
+        drop(connect(&path).unwrap());
+        let conn = connect_with(&path, &newer).unwrap().open().unwrap();
+        let job = "INSERT INTO jobs (id, info_hash, dir, selection, max_size, intent, added_at) \
+                   VALUES (?1, ?1, x'', '[]', 0, 'running', 1)";
+        conn.execute(job, ["a"]).unwrap();
+        conn.execute("INSERT INTO notes VALUES ('a', 'hello')", []).unwrap();
+        drop(conn);
+
+        let conn = connect(&path).unwrap().open().unwrap();
+        conn.execute(job, ["b"]).unwrap();
+        conn.execute("DELETE FROM jobs WHERE id = 'a'", []).unwrap();
+        drop(conn);
+
+        let conn = connect_with(&path, &newer).unwrap().open().unwrap();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((count("jobs"), count("notes")), (1, 0), "what the older version did is there");
+        drop(conn);
+
+        drop(connect_with(&path, &[&newer[..], &["ALTER TABLE jobs RENAME COLUMN name TO names"]].concat()).unwrap());
+        for older in [MIGRATIONS, &newer[..]] {
+            assert_eq!(connect_with(&path, older).err().unwrap().code, ErrorCode::StateCorrupt);
+        }
+    }
+
+    #[test]
+    fn a_skipped_update_stops_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let with_notes = [MIGRATIONS, &["CREATE TABLE notes (note TEXT NOT NULL) STRICT;"]].concat();
+        drop(connect_with(&path, &with_notes).unwrap());
+        let with_other = [MIGRATIONS, &["ALTER TABLE jobs ADD COLUMN other TEXT;"]].concat();
+        let err = connect_with(&path, &with_other).err().unwrap();
+        assert_eq!(err.code, ErrorCode::StateCorrupt);
+        assert_eq!(
+            err.message,
+            format!("the state database {} is missing tables or columns this version needs", path.display())
+        );
+        assert_eq!(
+            err.hint.as_deref(),
+            Some("restore the backup from before the update, or move the database aside to start fresh")
+        );
+    }
+
+    #[test]
     fn a_newer_schema_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         drop(connect(&path).unwrap());
         let conn = Connection::open(&path).unwrap();
-        conn.pragma_update(None, "user_version", 99).unwrap();
+        conn.execute_batch("DROP TABLE results; PRAGMA user_version = 99").unwrap();
         drop(conn);
         let known = MIGRATIONS.len();
         let err = connect(&path).err().unwrap();

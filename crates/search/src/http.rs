@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tokio::time::{Instant, timeout_at};
 use torrential_core::{Error, ErrorCode};
-use url::Url;
+use url::{Host, Url};
 
 pub(crate) const USER_AGENT: &str = concat!("torrential/", env!("CARGO_PKG_VERSION"));
 /// A browser's name, so lookups of titles, pictures and subtitles say nothing about the program or
@@ -23,6 +23,8 @@ pub type Recorded = Vec<(String, Vec<u8>)>;
 pub(crate) struct Http {
     client: reqwest::Client,
     recorded: Option<Mutex<Recorded>>,
+    /// Whether the client is for the public internet alone.
+    public: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -80,20 +82,21 @@ impl Http {
     }
 
     fn build(agent: &str, policy: reqwest::redirect::Policy, public: bool) -> Result<Http, reqwest::Error> {
-        let mut builder = reqwest::Client::builder()
+        Ok(Http { client: Http::builder(agent, policy, public).build()?, recorded: None, public })
+    }
+
+    fn builder(agent: &str, policy: reqwest::redirect::Policy, public: bool) -> reqwest::ClientBuilder {
+        let builder = reqwest::Client::builder()
             .user_agent(agent)
             .gzip(true)
             .brotli(true)
             .connect_timeout(Duration::from_secs(5))
             .redirect(policy);
-        if public {
-            builder = builder.dns_resolver(PublicOnly);
-        }
-        Ok(Http { client: builder.build()?, recorded: None })
+        if public { builder.dns_resolver(PublicOnly) } else { builder }
     }
 
     pub fn detached(&self) -> Http {
-        Http { client: self.client.clone(), recorded: None }
+        Http { client: self.client.clone(), recorded: None, public: self.public }
     }
 
     pub async fn get(&self, url: &Url, cap: usize, deadline: Instant) -> Result<Vec<u8>, FetchError> {
@@ -111,7 +114,8 @@ impl Http {
         Ok(body)
     }
 
-    /// Follows redirects by hand, since reqwest cannot follow one to a `magnet:` URI.
+    /// Follows redirects by hand, since reqwest cannot follow one to a `magnet:` URI. A client for
+    /// the public internet checks the address in each link, since reqwest resolves only names.
     pub async fn torrent(&self, url: &Url, cap: usize, deadline: Instant) -> Result<Fetched, FetchError> {
         let started = Instant::now();
         timeout_at(deadline, self.torrent_by(url, cap, started))
@@ -123,6 +127,11 @@ impl Http {
         let mut at = url.clone();
         let mut hops = 0;
         loop {
+            if self.public && !names_public(&at) {
+                return Err(FetchError::Connect(
+                    "the link leads to an address that is not on the public internet".into(),
+                ));
+            }
             let response = self.client.get(at.clone()).send().await.map_err(|e| classify(e, started))?;
             let status = response.status();
             if status.is_redirection() {
@@ -305,6 +314,15 @@ pub(crate) fn public(ip: IpAddr) -> bool {
     }
 }
 
+/// Whether `url` names a host by a public address, or by a name, which [`PublicOnly`] checks.
+fn names_public(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => public(ip.into()),
+        Some(Host::Ipv6(ip)) => public(ip.into()),
+        Some(Host::Domain(_)) | None => true,
+    }
+}
+
 /// Resolves a host name and keeps only its public addresses, which the client then connects
 /// to, so no name leads a request to this machine or the home network.
 struct PublicOnly;
@@ -378,6 +396,49 @@ mod tests {
     async fn a_name_that_leads_only_to_this_machine_resolves_to_nothing() {
         let error = PublicOnly.resolve("localhost".parse().unwrap()).await.err().map(|e| e.to_string());
         assert_eq!(error.as_deref(), Some("localhost has no address on the public internet"));
+    }
+
+    #[tokio::test]
+    async fn a_public_link_cannot_redirect_to_this_machine() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let inside = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = inside.local_addr().unwrap().port();
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+        let tracker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = tracker.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = tracker.accept().await {
+                let mut head = [0; 1024];
+                let read = socket.read(&mut head).await.unwrap_or(0);
+                let to = match std::str::from_utf8(&head[..read]).unwrap().split(' ').nth(1).unwrap() {
+                    "/address" => format!("http://127.0.0.1:{port}/"),
+                    "/mapped" => format!("http://[::ffff:127.0.0.1]:{port}/"),
+                    "/number" => format!("http://2130706433:{port}/"),
+                    "/name" => format!("http://localhost:{port}/"),
+                    _ => magnet.to_string(),
+                };
+                let reply =
+                    format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        // The override stands in for a public address.
+        let client = Http::builder(USER_AGENT, reqwest::redirect::Policy::none(), true).resolve("tracker.example", at);
+        let http = Http { client: client.build().unwrap(), recorded: None, public: true };
+        let fetch = async |path: &str| {
+            let url = Url::parse(&format!("http://tracker.example:{}{path}", at.port())).unwrap();
+            http.torrent(&url, 1 << 20, Instant::now() + Duration::from_secs(10)).await
+        };
+
+        assert_eq!(fetch("/magnet").await, Ok(Fetched::Magnet(magnet.into())));
+        for path in ["/address", "/mapped", "/number", "/name"] {
+            let refused = fetch(path).await;
+            let Err(FetchError::Connect(why)) = &refused else { panic!("{path}: {refused:?}") };
+            assert!(why.contains("on the public internet"), "{path}: {why}");
+        }
+        let reached = tokio::time::timeout(Duration::from_millis(100), inside.accept()).await;
+        assert!(reached.is_err(), "nothing reached the server inside");
     }
 
     #[test]

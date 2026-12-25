@@ -964,7 +964,7 @@ pub const METRICS: &[Metric] = &[
     Metric {
         name: PLAYS_REFUSALS_TOTAL,
         kind: MetricKind::Counter,
-        help: "Plays refused for want of storage, by reason.",
+        help: "Plays refused for want of storage or for their size, by reason.",
         labels: &["reason"],
         buckets: &[],
     },
@@ -3431,7 +3431,10 @@ impl PlaysEvictionReason {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PlaysRefusalReason {
+    /// Larger than the plays folder may hold.
     OverCap,
+    /// Larger than a download may be.
+    DownloadCap,
     DiskFull,
     /// A second source beside another, for which other plays would have to leave.
     Spare,
@@ -3441,6 +3444,7 @@ impl PlaysRefusalReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::OverCap => "over_cap",
+            Self::DownloadCap => "download_cap",
             Self::DiskFull => "disk_full",
             Self::Spare => "spare",
         }

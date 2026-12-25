@@ -197,7 +197,10 @@ struct Inner {
     http: Http,
     /// For the redirects of a torrent's web seeds, which must not lead inside.
     seeds: Http,
+    /// For links the indexers list, which may be on this machine or the home network.
     links: Http,
+    /// For links from someone on the web, which must not lead inside.
+    public_links: Http,
     /// The sources a search may use, which [`Search::reconfigure`] replaces whole.
     registry: RwLock<Arc<Registry>>,
     stores: Stores,
@@ -575,12 +578,25 @@ impl Search {
     /// The `.torrent` file at `url`, or the magnet link it leads to. `url` may be a private link
     /// from [`ResultCache::find`], so errors never quote it.
     pub async fn fetch_torrent(&self, url: &str) -> Result<Fetched, Error> {
+        self.fetch_link(&self.inner.links, url).await
+    }
+
+    /// [`Search::fetch_torrent`] for a link from someone on the web: neither it nor a redirect of
+    /// it may lead to this machine or the home network.
+    pub async fn fetch_public_torrent(&self, url: &str) -> Result<Fetched, Error> {
+        self.fetch_link(&self.inner.public_links, url).await.map_err(|error| match error.code {
+            ErrorCode::FetchFailed => error.with_hint(PUBLIC_TORRENT_HINT),
+            _ => error,
+        })
+    }
+
+    async fn fetch_link(&self, http: &Http, url: &str) -> Result<Fetched, Error> {
         const WITHIN: Duration = Duration::from_secs(20);
         let url = torrent_url(url)?;
         if let Some(item) = self.inner.registry().enabled.iter().find_map(|s| s.archive_item_of_link(&url)) {
             self.inner.ask_servers(item);
         }
-        fetch_torrent_bytes(&self.inner.links, &url, Instant::now() + WITHIN).await
+        fetch_torrent_bytes(http, &url, Instant::now() + WITHIN).await
     }
 
     fn select(&self, names: &[String]) -> Result<Vec<Arc<Source>>, Error> {
@@ -612,6 +628,7 @@ impl Inner {
     fn new(config: &SearchConfig, cache: ResultCache, http: Http) -> Result<Inner, Error> {
         let seeds = Http::public(http::USER_AGENT, redirect::policy()).map_err(no_client)?;
         let links = Http::unfollowed(http::USER_AGENT).map_err(no_client)?;
+        let public_links = Http::public(http::USER_AGENT, reqwest::redirect::Policy::none()).map_err(no_client)?;
         let registry = RwLock::new(Arc::new(Registry::new(config)?));
         let stores = Stores::new(config.cache_dir.clone());
         let checks = Checks::new(config.live_checks, seeds.detached());
@@ -621,6 +638,7 @@ impl Inner {
             http,
             seeds,
             links,
+            public_links,
             registry,
             stores,
             cache,
@@ -753,6 +771,8 @@ impl Inner {
 
 const TORRENT_CAP: usize = 16 << 20;
 const TORRENT_HINT: &str = "check the network connection, or download by magnet link";
+const PUBLIC_TORRENT_HINT: &str = "check the link, or use the torrent's magnet link. A link to this server or its home \
+                                   network opens only with torrential get on the server";
 
 fn torrent_url(url: &str) -> Result<Url, Error> {
     Url::parse(url)

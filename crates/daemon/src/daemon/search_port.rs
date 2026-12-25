@@ -22,6 +22,8 @@ pub trait SearchPort: Send + Sync {
         priority: CheckPriority,
     ) -> BoxFuture<'a, Result<Snapshot, Error>>;
     fn fetch_torrent(&self, url: String) -> BoxFuture<'_, Result<Fetched, Error>>;
+    /// Fetches a link from someone on the web, which may lead only to the public internet.
+    fn fetch_public_torrent(&self, url: String) -> BoxFuture<'_, Result<Fetched, Error>>;
     fn find(&self, prefix: &HexPrefix) -> Vec<Release>;
     fn torrent_url(&self, release: &Release) -> Result<Option<String>, Error>;
     fn saved_link(&self, id: &ReleaseId) -> Option<SavedLink>;
@@ -70,6 +72,10 @@ impl SearchPort for Search {
 
     fn fetch_torrent(&self, url: String) -> BoxFuture<'_, Result<Fetched, Error>> {
         Box::pin(async move { Search::fetch_torrent(self, &url).await })
+    }
+
+    fn fetch_public_torrent(&self, url: String) -> BoxFuture<'_, Result<Fetched, Error>> {
+        Box::pin(async move { Search::fetch_public_torrent(self, &url).await })
     }
 
     fn find(&self, prefix: &HexPrefix) -> Vec<Release> {
