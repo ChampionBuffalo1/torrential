@@ -586,9 +586,13 @@ impl Libtorrent {
                 lt::TorrentSource::Metainfo(lt::Metainfo::from_bytes(bytes).map_err(engine_error)?)
             }
         };
-        let files = match &fallback {
-            lt::TorrentSource::Metainfo(m) => Some(file_indices(m)),
-            _ => None,
+        let (files, absent) = match &fallback {
+            lt::TorrentSource::Metainfo(m) if resume_data.is_some() => {
+                let absent = |f: &lt::FileEntry| f.size > 0 && !save_path.join(&f.path).exists();
+                (Some(file_indices(m)), m.files().iter().map(absent).collect())
+            }
+            lt::TorrentSource::Metainfo(m) => (Some(file_indices(m)), Vec::new()),
+            _ => (None, Vec::new()),
         };
         let source = match resume_data.map(lt::ResumeData::from_bytes) {
             Some(Ok(resume)) => lt::TorrentSource::Resume(resume),
@@ -598,8 +602,16 @@ impl Libtorrent {
             }
             None => fallback,
         };
+        // A wanted file that is not on disk yet has libtorrent refuse the resume data and read the
+        // whole torrent again. Wanted only once it is added, it takes what the files beside it had
+        // of its pieces.
+        let later = wanted.as_ref().is_some_and(|wanted| wanted.iter().zip(&absent).any(|(w, absent)| *w && *absent));
+        let first: Option<Vec<bool>> = match &wanted {
+            Some(wanted) if later => Some(wanted.iter().zip(&absent).map(|(w, absent)| *w && !*absent).collect()),
+            wanted => wanted.clone(),
+        };
         let mut add = lt::AddTorrent::new(source, save_path);
-        add.files = match (&files, &wanted) {
+        add.files = match (&files, &first) {
             (Some(_), Some(wanted)) if wanted.iter().all(|w| *w) => lt::FileSelection::All,
             (Some(files), Some(wanted)) => {
                 lt::FileSelection::Only(files.iter().zip(wanted).filter(|(_, w)| **w).map(|(i, _)| *i).collect())
@@ -612,7 +624,7 @@ impl Libtorrent {
             return Err(Error::internal(format!("the engine already has torrent {id}")));
         }
         self.torrents.insert(id, Torrent { files, wanted, ..Torrent::default() });
-        Ok(())
+        if later { self.apply_selection(id) } else { Ok(()) }
     }
 }
 
@@ -1035,6 +1047,71 @@ mod tests {
 
         assert_eq!(engine.session.listen_port().unwrap(), Some(port));
         assert_eq!(std::fs::read_to_string(state.path().join(LISTEN_PORT_FILE)).unwrap(), "6881\n");
+    }
+
+    #[test]
+    fn a_file_wanted_since_the_resume_data_was_saved_comes_without_reading_the_others_again() {
+        fn until(engine: &mut Libtorrent, what: &str, done: impl Fn(&EngineEvent) -> bool) -> EngineEvent {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                if let Some(event) = engine.poll(Duration::from_millis(50)).into_iter().find(&done) {
+                    return event;
+                }
+                assert!(Instant::now() < deadline, "it never {what}");
+            }
+        }
+        let (seeds, state, downloads) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let bytes = |size: u32, by: u32| -> Vec<u8> { (0..size).map(|i| (i * by % 251) as u8).collect() };
+        let (a, b) = (bytes(200_000, 7), bytes(280_000, 11));
+        std::fs::create_dir(seeds.path().join("set")).unwrap();
+        std::fs::write(seeds.path().join("set/a.bin"), &a).unwrap();
+        std::fs::write(seeds.path().join("set/b.bin"), &b).unwrap();
+        let piece = lt::PieceSize::new(16 * 1024).unwrap();
+        let torrent = lt::create_torrent(&seeds.path().join("set"), piece, lt::TorrentFormat::V1).unwrap();
+        let id = torrent.info_hash().id();
+        let mut seeder = lt::Session::new(lt::Config::loopback()).unwrap();
+        seeder.add(lt::AddTorrent::new(lt::TorrentSource::Metainfo(torrent.clone()), seeds.path())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let port = loop {
+            seeder.wait_alerts(Duration::from_millis(50)).unwrap();
+            let whole = seeder.status(id).unwrap().progress.verified_selected_bytes() == 480_000;
+            if let Some(port) = seeder.listen_port().unwrap().filter(|_| whole) {
+                break port;
+            }
+            assert!(Instant::now() < deadline, "the seeder never seeds");
+        };
+
+        let peers = vec![SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)];
+        let mut engine = Libtorrent::start(state.path(), Network::Loopback { peers }, None, None).unwrap();
+        let add = |wanted: [bool; 2], resume_data: Option<Vec<u8>>| AddTorrent {
+            id,
+            source: AddSource::Metainfo(torrent.as_bytes().to_vec()),
+            save_path: downloads.path().to_path_buf(),
+            wanted: Some(wanted.to_vec()),
+            resume_data,
+            paused: false,
+        };
+        engine.add(add([true, false], None)).unwrap();
+        until(&mut engine, "finished a.bin", |event| matches!(event, EngineEvent::Finished { .. }));
+        engine.pause(id).unwrap();
+        until(&mut engine, "paused", |event| matches!(event, EngineEvent::Paused { .. }));
+        engine.save_resume_data(id).unwrap();
+        let saved = until(&mut engine, "saved", |event| matches!(event, EngineEvent::ResumeData { .. }));
+        let EngineEvent::ResumeData { data, .. } = saved else { unreachable!() };
+        engine.remove(id).unwrap();
+        until(&mut engine, "let go", |event| matches!(event, EngineEvent::Removed { .. }));
+        assert!(!downloads.path().join("set/b.bin").exists());
+
+        engine.add(add([true, true], Some(data))).unwrap();
+        until(&mut engine, "finished b.bin", |event| matches!(event, EngineEvent::Finished { .. }));
+        let came = engine.session.status(id).unwrap().downloaded_payload;
+        // The 13th piece holds the end of a.bin and the start of b.bin.
+        assert!(came <= 480_000 - 13 * 16 * 1024, "{came} bytes came, some of them again");
+        engine.pause(id).unwrap();
+        until(&mut engine, "paused again", |event| matches!(event, EngineEvent::Paused { .. }));
+        assert_eq!(std::fs::read(downloads.path().join("set/a.bin")).unwrap(), a);
+        assert_eq!(std::fs::read(downloads.path().join("set/b.bin")).unwrap(), b);
     }
 
     #[test]

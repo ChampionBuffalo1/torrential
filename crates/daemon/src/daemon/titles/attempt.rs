@@ -1614,10 +1614,6 @@ impl Trial<'_> {
             let id = job.id;
             let tick = looked.elapsed();
             looked = TokioInstant::now();
-            if head.is_none() || !ctx.owner.ask(|reply| Command::Trickled { id, reply }).await.unwrap_or(false) {
-                unheld += tick;
-                silent += tick;
-            }
             let now = match ctx.owner.ask(|reply| Command::Status { refs: vec![id.to_hex()], reply }).await {
                 Ok(mut jobs) if !jobs.is_empty() => jobs.remove(0),
                 Ok(_) => {
@@ -1626,6 +1622,16 @@ impl Trial<'_> {
                 }
                 Err(error) => return Err(Skip::Failed { error }.into()),
             };
+            // One that reads what it has on disk asks no peer for anything yet.
+            let held = now.status == JobStatus::Checking
+                || (head.is_some() && ctx.owner.ask(|reply| Command::Trickled { id, reply }).await.unwrap_or(false));
+            if !held {
+                unheld += tick;
+                silent += tick;
+            }
+            if head.is_none() && looked >= end {
+                unheld = begun.elapsed();
+            }
             if now.progress.down_rate > enough {
                 silent = Duration::ZERO;
             }
