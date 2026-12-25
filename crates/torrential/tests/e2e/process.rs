@@ -581,8 +581,10 @@ fn server_install_lingers_starts_the_service_and_shows_a_code_and_uninstall_undo
     );
     assert_eq!(std::fs::read_to_string(&config).unwrap(), "server: true\n");
     let (pid, _) = home.engine().unwrap();
-    let log = std::fs::read_to_string(&log).unwrap();
-    assert!(log.contains(" runs as a server, on the network on port "), "{log}");
+    // The engine answers before it writes this line.
+    eventually("the engine says it runs as a server", Duration::from_secs(30), || {
+        std::fs::read_to_string(&log).unwrap().contains(" runs as a server, on the network on port ")
+    });
 
     std::fs::remove_file(&service.calls).unwrap();
     let uninstall = home.json(&["server", "uninstall", "--json"]);
