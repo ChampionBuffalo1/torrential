@@ -1701,14 +1701,14 @@ async fn a_second_source_starts_beside_a_slow_one_and_the_first_to_start_plays()
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_source_takes_no_play_out_of_a_full_plays_folder() {
-    let slow = torrent(0xc8, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-ONE", &[("Night.1968.mp4", GIB)]);
+    let slow = torrent(0xc8, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-ONE", &[("Night.1968.mp4", GIB / 2)]);
     let other = torrent(0xc9, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-TWO", &[("Night.1968.mp4", GIB)]);
     let older = torrent(0xca, "older", &[("older.mp4", GIB)]);
     let catalog = vec![listed(&slow, "knaben", Some(40)), listed(&other, "knaben", Some(30))];
     let timing = Timing { second: Duration::from_millis(500), ..PATIENT };
     let h = Harness::with_outside(
         fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
-        Outside { timing, plays_max: 2 * GIB, ..Outside::default() },
+        Outside { timing, plays_max: GIB * 7 / 4, ..Outside::default() },
     );
     for t in [&slow, &other, &older] {
         h.swarm.publish(t.clone());
