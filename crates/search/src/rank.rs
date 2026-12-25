@@ -38,12 +38,16 @@ pub fn swarm(seeders: Option<u32>, lawful: bool) -> Option<Swarm> {
 const SWARM_HYSTERESIS: f64 = 0.2;
 /// Mbit/s assumed when a film or episode's bitrate is unknown.
 const DEFAULT_MBPS: f64 = 8.0;
-/// Peers per Mbit/s needed for a comfortable stream.
-const PEERS_PER_MBPS: f64 = 2.5;
-/// The fewest peers a stream needs to be comfortable, for small encodes.
-const MIN_COMFORTABLE: f64 = 6.0;
+/// Seeders per Mbit/s needed for a comfortable stream.
+const PEERS_PER_MBPS: f64 = 10.0;
+/// The fewest seeders a stream needs to be comfortable, for small encodes.
+const MIN_COMFORTABLE: f64 = 40.0;
 /// The fair bucket's edge as a share of the comfortable edge.
-const FAIR_SHARE: f64 = 4.0;
+const FAIR_SHARE: f64 = 2.0;
+/// Seeders per Mbit/s past which more start a stream no sooner.
+const PLENTY: f64 = 64.0;
+/// Below this many seeders most sources did not start when played.
+const FEWEST_FAIR: f64 = 20.0;
 /// How many releases remember the saturation bucket they last ranked in.
 const MOST_REMEMBERED: usize = 4096;
 
@@ -99,14 +103,14 @@ impl SaturationBuckets {
     }
 }
 
-/// Peers needed for a comfortable stream: about twenty at 8 Mbit/s, scaled by the film or
-/// episode's bitrate and with a floor for small encodes.
+/// Seeders needed for a comfortable stream, by the film or episode's bitrate: of the sources played
+/// to measure it, a large one needed several times the seeders of a small one to start.
 fn comfortable(mbps: Option<f64>) -> f64 {
     (mbps.unwrap_or(DEFAULT_MBPS) * PEERS_PER_MBPS).ceil().max(MIN_COMFORTABLE)
 }
 
 fn fair(comfortable: f64) -> f64 {
-    (comfortable / FAIR_SHARE).ceil().max(1.0)
+    (comfortable / FAIR_SHARE).ceil().max(FEWEST_FAIR)
 }
 
 fn hysteresis(raw: Saturation, seeders: Option<u32>, mbps: Option<f64>, previous: Option<Saturation>) -> Saturation {
@@ -391,6 +395,48 @@ pub(crate) fn per_episode(size: Option<u64>, episodes: u32, wanted: &Wanted) -> 
     (seconds > 0.0).then(|| size.map(|size| size as f64 * 8.0 / seconds / 1e6))?
 }
 
+/// How much more HEVC and AV1 show than H.264 at the same bitrate.
+const NEWER_CODEC_GAIN: f64 = 1.6;
+
+/// The Mbit/s an H.264 encode would need to look as good.
+fn worth(quality: Quality, mbps: f64) -> f64 {
+    if matches!(quality.codec, Some(Codec::Hevc | Codec::Av1)) { mbps * NEWER_CODEC_GAIN } else { mbps }
+}
+
+/// Whether a release is so small for its resolution that a fuller one looks clearly better.
+fn lean(quality: Quality, mbps: Option<f64>) -> bool {
+    let least = match quality.resolution {
+        Some(Resolution::P2160) => 8.0,
+        Some(Resolution::P1080) => 1.5,
+        Some(Resolution::P720) => 0.8,
+        Some(Resolution::Sd) | None => 0.0,
+    };
+    mbps.is_some_and(|mbps| worth(quality, mbps) < least)
+}
+
+/// How far a swarm falls short of a fair one, in halvings, so that when none is fair the seeders
+/// decide before the picture does.
+fn shortfall(saturation: Saturation, seeders: Option<u32>, mbps: Option<f64>) -> u8 {
+    match (saturation, seeders) {
+        (Saturation::Comfortable | Saturation::Fair, _) => 0,
+        (Saturation::Weak, Some(seeders @ 1..)) => {
+            (fair(comfortable(mbps)) / f64::from(seeders)).log2().ceil().clamp(1.0, 5.0) as u8
+        }
+        _ => 6,
+    }
+}
+
+/// Seeders for each Mbit/s the release needs, in doublings up to plenty.
+fn supply(seeders: Option<u32>, mbps: Option<f64>) -> u32 {
+    let supply = f64::from(seeders.unwrap_or(0)) / mbps.unwrap_or(DEFAULT_MBPS).max(1.0);
+    (supply.min(PLENTY) as u32).checked_ilog2().map_or(0, |steps| steps + 1)
+}
+
+/// Bitrate in steps of twice as much, up to where more no longer shows.
+fn richness(quality: Quality, mbps: Option<f64>) -> u32 {
+    mbps.map_or(0, |mbps| (worth(quality, mbps).min(8.0) as u32).checked_ilog2().unwrap_or(0))
+}
+
 /// Play preference for a release of the wanted title. Derived `Ord`, so lower plays first.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct PlayRank {
@@ -398,20 +444,24 @@ struct PlayRank {
     /// Ahead of the screen's resolution: a remux that fits the screen still does not stream.
     off_band: bool,
     /// Ahead of whether it may be a dub, which matters less than whether it plays at all.
-    thin: bool,
+    shortfall: u8,
     doubt: u8,
+    undated: bool,
+    other_words: usize,
+    /// Ahead of how many seeders it has beyond those it needs to start.
+    closeness: u8,
     /// Bitrate-scaled swarm bucket.
     saturation: Saturation,
     /// An unverified release ranks just below verified ones of the same swarm tier.
     unverified: bool,
-    undated: bool,
     standing: Reverse<u8>,
-    other_words: usize,
-    span: u8,
     decoding: u8,
     old_container: bool,
-    closeness: u8,
     picture: (bool, u32, Reverse<u32>),
+    lean: bool,
+    supply: Reverse<u32>,
+    richness: Reverse<u32>,
+    span: u8,
     /// Most first inside a bucket. `Reverse` puts unknown after every count.
     seeders: Reverse<Option<u32>>,
 }
@@ -426,12 +476,10 @@ fn breadth(span: Option<Span>) -> u8 {
     }
 }
 
-/// In a title's search the play order leads: not moved last, not a cam, fits, not in another
-/// language, seeders or resolution known, playable codec and bitrate, a swarm that is not thin, in
-/// the title's own language alone, then among others, then does not say, comfortably saturating
-/// swarm bucket, verified, names the year, standing, a plain name, span, how the player decodes
-/// it, its container, screen, picture, and seeders inside a bucket. The chain after it orders
-/// every search.
+/// In a title's search the play order leads, as [`PlayRank`] lists it: what must hold for the
+/// release to play at all, seeders enough for its bitrate, the right language and title, the
+/// screen's resolution, and then how well it streams and looks. The chain after it orders every
+/// search.
 pub(crate) fn rank(candidates: &mut [Candidate], sort: Sort, profile: &Profile) {
     rank_with(candidates, sort, profile, false);
 }
@@ -534,18 +582,21 @@ fn rank_cmp(
         c.title.as_ref().map(|t| (t, saturation(t))).map(|(t, saturation)| PlayRank {
             tier: tier(c, t, profile),
             off_band: t.mbps.is_some_and(|mbps| !band(c.quality.resolution).contains(&mbps)),
-            thin: saturation > Saturation::Fair,
+            shortfall: shortfall(saturation, c.release.seeders, t.mbps),
             doubt: t.audio.doubt,
+            undated: t.undated,
+            other_words: t.other_words,
+            closeness: closeness(profile, resolution),
             saturation,
             unverified: !neutral && !(c.verified || c.network_down),
-            undated: t.undated,
             standing: Reverse(standing(c)),
-            other_words: t.other_words,
-            span: breadth(c.release.span),
             decoding,
             old_container: old_container(opened),
-            closeness: closeness(profile, resolution),
             picture: picture_fit(profile, opened),
+            lean: lean(c.quality, t.mbps),
+            richness: Reverse(richness(c.quality, t.mbps)),
+            span: breadth(c.release.span),
+            supply: Reverse(if neutral { 0 } else { supply(c.release.seeders, t.mbps) }),
             seeders: if neutral { Reverse(None) } else { Reverse(c.release.seeders) },
         })
     };
@@ -711,16 +762,14 @@ mod tests {
 
     #[test]
     fn comfortable_swarm_buckets_scale_with_bitrate_and_hold_their_edge() {
-        use Saturation::{Comfortable, Fair};
-        assert_eq!(saturation(Some(20), Some(8.0), Swarm::Strong, false, None), Comfortable);
-        assert_eq!(saturation(Some(19), Some(8.0), Swarm::Strong, false, None), Fair);
-        assert_eq!(saturation(Some(25), Some(40.0), Swarm::Strong, false, None), Fair);
-        assert_eq!(saturation(Some(100), Some(40.0), Swarm::Strong, false, None), Comfortable);
+        use Saturation::{Comfortable, Fair, Weak};
+        let of = |seeders, mbps, last| saturation(Some(seeders), Some(mbps), Swarm::Strong, false, last);
+        assert_eq!((of(80, 8.0, None), of(79, 8.0, None), of(39, 8.0, None)), (Comfortable, Fair, Weak));
+        assert_eq!((of(40, 1.0, None), of(20, 1.0, None), of(19, 1.0, None)), (Comfortable, Fair, Weak));
+        assert_eq!((of(399, 40.0, None), of(400, 40.0, None)), (Fair, Comfortable));
 
-        assert_eq!(saturation(Some(21), Some(8.0), Swarm::Strong, false, Some(Fair)), Fair);
-        assert_eq!(saturation(Some(24), Some(8.0), Swarm::Strong, false, Some(Fair)), Comfortable);
-        assert_eq!(saturation(Some(18), Some(8.0), Swarm::Strong, false, Some(Comfortable)), Comfortable);
-        assert_eq!(saturation(Some(15), Some(8.0), Swarm::Strong, false, Some(Comfortable)), Fair);
+        assert_eq!((of(84, 8.0, Some(Fair)), of(96, 8.0, Some(Fair))), (Fair, Comfortable));
+        assert_eq!((of(70, 8.0, Some(Comfortable)), of(60, 8.0, Some(Comfortable))), (Comfortable, Fair));
         assert_eq!(saturation(Some(5000), Some(8.0), Swarm::Fair, true, None), Fair);
     }
 

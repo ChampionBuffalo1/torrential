@@ -12,7 +12,7 @@ use torrential_core::{
 use crate::classify;
 use crate::live::{CheckInfo, CheckPriority, CheckState, Checks, live_evidence, order_trackers};
 use crate::locator::{LocatorCache, LocatorKey, ResolvedLocator};
-use crate::observation::{Identity, Item, Observation, VideoFile, build_magnet};
+use crate::observation::{Identity, Item, Observation, Peers, VideoFile, build_magnet};
 use crate::rank::{self, FAKE_MBPS, Saturation, SaturationBuckets};
 use crate::sources::{Failure, SourceMeta};
 use crate::terms::{Relevance, Terms};
@@ -435,6 +435,16 @@ fn live(candidates: &mut [Candidate], checks: &Checks) -> bool {
     true
 }
 
+/// The lower median of what the indexers count, since one alone often lists many times too many.
+fn agreed(group: &[Sighting<'_>]) -> Option<Peers> {
+    let seeders = {
+        let mut counts: Vec<u32> = seed_counts(group).iter().map(|count| count.seeders).collect();
+        counts.sort_unstable();
+        *counts.get(counts.len().checked_sub(1)? / 2)?
+    };
+    group.iter().filter_map(|(_, o)| o.peers).filter(|peers| peers.seeders == seeders).max()
+}
+
 fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &LocatorCache) -> Candidate {
     fn first<T: Ord + Clone>(group: &[Sighting<'_>], field: impl Fn(&Observation) -> Option<T>) -> Option<T> {
         group.iter().filter_map(|(s, o)| field(o).map(|v| (s.authority, v))).min().map(|(_, v)| v)
@@ -453,7 +463,7 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &Loca
         .unwrap_or_default();
     let category = first(group, |o| o.category);
     let seeds = seed_counts(group);
-    let peers = group.iter().filter_map(|(_, o)| o.peers).max();
+    let peers = agreed(group);
     let mut flags: BTreeSet<Flag> = group.iter().flat_map(|(_, o)| o.flags.iter().copied()).collect();
     if group.iter().any(|(_, o)| classify::is_cam(o.name(), category)) {
         flags.insert(Flag::Cam);

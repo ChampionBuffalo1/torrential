@@ -566,8 +566,10 @@ impl Wanted {
         let words: Vec<String> = name
             .split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '\'' | '’')))
             .map(str::to_lowercase)
-            .filter(|token| !is_tag(token))
-            .flat_map(|token| token.split('-').map(normalized).filter(|word| !word.is_empty()).collect::<Vec<_>>())
+            .flat_map(|token| match is_tag(&token) {
+                true => vec![token],
+                false => token.split('-').map(normalized).filter(|word| !word.is_empty()).collect::<Vec<_>>(),
+            })
             .collect();
         // `Quality` reads `Full HD` and `H 264` from two words that say nothing alone.
         let pairs = |other: &str, pair: String| Quality::parse(&pair) != Quality::parse(other);
@@ -585,9 +587,49 @@ impl Wanted {
                 || LOOSE_TAGS.contains(&word.as_str())
                 || tag(*i, word))
         };
-        words.iter().enumerate().filter(other).count()
+        // Past its first tag, a name tells its streaming service, sound and uploader. A `4k` may
+        // stand anywhere in the name of a fan's version.
+        let tagged = |word: &String| is_tag(word) && word != "4k" && !own.contains(&word.as_str());
+        let end = words.iter().position(tagged).unwrap_or(words.len());
+        let named = |(i, word): &(usize, &String)| {
+            VERSIONS.contains(&word.as_str())
+                || *i < end && self.episode.is_none() && !EDITIONS.contains(&word.as_str())
+        };
+        words.iter().enumerate().filter(other).filter(named).count()
     }
 }
+
+/// Words of a version that is not the title itself, or of something about it.
+const VERSIONS: [&str; 10] = [
+    "bonus",
+    "commentary",
+    "featurette",
+    "featurettes",
+    "soundtrack",
+    "fanedit",
+    "colorized",
+    "colorised",
+    "trailer",
+    "synthwave",
+];
+
+/// Words of an edition that plays as the title does.
+const EDITIONS: [&str; 14] = [
+    "remastered",
+    "proper",
+    "repack",
+    "criterion",
+    "imax",
+    "internal",
+    "limited",
+    "restored",
+    "unrated",
+    "uncut",
+    "extended",
+    "theatrical",
+    "anniversary",
+    "bluray",
+];
 
 /// An optional duration as whole seconds.
 mod seconds {
@@ -1341,7 +1383,11 @@ mod tests {
             expect(&releases, &[None; 3])
         );
         let unnamed = Wanted { aliases: Vec::new(), ..first.clone() };
-        assert_eq!((first.other_words(releases[0]), unnamed.other_words(releases[0])), (1, 3), "only the group");
+        assert_eq!(
+            (first.other_words(releases[0]), unnamed.other_words(releases[0])),
+            (0, 0),
+            "an episode's group and names count nothing"
+        );
         assert_eq!(
             first.queries()[5..],
             ["Sousou no Frieren 05", "Sousou no Frieren S01E05", "Sousou no Frieren batch", "Sousou no Frieren"]
@@ -1486,7 +1532,7 @@ mod tests {
         let cases = [
             ("Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP", 0),
             ("Night of the Living Dead (1968) 1080p BRRip x264 -YTS", 0),
-            ("Night of the Living Dead 1968 1080p MAX WEB-DL DDP2 0 H 264-GPRS", 1),
+            ("Night of the Living Dead 1968 1080p MAX WEB-DL DDP2 0 H 264-GPRS", 0),
             ("Night of the Living Dead (1968) 4K UHD Blu-ray Remux", 0),
             ("Night Of The Living Dead ( 1968) English FULL HD", 1),
             ("Night Of The Living Dead (1968) Colorized", 1),
@@ -1503,13 +1549,13 @@ mod tests {
             ("Pioneer.One.S01E01.720p.x264-VODO", 0),
             ("Pioneer One Season One Complete XviD", 0),
             ("Pioneer One S01E01 [720p HD]", 0),
-            ("Pioneer One S01E01 720p x264 VODO", 1),
+            ("Pioneer One S01E01 720p x264 VODO", 0),
         ];
         assert_eq!(cases.map(|(release, _)| (release, pioneer.other_words(release))), cases);
         let sintel = film_named("Sintel", 2010, Namesakes::None);
         assert_eq!(sintel.other_words("Sintel.2010.1080p.WEB.H264-CLASSiCALHD"), 0);
         let greys = episode_of("Grey's Anatomy", 2005, Namesakes::None, 12, 1);
-        assert_eq!(greys.other_words("Grey's Anatomy Season Twelve 720p"), 1);
+        assert_eq!(greys.other_words("Grey's Anatomy Season Twelve 720p"), 0);
     }
 
     #[test]
