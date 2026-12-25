@@ -9,6 +9,8 @@
 
 #include <libtorrent/alert_types.hpp>
 #include <libtorrent/aux_/path.hpp>
+#include <libtorrent/aux_/peer_connection.hpp>
+#include <libtorrent/aux_/torrent.hpp>
 #include <libtorrent/bencode.hpp>
 #include <libtorrent/create_torrent.hpp>
 #include <libtorrent/entry.hpp>
@@ -114,6 +116,12 @@ Priority to_priority(lt::download_priority_t p) {
 // libtorrent takes an int, and reads both 0 and the largest int as no limit.
 int rate_limit(std::uint32_t bytes_per_second) {
   return static_cast<int>(std::min<std::uint32_t>(bytes_per_second, std::numeric_limits<int>::max() - 1));
+}
+
+// The bridge sends 0 for no limit; libtorrent's torrent calls take -1.
+int connection_limit(std::uint32_t max_connections) {
+  if (max_connections == 0) return -1;
+  return static_cast<int>(std::min<std::uint32_t>(max_connections, std::numeric_limits<int>::max()));
 }
 
 // Pad files align the files of v2 and hybrid torrents to pieces. They keep an index and hold no
@@ -286,6 +294,34 @@ struct NoRequestsToThisMachine final : lt::plugin {
   }
 };
 
+// A finished torrent in upload mode keeps its peer slots for peers that need data. A
+// peer that is upload-only too has nothing to ask for and would only take one.
+struct DropUploadOnlyPeers final : lt::peer_plugin {
+  explicit DropUploadOnlyPeers(lt::peer_connection_handle pc) : pc_(std::move(pc)) {}
+
+  void tick() override {
+    auto const pc = pc_.native_handle();
+    auto const t = pc ? pc->associated_torrent().lock() : std::shared_ptr<lt::aux::torrent>{};
+    if (!t || !t->upload_mode() || !t->is_finished() || !pc_.upload_only()) return;
+    pc_.disconnect(lt::errors::upload_upload_connection, lt::operation_t::bittorrent);
+  }
+
+ private:
+  lt::peer_connection_handle pc_;
+};
+
+struct DropUploadOnlyPeersTorrent final : lt::torrent_plugin {
+  std::shared_ptr<lt::peer_plugin> new_connection(lt::peer_connection_handle const& pc) override {
+    return std::make_shared<DropUploadOnlyPeers>(pc);
+  }
+};
+
+struct NoUploadToOtherSeeds final : lt::plugin {
+  std::shared_ptr<lt::torrent_plugin> new_torrent(lt::torrent_handle const&, lt::client_data_t) override {
+    return std::make_shared<DropUploadOnlyPeersTorrent>();
+  }
+};
+
 lt::ip_filter no_unspecified_address() {
   lt::ip_filter filter;
   for (char const* any : {"0.0.0.0", "::"}) {
@@ -367,6 +403,9 @@ lt::session_params make_params(SessionSettings const& s) {
     p.set_int(lt::settings_pack::unchoke_slots_limit, 0);
     p.set_int(lt::settings_pack::allowed_fast_set_size, 0);
     params.extensions.push_back(std::make_shared<NoUpload>());
+  } else {
+    p.set_bool(lt::settings_pack::rate_limit_ip_overhead, false);
+    params.extensions.push_back(std::make_shared<NoUploadToOtherSeeds>());
   }
   return params;
 }
@@ -460,12 +499,19 @@ AddResult Session::add_torrent(AddParams const& p) {
   }
 
   atp.save_path = std::string(p.save_path);
-  // Resume data carries the download limit a torrent had when it was saved.
-  // A limit lasts only as long as the session that set it.
+  // Resume data carries limits, peer counts and upload mode from the torrent that saved it.
+  // Those last only as long as the session that had them, and the options passed here replace
+  // them.
   atp.download_limit = -1;
+  atp.upload_limit = -1;
+  atp.max_connections = -1;
+  atp.max_uploads = -1;
+  if (p.max_connections != 0) atp.max_connections = connection_limit(p.max_connections);
   atp.flags &= ~(lt::torrent_flags::auto_managed | lt::torrent_flags::duplicate_is_error |
-                 lt::torrent_flags::paused | lt::torrent_flags::default_dont_download);
+                 lt::torrent_flags::paused | lt::torrent_flags::default_dont_download |
+                 lt::torrent_flags::upload_mode);
   if (p.paused) atp.flags |= lt::torrent_flags::paused;
+  if (p.seed_only) atp.flags |= lt::torrent_flags::upload_mode;
 
   // Resume data saved under a partial selection lists every piece's priority, and libtorrent
   // applies those over the file priorities, so a file selected since would stay skipped.
@@ -596,6 +642,9 @@ StatusRecord Session::status(rust::Slice<const std::uint8_t> id) const {
   r.upload_rate = st.upload_payload_rate;
   r.total_payload_download = st.total_payload_download;
   r.total_payload_upload = st.total_payload_upload;
+  r.all_time_upload = static_cast<std::uint64_t>(st.all_time_upload);
+  r.all_time_download = static_cast<std::uint64_t>(st.all_time_download);
+  r.finished_for = static_cast<std::uint64_t>(st.finished_duration.count());
   r.peers = st.num_peers;
   r.seeds = st.num_seeds;
   if (st.has_metadata) {
@@ -778,6 +827,18 @@ void Session::set_download_limit(rust::Slice<const std::uint8_t> id, std::uint32
   find(id).set_download_limit(rate_limit(bytes_per_second));
 }
 
+void Session::set_upload_limit(rust::Slice<const std::uint8_t> id, std::uint32_t bytes_per_second) {
+  find(id).set_upload_limit(rate_limit(bytes_per_second));
+}
+
+void Session::set_max_connections(rust::Slice<const std::uint8_t> id, std::uint32_t max_connections) {
+  find(id).set_max_connections(connection_limit(max_connections));
+}
+
+void Session::set_seed_only(rust::Slice<const std::uint8_t> id) {
+  find(id).set_flags(lt::torrent_flags::upload_mode);
+}
+
 rust::Vec<std::uint8_t> Session::save_state() const {
   lt::session_params const params = session_.session_state(lt::session_handle::save_dht_state);
   return to_vec(lt::write_session_params_buf(params, lt::session_handle::save_dht_state));
@@ -836,10 +897,17 @@ rust::Vec<AlertRecord> Session::wait_alerts(std::uint32_t timeout_ms) {
         keep = torrent_record(a, AlertKind::StateChanged, r);
         break;
       }
-      case lt::save_resume_data_alert::alert_type:
-        r.bytes = to_vec(lt::write_resume_data_buf(lt::alert_cast<lt::save_resume_data_alert>(a)->params));
+      case lt::save_resume_data_alert::alert_type: {
+        lt::add_torrent_params params = lt::alert_cast<lt::save_resume_data_alert>(a)->params;
+        // An older version only clears the download limit on load, so leave the options it
+        // would restore at their defaults.
+        params.flags &= ~lt::torrent_flags::upload_mode;
+        params.upload_limit = -1;
+        params.max_connections = -1;
+        r.bytes = to_vec(lt::write_resume_data_buf(params));
         keep = torrent_record(a, AlertKind::ResumeDataSaved, r);
         break;
+      }
       case lt::save_resume_data_failed_alert::alert_type: {
         auto const& error = lt::alert_cast<lt::save_resume_data_failed_alert>(a)->error;
         bool const unchanged = error == lt::errors::make_error_code(lt::errors::resume_data_not_modified);

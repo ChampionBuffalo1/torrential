@@ -78,6 +78,8 @@ pub fn declarations(cfg: &Config) -> Vec<String> {
         Selection::decl(cfg),
         JobStatus::decl(cfg),
         Progress::decl(cfg),
+        SeedingState::decl(cfg),
+        JobSeeding::decl(cfg),
         TitleLink::decl(cfg),
         Job::decl(cfg),
         protocol::Event::decl(cfg),

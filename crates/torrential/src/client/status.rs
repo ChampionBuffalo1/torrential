@@ -94,7 +94,12 @@ pub fn job(job: &Job) -> Doc {
     fields.push(("added", Cell::new(format::timestamp(job.added_at))));
     let mut summary: Vec<String> = waiting_line([job]).into_iter().collect();
     match &job.status {
-        JobStatus::Done { finished_at } => fields.push(("finished", Cell::new(format::timestamp(*finished_at)))),
+        JobStatus::Done { finished_at } => {
+            fields.push(("finished", Cell::new(format::timestamp(*finished_at))));
+            if let Some(seeding) = &job.seeding {
+                fields.push(("seeding", Cell::new(seeding.summary(p.up_rate))));
+            }
+        }
         JobStatus::Error { error } => {
             fields
                 .push(("error", Cell::styled(format!("[{}] {}", error.code, sanitize(&error.message)), Token::Error)));

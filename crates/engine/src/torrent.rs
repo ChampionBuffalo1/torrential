@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use torrential_core::{InfoHash, TorrentId};
 
@@ -204,6 +206,8 @@ pub struct AddTorrent {
     pub save_path: PathBuf,
     pub files: FileSelection,
     pub paused: bool,
+    pub seed_only: bool,
+    pub max_connections: Option<NonZeroU32>,
     pub trackers: Vec<String>,
     pub web_seeds: Vec<String>,
     pub peers: Vec<SocketAddr>,
@@ -217,6 +221,8 @@ impl AddTorrent {
             save_path: save_path.into(),
             files: FileSelection::All,
             paused: false,
+            seed_only: false,
+            max_connections: None,
             trackers: Vec::new(),
             web_seeds: Vec::new(),
             peers: Vec::new(),
@@ -271,6 +277,12 @@ pub struct TorrentStatus {
     /// Payload bytes since the torrent last started or resumed.
     pub downloaded_payload: u64,
     pub uploaded_payload: u64,
+    /// Payload bytes uploaded over every session so far.
+    pub all_time_upload: u64,
+    /// Payload bytes downloaded over every session so far.
+    pub all_time_download: u64,
+    /// Time spent finished and running, over every session so far.
+    pub finished_for: Duration,
     pub peers: u32,
     pub seeds: u32,
     pub progress: Progress,

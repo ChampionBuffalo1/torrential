@@ -13,7 +13,7 @@ use torrential_core::protocol::{Change, ChangeResult, Kept};
 use torrential_core::{Error, TorrentId};
 
 use super::super::accounts::UserId;
-use super::super::book::{Home, Identity, Intent, JobEntry, Observed, Play};
+use super::super::book::{Home, Identity, Intent, JobEntry, Play};
 use super::super::files;
 use super::super::store::{Store, Tombstone};
 use super::deleter::{Deleter, Disposal, Doom, InUse};
@@ -561,16 +561,11 @@ impl Owner {
     /// meantime keeps it.
     fn evict(&mut self, ids: Vec<TorrentId>) {
         for id in ids {
-            let Some(job) = self.jobs.get_mut(&id) else { continue };
-            metrics::plays_eviction(PlaysEvictionReason::MaxQuota);
-            if job.observed.in_engine() {
-                job.observed = Observed::Absent;
-                self.engine.send(id, move |e| e.remove(id));
-                self.draining.insert(id);
-                for pause in &mut self.pauses {
-                    pause.waiting.remove(&id);
-                }
+            if !self.jobs.contains_key(&id) {
+                continue;
             }
+            metrics::plays_eviction(PlaysEvictionReason::MaxQuota);
+            self.detach_torrent(id);
             self.tending.leaving.insert(id, Instant::now() + self.config.deletion_pause);
             self.publish(id);
         }

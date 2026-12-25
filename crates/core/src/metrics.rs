@@ -2,6 +2,7 @@
 //! values, histogram buckets, and the typed helpers that record them.
 
 use crate::error::{ErrorCode, SourceOutcome};
+use crate::job::SeedingState;
 
 pub const TITLE_PLAY_DURATION_SECONDS: &str = "torrential_title_play_duration_seconds";
 pub const TITLE_PLAY_TIME_TO_PLAYING_SECONDS: &str = "torrential_title_play_time_to_playing_seconds";
@@ -132,6 +133,11 @@ pub const SOURCE_FAILURES_TOTAL: &str = "torrential_source_failures_total";
 pub const SOURCE_CHANGES_TOTAL: &str = "torrential_source_changes_total";
 pub const UPDATE_EVENTS_TOTAL: &str = "torrential_update_events_total";
 pub const INDEXER_PROBE_TOTAL: &str = "torrential_indexer_probe_total";
+pub const SEEDING_TORRENTS: &str = "torrential_seeding_torrents";
+pub const SEEDING_ENDED_TOTAL: &str = "torrential_seeding_ended_total";
+pub const UPLOADED_BYTES_TOTAL: &str = "torrential_uploaded_bytes_total";
+pub const UPLOAD_LIMIT_BYTES_PER_SECOND: &str = "torrential_upload_limit_bytes_per_second";
+pub const SEEDING_SECONDS: &str = "torrential_seeding_seconds";
 // Play log and admin analytics.
 pub const PLAY_BEATS_TOTAL: &str = "torrential_play_beats_total";
 pub const PLAY_LOG_TOTAL: &str = "torrential_play_log_total";
@@ -178,6 +184,8 @@ const BYTES_BUCKETS: &[f64] = &[1024.0, 4096.0, 16384.0, 65536.0, 262144.0, 5242
 const PERMIT_WAIT_BUCKETS: &[f64] = &[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
 const PAGES_BUCKETS: &[f64] = &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 12.0, 20.0, 40.0, 60.0];
 const ITEMS_BUCKETS: &[f64] = &[0.0, 1.0, 4.0, 8.0, 12.0, 16.0, 20.0, 24.0];
+const SEEDING_SECONDS_BUCKETS: &[f64] =
+    &[60.0, 300.0, 900.0, 1800.0, 3600.0, 7200.0, 14400.0, 28800.0, 43200.0, 86400.0, 172800.0, 345600.0, 604800.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MetricKind {
@@ -513,7 +521,7 @@ pub const METRICS: &[Metric] = &[
     Metric {
         name: ACTIVE_DOWNLOADS,
         kind: MetricKind::Gauge,
-        help: "Unpaused torrents in the engine.",
+        help: "Unpaused torrents downloading in the engine; seeds are not counted.",
         labels: &[],
         buckets: &[],
     },
@@ -1072,6 +1080,41 @@ pub const METRICS: &[Metric] = &[
         help: "Indexer probe and Prowlarr privacy lookup outcomes.",
         labels: &["operation", "outcome"],
         buckets: &[],
+    },
+    Metric {
+        name: SEEDING_TORRENTS,
+        kind: MetricKind::Gauge,
+        help: "Torrents seeding, waiting to seed or paused, by state.",
+        labels: &["state"],
+        buckets: &[],
+    },
+    Metric {
+        name: SEEDING_ENDED_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Seeding ended by reason.",
+        labels: &["reason"],
+        buckets: &[],
+    },
+    Metric {
+        name: UPLOADED_BYTES_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Payload bytes uploaded to peers.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: UPLOAD_LIMIT_BYTES_PER_SECOND,
+        kind: MetricKind::Gauge,
+        help: "Configured upload limit in bytes per second, where 0 means no limit or seeding is off.",
+        labels: &[],
+        buckets: &[],
+    },
+    Metric {
+        name: SEEDING_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Seeding durations in seconds.",
+        labels: &[],
+        buckets: SEEDING_SECONDS_BUCKETS,
     },
     // Play log and admin analytics.
     Metric {
@@ -3794,6 +3837,30 @@ impl IndexerOutcome {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeedingEnd {
+    Ratio,
+    Time,
+    Removed,
+    FilesMissing,
+    Failed,
+    /// A new selection, get or failed verify reopened the job.
+    Reopened,
+}
+
+impl SeedingEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ratio => "ratio",
+            Self::Time => "time",
+            Self::Removed => "removed",
+            Self::FilesMissing => "files_missing",
+            Self::Failed => "failed",
+            Self::Reopened => "reopened",
+        }
+    }
+}
+
 pub fn job_failure(code: crate::error::ErrorCode) {
     metrics::counter!(JOB_FAILURES_TOTAL, "code" => code.as_str()).increment(1);
 }
@@ -3903,6 +3970,28 @@ pub fn indexer_probe(operation: IndexerOperation, outcome: IndexerOutcome) {
         "outcome" => outcome.as_str()
     )
     .increment(1);
+}
+
+pub fn seeding_torrents(active: usize, waiting: usize, paused: usize) {
+    metrics::gauge!(SEEDING_TORRENTS, "state" => SeedingState::Active.as_str()).set(active as f64);
+    metrics::gauge!(SEEDING_TORRENTS, "state" => SeedingState::Waiting.as_str()).set(waiting as f64);
+    metrics::gauge!(SEEDING_TORRENTS, "state" => SeedingState::Paused.as_str()).set(paused as f64);
+}
+
+pub fn seeding_ended(reason: SeedingEnd) {
+    metrics::counter!(SEEDING_ENDED_TOTAL, "reason" => reason.as_str()).increment(1);
+}
+
+pub fn uploaded_bytes(bytes: u64) {
+    metrics::counter!(UPLOADED_BYTES_TOTAL).increment(bytes);
+}
+
+pub fn upload_limit(bytes_per_second: u64) {
+    metrics::gauge!(UPLOAD_LIMIT_BYTES_PER_SECOND).set(bytes_per_second as f64);
+}
+
+pub fn seeding_seconds(secs: f64) {
+    metrics::histogram!(SEEDING_SECONDS).record(secs);
 }
 
 // Media, streaming, player reports and cast.

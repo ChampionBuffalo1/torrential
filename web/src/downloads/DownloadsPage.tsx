@@ -10,6 +10,7 @@ import { Button, buttonClass } from "../ui/Button";
 import { Header } from "../ui/Header";
 import { Meter } from "../ui/Meter";
 import { Problem } from "../ui/Problem";
+import { jobAction, seedingRate, seedingWords } from "./seeding";
 import { stayed } from "./stayed";
 import { SHORT_ID } from "../wire";
 
@@ -20,11 +21,12 @@ function facts(job: Job): string {
     size === null ? null : job.state === "done" ? bytes(size) : `${bytes(progress.verified)} of ${bytes(size)}`;
   const going = moving(job);
   return [
-    waiting(job) ?? STATE_WORDS[job.state],
+    seedingWords(job) ?? waiting(job) ?? STATE_WORDS[job.state],
     have,
     going ? rate(progress.down_rate) : null,
     going ? count(progress.peers, "peer") : null,
     going && progress.eta !== null ? `${span(progress.eta)} left` : null,
+    seedingRate(job),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -166,7 +168,7 @@ function Row({
   const name = readable(job.name ?? job.id.slice(0, SHORT_ID));
   const { progress } = job;
   const fraction = job.state === "done" ? 1 : progress.size ? progress.verified / progress.size : 0;
-  const stopped = job.state === "paused" || job.state === "error";
+  const action = jobAction(job);
   const act = (action: Action) => {
     setBusy(action);
     change(action, [job.id])
@@ -206,16 +208,11 @@ function Row({
         <Link href={watchPath(job.id)} className={buttonClass({})}>
           Watch
         </Link>
-        {job.state !== "done" &&
-          (stopped ? (
-            <Button variant="quiet" disabled={busy !== null} onClick={() => act("resume")}>
-              {job.state === "error" ? "Retry" : "Resume"}
-            </Button>
-          ) : (
-            <Button variant="quiet" disabled={busy !== null} onClick={() => act("pause")}>
-              Pause
-            </Button>
-          ))}
+        {action && (
+          <Button variant="quiet" disabled={busy !== null} onClick={() => act(action.act)}>
+            {action.label}
+          </Button>
+        )}
         <Button
           variant="quiet"
           disabled={busy !== null}

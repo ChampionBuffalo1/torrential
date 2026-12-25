@@ -18,12 +18,13 @@ use super::metainfo::{MetaFile, Metainfo, ParseTorrent};
 use super::owner::deleter::TrashPause;
 use super::owner::plays::{IDLE_AFTER, Plays};
 use super::owner::trash::Trash;
-use super::owner::{Command, Ended, OwnerConfig};
+use super::owner::{Command, Ended, OwnerConfig, SEED_RETRY, STREAM_IDLE};
 use super::search_port::SearchPort;
 use super::store::Store;
 use super::titles::Timing;
 use super::titles::catalog_port::{self, CatalogPort};
 use super::{Listen, Ports, Running, server, start};
+use crate::config::Seeding;
 use crate::disk::{FakeDisk, Space};
 use crate::ffmpeg::Tools;
 use crate::ffmpeg::fetch::{Fetch, Ffmpeg};
@@ -117,6 +118,10 @@ struct Outside {
     prowlarr_key: Option<String>,
     /// How long a connection may take to send a whole request; None uses the engine's ten seconds.
     request_wait: Option<Duration>,
+    seeding: Option<Seeding>,
+    seed_retry: Duration,
+    stream_idle: Duration,
+    save_resume_every: Duration,
 }
 
 impl Default for Outside {
@@ -143,6 +148,10 @@ impl Default for Outside {
             branding: crate::config::Branding::default(),
             prowlarr_key: None,
             request_wait: None,
+            seeding: None,
+            seed_retry: SEED_RETRY,
+            stream_idle: STREAM_IDLE,
+            save_resume_every: Duration::from_millis(100),
         }
     }
 }
@@ -152,7 +161,7 @@ fn config(dir: &std::path::Path, outside: &Outside) -> OwnerConfig {
         default_dir: dir.join("downloads"),
         probe_dir: dir.join("probes"),
         max_active: super::MAX_ACTIVE,
-        save_resume_every: Duration::from_millis(100),
+        save_resume_every: outside.save_resume_every,
         stall_after: STALL,
         writes_stop_within: WRITES_STOP_WITHIN,
         plays: Plays {
@@ -165,6 +174,9 @@ fn config(dir: &std::path::Path, outside: &Outside) -> OwnerConfig {
         trash: Trash::At(dir.join("trash")),
         deletion_pause: Duration::ZERO,
         trash_pause: outside.trash_pause.clone(),
+        seeding: outside.seeding.clone(),
+        seed_retry: outside.seed_retry,
+        stream_idle: outside.stream_idle,
     }
 }
 
@@ -324,6 +336,16 @@ impl Harness {
 
     async fn crash_and_restart(self) -> Self {
         let Self { dir, running, swarm, disk, search, outside } = self;
+        running.owner.abort();
+        let _ = running.owner.await;
+        drop(running.ctx);
+        let running =
+            Self::boot(&dir, Box::new(fake::Engine::new(swarm.clone())), fake::parse, &disk, &search, &outside);
+        Self { dir, running, swarm, disk, search, outside }
+    }
+
+    async fn restart_with(self, outside: Outside) -> Self {
+        let Self { dir, running, swarm, disk, search, .. } = self;
         running.owner.abort();
         let _ = running.owner.await;
         drop(running.ctx);
@@ -1970,5 +1992,6 @@ mod cast;
 mod metrics;
 mod plays;
 mod prowlarr;
+mod seeding;
 mod titles;
 mod web;

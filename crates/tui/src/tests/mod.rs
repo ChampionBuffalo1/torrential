@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use torrential_core::protocol::{Event, FilesReply, MetadataSource};
 use torrential_core::{
-    Arch, Category, Display, Error, ErrorCode, Flag, InfoHash, Job, JobStatus, Language, Machine, Os, Profile,
-    Progress, Release, ReleaseId, SearchQuery, SearchResult, Selection, SourceOutcome, SourceReport, TorrentFile,
-    TorrentId,
+    Arch, Category, Display, Error, ErrorCode, Flag, InfoHash, Job, JobSeeding, JobStatus, Language, Machine, Os,
+    Profile, Progress, Release, ReleaseId, SearchQuery, SearchResult, SeedingState, Selection, SourceOutcome,
+    SourceReport, TorrentFile, TorrentId,
 };
 
 use crate::state::{Item, Page, State};
@@ -55,6 +55,7 @@ fn job(short: &str, name: &str, status: JobStatus, size: u64, done: u64, rate: u
         place: torrential_core::Place::Folder,
         waiting_for: None,
         unlisted: false,
+        seeding: None,
     }
 }
 

@@ -265,6 +265,26 @@ impl Session {
         r.map_err(|e| with_id(e, id))
     }
 
+    /// Caps how fast this torrent uploads, in bytes per second. `None` lifts the cap. Resume
+    /// data does not keep it, so a torrent added again uploads as fast as it can.
+    pub fn set_upload_limit(&mut self, id: TorrentId, limit: Option<NonZeroU32>) -> Result<(), EngineError> {
+        let r = self.native.pin_mut().set_upload_limit(id.as_bytes(), limit.map_or(0, NonZeroU32::get));
+        r.map_err(|e| with_id(e, id))
+    }
+
+    /// Caps how many peers this torrent connects to. `None` lifts the cap. Resume data does not
+    /// keep it.
+    pub fn set_max_connections(&mut self, id: TorrentId, max: Option<NonZeroU32>) -> Result<(), EngineError> {
+        let r = self.native.pin_mut().set_max_connections(id.as_bytes(), max.map_or(0, NonZeroU32::get));
+        r.map_err(|e| with_id(e, id))
+    }
+
+    /// Stops the torrent from requesting any pieces, so it only uploads what it has.
+    pub fn set_seed_only(&mut self, id: TorrentId) -> Result<(), EngineError> {
+        let r = self.native.pin_mut().set_seed_only(id.as_bytes());
+        r.map_err(|e| with_id(e, id))
+    }
+
     /// The DHT routing table and node ids, for `Config::dht_state`.
     pub fn save_state(&self) -> Result<DhtState, EngineError> {
         let bytes = self.native.save_state().map_err(bridge::error)?;

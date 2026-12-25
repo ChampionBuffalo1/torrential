@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc, oneshot};
-use torrential_core::metrics::{self, PlaysRefusalReason};
+use torrential_core::metrics::{self, PlaysRefusalReason, SeedingEnd};
 use torrential_core::protocol::{Change, ChangeResult, GetOutcome, GetReply, MetadataSource};
 use torrential_core::time::now;
 use torrential_core::{
@@ -15,7 +15,7 @@ use torrential_core::{
 
 use super::accounts::UserId;
 use super::admission::{self, Cap, Plan};
-use super::book::{self, Hidden, Home, Intent, JobEntry, JobRecord, Linked, Observed, Phase, Verify};
+use super::book::{self, Hidden, Home, Intent, JobEntry, JobRecord, Linked, Observed, Phase, SeedingMark, Verify};
 use super::engine_port::{Activity, AddSource, AddTorrent, EngineEvent, EngineHandle};
 use super::files;
 use super::magnet::{self, Magnet};
@@ -25,12 +25,15 @@ use super::resolve::{self, Found, Scope, no_download};
 use super::search_port::{LocatorCache, SavedLink};
 use super::shelf::Shelf;
 use super::store::{Store, Tombstone};
+use crate::config::Seeding;
 use crate::disk::{Disk, Space};
 use crate::log::{log, persist};
 use deleter::{Deleter, Disposal};
 use holds::{Before, Holds, OnDisk, PutBack};
 use plays::{Destination, Plays, Tending};
 use reach::Reach;
+pub(crate) use seeds::SEED_RETRY;
+pub(crate) use streams::IDLE as STREAM_IDLE;
 pub use streams::Lease;
 use streams::Streams;
 use torrential_search::WebSeeds;
@@ -39,6 +42,7 @@ pub mod deleter;
 mod holds;
 pub mod plays;
 mod reach;
+mod seeds;
 mod streams;
 pub mod trash;
 
@@ -57,6 +61,9 @@ pub struct OwnerConfig {
     /// that does something in between.
     pub deletion_pause: Duration,
     pub trash_pause: deleter::TrashPause,
+    pub seeding: Option<Seeding>,
+    pub seed_retry: Duration,
+    pub stream_idle: Duration,
 }
 
 pub type Reply<T> = oneshot::Sender<Result<T, Error>>;
@@ -341,7 +348,10 @@ impl Owner {
         // Opened first, for a plays folder other than the one used before changes what the plays are.
         let deleter = Deleter::open(&config.plays.root, config.trash.clone(), config.trash_pause.clone(), &mut store)?;
         let mut jobs = BTreeMap::new();
-        for stored in store.jobs()? {
+        for mut stored in store.jobs()? {
+            if config.seeding.is_none() {
+                stored.record.set_seeding(None);
+            }
             let metainfo = match &stored.metainfo {
                 Some(bytes) => Some(Arc::new(parse(bytes).map_err(|e| {
                     Error::new(
@@ -366,7 +376,7 @@ impl Owner {
             draining: BTreeSet::new(),
             streamed: BTreeSet::new(),
             prefetching: BTreeSet::new(),
-            streams: Streams::new(playing),
+            streams: Streams::new(playing, config.stream_idle),
             holds: Holds::default(),
             metadata_waiters: Vec::new(),
             pauses: Vec::new(),
@@ -442,6 +452,16 @@ impl Owner {
             })
             .count();
         metrics::owner_queues(commands_pending, events_pending, self.metadata_waiters.len(), queued);
+        let (mut active, mut waiting, mut paused) = (0usize, 0usize, 0usize);
+        for job in self.jobs.values() {
+            match job.record.seeding() {
+                Some(SeedingMark::On) if job.observed == Observed::InEngine(Phase::Seeding) => active += 1,
+                Some(SeedingMark::On) => waiting += 1,
+                Some(SeedingMark::Paused) => paused += 1,
+                None => {}
+            }
+        }
+        metrics::seeding_torrents(active, waiting, paused);
     }
 
     /// Applies what the engine sent while the owner was busy, so it counts before a deadline is judged.
@@ -925,7 +945,7 @@ impl Owner {
         self.tombstones.retain(|t| t.id != id);
         if self.probes.remove(&id) {
             self.engine.send(id, move |e| e.remove(id));
-            self.draining.insert(id);
+            self.drain(id);
         }
         self.jobs.insert(id, JobEntry::new(record, metainfo, Observed::Absent));
         self.schedule();
@@ -973,8 +993,13 @@ impl Owner {
         }
         let job = &self.jobs[&id];
         let too_large = matches!(&job.record.intent, Intent::Failed { error } if error.code == ErrorCode::TooLarge);
-        let recheck =
-            matches!(job.record.intent, Intent::Done { .. }) && job.verify.is_none() && self.lost_files(job)?;
+        let recheck = matches!(job.record.intent, Intent::Done { .. })
+            && job.verify.is_none()
+            && if job.record.seeding().is_some() {
+                matches!(self.seed_files_check(job), Ok(seeds::FilesCheck::Missing))
+            } else {
+                self.lost_files(job)?
+            };
         let unchanged = selection == Selection::All || selection == job.record.selection;
         if unchanged && cap == job.record.cap && !too_large && !recheck {
             let plan = self.current_plan(job);
@@ -1027,6 +1052,9 @@ impl Owner {
         }
         let new_cap = cap != job.record.cap;
         let reopen = too_large || recheck || (previous.is_some() && matches!(job.record.intent, Intent::Done { .. }));
+        let was_seeded = self.jobs[&id].seeded;
+        let had_mark = self.jobs[&id].record.seeding().is_some();
+        let lifetime = self.jobs[&id].stats.lifetime;
         if previous.is_some() {
             self.store.set_selection(id, &selection)?;
         }
@@ -1053,8 +1081,20 @@ impl Owner {
         }
         if reopen {
             job.record.intent = Intent::Running;
+            job.retry_at = None;
         }
-        if previous.is_some() && job.observed.in_engine() {
+        if reopen && had_mark {
+            self.note_reopened(id, lifetime);
+        }
+        if reopen && was_seeded {
+            if recheck {
+                self.detach_torrent(id);
+            } else {
+                self.leave_engine(id);
+            }
+        }
+        let job = self.jobs.get(&id).expect("found above");
+        if previous.is_some() && job.observed.in_engine() && !job.seeded {
             let wanted = plan.wanted.clone();
             self.engine.send(id, move |e| e.select(id, &wanted));
         }
@@ -1275,7 +1315,7 @@ impl Owner {
             return Ok(());
         };
         self.store.set_selection(id, &chosen)?;
-        let in_engine = job.observed.in_engine();
+        let in_engine = job.observed.in_engine() && !job.seeded;
         let job = self.jobs.get_mut(&id).expect("found above");
         job.record.selection = chosen;
         if in_engine && let Some(wanted) = job.wanted() {
@@ -1375,6 +1415,7 @@ impl Owner {
             wanted: None,
             resume_data: None,
             paused: false,
+            seed_only: false,
         };
         self.add(probe, None);
     }
@@ -1410,9 +1451,24 @@ impl Owner {
         let mut waiting = BTreeSet::new();
         for id in ids {
             let job = &self.jobs[&id];
+            let mut leave = false;
             let result = match &job.record.intent {
                 Intent::Paused => ChangeResult::AlreadyPaused,
-                Intent::Done { .. } => ChangeResult::AlreadyDone,
+                Intent::Done { .. } => match job.record.seeding() {
+                    Some(SeedingMark::On) => {
+                        if let Err(e) = self.store.set_seeding(id, Some(SeedingMark::Paused)) {
+                            let _ = reply.send(Err(e));
+                            return;
+                        }
+                        let job = self.jobs.get_mut(&id).expect("resolved above");
+                        job.record.set_seeding(Some(SeedingMark::Paused));
+                        leave = job.observed == Observed::InEngine(Phase::Seeding);
+                        self.publish(id);
+                        ChangeResult::Paused
+                    }
+                    Some(SeedingMark::Paused) => ChangeResult::AlreadyPaused,
+                    None => ChangeResult::AlreadyDone,
+                },
                 Intent::Failed { .. } => ChangeResult::AlreadyStopped,
                 Intent::Running => {
                     if let Err(e) = self.store.set_intent(id, &Intent::Paused) {
@@ -1433,6 +1489,9 @@ impl Owner {
                     ChangeResult::Paused
                 }
             };
+            if leave {
+                self.leave_engine(id);
+            }
             if self.jobs[&id].observed == Observed::InEngine(Phase::Pausing) {
                 waiting.insert(id);
             }
@@ -1453,14 +1512,22 @@ impl Owner {
 
     /// Resumes `ids`, or with `None` every paused or stopped download that fits under its cap.
     fn resume(&mut self, ids: Option<&[TorrentId]>) -> Result<Vec<Change>, Error> {
-        let resumable = |j: &JobEntry| matches!(j.record.intent, Intent::Paused | Intent::Failed { .. });
+        let resumable_download = |j: &JobEntry| matches!(j.record.intent, Intent::Paused | Intent::Failed { .. });
+        let resumable_seed = |j: &JobEntry| {
+            matches!(j.record.intent, Intent::Done { .. }) && j.record.seeding() == Some(SeedingMark::Paused)
+        };
         let fits = |j: &JobEntry| {
             j.selected_size().map_or(Ok(()), |size| admission::check_size(size, j.record.cap, Some(j.id())))
         };
         let ids: Vec<TorrentId> = match ids {
-            None => self.jobs.values().filter(|j| resumable(j) && fits(j).is_ok()).map(JobEntry::id).collect(),
+            None => self
+                .jobs
+                .values()
+                .filter(|j| (resumable_download(j) && fits(j).is_ok()) || resumable_seed(j))
+                .map(JobEntry::id)
+                .collect(),
             Some(ids) => {
-                for job in ids.iter().map(|id| &self.jobs[id]).filter(|j| resumable(j)) {
+                for job in ids.iter().map(|id| &self.jobs[id]).filter(|j| resumable_download(j)) {
                     fits(job)?;
                 }
                 ids.to_vec()
@@ -1469,12 +1536,19 @@ impl Owner {
         let mut changes = Vec::new();
         for id in ids {
             let job = &self.jobs[&id];
-            let result = match (&job.record.intent, job.observed) {
-                (Intent::Done { .. }, _) => ChangeResult::AlreadyDone,
+            let result = match (&job.record.intent, job.record.seeding()) {
+                (Intent::Done { .. }, Some(SeedingMark::Paused)) => {
+                    self.store.set_seeding(id, Some(SeedingMark::On))?;
+                    self.jobs.get_mut(&id).expect("resolved above").record.set_seeding(Some(SeedingMark::On));
+                    ChangeResult::Resumed
+                }
+                (Intent::Done { .. }, Some(SeedingMark::On)) => ChangeResult::AlreadyRunning,
+                (Intent::Done { .. }, None) => ChangeResult::AlreadyDone,
                 (Intent::Running, _) => ChangeResult::AlreadyRunning,
                 (Intent::Paused | Intent::Failed { .. }, _) => {
                     self.store.set_intent(id, &Intent::Running)?;
-                    self.jobs.get_mut(&id).expect("resolved above").record.intent = Intent::Running;
+                    let job = self.jobs.get_mut(&id).expect("resolved above");
+                    job.record.intent = Intent::Running;
                     ChangeResult::Resumed
                 }
             };
@@ -1508,6 +1582,17 @@ impl Owner {
         Ok(removing)
     }
 
+    fn drain(&mut self, id: TorrentId) {
+        self.draining.insert(id);
+        self.streams.forget_seed(id);
+        if let Some(stopping) = &mut self.stopping {
+            stopping.waiting.remove(&id);
+        }
+        for pause in &mut self.pauses {
+            pause.waiting.remove(&id);
+        }
+    }
+
     fn remove(&mut self, removing: Vec<Removing>, files: Disposal) -> Result<Vec<Change>, Error> {
         let now = now();
         let mut changes = Vec::new();
@@ -1525,21 +1610,20 @@ impl Owner {
                         Tombstone { id, name: job.record.name.clone(), path: view.path.clone(), removed_at: now };
                     let doom = self.doom(job, files);
                     self.tending.remove(&mut self.store, &tomb, doom, &self.reach)?;
+                    let mark = job.record.seeding().is_some();
+                    let lifetime = job.stats.lifetime;
                     let job = self.jobs.remove(&id).expect("resolved above");
                     self.streamed.remove(&id);
                     self.holds.end(id);
+                    if mark {
+                        seeds::record_end(SeedingEnd::Removed, lifetime);
+                    }
                     if job.observed.in_engine() {
                         self.engine.send(id, move |e| e.remove(id));
-                        self.draining.insert(id);
+                        self.drain(id);
                     }
                     if self.draining.contains(&id) {
                         self.tending.letting_go(id, Self::writes(&job));
-                    }
-                    self.pauses.iter_mut().for_each(|p| {
-                        p.waiting.remove(&id);
-                    });
-                    if let Some(stopping) = &mut self.stopping {
-                        stopping.waiting.remove(&id);
                     }
                     self.tombstones.retain(|t| t.id != id);
                     self.tombstones.push(tomb);
@@ -1586,7 +1670,9 @@ impl Owner {
         if job.verify.is_some() || job.observed == Observed::InEngine(Phase::Checking) {
             return Ok(vec![self.change(id, ChangeResult::Checking)]);
         }
-        if matches!(job.observed, Observed::InEngine(Phase::Pausing | Phase::Finishing { .. })) {
+        if matches!(job.observed, Observed::InEngine(Phase::Pausing | Phase::Finishing { .. }))
+            || (job.seeded && job.observed == Observed::InEngine(Phase::Paused))
+        {
             return Err(Error::new(ErrorCode::JobConflict, format!("{short} is busy saving its state"))
                 .with_hint(format!("try torrential verify {short} again in a few seconds")));
         }
@@ -1595,6 +1681,8 @@ impl Owner {
         let job = &self.jobs[&id];
         let wanted = job.wanted().unwrap_or_else(|| vec![true; metainfo.files.len()]);
         let in_engine = job.observed.in_engine();
+        let marked = job.record.seeding().is_some();
+        let in_place_seeding = job.seeded && job.observed == Observed::InEngine(Phase::Seeding);
         let dir = job.record.dir.clone();
         if !in_engine {
             let resume_data = self.store.resume(id)?;
@@ -1605,18 +1693,50 @@ impl Owner {
                 wanted: Some(wanted),
                 resume_data,
                 paused: true,
+                seed_only: marked,
             };
-            self.add(paused, Some(&metainfo));
+            if marked {
+                self.add(paused, None);
+            } else {
+                self.add(paused, Some(&metainfo));
+            }
         }
         self.engine.send(id, move |e| e.recheck(id));
         let job = self.jobs.get_mut(&id).expect("resolved above");
-        job.verify = Some(if repair { Verify::Repair } else { Verify::Report });
+        if marked && !in_engine {
+            job.seeded = true;
+            job.retry_at = None;
+        }
+        job.verify = Some(Verify { repair, seeding: in_place_seeding });
         job.observed = Observed::InEngine(Phase::Checking);
         self.publish(id);
+        if marked {
+            self.apply_seed_hold(Instant::now());
+        }
         Ok(vec![self.change(id, ChangeResult::Checking)])
     }
 
     fn engine_event(&mut self, event: EngineEvent) {
+        let id = match &event {
+            EngineEvent::Metadata { id, .. }
+            | EngineEvent::Activity { id, .. }
+            | EngineEvent::Stats { id, .. }
+            | EngineEvent::Finished { id }
+            | EngineEvent::Paused { id }
+            | EngineEvent::ResumeData { id, .. }
+            | EngineEvent::Checked { id, .. }
+            | EngineEvent::Failed { id, .. } => Some(*id),
+            EngineEvent::Interface { .. } | EngineEvent::Removed { .. } => None,
+        };
+        // The removed torrent's last events, unless a check already added the torrent again.
+        if id.is_some_and(|id| {
+            self.draining.contains(&id) && !self.jobs.get(&id).is_some_and(|job| job.observed.in_engine())
+        }) {
+            self.finish_pauses();
+            self.finish_stop_if_done();
+            self.schedule();
+            return;
+        }
         match event {
             EngineEvent::Metadata { id, metainfo } => {
                 if self.probes.remove(&id) {
@@ -1625,7 +1745,7 @@ impl Owner {
                         self.store.cache_metainfo(id, &metainfo.bytes, now()),
                     );
                     self.engine.send(id, move |e| e.remove(id));
-                    self.draining.insert(id);
+                    self.drain(id);
                     let info =
                         FilesInfo { id, metainfo: Arc::new(metainfo), source: MetadataSource::Peers, download: None };
                     self.reply_metadata_waiters(id, Ok(info));
@@ -1647,14 +1767,30 @@ impl Owner {
                 }
             }
             EngineEvent::Stats { id, stats } => {
+                let mut end = None;
+                let mut unsourced = false;
                 if let Some(job) = self.jobs.get_mut(&id) {
                     let now = Instant::now();
                     job.sample(stats, now);
-                    if job.unsourced_for().is_some_and(|d| d >= self.config.stall_after) {
-                        self.stop_unsourced(id);
-                    } else {
-                        self.publish(id);
+                    if job.observed == Observed::InEngine(Phase::Seeding) {
+                        let missing =
+                            stats.downloading && job.selected_size().is_some_and(|size| stats.verified < size);
+                        if missing {
+                            end = Some(SeedingEnd::FilesMissing);
+                        } else if let Some(limits) = &self.config.seeding {
+                            let selected = job.selected_size().unwrap_or(0);
+                            let lifetime = stats.lifetime.unwrap_or_default();
+                            end = seeds::limit_reached(limits, lifetime, selected);
+                        }
                     }
+                    unsourced = job.unsourced_for().is_some_and(|d| d >= self.config.stall_after);
+                }
+                if let Some(reason) = end {
+                    self.end_seeding(id, reason);
+                } else if unsourced {
+                    self.stop_unsourced(id);
+                } else {
+                    self.publish(id);
                 }
             }
             EngineEvent::Finished { id } => {
@@ -1681,7 +1817,7 @@ impl Owner {
                 if self.probes.remove(&id) {
                     metrics::job_failure(error.code);
                     self.engine.send(id, move |e| e.remove(id));
-                    self.draining.insert(id);
+                    self.drain(id);
                     self.reply_metadata_waiters(id, Err(error));
                 } else if self.jobs.get(&id).is_some_and(|j| j.observed.in_engine()) {
                     self.fail(id, error);
@@ -1765,7 +1901,7 @@ impl Owner {
             && job.observed.in_engine()
         {
             self.engine.send(id, move |e| e.remove(id));
-            self.draining.insert(id);
+            self.drain(id);
         }
         let _ = self.updates.send(Update::Removed(id));
         let info = self.job_files(original);
@@ -1787,45 +1923,58 @@ impl Owner {
         {
             stopping.unsaved = true;
         }
-        let Some(job) = self.jobs.get_mut(&id) else { return };
-        metrics::job_failure(error.code);
-        job.verify = None;
-        job.forget_sources();
-        let saving = matches!(job.record.intent, Intent::Failed { .. })
-            && matches!(job.observed, Observed::InEngine(Phase::Pausing | Phase::Paused));
-        // libtorrent counts hash-checked pieces even when their disk writes fail.
-        let disk = matches!(error.code, ErrorCode::DiskFull | ErrorCode::StorageError);
-        if !saving {
-            let intent = Intent::Failed { error };
-            persist(&format!("save that {} stopped", &id.to_hex()[..6]), self.store.set_intent(id, &intent));
-            job.record.intent = intent;
+        let Some(job) = self.jobs.get(&id) else { return };
+        let seeded = job.seeded;
+        let verifying = job.verify.is_some();
+        let observed = job.observed;
+        let had_mark = job.record.seeding().is_some();
+        let lifetime = job.stats.lifetime;
+        let leaving = matches!(observed, Observed::InEngine(Phase::Pausing | Phase::Paused));
+        if seeded && (!verifying || leaving) {
+            if observed == Observed::InEngine(Phase::Seeding) {
+                self.end_seeding_with_message(id, SeedingEnd::Failed, &error.message);
+            } else {
+                log(&format!("{} left the engine without saving its counts: {}", &id.to_hex()[..6], error.message));
+                self.detach_torrent(id);
+                self.publish(id);
+                self.finish_pauses();
+            }
+            return;
         }
-        let save = job.metainfo.is_some() && !saving && !disk;
-        job.observed = match job.observed {
+        let (save, observed) = {
+            let job = self.jobs.get_mut(&id).expect("found above");
+            metrics::job_failure(error.code);
+            job.verify = None;
+            job.forget_sources();
+            let saving = matches!(job.record.intent, Intent::Failed { .. })
+                && matches!(job.observed, Observed::InEngine(Phase::Pausing | Phase::Paused));
+            // libtorrent counts hash-checked pieces even when their disk writes fail.
+            let disk = matches!(error.code, ErrorCode::DiskFull | ErrorCode::StorageError);
+            if !saving {
+                let intent = Intent::Failed { error };
+                persist(&format!("save that {} stopped", &id.to_hex()[..6]), self.store.set_intent(id, &intent));
+                job.record.intent = intent;
+            }
+            if had_mark {
+                seeds::record_end(SeedingEnd::Failed, lifetime);
+            }
+            (job.metainfo.is_some() && !saving && !disk, job.observed)
+        };
+        match observed {
             Observed::InEngine(Phase::Paused | Phase::Finishing { writes_stopped: true }) if save => {
                 self.engine.send(id, move |e| e.save_resume_data(id));
-                Observed::InEngine(Phase::Paused)
+                self.jobs.get_mut(&id).expect("found above").observed = Observed::InEngine(Phase::Paused);
             }
             Observed::InEngine(Phase::Pausing | Phase::Finishing { writes_stopped: false }) if save => {
-                Observed::InEngine(Phase::Pausing)
+                self.jobs.get_mut(&id).expect("found above").observed = Observed::InEngine(Phase::Pausing);
             }
             Observed::InEngine(Phase::Downloading) if save => {
                 self.engine.send(id, move |e| e.pause(id));
-                Observed::InEngine(Phase::Pausing)
+                self.jobs.get_mut(&id).expect("found above").observed = Observed::InEngine(Phase::Pausing);
             }
-            Observed::InEngine(_) => {
-                self.engine.send(id, move |e| e.remove(id));
-                self.draining.insert(id);
-                if let Some(stopping) = &mut self.stopping {
-                    stopping.waiting.remove(&id);
-                }
-                for pause in &mut self.pauses {
-                    pause.waiting.remove(&id);
-                }
-                Observed::Absent
-            }
-            Observed::Absent => Observed::Absent,
-        };
+            Observed::InEngine(_) => self.detach_torrent(id),
+            Observed::Absent => {}
+        }
         self.publish(id);
     }
 
@@ -1909,26 +2058,45 @@ impl Owner {
             stopping.waiting.remove(&id);
         }
         let Some(job) = job else { return };
-        let verified = verified.unwrap_or_else(|| job.verified());
-        let piece_map = piece_map.or_else(|| job.piece_map());
-        let files = files.or_else(|| job.record.files_verified.clone());
+        let seeded = job.seeded;
+        let verified = if seeded { job.record.verified } else { verified.unwrap_or_else(|| job.verified()) };
+        let piece_map = if seeded { job.record.piece_map } else { piece_map.or_else(|| job.piece_map()) };
+        let files = if seeded {
+            job.record.files_verified.clone()
+        } else {
+            files.or_else(|| job.record.files_verified.clone())
+        };
         let finishing = job.observed == Observed::InEngine(Phase::Finishing { writes_stopped: true });
         if finishing && job.selected_size() == Some(verified) {
             let finished_at = now();
-            if let Err(error) = self.store.finish(id, finished_at, &data, verified) {
+            let selected = job.selected_size().unwrap_or(verified);
+            let mark = self.finish_mark(job, selected);
+            if let Err(error) = self.store.finish(id, finished_at, &data, verified, mark) {
                 if let Some(stopping) = &mut self.stopping {
                     stopping.unsaved = true;
                 }
                 self.fail(id, error);
                 return;
             }
-            let job = self.jobs.get_mut(&id).expect("checked above");
-            job.record.intent = Intent::Done { finished_at };
-            job.record.verified = verified;
-            job.observed = Observed::Absent;
-            self.engine.send(id, move |e| e.remove(id));
-            self.draining.insert(id);
+            let seed = mark.is_some() && self.stopping.is_none();
+            {
+                let job = self.jobs.get_mut(&id).expect("checked above");
+                job.record.intent = Intent::Done { finished_at, seeding: mark };
+                job.record.verified = verified;
+                if seed {
+                    job.observed = Observed::InEngine(Phase::Seeding);
+                    job.seeded = true;
+                }
+            }
+            if !seed {
+                self.detach_torrent(id);
+                self.publish(id);
+                return;
+            }
+            self.engine.send(id, move |e| e.seed(id));
             self.publish(id);
+            self.apply_seed_hold(Instant::now());
+            self.preempt_excess_seeds();
             return;
         }
         let saving = self.store.save_resume(id, &data, verified, piece_map, files.as_deref(), now());
@@ -1953,11 +2121,11 @@ impl Owner {
                 ));
                 self.engine.send(id, move |e| e.select(id, &wanted));
             }
+        } else if seeded && job.observed == Observed::InEngine(Phase::Paused) {
+            self.detach_torrent(id);
+            self.publish(id);
         } else if job.held_for_save() {
-            job.observed = Observed::Absent;
-            job.forget_sources();
-            self.engine.send(id, move |e| e.remove(id));
-            self.draining.insert(id);
+            self.detach_torrent(id);
             self.publish(id);
         }
     }
@@ -1965,67 +2133,69 @@ impl Owner {
     fn checked(&mut self, id: TorrentId, damaged: u32, verified: u64, piece_map: Option<PieceMap>, files: Vec<u64>) {
         let Some(job) = self.jobs.get_mut(&id) else { return };
         let Some(mode) = job.verify.take() else { return };
+        let seeded = job.seeded;
         job.record.verified = verified;
         job.stats.verified = verified;
         job.record.piece_map = piece_map;
         job.stats.piece_map = piece_map;
         job.record.files_verified = Some(files);
         self.engine.send(id, move |e| e.save_resume_data(id));
+        if seeded {
+            self.checked_seeded(id, mode, damaged);
+            self.publish(id);
+            return;
+        }
         let short = id.to_hex()[..6].to_string();
         let intent = job.record.intent.clone();
         let files = job.record.files_verified.clone().unwrap_or_default();
         let record = |store: &mut Store, intent: Option<&Intent>| {
             persist(&format!("save the check of {short}"), store.record_check(id, intent, verified, piece_map, &files));
         };
-        match (intent, damaged, mode) {
+        let detach = match (intent, damaged, mode.repair) {
             (Intent::Running, n, _) => {
                 if n > 0 {
                     record(&mut self.store, None);
                 }
                 job.observed = Observed::InEngine(Phase::Downloading);
                 self.engine.send(id, move |e| e.resume(id));
+                false
             }
             (Intent::Paused, n, _) => {
                 if n > 0 {
                     record(&mut self.store, None);
                 }
                 job.observed = Observed::InEngine(Phase::Paused);
+                false
             }
-            (Intent::Done { .. } | Intent::Failed { .. }, 0, _) => {
-                let finished_at = match job.record.intent {
-                    Intent::Done { finished_at } => finished_at,
-                    _ => now(),
-                };
-                let done = Intent::Done { finished_at };
+            (Intent::Done { .. }, 0, _) => true,
+            (Intent::Failed { .. }, 0, _) => {
+                let done = Intent::Done { finished_at: now(), seeding: None };
                 persist(&format!("save that {short} is done"), self.store.set_intent(id, &done));
-                let job = self.jobs.get_mut(&id).expect("checked above");
                 job.record.intent = done;
-                job.observed = Observed::Absent;
-                self.engine.send(id, move |e| e.remove(id));
-                self.draining.insert(id);
+                true
             }
-            (Intent::Done { .. } | Intent::Failed { .. }, _, Verify::Repair) => {
+            (Intent::Done { .. } | Intent::Failed { .. }, _, true) => {
                 record(&mut self.store, Some(&Intent::Running));
                 job.record.intent = Intent::Running;
                 job.observed = Observed::InEngine(Phase::Downloading);
                 self.engine.send(id, move |e| e.resume(id));
+                false
             }
-            (Intent::Failed { .. }, _, Verify::Report) => {
+            (Intent::Failed { .. }, _, false) => {
                 record(&mut self.store, None);
                 job.observed = Observed::InEngine(Phase::Paused);
+                false
             }
-            (Intent::Done { .. }, n, Verify::Report) => {
-                let error = Error::new(
-                    ErrorCode::VerificationFailed,
-                    format!("{} in the selected files", torrential_core::units::count(n as usize, "damaged piece")),
-                )
-                .with_hint(format!("run torrential verify {short} --repair to download them again"))
-                .with_next(format!("torrential verify {short} --repair"));
-                let failed = Intent::Failed { error };
+            (Intent::Done { .. }, n, false) => {
+                let failed = Intent::Failed { error: verification_failed(&short, n) };
                 record(&mut self.store, Some(&failed));
                 job.record.intent = failed;
                 job.observed = Observed::InEngine(Phase::Paused);
+                false
             }
+        };
+        if detach {
+            self.detach_torrent(id);
         }
         self.publish(id);
     }
@@ -2037,6 +2207,18 @@ impl Owner {
         let ready = self.jobs.values().filter(|j| !self.draining.contains(&j.id()) && !self.leaving(j.id()));
         for id in book::to_start(ready, self.config.max_active, &self.streamed) {
             self.start(id);
+        }
+        if self.config.seeding.is_none() {
+            return;
+        }
+        let occupied = self.jobs.values().filter(|j| j.seeded && j.observed.in_engine()).count();
+        let free = seeds::MAX_SEEDING.saturating_sub(occupied);
+        if free == 0 {
+            return;
+        }
+        let ready = self.jobs.values().filter(|j| !self.draining.contains(&j.id()) && !self.leaving(j.id()));
+        for id in book::to_seed(ready, free) {
+            self.start_seed(id);
         }
     }
 
@@ -2057,7 +2239,8 @@ impl Owner {
         let job = &self.jobs[&id];
         if job.observed == Observed::InEngine(Phase::Paused) {
             self.engine.send(id, move |e| e.resume(id));
-            self.jobs.get_mut(&id).expect("scheduled").observed = Observed::InEngine(Phase::Downloading);
+            let job = self.jobs.get_mut(&id).expect("scheduled");
+            job.observed = Observed::InEngine(Phase::Downloading);
             self.publish(id);
             return;
         }
@@ -2091,12 +2274,14 @@ impl Owner {
             wanted: job.wanted(),
             resume_data,
             paused: false,
+            seed_only: false,
         };
         self.add(running, job.metainfo.as_deref());
         if self.streamed.contains(&id) {
             self.engine.send(id, move |e| e.stream(id));
         }
-        self.jobs.get_mut(&id).expect("scheduled").observed = Observed::InEngine(phase);
+        let job = self.jobs.get_mut(&id).expect("scheduled");
+        job.observed = Observed::InEngine(phase);
         self.publish(id);
     }
 
@@ -2136,7 +2321,11 @@ impl Owner {
 
     fn tick(&mut self) {
         let now = Instant::now();
+        let retried = self.retry_seeds(now);
         self.reached_folders(now);
+        if retried {
+            self.schedule();
+        }
         self.expire_metadata(now);
         self.finish_pauses();
         self.finish_stop_if_done();
@@ -2166,7 +2355,7 @@ impl Owner {
         for id in abandoned {
             self.probes.remove(&id);
             self.engine.send(id, move |e| e.remove(id));
-            self.draining.insert(id);
+            self.drain(id);
         }
     }
 
@@ -2179,6 +2368,9 @@ impl Owner {
             if job.record.intent == Intent::Running && job.observed == Observed::InEngine(Phase::Downloading) {
                 let id = job.id();
                 self.engine.send(id, move |e| e.save_resume_data_if_progressed(id));
+            } else if job.observed == Observed::InEngine(Phase::Seeding) {
+                let id = job.id();
+                self.engine.send(id, move |e| e.save_resume_data(id));
             }
         }
     }
@@ -2321,6 +2513,15 @@ fn count_refusal(home: Home, reason: PlaysRefusalReason) {
     if matches!(home, Home::Plays(_)) {
         metrics::plays_refusal(reason);
     }
+}
+
+fn verification_failed(short: &str, damaged: u32) -> Error {
+    Error::new(
+        ErrorCode::VerificationFailed,
+        format!("{} in the selected files", torrential_core::units::count(damaged as usize, "damaged piece")),
+    )
+    .with_hint(format!("run torrential verify {short} --repair to download them again"))
+    .with_next(format!("torrential verify {short} --repair"))
 }
 
 /// One key for a file however its path is written, such as `films/../films/a.mkv`. Default macOS

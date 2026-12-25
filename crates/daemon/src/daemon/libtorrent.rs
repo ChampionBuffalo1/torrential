@@ -10,7 +10,9 @@ use torrential_core::metrics::{self, EngineErrorKind};
 use torrential_core::{Error, ErrorCode, InfoHash, PieceMap, Slice, TorrentId};
 use torrential_engine as lt;
 
-use super::engine_port::{Activity, AddSource, AddTorrent, Engine, EngineEvent, EnginePort, Missing, Stats};
+use super::engine_port::{
+    Activity, AddSource, AddTorrent, Engine, EngineEvent, EnginePort, Lifetime, Missing, SEED_PEERS, Stats,
+};
 use super::metainfo::{MetaFile, Metainfo};
 use crate::fsutil::write_atomic;
 use crate::log::log;
@@ -173,6 +175,21 @@ struct Torrent {
     check: Check,
     own_pause_pending: bool,
     failed: bool,
+    seed: bool,
+    uploaded: Option<u64>,
+}
+
+impl Torrent {
+    fn record_upload(&mut self, status: &lt::TorrentStatus) {
+        let total = status.all_time_upload;
+        if let Some(previous) = self.uploaded {
+            let growth = total.saturating_sub(previous);
+            if growth > 0 {
+                metrics::uploaded_bytes(growth);
+            }
+        }
+        self.uploaded = Some(total);
+    }
 }
 
 /// libtorrent hashes only running torrents.
@@ -194,6 +211,7 @@ impl Libtorrent {
         network: Network,
         interface: Option<lt::InterfaceName>,
         fixed_port: Option<u16>,
+        upload: lt::UploadPolicy,
     ) -> Result<Self, Error> {
         let ip = match network {
             Network::Public => Ipv4Addr::UNSPECIFIED,
@@ -209,7 +227,8 @@ impl Libtorrent {
             }
             None => listen_port(&state.join(LISTEN_PORT_FILE), ip.into())?,
         };
-        let config = lt::Config { fixed_port: fixed_port.is_some(), ..config(&network, port, interface.clone()) };
+        let config =
+            lt::Config { fixed_port: fixed_port.is_some(), ..config(&network, port, interface.clone(), upload) };
         let dht_state = (network == Network::Public).then(|| state.join(DHT_STATE_FILE));
         let peers = match network {
             Network::Public => Vec::new(),
@@ -503,28 +522,42 @@ impl Libtorrent {
     }
 
     fn stats(&mut self) {
+        let totals = self.sample_stats();
+        metrics::engine_stats(totals);
+    }
+
+    fn sample_stats(&mut self) -> metrics::EngineStats {
         let mut totals = metrics::EngineStats::default();
-        for (&id, t) in &self.torrents {
+        for (&id, t) in &mut self.torrents {
             let Ok(status) = self.session.status(id) else { continue };
+            t.record_upload(&status);
             let sampled = sample(&status, t);
             totals.verified_bytes = totals.verified_bytes.saturating_add(sampled.verified);
             if !status.paused {
-                let (piece_map, missing) = (piece_map(&self.session, id, t), missing(&self.session, id, t));
+                let seed = t.seed;
+                let (piece_map, missing) =
+                    if seed { (None, None) } else { (piece_map(&self.session, id, t), missing(&self.session, id, t)) };
                 let stats = Stats { piece_map, missing, ..sampled };
                 totals.down_rate = totals.down_rate.saturating_add(stats.down_rate);
                 totals.up_rate = totals.up_rate.saturating_add(stats.up_rate);
                 totals.peers = totals.peers.saturating_add(stats.peers);
                 totals.seeds = totals.seeds.saturating_add(stats.seeds);
-                totals.active_downloads = totals.active_downloads.saturating_add(1);
+                if !seed {
+                    totals.active_downloads = totals.active_downloads.saturating_add(1);
+                }
                 self.events.push(EngineEvent::Stats { id, stats });
             }
         }
-        metrics::engine_stats(totals);
+        totals
     }
 
     fn report_paused(&mut self, id: TorrentId) {
-        if let (Some(t), Ok(status)) = (self.torrents.get(&id), self.session.status(id)) {
-            let stats = Stats { piece_map: piece_map(&self.session, id, t), ..sample(&status, t) };
+        if let Ok(status) = self.session.status(id)
+            && let Some(t) = self.torrents.get_mut(&id)
+        {
+            t.record_upload(&status);
+            let piece_map = if t.seed { None } else { piece_map(&self.session, id, t) };
+            let stats = Stats { piece_map, ..sample(&status, t) };
             self.events.push(EngineEvent::Stats { id, stats });
         }
         self.events.push(EngineEvent::Paused { id });
@@ -579,7 +612,7 @@ impl Libtorrent {
 
 impl Libtorrent {
     fn add_torrent(&mut self, torrent: AddTorrent) -> Result<(), Error> {
-        let AddTorrent { id, source, save_path, wanted, resume_data, paused } = torrent;
+        let AddTorrent { id, source, save_path, wanted, resume_data, paused, seed_only } = torrent;
         let fallback = match source {
             AddSource::Magnet(uri) => lt::TorrentSource::Magnet(lt::Magnet::parse(&uri).map_err(engine_error)?),
             AddSource::Metainfo(bytes) => {
@@ -607,11 +640,15 @@ impl Libtorrent {
             _ => lt::FileSelection::metadata_only(),
         };
         add.paused = paused;
+        add.seed_only = seed_only;
+        if seed_only {
+            add.max_connections = Some(SEED_PEERS);
+        }
         add.peers = self.peers.clone();
         if let lt::Added::Existing(_) = self.session.add(add).map_err(engine_error)? {
             return Err(Error::internal(format!("the engine already has torrent {id}")));
         }
-        self.torrents.insert(id, Torrent { files, wanted, ..Torrent::default() });
+        self.torrents.insert(id, Torrent { files, wanted, seed: seed_only, ..Torrent::default() });
         Ok(())
     }
 }
@@ -647,8 +684,11 @@ impl EnginePort for Libtorrent {
             Check::Hashing { started, .. } => Check::Hashing { hold: false, started },
             Check::Idle => Check::Idle,
         };
+        let seed = t.seed;
         self.session.resume(id).map_err(engine_error)?;
-        self.report_if_finished(id);
+        if !seed {
+            self.report_if_finished(id);
+        }
         Ok(())
     }
 
@@ -675,6 +715,11 @@ impl EnginePort for Libtorrent {
     }
 
     fn remove(&mut self, id: TorrentId) -> Result<(), Error> {
+        if let Some(t) = self.torrents.get_mut(&id)
+            && let Ok(status) = self.session.status(id)
+        {
+            t.record_upload(&status);
+        }
         let removing = self.session.remove(id);
         self.torrents.remove(&id);
         match removing {
@@ -720,6 +765,22 @@ impl EnginePort for Libtorrent {
 
     fn limit(&mut self, id: TorrentId, rate: Option<NonZeroU32>) -> Result<(), Error> {
         self.session.set_download_limit(id, rate).map_err(engine_error)
+    }
+
+    fn limit_upload(&mut self, id: TorrentId, rate: Option<NonZeroU32>) -> Result<(), Error> {
+        self.session.set_upload_limit(id, rate).map_err(engine_error)
+    }
+
+    fn seed(&mut self, id: TorrentId) -> Result<(), Error> {
+        self.session.set_max_connections(id, Some(SEED_PEERS)).map_err(engine_error)?;
+        self.session.set_seed_only(id).map_err(engine_error)?;
+        self.session.resume(id).map_err(engine_error)?;
+        self.torrent(id)?.seed = true;
+        Ok(())
+    }
+
+    fn is_seed(&self, id: TorrentId) -> bool {
+        self.torrents.get(&id).is_some_and(|t| t.seed)
     }
 
     fn add_web_seeds(&mut self, id: TorrentId, seeds: &[String]) {
@@ -796,16 +857,12 @@ pub fn parse(bytes: &[u8]) -> Result<Metainfo, Error> {
     self::metainfo(metainfo)
 }
 
-fn config(network: &Network, port: u16, interface: Option<lt::InterfaceName>) -> lt::Config {
+fn config(network: &Network, port: u16, interface: Option<lt::InterfaceName>, upload: lt::UploadPolicy) -> lt::Config {
     let listen = |ips: &[IpAddr]| match &interface {
         Some(name) => lt::Listen::Interface { name: name.clone(), port },
         None => lt::Listen::Addresses(ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect()),
     };
-    let off = lt::Config {
-        listen: listen(&[Ipv4Addr::LOCALHOST.into()]),
-        upload: lt::UploadPolicy::Off,
-        ..lt::Config::loopback()
-    };
+    let off = lt::Config { listen: listen(&[Ipv4Addr::LOCALHOST.into()]), upload, ..lt::Config::loopback() };
     match network {
         Network::Loopback { .. } => off,
         Network::Public => lt::Config {
@@ -932,6 +989,12 @@ fn sample(status: &lt::TorrentStatus, t: &Torrent) -> Stats {
         up_rate: status.upload_rate,
         peers: status.peers,
         seeds: status.seeds,
+        lifetime: Some(Lifetime {
+            uploaded: status.all_time_upload,
+            downloaded: status.all_time_download,
+            finished_for: status.finished_for,
+        }),
+        downloading: status.state == lt::TorrentState::Downloading,
     }
 }
 
@@ -1000,7 +1063,8 @@ mod tests {
         let held = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = held.local_addr().unwrap().port();
 
-        let refused = Libtorrent::start(state.path(), loopback(), None, Some(port)).err().unwrap();
+        let refused =
+            Libtorrent::start(state.path(), loopback(), None, Some(port), lt::UploadPolicy::Off).err().unwrap();
 
         assert_eq!(refused.code, ErrorCode::NetworkUnavailable);
         assert!(
@@ -1018,7 +1082,7 @@ mod tests {
         std::fs::write(state.path().join(LISTEN_PORT_FILE), "6881\n").unwrap();
         let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
 
-        let engine = Libtorrent::start(state.path(), loopback(), None, Some(port)).unwrap();
+        let engine = Libtorrent::start(state.path(), loopback(), None, Some(port), lt::UploadPolicy::Off).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while engine.session.listen_port().unwrap().is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -1073,6 +1137,164 @@ mod tests {
         assert!(!watch.restart(0, at(0)));
         assert!(watch.restart(0, at(1800)));
         assert_eq!(watch.wait, DHT_EMPTY_MOST, "the wait stops growing at 30 minutes");
+    }
+
+    #[test]
+    fn a_seed_added_again_keeps_its_counters_and_is_not_an_active_download() {
+        let source = tempfile::tempdir().unwrap();
+        let folder = source.path().join("set");
+        std::fs::create_dir_all(&folder).unwrap();
+        let bytes: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
+        std::fs::write(folder.join("a.bin"), &bytes).unwrap();
+        let total = bytes.len() as u64;
+        let metainfo =
+            lt::create_torrent(&folder, lt::PieceSize::new(16 * 1024).unwrap(), lt::TorrentFormat::V1).unwrap();
+        let id = metainfo.info_hash().id();
+
+        let seed_state = tempfile::tempdir().unwrap();
+        let mut seeder =
+            Libtorrent::start(seed_state.path(), loopback(), None, None, lt::UploadPolicy::Normal).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let port = loop {
+            if let Some(port) = seeder.session.listen_port().unwrap() {
+                break port;
+            }
+            assert!(Instant::now() < deadline, "the seeder never listened");
+            seeder.poll(Duration::from_millis(20));
+        };
+        seeder
+            .add(AddTorrent {
+                id,
+                source: AddSource::Metainfo(metainfo.as_bytes().to_vec()),
+                save_path: source.path().to_path_buf(),
+                wanted: Some(vec![true]),
+                resume_data: None,
+                paused: false,
+                seed_only: true,
+            })
+            .unwrap();
+
+        let leecher_state = tempfile::tempdir().unwrap();
+        let download = tempfile::tempdir().unwrap();
+        let peer = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
+        let mut leecher = Libtorrent::start(
+            leecher_state.path(),
+            Network::Loopback { peers: vec![peer] },
+            None,
+            None,
+            lt::UploadPolicy::Off,
+        )
+        .unwrap();
+        leecher
+            .add(AddTorrent {
+                id,
+                source: AddSource::Metainfo(metainfo.as_bytes().to_vec()),
+                save_path: download.path().to_path_buf(),
+                wanted: Some(vec![true]),
+                resume_data: None,
+                paused: false,
+                seed_only: false,
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            seeder.poll(Duration::from_millis(10));
+            leecher.poll(Duration::from_millis(10));
+            let uploaded = seeder.session.status(id).map_or(0, |status| status.all_time_upload);
+            let finished = seeder.session.status(id).map_or(Duration::ZERO, |status| status.finished_for);
+            let verified = leecher.session.status(id).map_or(0, |status| status.progress.verified_selected_bytes());
+            if uploaded >= total && verified >= total && finished > Duration::ZERO {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "leecher verified {verified} of {total}, seeder uploaded {uploaded} and seeded for {finished:?}"
+            );
+        }
+
+        seeder.pause(id).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let paused = seeder.poll(Duration::from_millis(10)).iter().any(|event| match event {
+                EngineEvent::Paused { id: paused } => *paused == id,
+                _ => false,
+            });
+            if paused {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the seeder never paused");
+        }
+        let before = seeder.session.status(id).unwrap();
+
+        seeder.save_resume_data(id).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let resume = loop {
+            let events = seeder.poll(Duration::from_millis(10));
+            if let Some(data) = events.into_iter().find_map(|event| match event {
+                EngineEvent::ResumeData { id: saved, data, .. } if saved == id => Some(data),
+                _ => None,
+            }) {
+                break data;
+            }
+            assert!(Instant::now() < deadline, "the seeder never saved its resume data");
+        };
+        seeder.remove(id).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let removed = seeder.poll(Duration::from_millis(10)).iter().any(|event| match event {
+                EngineEvent::Removed { id: removed } => *removed == id,
+                _ => false,
+            });
+            if removed {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the seeder never removed the torrent");
+        }
+
+        seeder
+            .add(AddTorrent {
+                id,
+                source: AddSource::Metainfo(metainfo.as_bytes().to_vec()),
+                save_path: source.path().to_path_buf(),
+                wanted: Some(vec![true]),
+                resume_data: Some(resume),
+                paused: false,
+                seed_only: true,
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            seeder.poll(Duration::from_millis(10));
+            if let Ok(status) = seeder.session.status(id)
+                && status.progress.verified_selected_bytes() >= total
+                && matches!(status.state, lt::TorrentState::Finished | lt::TorrentState::Seeding)
+                && !status.paused
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the seed never checked its files again");
+        }
+
+        seeder.events.clear();
+        let totals = seeder.sample_stats();
+        let stats = seeder
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                EngineEvent::Stats { id: reported, stats } if *reported == id => Some(*stats),
+                _ => None,
+            })
+            .expect("the seed reports stats");
+        let lifetime = stats.lifetime.expect("libtorrent reports lifetime counters");
+        assert!(before.all_time_upload >= total, "the seeder uploaded {} of {total}", before.all_time_upload);
+        assert!(lifetime.uploaded >= before.all_time_upload, "uploaded counters were not kept");
+        assert_eq!(lifetime.downloaded, before.all_time_download, "downloaded counters were not kept");
+        assert!(lifetime.finished_for >= before.finished_for, "finished time was not kept");
+        assert_eq!((stats.piece_map, stats.missing), (None, None), "a seed skips the piece map and missing count");
+        assert!(!stats.downloading);
+        assert_eq!(totals.active_downloads, 0, "a seed is not an active download");
+        assert!(seeder.is_seed(id));
     }
 
     #[test]

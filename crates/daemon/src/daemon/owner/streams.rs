@@ -26,7 +26,7 @@ const HOLD_UNDER: Duration = Duration::from_secs(60);
 const FREE_OVER: Duration = Duration::from_secs(120);
 /// A film whose players have taken nothing and asked for nothing for this long is paused, and
 /// holds nothing back.
-const IDLE: Duration = Duration::from_secs(60);
+pub(crate) const IDLE: Duration = Duration::from_secs(60);
 /// What a held-back download may take, so its peers stay connected.
 const TRICKLE: NonZeroU32 = NonZeroU32::new(64 * 1024).unwrap();
 /// How long a film whose runtime is unknown is taken to play. Most films run longer, so their
@@ -67,9 +67,9 @@ impl Reading {
         }
     }
 
-    /// Whether the player has taken bytes or asked for more within `IDLE`.
-    fn reading(&self, now: Instant) -> bool {
-        self.read_at(now).is_some_and(|at| now.duration_since(at) < IDLE)
+    /// Whether the player has taken bytes or asked for more within `idle`.
+    fn reading(&self, now: Instant, idle: Duration) -> bool {
+        self.read_at(now).is_some_and(|at| now.duration_since(at) < idle)
     }
 }
 
@@ -115,11 +115,20 @@ impl Lease {
             let at = self.reading.lock().expect("no holder panics").at;
             let rate = bitrate(size, runtime());
             let window = rate.saturating_mul(FREE_OVER.as_secs()).min(size.saturating_sub(at));
-            let measured = match engine.ask(move |e| e.written(id, file, at, window, FREE_OVER.as_secs() as u32)).await
-            {
-                Ok(runs) => lead(&runs, window, rate, at + window == size),
-                // The engine lets go of a download once it is done, and has nothing past the end.
-                Err(_) => Duration::MAX,
+            let asked = engine
+                .ask(move |e| {
+                    if e.is_seed(id) {
+                        Ok(None)
+                    } else {
+                        e.written(id, file, at, window, FREE_OVER.as_secs() as u32).map(Some)
+                    }
+                })
+                .await;
+            let measured = match asked {
+                Ok(Some(runs)) => lead(&runs, window, rate, at + window == size),
+                // The engine lets go of a download once it is done, or keeps it as a seed, and has
+                // nothing past the end.
+                Ok(None) | Err(_) => Duration::MAX,
             };
             if measured != Duration::MAX {
                 metrics::stream_lead(measured.as_secs_f64());
@@ -222,12 +231,12 @@ fn decide(before: Others, leads: impl IntoIterator<Item = Duration>) -> Others {
 /// reading it has measured its lead, it counts as behind. `ended` is when a player last read it
 /// through an answer that has ended. A cast's lease, which nothing reads through, does not count,
 /// so a paused cast's download is held back like any other.
-fn watched(readings: &[Reading], ended: Option<Instant>, now: Instant) -> Option<Duration> {
+fn watched(readings: &[Reading], ended: Option<Instant>, now: Instant, idle: Duration) -> Option<Duration> {
     let read_at = readings.iter().filter_map(|reading| reading.read_at(now)).chain(ended).max()?;
-    if now.duration_since(read_at) >= IDLE {
+    if now.duration_since(read_at) >= idle {
         return None;
     }
-    let leads = readings.iter().filter(|reading| reading.reading(now)).filter_map(|reading| reading.lead);
+    let leads = readings.iter().filter(|reading| reading.reading(now, idle)).filter_map(|reading| reading.lead);
     Some(leads.min().unwrap_or(Duration::ZERO))
 }
 
@@ -244,10 +253,13 @@ pub struct Streams {
     /// The downloads the engine holds to a trickle.
     held: BTreeSet<TorrentId>,
     decided_at: Option<Instant>,
+    idle: Duration,
+    /// The upload limits sent to seeding torrents.
+    seed_limits: BTreeMap<TorrentId, NonZeroU32>,
 }
 
 impl Streams {
-    pub fn new(playing: Playing) -> Self {
+    pub fn new(playing: Playing, idle: Duration) -> Self {
         Self {
             readers: BTreeMap::new(),
             ended: BTreeMap::new(),
@@ -255,6 +267,71 @@ impl Streams {
             others: Others::default(),
             held: BTreeSet::new(),
             decided_at: None,
+            idle,
+            seed_limits: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn forget_seed(&mut self, id: TorrentId) {
+        self.seed_limits.remove(&id);
+    }
+
+    /// How far `id` runs ahead of its players, if anyone is watching it.
+    fn watched(&self, id: &TorrentId, now: Instant) -> Option<Duration> {
+        let readers = self.readers.get(id).into_iter().flatten().filter_map(Weak::upgrade);
+        let readings: Vec<Reading> = readers.map(|reading| *reading.lock().expect("no holder panics")).collect();
+        let ended = self.ended.get(id).and_then(|ended| *ended.lock().expect("no holder panics"));
+        watched(&readings, ended, now, self.idle)
+    }
+}
+
+impl Owner {
+    /// Holds every seed in the engine to an equal share of `TRICKLE` while anyone watches a
+    /// download, and lifts the hold otherwise. A seed's birth in the engine starts with no
+    /// per-torrent limit, so sending only changes is enough, but a seed that leaves is forgotten
+    /// because adding it again resets what was sent.
+    pub(super) fn apply_seed_hold(&mut self, now: Instant) {
+        let seeds: Vec<TorrentId> = self
+            .jobs
+            .values()
+            .filter(|job| job.observed == Observed::InEngine(Phase::Seeding))
+            .map(JobEntry::id)
+            .collect();
+        if seeds.is_empty() && self.streams.seed_limits.is_empty() {
+            return;
+        }
+        let Owner { jobs, streams, engine, .. } = self;
+        let any_watched = streams
+            .readers
+            .keys()
+            .chain(streams.ended.keys())
+            .any(|id| jobs.contains_key(id) && streams.watched(id, now).is_some());
+        let desired = if any_watched && !seeds.is_empty() {
+            NonZeroU32::new((TRICKLE.get() / u32::try_from(seeds.len()).unwrap_or(u32::MAX)).max(1))
+        } else {
+            None
+        };
+        let left: Vec<TorrentId> = streams.seed_limits.keys().copied().filter(|id| !seeds.contains(id)).collect();
+        for id in left {
+            streams.seed_limits.remove(&id);
+            if jobs.get(&id).is_some_and(|job| job.observed.in_engine()) {
+                engine.limit_upload(id, None);
+            }
+        }
+        for id in seeds {
+            match desired {
+                Some(limit) => {
+                    if streams.seed_limits.get(&id) != Some(&limit) {
+                        engine.limit_upload(id, Some(limit));
+                        streams.seed_limits.insert(id, limit);
+                    }
+                }
+                None => {
+                    if streams.seed_limits.remove(&id).is_some() {
+                        engine.limit_upload(id, None);
+                    }
+                }
+            }
         }
     }
 }
@@ -305,19 +382,18 @@ impl Owner {
     /// Holds every download no one is watching or waiting for to a trickle, from when a film being
     /// watched is less than `HOLD_UNDER` ahead of its player until every one is `FREE_OVER` ahead.
     pub(super) fn prioritize(&mut self, now: Instant) {
+        self.apply_seed_hold(now);
         let streams = &mut self.streams;
         if streams.decided_at.is_some_and(|at| now.duration_since(at) < DECIDE_EVERY) {
             return;
         }
         streams.decided_at = Some(now);
-        let lead = |id: &TorrentId| -> Option<Duration> {
-            let readers = streams.readers.get(id).into_iter().flatten().filter_map(Weak::upgrade);
-            let readings: Vec<Reading> = readers.map(|reading| *reading.lock().expect("no holder panics")).collect();
-            let ended = streams.ended.get(id).and_then(|ended| *ended.lock().expect("no holder panics"));
-            watched(&readings, ended, now)
-        };
-        let downloading: Vec<(TorrentId, Option<Duration>)> =
-            self.jobs.values().filter(|job| downloading(job)).map(|job| (job.id(), lead(&job.id()))).collect();
+        let downloading: Vec<(TorrentId, Option<Duration>)> = self
+            .jobs
+            .values()
+            .filter(|job| downloading(job))
+            .map(|job| (job.id(), streams.watched(&job.id(), now)))
+            .collect();
         let before = streams.others;
         streams.others = decide(before, downloading.iter().filter_map(|(_, lead)| *lead));
         match (before, streams.others) {
@@ -356,9 +432,10 @@ impl Owner {
             }
         }
         streams.held = held;
+        let idle = streams.idle;
         streams.ended.retain(|_, ended| {
             Arc::strong_count(ended) > 1
-                || ended.lock().expect("no holder panics").is_some_and(|at| now.duration_since(at) < IDLE)
+                || ended.lock().expect("no holder panics").is_some_and(|at| now.duration_since(at) < idle)
         });
     }
 }
@@ -383,39 +460,39 @@ mod tests {
     #[test]
     fn a_film_runs_as_far_ahead_as_its_least_ahead_player() {
         let now = Instant::now();
-        assert_eq!(watched(&[ahead(200), ahead(10)], None, now), Some(secs(10)));
+        assert_eq!(watched(&[ahead(200), ahead(10)], None, now, IDLE), Some(secs(10)));
     }
 
     #[test]
     fn a_download_only_a_cast_holds_is_not_watched_and_is_held_back_with_the_others() {
         let now = Instant::now();
         let cast = Reading::default();
-        assert_eq!(watched(&[cast], None, now), None);
-        assert_eq!(watched(&[cast, ahead(10)], None, now), Some(secs(10)));
+        assert_eq!(watched(&[cast], None, now, IDLE), None);
+        assert_eq!(watched(&[cast, ahead(10)], None, now, IDLE), Some(secs(10)));
     }
 
     #[test]
     fn a_film_whose_player_has_taken_nothing_for_a_minute_holds_nothing_back() {
         let wrote = Instant::now();
         let paused = Reading { taking: Taking::Since(wrote), ..ahead(0) };
-        assert_eq!(watched(&[paused], None, wrote + secs(59)), Some(Duration::ZERO));
-        assert_eq!(watched(&[paused], None, wrote + IDLE), None);
+        assert_eq!(watched(&[paused], None, wrote + secs(59), IDLE), Some(Duration::ZERO));
+        assert_eq!(watched(&[paused], None, wrote + IDLE, IDLE), None);
     }
 
     #[test]
     fn a_film_counts_as_behind_from_its_first_read_until_an_answer_measures_it() {
         let now = Instant::now();
         let asked = Reading { at: 0, taking: Taking::Waiting, lead: None };
-        assert_eq!(watched(&[asked], None, now), Some(Duration::ZERO));
+        assert_eq!(watched(&[asked], None, now, IDLE), Some(Duration::ZERO));
     }
 
     #[test]
     fn a_film_counts_as_behind_between_one_answer_and_the_next_until_a_minute_after_its_last_read() {
         let read = Instant::now();
-        assert_eq!(watched(&[], Some(read), read + secs(2)), Some(Duration::ZERO));
-        assert_eq!(watched(&[], Some(read), read + secs(59)), Some(Duration::ZERO));
-        assert_eq!(watched(&[], Some(read), read + IDLE), None);
-        assert_eq!(watched(&[ahead(200)], Some(read), read + secs(2)), Some(secs(200)));
+        assert_eq!(watched(&[], Some(read), read + secs(2), IDLE), Some(Duration::ZERO));
+        assert_eq!(watched(&[], Some(read), read + secs(59), IDLE), Some(Duration::ZERO));
+        assert_eq!(watched(&[], Some(read), read + IDLE, IDLE), None);
+        assert_eq!(watched(&[ahead(200)], Some(read), read + secs(2), IDLE), Some(secs(200)));
     }
 
     #[test]

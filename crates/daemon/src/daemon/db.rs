@@ -275,6 +275,7 @@ CREATE TABLE source_failures (
     PRIMARY KEY (release, video)
 ) STRICT;
 "#,
+    "ALTER TABLE jobs ADD COLUMN seeding TEXT CHECK (seeding IN ('on', 'paused'));",
 ];
 
 /// How long a statement waits for another connection's lock before it fails.

@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use torrential_core::{Error, InfoHash, PieceMap, Release, Selection, TitleLink, TorrentId};
 
 use super::admission::Cap;
-use super::book::{Hidden, Home, Identity, Intent, JobRecord, Linked, Play, PlayName};
+use super::book::{Hidden, Home, Identity, Intent, JobRecord, Linked, Play, PlayName, SeedingMark};
 use super::db::{Db, corrupt, sql_error};
 use super::search_port::SavedLink;
 
@@ -68,7 +68,8 @@ impl Store {
             .prepare(
                 "SELECT j.id, j.info_hash, j.name, j.dir, j.selection, j.max_size, j.magnet, j.intent, j.finished_at, \
                  j.error, j.added_at, j.verified, j.piece_map, j.files_verified, m.bytes, j.max_size_from_setup, \
-                 t.title, t.span, t.release, t.played, p.watched_at, p.by_hand, p.device, p.inode, j.unlisted, j.incognito FROM jobs j \
+                 t.title, t.span, t.release, t.played, p.watched_at, p.by_hand, p.device, p.inode, j.unlisted, j.incognito, \
+                 j.seeding FROM jobs j \
                  LEFT JOIN metainfo m ON m.id = j.id \
                  LEFT JOIN job_titles t ON t.job = j.id \
                  LEFT JOIN plays p ON p.job = j.id \
@@ -106,7 +107,7 @@ impl Store {
                         r.get::<_, Option<i64>>(22)?,
                         r.get::<_, Option<i64>>(23)?,
                     ),
-                    (r.get::<_, bool>(24)?, r.get::<_, Option<String>>(25)?),
+                    (r.get::<_, bool>(24)?, r.get::<_, Option<String>>(25)?, r.get::<_, Option<String>>(26)?),
                 ))
             })
             .map_err(|e| self.fail(e))?;
@@ -131,13 +132,21 @@ impl Store {
                 from_setup,
                 title,
                 play,
-                (unlisted, incognito),
+                (unlisted, incognito, seeding),
             ) = row.map_err(|e| self.fail(e))?;
             let bad = |what: &str| corrupt(&self.path, &format!("job {id} has an unreadable {what}"));
             let intent = match (intent.as_str(), finished_at, error) {
                 ("running", None, None) => Intent::Running,
                 ("paused", None, None) => Intent::Paused,
-                ("done", Some(finished_at), None) => Intent::Done { finished_at },
+                ("done", Some(finished_at), None) => {
+                    let seeding = match seeding.as_deref() {
+                        None => None,
+                        Some("on") => Some(SeedingMark::On),
+                        Some("paused") => Some(SeedingMark::Paused),
+                        Some(_) => return Err(bad("seeding")),
+                    };
+                    Intent::Done { finished_at, seeding }
+                }
                 ("failed", None, Some(error)) => {
                     Intent::Failed { error: serde_json::from_str(&error).map_err(|_| bad("error"))? }
                 }
@@ -174,7 +183,7 @@ impl Store {
     }
 
     pub fn insert(&mut self, record: &JobRecord, metainfo: Option<&[u8]>, now: i64) -> Result<(), Error> {
-        let (intent, finished_at, error) = intent_columns(&record.intent);
+        let (intent, finished_at, error, _) = intent_columns(&record.intent);
         self.write(|tx| {
             tx.execute(
                 "INSERT INTO jobs (id, info_hash, name, dir, selection, max_size, magnet, intent, finished_at, error, added_at, verified, \
@@ -225,11 +234,11 @@ impl Store {
     }
 
     pub fn set_intent(&mut self, id: TorrentId, intent: &Intent) -> Result<(), Error> {
-        let (intent, finished_at, error) = intent_columns(intent);
+        let (intent, finished_at, error, seeding) = intent_columns(intent);
         self.write(|tx| {
             tx.execute(
-                "UPDATE jobs SET intent = ?2, finished_at = ?3, error = ?4 WHERE id = ?1",
-                params![id.to_hex(), intent, finished_at, error],
+                "UPDATE jobs SET intent = ?2, finished_at = ?3, error = ?4, seeding = ?5 WHERE id = ?1",
+                params![id.to_hex(), intent, finished_at, error, seeding],
             )
             .map(drop)
         })
@@ -245,10 +254,10 @@ impl Store {
     ) -> Result<(), Error> {
         self.write(|tx| {
             if let Some(intent) = intent {
-                let (intent, finished_at, error) = intent_columns(intent);
+                let (intent, finished_at, error, seeding) = intent_columns(intent);
                 tx.execute(
-                    "UPDATE jobs SET intent = ?2, finished_at = ?3, error = ?4 WHERE id = ?1",
-                    params![id.to_hex(), intent, finished_at, error],
+                    "UPDATE jobs SET intent = ?2, finished_at = ?3, error = ?4, seeding = ?5 WHERE id = ?1",
+                    params![id.to_hex(), intent, finished_at, error, seeding],
                 )?;
             }
             tx.execute(
@@ -323,14 +332,28 @@ impl Store {
         self.write(|tx| save_resume(tx, id, bytes, verified, piece_map, files, now))
     }
 
-    pub fn finish(&mut self, id: TorrentId, finished_at: i64, bytes: &[u8], verified: u64) -> Result<(), Error> {
+    pub fn finish(
+        &mut self,
+        id: TorrentId,
+        finished_at: i64,
+        bytes: &[u8],
+        verified: u64,
+        seeding: Option<SeedingMark>,
+    ) -> Result<(), Error> {
         self.write(|tx| {
             save_resume(tx, id, bytes, verified, None, None, finished_at)?;
             tx.execute(
-                "UPDATE jobs SET intent = 'done', finished_at = ?2, error = NULL WHERE id = ?1",
-                params![id.to_hex(), finished_at],
+                "UPDATE jobs SET intent = 'done', finished_at = ?2, error = NULL, seeding = ?3 WHERE id = ?1",
+                params![id.to_hex(), finished_at, seeding_column(seeding)],
             )
             .map(drop)
+        })
+    }
+
+    pub fn set_seeding(&mut self, id: TorrentId, seeding: Option<SeedingMark>) -> Result<(), Error> {
+        self.write(|tx| {
+            tx.execute("UPDATE jobs SET seeding = ?2 WHERE id = ?1", params![id.to_hex(), seeding_column(seeding)])
+                .map(drop)
         })
     }
 
@@ -573,19 +596,26 @@ fn json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("stored values serialize")
 }
 
-fn intent_columns(intent: &Intent) -> (&'static str, Option<i64>, Option<String>) {
+fn intent_columns(intent: &Intent) -> (&'static str, Option<i64>, Option<String>, Option<&'static str>) {
     match intent {
-        Intent::Running => ("running", None, None),
-        Intent::Paused => ("paused", None, None),
-        Intent::Done { finished_at } => ("done", Some(*finished_at), None),
-        Intent::Failed { error } => ("failed", None, Some(json(error))),
+        Intent::Running => ("running", None, None, None),
+        Intent::Paused => ("paused", None, None, None),
+        Intent::Done { finished_at, seeding } => ("done", Some(*finished_at), None, seeding_column(*seeding)),
+        Intent::Failed { error } => ("failed", None, Some(json(error)), None),
     }
 }
 
+fn seeding_column(mark: Option<SeedingMark>) -> Option<&'static str> {
+    Some(match mark? {
+        SeedingMark::On => "on",
+        SeedingMark::Paused => "paused",
+    })
+}
+
 fn stop_plays(tx: &Transaction, stopped: &Error) -> rusqlite::Result<()> {
-    let (intent, _, error) = intent_columns(&Intent::Failed { error: stopped.clone() });
+    let (intent, _, error, _) = intent_columns(&Intent::Failed { error: stopped.clone() });
     tx.execute(
-        "UPDATE jobs SET intent = ?1, finished_at = NULL, error = ?2 \
+        "UPDATE jobs SET intent = ?1, finished_at = NULL, error = ?2, seeding = NULL \
          WHERE intent != 'done' AND id IN (SELECT job FROM plays)",
         params![intent, error],
     )
@@ -726,7 +756,7 @@ mod tests {
             )
             .unwrap();
         store.insert(&record(3), None, 100).unwrap();
-        store.finish(TorrentId::from_bytes([3; 20]), 200, b"resume", 42).unwrap();
+        store.finish(TorrentId::from_bytes([3; 20]), 200, b"resume", 42, None).unwrap();
         let map: PieceMap = format!("{}{}", "8".repeat(32), "-".repeat(32)).parse().unwrap();
         store.insert(&record(5), None, 100).unwrap();
         store.save_resume(TorrentId::from_bytes([5; 20]), b"resume", 9, Some(map), Some(&[4, 5]), 150).unwrap();
@@ -735,7 +765,10 @@ mod tests {
         let jobs = store.jobs().unwrap();
         assert_eq!(jobs[0].record.intent, Intent::Failed { error: Error::new(ErrorCode::DiskFull, "full") });
         assert_eq!(jobs[0].metainfo.as_deref(), Some(&b"torrent"[..]));
-        assert_eq!(jobs[1].record, JobRecord { intent: Intent::Done { finished_at: 200 }, verified: 42, ..record(3) });
+        assert_eq!(
+            jobs[1].record,
+            JobRecord { intent: Intent::Done { finished_at: 200, seeding: None }, verified: 42, ..record(3) }
+        );
         let saved = JobRecord { verified: 9, piece_map: Some(map), files_verified: Some(vec![4, 5]), ..record(5) };
         assert_eq!(jobs[2].record, saved);
         assert_eq!(store.resume(TorrentId::from_bytes([3; 20])).unwrap().as_deref(), Some(&b"resume"[..]));
@@ -789,7 +822,7 @@ mod tests {
         let mut store = open(&dir.path().join("state.db"));
         let id = TorrentId::from_bytes([6; 20]);
         store.insert(&record(6), None, 100).unwrap();
-        store.finish(id, 200, b"every piece", 42).unwrap();
+        store.finish(id, 200, b"every piece", 42, None).unwrap();
         let failed = Intent::Failed { error: Error::new(ErrorCode::VerificationFailed, "1 damaged piece") };
         store.record_check(id, Some(&failed), 30, None, &[20, 10]).unwrap();
         let jobs = store.jobs().unwrap();
@@ -864,7 +897,7 @@ mod tests {
         assert_eq!(store.plays_folder().unwrap(), None);
         store.use_plays_folder(first, &stopped).unwrap();
         let home = Home::Plays(Play { watched_at: at(100), by_hand: false, folder: Identity { device: 1, inode: 9 } });
-        let done = Intent::Done { finished_at: 150 };
+        let done = Intent::Done { finished_at: 150, seeding: None };
         store.insert(&JobRecord { home, ..record(1) }, None, 100).unwrap();
         store.insert(&JobRecord { home, intent: done.clone(), ..record(2) }, None, 100).unwrap();
         store.use_plays_folder(first, &stopped).unwrap();

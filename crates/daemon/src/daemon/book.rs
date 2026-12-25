@@ -3,21 +3,41 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use torrential_core::{Error, InfoHash, Job, JobStatus, PieceMap, Place, Progress, Selection, TitleLink, TorrentId};
+use torrential_core::{
+    Error, InfoHash, Job, JobSeeding, JobStatus, PieceMap, Place, Progress, SeedingState, Selection, TitleLink,
+    TorrentId,
+};
 
 use super::admission::Cap;
-use super::engine_port::Stats;
+use super::engine_port::{Lifetime, Stats};
 use super::files;
 use super::metainfo::Metainfo;
 
 const ETA_AFTER: Duration = Duration::from_secs(10);
 
+/// What uploaded bytes are measured against: what the job downloaded, but never less than the
+/// selected size, since files already on disk count too.
+pub fn ratio_base(lifetime: Lifetime, selected_size: u64) -> u64 {
+    lifetime.downloaded.max(selected_size)
+}
+
+pub fn ratio(lifetime: Lifetime, selected_size: u64) -> f64 {
+    let base = ratio_base(lifetime, selected_size);
+    if base == 0 { 0.0 } else { lifetime.uploaded as f64 / base as f64 }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Intent {
     Running,
     Paused,
-    Done { finished_at: i64 },
+    Done { finished_at: i64, seeding: Option<SeedingMark> },
     Failed { error: Error },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeedingMark {
+    On,
+    Paused,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,25 +54,27 @@ pub enum Phase {
     Pausing,
     Paused,
     Finishing { writes_stopped: bool },
+    Seeding,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Verify {
-    Report,
-    Repair,
+pub struct Verify {
+    pub repair: bool,
+    pub seeding: bool,
 }
 
 pub fn status(intent: &Intent, observed: Observed) -> JobStatus {
     match (intent, observed) {
         (_, Observed::InEngine(Phase::Checking)) => JobStatus::Checking,
-        (Intent::Done { finished_at }, _) => JobStatus::Done { finished_at: *finished_at },
+        (Intent::Done { finished_at, .. }, _) => JobStatus::Done { finished_at: *finished_at },
         (Intent::Failed { error }, _) => JobStatus::Error { error: error.clone() },
         (Intent::Paused, _) => JobStatus::Paused,
         (Intent::Running, Observed::Absent | Observed::InEngine(Phase::Paused)) => JobStatus::Queued,
         (Intent::Running, Observed::InEngine(Phase::Metadata)) => JobStatus::Metadata,
-        (Intent::Running, Observed::InEngine(Phase::Downloading | Phase::Pausing | Phase::Finishing { .. })) => {
-            JobStatus::Downloading
-        }
+        (
+            Intent::Running,
+            Observed::InEngine(Phase::Downloading | Phase::Pausing | Phase::Finishing { .. } | Phase::Seeding),
+        ) => JobStatus::Downloading,
     }
 }
 
@@ -86,6 +108,22 @@ pub struct JobRecord {
     pub title: Option<Linked>,
     pub home: Home,
     pub hidden: Hidden,
+}
+
+impl JobRecord {
+    /// The seeding mark of a done job.
+    pub fn seeding(&self) -> Option<SeedingMark> {
+        match &self.intent {
+            Intent::Done { seeding, .. } => *seeding,
+            _ => None,
+        }
+    }
+
+    pub fn set_seeding(&mut self, mark: Option<SeedingMark>) {
+        if let Intent::Done { seeding, .. } = &mut self.intent {
+            *seeding = mark;
+        }
+    }
 }
 
 /// What the web app keeps a download from.
@@ -153,6 +191,10 @@ pub struct JobEntry {
     unsourced: Duration,
     unsourced_at: Option<Instant>,
     pub verify: Option<Verify>,
+    /// The engine's torrent is seed-only, so it never downloads and is never reused for a download.
+    pub seeded: bool,
+    /// When a waiting seed next looks at its files again.
+    pub retry_at: Option<Instant>,
 }
 
 impl JobEntry {
@@ -167,6 +209,8 @@ impl JobEntry {
             unsourced: Duration::ZERO,
             unsourced_at: None,
             verify: None,
+            seeded: false,
+            retry_at: None,
         }
     }
 
@@ -232,8 +276,11 @@ impl JobEntry {
 
     pub fn piece_map(&self) -> Option<PieceMap> {
         match (&self.record.intent, self.observed) {
-            (_, Observed::InEngine(_)) => self.stats.piece_map.or(self.record.piece_map),
+            (Intent::Done { .. }, Observed::InEngine(Phase::Checking)) => {
+                self.stats.piece_map.or(self.record.piece_map)
+            }
             (Intent::Done { .. }, _) => None,
+            (_, Observed::InEngine(_)) => self.stats.piece_map.or(self.record.piece_map),
             _ => self.record.piece_map,
         }
     }
@@ -249,17 +296,33 @@ impl JobEntry {
     /// to while it is down, which a download that needs peers waits for.
     pub fn view(&self, waiting_for: Option<&str>) -> Job {
         let status = status(&self.record.intent, self.observed);
+        let active_seed = self.observed == Observed::InEngine(Phase::Seeding);
         let transferring = matches!(status, JobStatus::Metadata | JobStatus::Downloading);
+        let interface_down = waiting_for.is_some();
         let waiting_for = waiting_for.filter(|_| transferring);
         let size = self.selected_size();
         let verified = self.verified();
         // libtorrent's rates fade over seconds, and its peers on the interface that went down
         // stay connected until they time out, though nothing reaches them.
-        let s = if transferring && waiting_for.is_none() { self.stats } else { Stats::default() };
+        let s = if (transferring || active_seed) && !interface_down { self.stats } else { Stats::default() };
         let eta = match size {
             Some(size) if s.down_rate > 0 && self.rate_settled && self.unsourced_at.is_none() => {
                 Some(size.saturating_sub(verified).div_ceil(s.down_rate))
             }
+            _ => None,
+        };
+        let seeding = match &self.record.intent {
+            Intent::Done { seeding: Some(mark), .. } => Some(JobSeeding {
+                state: if active_seed {
+                    SeedingState::Active
+                } else if *mark == SeedingMark::Paused {
+                    SeedingState::Paused
+                } else {
+                    SeedingState::Waiting
+                },
+                uploaded: self.stats.lifetime.map(|lifetime| lifetime.uploaded),
+                ratio: self.stats.lifetime.map(|lifetime| ratio(lifetime, size.unwrap_or(0))),
+            }),
             _ => None,
         };
         Job {
@@ -273,7 +336,7 @@ impl JobEntry {
                 size,
                 verified,
                 piece_map: self.piece_map(),
-                down_rate: s.down_rate,
+                down_rate: if active_seed { 0 } else { s.down_rate },
                 up_rate: s.up_rate,
                 peers: s.peers,
                 seeds: s.seeds,
@@ -288,6 +351,7 @@ impl JobEntry {
             },
             waiting_for: waiting_for.map(str::to_string),
             unlisted: self.record.hidden.unlisted,
+            seeding,
         }
     }
 }
@@ -303,8 +367,9 @@ pub fn to_start<'a>(
     for job in jobs {
         let streamed = streamed.contains(&job.id());
         if job.observed.occupies_slot() {
-            active += usize::from(!streamed);
+            active += usize::from(!streamed && !job.seeded);
         } else if job.record.intent == Intent::Running
+            && !job.seeded
             && matches!(job.observed, Observed::Absent | Observed::InEngine(Phase::Paused))
         {
             if streamed {
@@ -317,6 +382,20 @@ pub fn to_start<'a>(
     waiting.sort();
     now.extend(waiting.into_iter().take(max_active.saturating_sub(active)).map(|(_, id)| id));
     now
+}
+
+pub fn to_seed<'a>(jobs: impl Iterator<Item = &'a JobEntry>, max: usize) -> Vec<TorrentId> {
+    let mut waiting: Vec<(i64, TorrentId)> = jobs
+        .filter(|job| job.record.seeding() == Some(SeedingMark::On))
+        .filter(|job| !job.seeded && job.verify.is_none() && job.retry_at.is_none())
+        .filter(|job| job.observed == Observed::Absent)
+        .filter_map(|job| match job.record.intent {
+            Intent::Done { finished_at, .. } => Some((finished_at, job.id())),
+            _ => None,
+        })
+        .collect();
+    waiting.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    waiting.into_iter().take(max).map(|(_, id)| id).collect()
 }
 
 pub use crate::folder::Identity;
@@ -352,7 +431,7 @@ impl PlayName {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::engine_port::Missing;
+    use crate::daemon::engine_port::{Lifetime, Missing};
     use crate::daemon::metainfo::MetaFile;
     use torrential_core::ErrorCode;
 
@@ -388,7 +467,7 @@ mod tests {
         };
         assert_eq!(seen(&job), (Some("wg0".to_string()), 0, 0));
         assert_eq!(job.view(None).progress.down_rate, 6 << 20);
-        job.record.intent = Intent::Done { finished_at: 7 };
+        job.record.intent = Intent::Done { finished_at: 7, seeding: None };
         assert_eq!(seen(&job), (None, 0, 0), "a finished download needs no peers");
     }
 
@@ -463,6 +542,44 @@ mod tests {
     }
 
     #[test]
+    fn a_done_job_shows_its_seeding_state_and_counters_only_with_a_mark() {
+        let mut job = entry(1, 0, Intent::Done { finished_at: 7, seeding: None }, Observed::Absent);
+        assert_eq!(job.view(None).seeding, None);
+        let film = MetaFile { path: "film.mp4".into(), size: 1000 };
+        let metainfo = Metainfo::new(job.record.info_hash, "film.mp4".into(), vec![film], true, Vec::new()).unwrap();
+        job.metainfo = Some(Arc::new(metainfo));
+        let lifetime = |uploaded, downloaded| Some(Lifetime { uploaded, downloaded, finished_for: Duration::ZERO });
+
+        job.observed = Observed::InEngine(Phase::Seeding);
+        job.record.set_seeding(Some(SeedingMark::On));
+        job.stats.lifetime = lifetime(1200, 400);
+        assert_eq!(
+            job.view(None).seeding,
+            Some(JobSeeding { state: SeedingState::Active, uploaded: Some(1200), ratio: Some(1.2) }),
+            "the selected size is the base when less was downloaded than that"
+        );
+        job.stats.lifetime = lifetime(3000, 2000);
+        assert_eq!(job.view(None).seeding.unwrap().ratio, Some(1.5), "downloaded is the base when it is larger");
+
+        job.observed = Observed::Absent;
+        job.stats.lifetime = None;
+        assert_eq!(
+            job.view(None).seeding,
+            Some(JobSeeding { state: SeedingState::Waiting, uploaded: None, ratio: None })
+        );
+        job.record.set_seeding(Some(SeedingMark::Paused));
+        assert_eq!(
+            job.view(None).seeding,
+            Some(JobSeeding { state: SeedingState::Paused, uploaded: None, ratio: None })
+        );
+        job.stats.lifetime = lifetime(1200, 400);
+        assert_eq!(
+            job.view(None).seeding,
+            Some(JobSeeding { state: SeedingState::Paused, uploaded: Some(1200), ratio: Some(1.2) })
+        );
+    }
+
+    #[test]
     fn the_piece_map_is_the_engines_then_the_last_saves_and_ends_when_done() {
         let map = |c: &str| Some(c.repeat(64).parse::<PieceMap>().unwrap());
         let mut job = entry(1, 0, Intent::Running, Observed::InEngine(Phase::Downloading));
@@ -473,7 +590,7 @@ mod tests {
         job.record.intent = Intent::Failed { error: Error::new(ErrorCode::DiskFull, "disk full") };
         job.observed = Observed::Absent;
         assert_eq!(job.view(None).progress.piece_map, map("2"), "out of the engine, the last save's");
-        job.record.intent = Intent::Done { finished_at: 7 };
+        job.record.intent = Intent::Done { finished_at: 7, seeding: None };
         assert_eq!(job.view(None).progress.piece_map, None);
     }
 }

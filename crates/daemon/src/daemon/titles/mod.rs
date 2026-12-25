@@ -637,6 +637,7 @@ mod tests {
             place: torrential_core::Place::Folder,
             waiting_for: None,
             unlisted: false,
+            seeding: None,
         }
     }
 
@@ -801,6 +802,7 @@ mod tests {
             place: torrential_core::Place::Folder,
             waiting_for: None,
             unlisted: false,
+            seeding: None,
         };
         let jobs =
             [job(50, "Night.1968.720p", by_link), job(6, "NightOfTheLivingDeadwithSpanishSubtitles_595", by_hash)];

@@ -1,6 +1,7 @@
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use torrential_core::InfoHash;
 
@@ -72,6 +73,8 @@ pub(crate) mod ffi {
         all_files: bool,
         selected: Vec<u32>,
         paused: bool,
+        seed_only: bool,
+        max_connections: u32,
         trackers: Vec<String>,
         web_seeds: Vec<String>,
         peers: Vec<Endpoint>,
@@ -144,6 +147,9 @@ pub(crate) mod ffi {
         upload_rate: i64,
         total_payload_download: i64,
         total_payload_upload: i64,
+        all_time_upload: u64,
+        all_time_download: u64,
+        finished_for: u64,
         peers: i32,
         seeds: i32,
         files: Vec<FileProgressRecord>,
@@ -238,6 +244,9 @@ pub(crate) mod ffi {
         fn forget_ahead(self: Pin<&mut Session>, id: &[u8], file: u32, offset: u64, length: u64) -> Result<()>;
         fn download_in_order(self: Pin<&mut Session>, id: &[u8]) -> Result<()>;
         fn set_download_limit(self: Pin<&mut Session>, id: &[u8], bytes_per_second: u32) -> Result<()>;
+        fn set_upload_limit(self: Pin<&mut Session>, id: &[u8], bytes_per_second: u32) -> Result<()>;
+        fn set_max_connections(self: Pin<&mut Session>, id: &[u8], max_connections: u32) -> Result<()>;
+        fn set_seed_only(self: Pin<&mut Session>, id: &[u8]) -> Result<()>;
         fn save_state(self: &Session) -> Result<Vec<u8>>;
         fn dht_nodes(self: &Session) -> Result<u32>;
         fn restart_dht(self: Pin<&mut Session>) -> Result<()>;
@@ -390,6 +399,8 @@ pub(crate) fn add_params(add: &AddTorrent) -> Result<ffi::AddParams, EngineError
         all_files,
         selected,
         paused: add.paused,
+        seed_only: add.seed_only,
+        max_connections: add.max_connections.map_or(0, NonZeroU32::get),
         trackers: add.trackers.clone(),
         web_seeds: add.web_seeds.clone(),
         peers: add.peers.iter().map(endpoint).collect(),
@@ -436,6 +447,9 @@ pub(crate) fn status(r: ffi::StatusRecord) -> Result<TorrentStatus, EngineError>
         upload_rate: non_negative(r.upload_rate),
         downloaded_payload: non_negative(r.total_payload_download),
         uploaded_payload: non_negative(r.total_payload_upload),
+        all_time_upload: r.all_time_upload,
+        all_time_download: r.all_time_download,
+        finished_for: Duration::from_secs(r.finished_for),
         peers: non_negative(r.peers.into()),
         seeds: non_negative(r.seeds.into()),
         progress,
