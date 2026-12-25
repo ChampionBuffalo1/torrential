@@ -259,6 +259,42 @@ struct NoUpload final : lt::plugin {
   }
 };
 
+// A connection to 0.0.0.0 or :: ends at this machine, so a torrent that names one could reach the
+// services beside the engine. The IP filter keeps trackers from it, but libtorrent does not filter
+// web seeds there. Such a web seed is dropped before its first HTTP request.
+struct RefuseThisMachine final : lt::peer_plugin {
+  explicit RefuseThisMachine(lt::peer_connection_handle pc) : pc_(std::move(pc)) {}
+  bool write_request(lt::peer_request const&) override {
+    pc_.disconnect(lt::errors::uninteresting_upload_peer, lt::operation_t::bittorrent);
+    return true;
+  }
+
+ private:
+  lt::peer_connection_handle pc_;
+};
+
+struct RefuseThisMachineTorrent final : lt::torrent_plugin {
+  std::shared_ptr<lt::peer_plugin> new_connection(lt::peer_connection_handle const& pc) override {
+    if (!pc.remote().address().is_unspecified()) return nullptr;
+    return std::make_shared<RefuseThisMachine>(pc);
+  }
+};
+
+struct NoRequestsToThisMachine final : lt::plugin {
+  std::shared_ptr<lt::torrent_plugin> new_torrent(lt::torrent_handle const&, lt::client_data_t) override {
+    return std::make_shared<RefuseThisMachineTorrent>();
+  }
+};
+
+lt::ip_filter no_unspecified_address() {
+  lt::ip_filter filter;
+  for (char const* any : {"0.0.0.0", "::"}) {
+    lt::address const address = lt::make_address(any);
+    filter.add_rule(address, address, lt::ip_filter::blocked);
+  }
+  return filter;
+}
+
 lt::session_params make_params(SessionSettings const& s) {
   lt::session_params params;
   if (!s.state.empty()) {
@@ -322,6 +358,7 @@ lt::session_params make_params(SessionSettings const& s) {
   p.set_int(lt::settings_pack::alert_mask, lt::alert_category::status | lt::alert_category::error |
                                                lt::alert_category::storage | lt::alert_category::dht |
                                                lt::alert_category::dht_operation);
+  params.extensions.push_back(std::make_shared<NoRequestsToThisMachine>());
   if (s.upload_off) {
     p.set_int(lt::settings_pack::choking_algorithm, lt::settings_pack::fixed_slots_choker);
     p.set_int(lt::settings_pack::unchoke_slots_limit, 0);
@@ -385,6 +422,7 @@ std::string describe_exception(std::exception_ptr error) {
 
 Session::Session(SessionSettings const& settings) : session_(make_params(settings)) {
   session_.set_peer_class_filter(every_peer_global());
+  session_.set_ip_filter(no_unspecified_address());
 }
 
 lt::torrent_handle Session::find(rust::Slice<const std::uint8_t> id) const {
