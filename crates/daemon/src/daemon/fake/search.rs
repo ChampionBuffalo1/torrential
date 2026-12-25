@@ -32,6 +32,8 @@ struct State {
     searches: usize,
     /// The `.torrent` files fetched, by URL, in order.
     fetched: Vec<String>,
+    /// The ones of `fetched` that could lead only to the public internet.
+    public_fetched: Vec<String>,
     /// The profile the last answer was ranked for.
     ranked_for: Option<Profile>,
     reconfigured: Option<SearchConfig>,
@@ -88,6 +90,7 @@ impl Search {
             recent: Vec::new(),
             searches: 0,
             fetched: Vec::new(),
+            public_fetched: Vec::new(),
             ranked_for: None,
             reconfigured: None,
             check_updates: Vec::new(),
@@ -112,6 +115,11 @@ impl Search {
     #[cfg(test)]
     pub fn fetched(&self) -> Vec<String> {
         self.state.lock().unwrap().fetched.clone()
+    }
+
+    #[cfg(test)]
+    pub fn public_fetched(&self) -> Vec<String> {
+        self.state.lock().unwrap().public_fetched.clone()
     }
 
     #[cfg(test)]
@@ -330,6 +338,11 @@ impl SearchPort for Search {
                     .with_hint("try the magnet link instead")
             })
         })
+    }
+
+    fn fetch_public_torrent(&self, url: String) -> BoxFuture<'_, Result<Fetched, Error>> {
+        self.state.lock().unwrap().public_fetched.push(url.clone());
+        self.fetch_torrent(url)
     }
 
     fn find(&self, prefix: &HexPrefix) -> Vec<Release> {

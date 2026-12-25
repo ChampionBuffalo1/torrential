@@ -306,6 +306,38 @@ async fn a_get_starts_no_work_since_a_browser_without_fetch_metadata_sends_one_f
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_link_pasted_in_the_web_app_may_lead_only_to_the_public_internet() {
+    use torrential_core::protocol::{Request, Response};
+
+    let film = torrent(65, "film", &[("film.mp4", GIB)]);
+    let listed = "http://prowlarr.example:9696/1/download?file=film";
+    let row = torrential_core::Release {
+        id: torrential_core::ReleaseId::Locator(torrential_core::LocatorId::from_bytes([0xcd; 20])),
+        name: "film".into(),
+        magnet: None,
+        torrent_url: Some(listed.into()),
+        ..fake::isos().remove(0)
+    };
+    let h = Harness::with_catalog(vec![row]);
+    let pasted = "https://tracker.example/film.torrent";
+    for url in [listed, pasted] {
+        h.search.serve_torrent(url, film.bytes());
+    }
+    assert_eq!(search(&h, json!({ "q": "film" })).await.0, 200);
+
+    assert_eq!(post(&h, "/api/files", json!({ "ref": "ucdcd" })).await.0, 200);
+    assert_eq!(h.search.public_fetched(), Vec::<String>::new(), "an indexer's link may be on the home network");
+    for route in ["files", "get", "play"] {
+        let (status, body) = post(&h, &format!("/api/{route}"), json!({ "ref": pasted })).await;
+        assert_eq!(status, 200, "{route}: {body}");
+    }
+    assert_eq!(h.search.public_fetched(), [pasted; 3]);
+    let target = Target::TorrentUrl(pasted.into());
+    assert!(matches!(h.ask(Request::Files { target, timeout_ms: 1_000 }).await, Response::Files { .. }));
+    assert_eq!(h.search.public_fetched(), [pasted; 3], "this user's torrential may open a local link");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_download_from_the_web_app_is_a_play_of_only_the_videos_and_their_subtitles() {
     let h = Harness::new();
     let files = [("film.mkv", GIB), ("film.srt", MIB), ("film.nfo", MIB), ("setup.exe", MIB), ("cover.jpg", MIB)];

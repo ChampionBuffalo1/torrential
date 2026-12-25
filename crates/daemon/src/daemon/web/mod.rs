@@ -518,7 +518,7 @@ fn file_of(request: &Request) -> Result<(TorrentId, u32), Error> {
 }
 
 /// What a page may name: a download or search result ID, an infohash, a magnet link, or the URL of
-/// a .torrent file. Never a file on this machine.
+/// a .torrent file on the public internet. Never a file on this machine.
 fn target(reference: &str) -> Result<Target, Error> {
     match Target::parse(reference, std::path::Path::new("/"))? {
         Target::TorrentFile(_) => {
@@ -529,6 +529,7 @@ fn target(reference: &str) -> Result<Target, Error> {
             Err(Error::new(ErrorCode::InvalidRef, format!("{video} is a film or a series, not a torrent"))
                 .with_hint("play a film or a series with POST /api/title/play"))
         }
+        Target::TorrentUrl(url) => Ok(Target::PublicTorrentUrl(url)),
         target => Ok(target),
     }
 }
@@ -719,7 +720,7 @@ mod tests {
         assert_eq!(target(&path).unwrap_err().code, ErrorCode::InvalidRef);
         assert_eq!(target("9b5212").unwrap(), Target::Prefix("9b5212".into()));
         assert!(matches!(target("magnet:?xt=urn:btih:9b5212").unwrap(), Target::Magnet(_)));
-        assert!(matches!(target("https://example.org/a.torrent").unwrap(), Target::TorrentUrl(_)));
+        assert!(matches!(target("https://example.org/a.torrent").unwrap(), Target::PublicTorrentUrl(_)));
         assert_eq!(target("film").unwrap_err().code, ErrorCode::InvalidRef);
         let title = target("tt0063350").unwrap_err();
         assert_eq!(
