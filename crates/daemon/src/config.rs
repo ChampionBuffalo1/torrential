@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -47,6 +47,10 @@ pub struct Config {
     pub torrent_interface: Option<InterfaceName>,
     /// The port torrents listen on, such as one a VPN forwards. `None` picks one automatically.
     pub torrent_port: Option<NonZeroU16>,
+    /// Seeding and its limits. `None` leaves upload off.
+    pub seeding: Option<Seeding>,
+    /// `seeding` has keys but not `enabled: true`.
+    pub seeding_off: bool,
     /// How long a play waits for a source's file list. `None` waits the default.
     pub file_list_wait: Option<Duration>,
     /// How long a play waits for the first bytes of a source's video once its download starts.
@@ -70,6 +74,25 @@ pub struct Config {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct MetricsConfig {
     pub listen: Option<SocketAddr>,
+}
+
+/// What seeding does once enabled, with its limits.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Seeding {
+    pub ratio: Option<f64>,
+    pub time: Option<Duration>,
+    /// Bytes per second for all torrents together. `None` is no limit.
+    pub upload_limit: Option<NonZeroU32>,
+}
+
+const DEFAULT_UPLOAD_LIMIT: u32 = 500_000;
+const LEAST_UPLOAD_LIMIT: u32 = 50_000;
+const LOW_UPLOAD_LIMIT: u32 = 150_000;
+
+impl Seeding {
+    pub fn upload_is_low(&self) -> bool {
+        self.upload_limit.is_some_and(|limit| limit.get() < LOW_UPLOAD_LIMIT)
+    }
 }
 
 pub const METRICS_PORT: u16 = 47920;
@@ -286,6 +309,7 @@ struct File {
     telemetry: TelemetryFile,
     turnstile: TurnstileFile,
     cast: CastFile,
+    seeding: SeedingFile,
     metrics: MetricsFile,
     prowlarr: ProwlarrFile,
 }
@@ -343,6 +367,74 @@ struct TurnstileFile {
 #[serde(default, deny_unknown_fields)]
 struct CastFile {
     enabled: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct SeedingFile {
+    enabled: Option<bool>,
+    ratio: Option<Spanned<f64>>,
+    time: Option<Spanned<String>>,
+    upload_limit: Option<Spanned<String>>,
+}
+
+impl SeedingFile {
+    fn read(self) -> Result<(Option<Seeding>, bool), Problem> {
+        let present =
+            self.enabled.is_some() || self.ratio.is_some() || self.time.is_some() || self.upload_limit.is_some();
+        let ratio = self
+            .ratio
+            .map(|Spanned { value, referenced, .. }| {
+                (value.is_finite() && value > 0.0)
+                    .then_some(value)
+                    .ok_or_else(|| (Some(referenced.line()), format!("seeding.ratio {value} is not a number above 0")))
+            })
+            .transpose()?;
+        let time = self
+            .time
+            .map(|Spanned { value, referenced, .. }| {
+                units::parse_duration(&value)
+                    .filter(|time| !time.is_zero())
+                    .ok_or_else(|| (Some(referenced.line()), format!("seeding.time {value} is not a time such as 90m")))
+            })
+            .transpose()?;
+        let upload_limit = self
+            .upload_limit
+            .map(|Spanned { value, referenced, .. }| {
+                if value.trim() == "none" {
+                    return Ok(None);
+                }
+                let line = Some(referenced.line());
+                let not_a_speed = || {
+                    (
+                        line,
+                        format!(
+                            "seeding.upload_limit {value} is not a speed; use a form like 500KB/s or 4Mbps, or none"
+                        ),
+                    )
+                };
+                let rate = units::parse_rate(&value).ok_or_else(not_a_speed)?;
+                if rate < u64::from(LEAST_UPLOAD_LIMIT) {
+                    return Err((
+                        line,
+                        format!("seeding.upload_limit {value} is too low to keep downloads fast; use 50KB/s or more"),
+                    ));
+                }
+                let limit = u32::try_from(rate).ok().and_then(NonZeroU32::new).ok_or_else(not_a_speed)?;
+                Ok(Some(limit))
+            })
+            .transpose()?;
+        let enabled = self.enabled.unwrap_or(false);
+        let seeding = enabled.then(|| Seeding {
+            ratio,
+            time,
+            upload_limit: match upload_limit {
+                Some(limit) => limit,
+                None => NonZeroU32::new(DEFAULT_UPLOAD_LIMIT),
+            },
+        });
+        Ok((seeding, present && !enabled))
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -1182,6 +1274,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         }
     };
     let prowlarr = file.prowlarr.key(env)?;
+    let (seeding, seeding_off) = file.seeding.read()?;
     let telemetry = Telemetry {
         watch_time: file.telemetry.watch_time.unwrap_or(true),
         keep,
@@ -1225,6 +1318,8 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         exposure,
         torrent_interface: torrent_interface.transpose()?,
         torrent_port,
+        seeding,
+        seeding_off,
         file_list_wait,
         first_bytes_wait,
         play_wait,
@@ -1799,6 +1894,75 @@ sources:
         let error = load("sources: {}\nsegments: tvdb\n").unwrap_err();
         assert!(error.message.starts_with("$TORRENTIAL_HOME/config/config.yaml line 2: "), "{}", error.message);
         assert!(error.message.contains("unknown variant `tvdb`"), "{}", error.message);
+    }
+
+    #[test]
+    fn seeding_reads_ratio_time_and_the_upload_limit() {
+        let seeding = |text: &str| parse(text, &env()).unwrap().seeding.unwrap();
+        let both = seeding("seeding:\n  enabled: true\n  ratio: 2\n  time: 90m\n");
+        assert_eq!(
+            both,
+            Seeding {
+                ratio: Some(2.0),
+                time: Some(Duration::from_secs(90 * 60)),
+                upload_limit: NonZeroU32::new(500_000),
+            }
+        );
+        assert!(!both.upload_is_low());
+        assert_eq!(seeding("seeding:\n  enabled: true\n  ratio: 0.5\n").ratio, Some(0.5));
+        assert_eq!(seeding("seeding:\n  enabled: true\n  time: 90\n").time, Some(Duration::from_secs(90)));
+        assert_eq!(seeding("seeding:\n  enabled: true\n  upload_limit: none\n").upload_limit, None);
+        let low = seeding("seeding:\n  enabled: true\n  upload_limit: 50KB/s\n");
+        assert_eq!(low.upload_limit, NonZeroU32::new(50_000));
+        assert!(low.upload_is_low());
+        assert_eq!(
+            seeding("seeding:\n  enabled: true\n  upload_limit: 4Mbps\n").upload_limit,
+            NonZeroU32::new(500_000)
+        );
+    }
+
+    #[test]
+    fn seeding_without_enabled_stays_off_but_its_limits_are_checked() {
+        let off = parse("seeding:\n  ratio: 2\n  upload_limit: 50KB/s\n", &env()).unwrap();
+        assert_eq!((off.seeding, off.seeding_off), (None, true));
+        let disabled = parse("seeding:\n  enabled: false\n", &env()).unwrap();
+        assert_eq!((disabled.seeding, disabled.seeding_off), (None, true));
+        assert!(!parse("", &env()).unwrap().seeding_off);
+        assert!(!parse("seeding: {}\n", &env()).unwrap().seeding_off);
+        assert_eq!(
+            parse("seeding:\n  enabled: false\n  upload_limit: 49KB/s\n", &env()).unwrap_err(),
+            (Some(3), "seeding.upload_limit 49KB/s is too low to keep downloads fast; use 50KB/s or more".into())
+        );
+        assert_eq!(
+            parse("seeding:\n  enabled: false\n  ratio: 0\n", &env()).unwrap_err(),
+            (Some(3), "seeding.ratio 0 is not a number above 0".into())
+        );
+    }
+
+    #[test]
+    fn bad_seeding_values_name_the_line() {
+        let cases = [
+            ("updates: auto\nseeding:\n  ratio: 0\n", "seeding.ratio 0 is not a number above 0"),
+            ("updates: auto\nseeding:\n  ratio: -1\n", "seeding.ratio -1 is not a number above 0"),
+            ("updates: auto\nseeding:\n  time: 0s\n", "seeding.time 0s is not a time such as 90m"),
+            (
+                "updates: auto\nseeding:\n  upload_limit: 3GB/s\n",
+                "seeding.upload_limit 3GB/s is not a speed; use a form like 500KB/s or 4Mbps, or none",
+            ),
+            (
+                "updates: auto\nseeding:\n  upload_limit: 500\n",
+                "seeding.upload_limit 500 is not a speed; use a form like 500KB/s or 4Mbps, or none",
+            ),
+        ];
+        for (text, message) in cases {
+            assert_eq!(parse(text, &env()).unwrap_err(), (Some(3), message.to_string()), "{text}");
+        }
+        let error = load("seeding:\n  speed: 1\n").unwrap_err();
+        assert_eq!(
+            error.message,
+            "$TORRENTIAL_HOME/config/config.yaml line 2: unknown field `speed`, expected one of enabled, ratio, \
+             time, upload_limit"
+        );
     }
 
     #[test]

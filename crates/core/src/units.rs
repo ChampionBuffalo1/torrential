@@ -23,6 +23,40 @@ pub fn parse_size(input: &str) -> Option<u64> {
     (bytes.is_finite() && bytes >= 0.0 && bytes <= u64::MAX as f64).then(|| bytes.round() as u64)
 }
 
+/// Parses `500KB/s`, `1.5 MiB/s`, `4Mbps` or `4Mb/s` into bytes per second. `B` is bytes and `b` is bits.
+/// Speeds that do not fit libtorrent's 32-bit upload limit are refused.
+pub fn parse_rate(input: &str) -> Option<u64> {
+    let s = input.trim();
+    let split = s.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(s.len());
+    let (number, rest) = s.split_at(split);
+    let number: f64 = number.parse().ok()?;
+    if !number.is_finite() || number < 0.0 {
+        return None;
+    }
+    let rest = rest.trim();
+    let unit = rest.strip_suffix("/s").or_else(|| rest.strip_suffix("ps"))?.trim();
+    let bits = match unit.as_bytes().last()? {
+        b'B' => false,
+        b'b' => true,
+        _ => return None,
+    };
+    let prefix = unit[..unit.len() - 1].to_ascii_lowercase();
+    let scale: f64 = match prefix.as_str() {
+        "" => 1.0,
+        "k" => 1e3,
+        "m" => 1e6,
+        "g" => 1e9,
+        "t" => 1e12,
+        "ki" => 1024.0,
+        "mi" => 1024.0 * 1024.0,
+        "gi" => 1024.0 * 1024.0 * 1024.0,
+        "ti" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    let bytes = number * scale / if bits { 8.0 } else { 1.0 };
+    (bytes.is_finite() && bytes >= 0.0 && bytes <= i32::MAX as f64).then(|| bytes.round() as u64)
+}
+
 /// Formats bytes with IEC units and one decimal: `1.5 GiB`, `568.8 MiB`, `912 B`.
 /// A size in at most three figures, in binary units: `512 B`, `1.5 GiB`, `100 MiB`.
 pub fn format_size(bytes: u64) -> String {
@@ -221,6 +255,23 @@ mod tests {
         assert_eq!(parse_size("700mb"), Some(700_000_000));
         assert_eq!(parse_size("4096"), Some(4096));
         assert_eq!(parse_size("12 parsecs"), None);
+    }
+
+    #[test]
+    fn parses_rates_and_refuses_ambiguous_ones() {
+        assert_eq!(parse_rate("500KB/s"), Some(500_000));
+        assert_eq!(parse_rate("500KiB/s"), Some(512_000));
+        assert_eq!(parse_rate("4Mbps"), Some(500_000));
+        assert_eq!(parse_rate("4Mb/s"), Some(500_000));
+        assert_eq!(parse_rate("1.5MB/s"), Some(1_500_000));
+        assert_eq!(parse_rate("500kb/s"), Some(62_500));
+        assert_eq!(parse_rate("1.5 MiB/s"), Some(1_572_864));
+        assert_eq!(parse_rate("500Kib/s"), Some(64_000));
+        assert_eq!(parse_rate("1B/s"), Some(1));
+        assert_eq!(parse_rate("8b/s"), Some(1));
+        for bad in ["500", "500KB", "fast", "-500KB/s", "0x10KB/s", "3GB/s", "infKB/s", ""] {
+            assert_eq!(parse_rate(bad), None, "{bad}");
+        }
     }
 
     #[test]
