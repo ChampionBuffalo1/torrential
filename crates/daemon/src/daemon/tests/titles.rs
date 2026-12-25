@@ -1540,7 +1540,7 @@ async fn a_held_pack_warms_the_next_episode_with_prefetch_off_and_plays_it_witho
 #[tokio::test(flavor = "multi_thread")]
 async fn a_source_that_sends_data_gets_longer_for_its_first_piece() {
     let film = torrent(0xc6, "Night.of.the.Living.Dead.1968.1080p.WEB.x264", &[("Night.1968.1080p.mp4", GIB)]);
-    let timing = Timing { file_list: TIMING.budget, first_bytes: Duration::from_secs(1), ..TIMING };
+    let timing = Timing { file_list: TIMING.budget, first_bytes: Duration::from_secs(2), ..TIMING };
     let search = fake::Search::scripted(
         vec![listed(&film, "knaben", Some(40))],
         vec![fake::Source::answers("knaben", 0)],
@@ -1548,8 +1548,8 @@ async fn a_source_that_sends_data_gets_longer_for_its_first_piece() {
     );
     let h = Harness::with_outside(search, Outside { timing, ..Outside::default() });
     h.swarm.publish(film.clone());
-    // A piece is 1 MiB, so the first takes a second and a third.
-    h.swarm.set_rate(MIB * 3 / 4);
+    // A piece is 1 MiB, so the first takes 2.4 of the 3 seconds a source that sends data gets.
+    h.swarm.set_rate(MIB * 5 / 12);
     assert_eq!(h.play_title("tt0063350", None, None).await.last().unwrap(), "playing tt0063350 c6c6c6 file 0 at null");
 }
 
@@ -1599,6 +1599,50 @@ async fn the_source_picked_for_one_episode_plays_the_next_ones() {
     }
     let steps = h.play_title("tt9999901:1:2", None, None).await;
     assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 b6b6b6 file 1 at null", "both packs are here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_episode_does_not_wait_on_the_pack_that_stalled() {
+    let pack = |n: u8, group: &str| {
+        let name = format!("Harbor.Lights.S01.1080p.WEB.x264-{group}");
+        let file = |e: u32| format!("Harbor.Lights.S01E0{e}.1080p.WEB.x264-{group}.mp4");
+        torrent(n, &name, &[(&file(1), 128 * MIB), (&file(2), 128 * MIB)])
+    };
+    let (stalled, other) = (pack(0xb9, "ONE"), pack(0xba, "TWO"));
+    let catalog = vec![listed(&stalled, "knaben", Some(40)), listed(&other, "knaben", Some(30))];
+    let h = Harness::with_outside(
+        fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
+        Outside { timing: PATIENT, ..Outside::default() },
+    );
+    h.swarm.publish(stalled.clone());
+    h.swarm.publish(other.clone());
+    h.swarm.set_rate(100 * GIB);
+    let steps = h.play_title("tt9999901:1:1", Some(&stalled), None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:1 b9b9b9 file 0 at null");
+    let steps = h.play_title("tt9999901:1:1", None, Some(stalled.info_hash.id())).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:1 bababa file 0 at null");
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    let trying: Vec<&String> = steps.iter().filter(|step| step.starts_with("trying")).collect();
+    assert_eq!(trying, [&format!("trying 1 of 1 {}", other.name)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_pack_does_not_play_an_episode_for_the_pieces_it_had_of_it() {
+    let files = [("Harbor.Lights.S01E01.mp4", 100 * MIB + 1000), ("Harbor.Lights.S01E02.mp4", 100 * MIB)];
+    let pack = torrent(0xbb, "Harbor.Lights.S01.1080p.WEB.x264", &files);
+    let search = fake::Search::scripted(
+        vec![listed(&pack, "knaben", Some(40))],
+        vec![fake::Source::answers("knaben", 0)],
+        BTreeMap::new(),
+    );
+    let h = Harness::with_search(search);
+    h.swarm.publish(pack.clone());
+    h.swarm.set_rate(100 * GIB);
+    h.play_title("tt9999901:1:1", Some(&pack), None).await;
+    h.until("the first episode is here", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
+    h.swarm.set_rate(0);
+    let steps = h.play_title("tt9999901:1:2", Some(&pack), None).await;
+    assert!(steps.last().unwrap().starts_with("failed"), "{steps:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

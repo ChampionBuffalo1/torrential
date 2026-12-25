@@ -19,6 +19,30 @@ export type Session<P, S extends { play: PlayInfo }> =
 /** How a start ended: what started, or why nothing did. */
 export type Begun<P, S> = { started: S; progress: P } | { error: ApiError; progress: P };
 
+/** How long a source that started gets to send enough to read what is in the file. */
+const READ_WITHIN_MS = 30_000;
+/** Sources replaced for that in a row. The one after them gets as long as it needs. */
+const REPLACED_MOST = 2;
+
+/** `readMedia`, or null once it takes too long. The time it takes to fetch ffmpeg does not count. */
+function readSoon(
+  { id, video }: PlayInfo,
+  signal: AbortSignal,
+  onFetch: (fetching: Fetching) => void,
+  languages: string[],
+): Promise<MediaInfo | null> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(null), READ_WITHIN_MS);
+    const fetching = (progress: Fetching) => {
+      clearTimeout(timer);
+      onFetch(progress);
+    };
+    readMedia(id, video.index, signal, fetching, languages)
+      .then(resolve, reject)
+      .finally(() => clearTimeout(timer));
+  });
+}
+
 /**
  * Starts a video with `begin`, which says its progress as it goes, then reads the video that started. Starts again when
  * `deps` change.
@@ -29,6 +53,8 @@ export function useVideoSession<P, S extends { play: PlayInfo }>(
   deps: DependencyList,
   /** The languages to hear what started in, best first. */
   languages: (started: S) => string[] = () => [],
+  /** Starts another source than `started`, which sends too little to read. */
+  instead?: (started: S, signal: AbortSignal, report: (progress: P) => void) => Promise<Begun<P, S>>,
 ): Session<P, S> {
   const [session, setSession] = useState<Session<P, S>>({ stage: "starting", progress: first });
 
@@ -38,18 +64,30 @@ export function useVideoSession<P, S extends { play: PlayInfo }>(
     let started: S | null = null;
     setSession({ stage: "starting", progress });
     (async () => {
-      const begun = await begin(stop.signal, (now) => {
+      const report = (now: P) => {
         progress = now;
         setSession({ stage: "starting", progress: now });
-      });
-      progress = begun.progress;
-      if ("error" in begun) return setSession({ stage: "failed", progress, error: begun.error, started: null });
-      const ready = begun.started;
-      started = ready;
-      setSession({ stage: "reading", progress, started: ready, ffmpeg: null });
-      const fetching = (ffmpeg: Fetching) => setSession({ stage: "reading", progress, started: ready, ffmpeg });
-      const media = await readMedia(ready.play.id, ready.play.video.index, stop.signal, fetching, languages(ready));
-      setSession({ stage: "ready", progress, started: ready, media });
+      };
+      let begun = await begin(stop.signal, report);
+      for (let replaced = 0; ; replaced += 1) {
+        progress = begun.progress;
+        if ("error" in begun) return setSession({ stage: "failed", progress, error: begun.error, started: null });
+        const ready = begun.started;
+        started = ready;
+        setSession({ stage: "reading", progress, started: ready, ffmpeg: null });
+        const fetching = (ffmpeg: Fetching) => {
+          if (started === ready) setSession({ stage: "reading", progress, started: ready, ffmpeg });
+        };
+        const { play } = ready;
+        const media =
+          instead && replaced < REPLACED_MOST
+            ? await readSoon(play, stop.signal, fetching, languages(ready))
+            : await readMedia(play.id, play.video.index, stop.signal, fetching, languages(ready));
+        if (stop.signal.aborted) return;
+        if (media) return setSession({ stage: "ready", progress, started: ready, media });
+        started = null;
+        begun = await instead!(ready, stop.signal, report);
+      }
     })().catch((thrown) => {
       if (!stop.signal.aborted) setSession({ stage: "failed", progress, error: asApiError(thrown), started });
     });
