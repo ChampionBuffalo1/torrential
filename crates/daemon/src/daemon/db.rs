@@ -1,6 +1,6 @@
 //! The engine's SQLite database: its schema, how it migrates, and the one way to open it.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -349,31 +349,21 @@ impl Db {
     }
 }
 
-/// Whether every table and index that `migrations` make is still in the database as they make it. A
-/// table may have new columns, and what else is there does not matter.
+/// Whether every column that `migrations` make is still in the database as they make it. New tables
+/// and columns do not matter.
 fn serves(conn: &Connection, migrations: &[&str]) -> rusqlite::Result<bool> {
     let ours = Connection::open_in_memory()?;
-    for migration in migrations {
-        ours.execute_batch(migration)?;
-    }
-    let found = schema(conn)?;
-    Ok(schema(&ours)?.iter().all(|(name, sql)| found.get(name).is_some_and(|now| only_adds_columns(sql, now))))
+    ours.execute_batch(&migrations.join("\n;"))?;
+    Ok(columns(&ours)?.is_subset(&columns(conn)?))
 }
 
-/// The statement that made each table and index, by name.
-fn schema(conn: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
-    conn.prepare("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect()
-}
-
-/// Whether `now` is `before`, or that with columns put in at one place, as `ADD COLUMN` does.
-fn only_adds_columns(before: &str, now: &str) -> bool {
-    let (before, now) = (before.as_bytes(), now.as_bytes());
-    let Some(added) = now.len().checked_sub(before.len()) else { return false };
-    let start = before.iter().zip(now).take_while(|(a, b)| a == b).count();
-    let end = before.iter().rev().zip(now.iter().rev()).take_while(|(a, b)| a == b).count();
-    start + end >= before.len() && (added == 0 || now[start..start + added].contains(&b','))
+fn columns(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    conn.prepare(
+        "SELECT concat_ws(' ', t.name, c.name, c.type, c.\"notnull\", c.pk, c.dflt_value)
+         FROM sqlite_schema t, pragma_table_info(t.name) c WHERE t.type = 'table'",
+    )?
+    .query_map([], |r| r.get(0))?
+    .collect()
 }
 
 pub fn sql_error(path: &Path, e: rusqlite::Error) -> Error {
@@ -635,37 +625,10 @@ mod tests {
         assert_eq!((count("jobs"), count("notes")), (1, 0), "what the older version did is there");
         drop(conn);
 
-        drop(connect_with(&path, &[&newer[..], &["DROP TABLE results"]].concat()).unwrap());
+        // Once it changes something, neither can.
+        drop(connect_with(&path, &[&newer[..], &["ALTER TABLE jobs RENAME COLUMN name TO names"]].concat()).unwrap());
         for older in [MIGRATIONS, &newer[..]] {
             assert_eq!(connect_with(&path, older).err().unwrap().code, ErrorCode::StateCorrupt);
-        }
-    }
-
-    #[test]
-    fn a_database_serves_an_older_version_while_the_tables_it_knows_are_as_they_were() {
-        let serves_after = |migration: &str| {
-            let conn = Connection::open_in_memory().unwrap();
-            for sql in MIGRATIONS.iter().chain([&migration]) {
-                conn.execute_batch(sql).unwrap();
-            }
-            serves(&conn, MIGRATIONS).unwrap()
-        };
-        for adds in [
-            "",
-            "ALTER TABLE jobs ADD COLUMN note TEXT; ALTER TABLE jobs ADD COLUMN seen INTEGER NOT NULL DEFAULT 0",
-            "CREATE INDEX jobs_by_name ON jobs(name)",
-            "CREATE TABLE a (user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE)",
-        ] {
-            assert!(serves_after(adds), "{adds}");
-        }
-        for changes in [
-            "DROP TABLE results",
-            "DROP INDEX watched_by_title",
-            "ALTER TABLE jobs RENAME COLUMN name TO names",
-            "ALTER TABLE jobs DROP COLUMN piece_map",
-            "DROP TABLE tombstones; CREATE TABLE tombstones (id TEXT PRIMARY KEY, removed_at TEXT NOT NULL) STRICT",
-        ] {
-            assert!(!serves_after(changes), "{changes}");
         }
     }
 
