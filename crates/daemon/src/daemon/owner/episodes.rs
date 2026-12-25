@@ -76,7 +76,7 @@ impl Owner {
         if videos.len() < 2 {
             return Vec::new();
         }
-        let finished = self.shelf.finished(&linked.link.title).unwrap_or_else(|error| {
+        let finished = self.shelf.finished(&linked.link.title, torrential_core::time::now()).unwrap_or_else(|error| {
             log(&format!("cannot tell which episodes of {} were watched: {}", self.named(id), error.message));
             Default::default()
         });
