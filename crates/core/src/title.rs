@@ -546,11 +546,12 @@ impl Wanted {
         }
     }
 
-    /// How many words `release` has beyond this title's own. Numbers and codes such as `5.1`
-    /// and `60FPS` are not words, nor are the tags a title ends at or `Quality` reads, the words
-    /// of a season or an episode, the codes of the countries the title is from, or the group
-    /// after a final dash. A plain release has none. An alternate version names itself, as
-    /// `Night Of The Living Dead (1968) Synthwave Horror Cut` does in three words.
+    /// How many words of `release` say it is another version, or something other than this title.
+    /// Before the first tag that is any word but the title's own, a language, a streaming service,
+    /// an edition, a country, or a word of a season, so `Night Of The Living Dead (1968) Synthwave
+    /// Horror Cut` has two. After it, and anywhere in an episode's name, only [`VERSIONS`] count,
+    /// since the rest name the service, the sound and the uploader. Numbers and codes such as `5.1`
+    /// and `60FPS` never count.
     pub fn other_words(&self, release: &str) -> usize {
         const SPANS: [&str; 5] = ["season", "seasons", "episode", "complete", "series"];
         // Tags that `TAGS` leaves out because titles use them, as Charlotte's Web does. The
@@ -587,20 +588,24 @@ impl Wanted {
                 || LOOSE_TAGS.contains(&word.as_str())
                 || tag(*i, word))
         };
-        // Past its first tag, a name tells its streaming service, sound and uploader. A `4k` may
-        // stand anywhere in the name of a fan's version.
+        // A `4k` may stand anywhere in the name of a fan's version, so it ends nothing.
         let tagged = |word: &String| is_tag(word) && word != "4k" && !own.contains(&word.as_str());
         let end = words.iter().position(tagged).unwrap_or(words.len());
         let named = |(i, word): &(usize, &String)| {
             VERSIONS.contains(&word.as_str())
-                || *i < end && self.episode.is_none() && !EDITIONS.contains(&word.as_str())
+                || *i < end
+                    && self.episode.is_none()
+                    && !EDITIONS.contains(&word.as_str())
+                    && !SERVICES.contains(&word.as_str())
+                    && !AUDIO.contains(&word.as_str())
+                    && !Language::is_marked_by(word)
         };
         words.iter().enumerate().filter(other).filter(named).count()
     }
 }
 
 /// Words of a version that is not the title itself, or of something about it.
-const VERSIONS: [&str; 10] = [
+const VERSIONS: [&str; 12] = [
     "bonus",
     "commentary",
     "featurette",
@@ -609,16 +614,21 @@ const VERSIONS: [&str; 10] = [
     "fanedit",
     "colorized",
     "colorised",
+    "colourized",
+    "colourised",
     "trailer",
     "synthwave",
 ];
 
 /// Words of an edition that plays as the title does.
-const EDITIONS: [&str; 14] = [
+const EDITIONS: [&str; 16] = [
     "remastered",
     "proper",
-    "repack",
     "criterion",
+    "collection",
+    "edition",
+    "cut",
+    "directors",
     "imax",
     "internal",
     "limited",
@@ -628,8 +638,13 @@ const EDITIONS: [&str; 14] = [
     "extended",
     "theatrical",
     "anniversary",
-    "bluray",
 ];
+
+/// Streaming services, as a name says where its video is from.
+const SERVICES: [&str; 9] = ["amzn", "nf", "dsnp", "hulu", "atvp", "hmax", "max", "pcok", "pmtp"];
+
+/// Words about the sound, beside the languages a name marks.
+const AUDIO: [&str; 4] = ["multi", "dual", "audio", "dubbed"];
 
 /// An optional duration as whole seconds.
 mod seconds {
@@ -1534,12 +1549,15 @@ mod tests {
             ("Night of the Living Dead (1968) 1080p BRRip x264 -YTS", 0),
             ("Night of the Living Dead 1968 1080p MAX WEB-DL DDP2 0 H 264-GPRS", 0),
             ("Night of the Living Dead (1968) 4K UHD Blu-ray Remux", 0),
-            ("Night Of The Living Dead ( 1968) English FULL HD", 1),
+            ("Night Of The Living Dead ( 1968) English FULL HD", 0),
             ("Night Of The Living Dead (1968) Colorized", 1),
             ("Night of the Living Dead (1968) [colorised, 4k, 60FPS]", 1),
             ("Night Of The Living Dead 1968 Svengoolie", 1),
-            ("Night Of The Living Dead (1968) Synthwave Horror Cut", 3),
-            ("Night Of The Living Dead ( 1968) Doblada Al Español FULL HD", 3),
+            ("Night Of The Living Dead (1968) Synthwave Horror Cut", 2),
+            ("Night Of The Living Dead ( 1968) Doblada Al Español FULL HD", 1),
+            ("Night of the Living Dead (1968) MULTi Dual Audio Hindi 1080p BluRay", 0),
+            ("Night of the Living Dead 1968 Director's Cut Criterion Collection 1080p BluRay", 0),
+            ("Night of the Living Dead 1968 4K AMZN WEB-DL", 0),
             ("Night of the Living Dead (1968) Super 8 Transfer Lukassen Transfer", 4),
         ];
         let counted = cases.map(|(release, _)| (release, night.other_words(release)));

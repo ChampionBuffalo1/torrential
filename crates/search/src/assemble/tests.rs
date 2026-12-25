@@ -1621,6 +1621,16 @@ fn an_episode_ranks_before_its_season_pack() {
             ("Breaking.Bad.The.Complete.Series.720p.BluRay", "complete".to_string()),
         ]
     );
+
+    let scarce = [fresh(
+        &knaben(),
+        vec![
+            video(0x70, "Breaking.Bad.S03.1080p.BluRay.x264-ROVERS", Some(300), 19_500_000_000),
+            video(0x71, "Breaking.Bad.S03E05.1080p.WEB-DL.DD5.1.H.264", Some(3), 1_600_000_000),
+        ],
+    )];
+    let first = search(&for_title(&wanted, Profile::default()), &scarce).releases[0].name.clone();
+    assert_eq!(first, "Breaking.Bad.S03.1080p.BluRay.x264-ROVERS", "a healthy pack beats a scarce episode");
 }
 
 #[test]
@@ -1784,7 +1794,7 @@ fn a_listing_without_a_hash_ranks_as_unknown_once_swarms_are_counted() {
 
     let checks = Checks::off();
     checks.taken(TorrentId::from_bytes([0x37; 20]), Live::Trackers { seeders: 12, leechers: 3 });
-    assert_eq!(ranked(&checks), [(Some(12), Some(Swarm::Fair)), (Some(448), Some(Swarm::Unknown))]);
+    assert_eq!(ranked(&checks), [(Some(12), Some(Swarm::Weak)), (Some(448), Some(Swarm::Unknown))]);
 
     let offline = Checks::off();
     offline.taken(TorrentId::from_bytes([0x37; 20]), Live::Unreachable);
@@ -2338,4 +2348,34 @@ fn seeders_enough_for_the_bitrate_come_before_resolution_and_a_streaming_service
     let small = "Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP";
     assert_eq!(first(vec![video(1, scarce, Some(15), 12 * GB), video(2, healthy, Some(300), 3 * GB)]), healthy);
     assert_eq!(first(vec![video(1, small, Some(45), 3 * GB), video(2, healthy, Some(300), 3 * GB)]), healthy);
+}
+
+#[test]
+fn a_merged_count_is_the_middle_one_and_a_stale_zero_does_not_drop_a_live_release() {
+    let merged = |counts: &[u32]| {
+        let rows = counts.iter().enumerate().map(|(i, seeders)| {
+            let mut row = video(1, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP", Some(*seeders), 3 * GB);
+            row.origin = Some(format!("site {i}"));
+            row
+        });
+        let result = search(
+            &for_title(&night(Namesakes::Leading, 1968), Profile::default()),
+            &[fresh(&knaben(), rows.collect())],
+        );
+        result.releases.first().and_then(|release| release.seeders)
+    };
+    assert_eq!(merged(&[1, 5000, 50]), Some(50));
+    assert_eq!(merged(&[0, 500]), Some(500));
+    assert_eq!(merged(&[0, 0]), None);
+}
+
+#[test]
+fn a_swarm_too_small_for_its_bitrate_is_not_a_strong_one() {
+    let rows = vec![
+        video(1, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP", Some(30), 3 * GB),
+        video(2, "Night.of.the.Living.Dead.1968.2160p.BluRay.x265-GRP", Some(30), 24 * GB),
+    ];
+    let result = search(&for_title(&night(Namesakes::Leading, 1968), Profile::default()), &[fresh(&knaben(), rows)]);
+    let swarms: Vec<_> = result.releases.iter().map(|release| release.swarm).collect();
+    assert_eq!(swarms, [Some(Swarm::Strong), Some(Swarm::Weak)]);
 }

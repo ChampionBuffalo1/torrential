@@ -150,6 +150,11 @@ impl Language {
             .and_then(|known| Language::from_locale(known.code))
     }
 
+    /// Whether `word`, in lower case, marks a language in a release's name.
+    pub(crate) fn is_marked_by(word: &str) -> bool {
+        marked(word, true).is_some()
+    }
+
     pub fn is_english(&self) -> bool {
         self.code() == "en"
     }

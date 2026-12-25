@@ -48,6 +48,8 @@ const FAIR_SHARE: f64 = 2.0;
 const PLENTY: f64 = 64.0;
 /// Below this many seeders most sources did not start when played.
 const FEWEST_FAIR: f64 = 20.0;
+/// The most halvings a weak swarm counts as short of a fair one.
+const MOST_SHORT: u8 = 5;
 /// How many releases remember the saturation bucket they last ranked in.
 const MOST_REMEMBERED: usize = 4096;
 
@@ -56,8 +58,32 @@ const MOST_REMEMBERED: usize = 4096;
 pub(crate) enum Saturation {
     Comfortable,
     Fair,
-    Weak,
+    /// Short of fair by this many halvings, from 1 to [`MOST_SHORT`].
+    Weak(u8),
     Unknown,
+}
+
+impl Saturation {
+    /// The fewest seeders that rank a stream of `mbps` in this bucket.
+    fn least(self, mbps: Option<f64>) -> f64 {
+        let comfortable = comfortable(mbps);
+        match self {
+            Saturation::Comfortable => comfortable,
+            Saturation::Fair => fair(comfortable),
+            Saturation::Weak(short) => fair(comfortable) / f64::from(1u32 << short),
+            Saturation::Unknown => 0.0,
+        }
+    }
+
+    /// The bucket one edge up.
+    fn better(self) -> Saturation {
+        match self {
+            Saturation::Comfortable | Saturation::Fair => Saturation::Comfortable,
+            Saturation::Weak(0 | 1) => Saturation::Fair,
+            Saturation::Weak(short) => Saturation::Weak(short - 1),
+            Saturation::Unknown => Saturation::Weak(MOST_SHORT),
+        }
+    }
 }
 
 /// The saturation bucket each release last ranked in, for hysteresis at a bucket edge. Shared
@@ -119,15 +145,12 @@ fn hysteresis(raw: Saturation, seeders: Option<u32>, mbps: Option<f64>, previous
         return raw;
     }
     let count = f64::from(seeders);
-    let comfortable = comfortable(mbps);
-    let fair = fair(comfortable);
-    if raw < previous {
-        let edge = if previous == Saturation::Weak { fair } else { comfortable };
-        if count >= edge * (1.0 + SWARM_HYSTERESIS) { raw } else { previous }
+    let moves = if raw < previous {
+        count >= previous.better().least(mbps) * (1.0 + SWARM_HYSTERESIS)
     } else {
-        let edge = if previous == Saturation::Comfortable { comfortable } else { fair };
-        if count < edge * (1.0 - SWARM_HYSTERESIS) { raw } else { previous }
-    }
+        count < previous.least(mbps) * (1.0 - SWARM_HYSTERESIS)
+    };
+    if moves { raw } else { previous }
 }
 
 /// How comfortably `seeders` saturate a stream of `mbps`. The thresholds scale with the bitrate,
@@ -157,13 +180,14 @@ pub(crate) fn saturation(
             } else if count >= fair(comfortable) {
                 Saturation::Fair
             } else {
-                Saturation::Weak
+                let short = (fair(comfortable) / count).log2().ceil() as u8;
+                Saturation::Weak(short.clamp(1, MOST_SHORT))
             }
         }
     };
     let bucket = match tier {
         Swarm::Strong | Swarm::Fair => hysteresis(raw, seeders, mbps, previous),
-        Swarm::Weak => hysteresis(raw, seeders, mbps, previous).max(Saturation::Weak),
+        Swarm::Weak => hysteresis(raw, seeders, mbps, previous).max(Saturation::Weak(1)),
         Swarm::Unknown => Saturation::Unknown,
     };
     if unverified { bucket.max(Saturation::Fair) } else { bucket }
@@ -414,18 +438,6 @@ fn lean(quality: Quality, mbps: Option<f64>) -> bool {
     mbps.is_some_and(|mbps| worth(quality, mbps) < least)
 }
 
-/// How far a swarm falls short of a fair one, in halvings, so that when none is fair the seeders
-/// decide before the picture does.
-fn shortfall(saturation: Saturation, seeders: Option<u32>, mbps: Option<f64>) -> u8 {
-    match (saturation, seeders) {
-        (Saturation::Comfortable | Saturation::Fair, _) => 0,
-        (Saturation::Weak, Some(seeders @ 1..)) => {
-            (fair(comfortable(mbps)) / f64::from(seeders)).log2().ceil().clamp(1.0, 5.0) as u8
-        }
-        _ => 6,
-    }
-}
-
 /// Seeders for each Mbit/s the release needs, in doublings up to plenty.
 fn supply(seeders: Option<u32>, mbps: Option<f64>) -> u32 {
     let supply = f64::from(seeders.unwrap_or(0)) / mbps.unwrap_or(DEFAULT_MBPS).max(1.0);
@@ -443,8 +455,9 @@ struct PlayRank {
     tier: u16,
     /// Ahead of the screen's resolution: a remux that fits the screen still does not stream.
     off_band: bool,
-    /// Ahead of whether it may be a dub, which matters less than whether it plays at all.
-    shortfall: u8,
+    /// How far short of fair its swarm is, ahead of whether it may be a dub, which matters less
+    /// than whether it plays at all.
+    shortfall: Saturation,
     doubt: u8,
     undated: bool,
     other_words: usize,
@@ -458,8 +471,8 @@ struct PlayRank {
     decoding: u8,
     old_container: bool,
     picture: (bool, u32, Reverse<u32>),
-    lean: bool,
     supply: Reverse<u32>,
+    lean: bool,
     richness: Reverse<u32>,
     span: u8,
     /// Most first inside a bucket. `Reverse` puts unknown after every count.
@@ -582,7 +595,7 @@ fn rank_cmp(
         c.title.as_ref().map(|t| (t, saturation(t))).map(|(t, saturation)| PlayRank {
             tier: tier(c, t, profile),
             off_band: t.mbps.is_some_and(|mbps| !band(c.quality.resolution).contains(&mbps)),
-            shortfall: shortfall(saturation, c.release.seeders, t.mbps),
+            shortfall: saturation.max(Saturation::Fair),
             doubt: t.audio.doubt,
             undated: t.undated,
             other_words: t.other_words,
@@ -593,10 +606,10 @@ fn rank_cmp(
             decoding,
             old_container: old_container(opened),
             picture: picture_fit(profile, opened),
+            supply: Reverse(if neutral { 0 } else { supply(c.release.seeders, t.mbps) }),
             lean: lean(c.quality, t.mbps),
             richness: Reverse(richness(c.quality, t.mbps)),
             span: breadth(c.release.span),
-            supply: Reverse(if neutral { 0 } else { supply(c.release.seeders, t.mbps) }),
             seeders: if neutral { Reverse(None) } else { Reverse(c.release.seeders) },
         })
     };
@@ -764,12 +777,15 @@ mod tests {
     fn comfortable_swarm_buckets_scale_with_bitrate_and_hold_their_edge() {
         use Saturation::{Comfortable, Fair, Weak};
         let of = |seeders, mbps, last| saturation(Some(seeders), Some(mbps), Swarm::Strong, false, last);
-        assert_eq!((of(80, 8.0, None), of(79, 8.0, None), of(39, 8.0, None)), (Comfortable, Fair, Weak));
-        assert_eq!((of(40, 1.0, None), of(20, 1.0, None), of(19, 1.0, None)), (Comfortable, Fair, Weak));
+        assert_eq!((of(80, 8.0, None), of(79, 8.0, None), of(39, 8.0, None)), (Comfortable, Fair, Weak(1)));
+        assert_eq!((of(40, 1.0, None), of(20, 1.0, None), of(19, 1.0, None)), (Comfortable, Fair, Weak(1)));
+        assert_eq!((of(10, 1.0, None), of(9, 1.0, None), of(1, 1.0, None)), (Weak(1), Weak(2), Weak(5)));
         assert_eq!((of(399, 40.0, None), of(400, 40.0, None)), (Fair, Comfortable));
 
         assert_eq!((of(84, 8.0, Some(Fair)), of(96, 8.0, Some(Fair))), (Fair, Comfortable));
         assert_eq!((of(70, 8.0, Some(Comfortable)), of(60, 8.0, Some(Comfortable))), (Comfortable, Fair));
+        assert_eq!((of(9, 1.0, Some(Weak(1))), of(7, 1.0, Some(Weak(1)))), (Weak(1), Weak(2)));
+        assert_eq!((of(10, 1.0, Some(Weak(2))), of(12, 1.0, Some(Weak(2)))), (Weak(2), Weak(1)));
         assert_eq!(saturation(Some(5000), Some(8.0), Swarm::Fair, true, None), Fair);
     }
 

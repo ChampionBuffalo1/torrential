@@ -303,7 +303,7 @@ pub(crate) struct TitleFit {
     pub(crate) undated: bool,
     /// Mbit/s per film or episode. `None` when the size or the runtime is unknown.
     pub(crate) mbps: Option<f64>,
-    /// Words in the name beyond the title, its year, and tags, as an alternate version has.
+    /// Words in the name that say it is another version, or something other than the title.
     pub(crate) other_words: usize,
 }
 
@@ -436,9 +436,13 @@ fn live(candidates: &mut [Candidate], checks: &Checks) -> bool {
 }
 
 /// The lower median of what the indexers count, since one alone often lists many times too many.
+/// A zero is often a stale listing, so it counts only when no indexer sees a seeder.
 fn agreed(group: &[Sighting<'_>]) -> Option<Peers> {
     let seeders = {
         let mut counts: Vec<u32> = seed_counts(group).iter().map(|count| count.seeders).collect();
+        if counts.iter().any(|count| *count > 0) {
+            counts.retain(|count| *count > 0);
+        }
         counts.sort_unstable();
         *counts.get(counts.len().checked_sub(1)? / 2)?
     };
@@ -715,6 +719,10 @@ fn set_saturation(c: &mut Candidate, buckets: &SaturationBuckets, remember: bool
         buckets.remember(c.release.id, saturation);
     }
     title.saturation = saturation;
+    // A swarm too small for this bitrate is weak, however many seeders that is.
+    if matches!(saturation, Saturation::Weak(_)) {
+        c.release.swarm = c.release.swarm.max(Some(Swarm::Weak));
+    }
 }
 
 /// US works published up to 1989 could lapse into the public domain for lack of a copyright notice, and newer ones do not.
