@@ -3248,6 +3248,39 @@ async fn a_source_switched_to_plays_next_time_too_and_the_one_left_stops_soon() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_source_switched_from_is_the_first_to_make_room_once_the_new_one_was_watched() {
+    let single = |n: u8, e: u32, group: &str| {
+        let name = format!("Harbor.Lights.S01E0{e}.1080p.WEB.x264-{group}");
+        torrent(n, &name, &[(&format!("{name}.mp4"), 128 * MIB)])
+    };
+    let all = [single(0xb7, 1, "ONE"), single(0xb8, 2, "ONE"), single(0xb9, 2, "TWO"), single(0xba, 3, "ONE")];
+    for (watched, gone) in [(true, 1), (false, 0)] {
+        let catalog = all.iter().map(|t| titles::listed(t, "knaben", Some(40))).collect();
+        let search = fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new());
+        let outside = Outside { plays_max: 450 * MIB, timing: titles::PATIENT, ..Outside::default() };
+        let h = Harness::with_outside(search, outside);
+        h.swarm.set_rate(100 * GIB);
+        all.iter().for_each(|t| h.swarm.publish(t.clone()));
+        let hex = |at: usize| all[at].info_hash.id().to_hex();
+        let done = |count: usize| {
+            move |jobs: &[torrential_core::Job]| jobs.iter().filter(|job| job.status.name() == "done").count() == count
+        };
+        play_on(&h, &On::Mac, json!({ "video": "tt9999901:1:1", "source": hex(0) })).await;
+        play_on(&h, &On::Mac, json!({ "video": "tt9999901:1:2", "source": hex(1) })).await;
+        play_on(&h, &On::Mac, json!({ "video": "tt9999901:1:2", "source": hex(2), "leaving": hex(1) })).await;
+        h.until("three are here, for there is room", done(3)).await;
+        if watched {
+            let place = json!({ "video": "tt9999901:1:2", "position": 600.0, "duration": 2640.0, "release": hex(2) });
+            assert_eq!(post(&h, "/api/watched", place).await.0, 200);
+        }
+        play_on(&h, &On::Mac, json!({ "video": "tt9999901:1:3", "source": hex(3) })).await;
+        h.until("one made room", |jobs| jobs.len() == 3).await;
+        let here: Vec<String> = h.status().await.iter().map(|job| job.id.to_hex()).collect();
+        assert!(!here.contains(&hex(gone)), "watched {watched}: {here:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_play_says_which_language_to_hear_the_chosen_one_before_the_films_own() {
     let hears = |preferences: Preferences| async move {
         let (h, _) = titles::night_with(Outside { preferences, ..Outside::default() });

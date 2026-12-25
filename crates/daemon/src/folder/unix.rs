@@ -81,6 +81,24 @@ impl Folder {
         Ok(File::from(rustix::fs::openat(&self.0, name, flags, Mode::from_raw_mode(0o600))?))
     }
 
+    /// Frees the disk under these bytes of the file `name`, which read as zeros after. Its size
+    /// stays. Only Linux can, on most file systems.
+    pub fn punch(&self, name: &OsStr, bytes: std::ops::Range<u64>) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::fs::FallocateFlags;
+            let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let file = rustix::fs::openat(&self.0, name, flags, Mode::empty())?;
+            let hole = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
+            Ok(rustix::fs::fallocate(&file, hole, bytes.start, bytes.end - bytes.start)?)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (name, bytes);
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     /// Removes the file or link `name`.
     pub fn remove_file(&self, name: &OsStr) -> io::Result<()> {
         Ok(rustix::fs::unlinkat(&self.0, name, AtFlags::empty())?)

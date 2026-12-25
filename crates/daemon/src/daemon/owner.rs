@@ -8,9 +8,10 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use torrential_core::metrics::{self, PlaysRefusalReason};
 use torrential_core::protocol::{Change, ChangeResult, GetOutcome, GetReply, MetadataSource};
 use torrential_core::time::now;
+use torrential_core::title::Span;
 use torrential_core::{
-    Error, ErrorCode, HexPrefix, InfoHash, Job, LocatorId, PieceMap, Release, Selection, Target, TitleCard, TitleId,
-    TitleLink, TorrentId,
+    Error, ErrorCode, HexPrefix, InfoHash, Job, LocatorId, PieceMap, Release, ReleaseId, Selection, Target, TitleCard,
+    TitleId, TitleLink, TorrentId, VideoRef,
 };
 
 use super::accounts::UserId;
@@ -19,7 +20,7 @@ use super::book::{self, Hidden, Home, Intent, JobEntry, JobRecord, Linked, Obser
 use super::engine_port::{Activity, AddSource, AddTorrent, EngineEvent, EngineHandle};
 use super::files;
 use super::magnet::{self, Magnet};
-use super::metainfo::{Metainfo, ParseTorrent};
+use super::metainfo::{Metainfo, ParseTorrent, TrimResume};
 use super::playing::Playing;
 use super::resolve::{self, Found, Scope, no_download};
 use super::search_port::{LocatorCache, SavedLink};
@@ -29,13 +30,14 @@ use crate::disk::{Disk, Space};
 use crate::log::{log, persist};
 use deleter::{Deleter, Disposal};
 use holds::{Before, Holds, OnDisk, PutBack};
-use plays::{Destination, Plays, Tending};
+use plays::{Destination, Leaving, Plays, Tending};
 use reach::Reach;
 pub use streams::Lease;
 use streams::Streams;
 use torrential_search::WebSeeds;
 
 pub mod deleter;
+mod episodes;
 mod holds;
 pub mod plays;
 mod reach;
@@ -51,6 +53,8 @@ pub struct OwnerConfig {
     pub stall_after: Duration,
     pub writes_stop_within: Duration,
     pub plays: Plays,
+    /// Takes a file out of a download's resume data.
+    pub trim: TrimResume,
     /// Where the files of a download in a folder the person chose go when they delete them.
     pub trash: trash::Trash,
     /// How long a play leaving the plays folder waits before it goes: no time, except in a test
@@ -179,9 +183,20 @@ pub enum Finish {
     /// Keeps it, so it downloads as `get` downloads.
     Keep,
     /// Gets its first bytes ready for a play to come. A new download downloads in playing order
-    /// and pauses at `Command::Prefetched`. A download here gets no file selected that was not
-    /// already, so only what the title play asks of the engine comes.
+    /// and pauses at `Command::Prefetched`. A download still going here gets no file selected that
+    /// was not already, so only what the title play asks of the engine comes.
     Prefetch,
+}
+
+/// A person's switch from one source to another.
+#[derive(Clone, Debug)]
+pub struct Switch {
+    pub user: UserId,
+    pub video: VideoRef,
+    /// The new source, by every ID a screen may know it by.
+    pub known: Vec<ReleaseId>,
+    /// What the new source holds.
+    pub to: Span,
 }
 
 /// A selected file of a download, for the HTTP server.
@@ -209,33 +224,117 @@ enum Removing {
 }
 
 pub enum Command {
-    Resolve { prefix: HexPrefix, results: Vec<Release>, command: &'static str, reply: Reply<Resolved> },
-    Get { get: Box<GetCommand>, reply: Reply<GetReply> },
-    Play { play: Box<PlayCommand>, reply: Reply<(Job, Arc<Metainfo>)> },
-    Played { id: TorrentId, reply: Reply<()> },
-    Prefetched { id: TorrentId, reply: Reply<bool> },
-    Trickled { id: TorrentId, reply: Reply<bool> },
-    LetGo { id: TorrentId },
-    Release { hold: Hold, reply: Reply<()> },
-    Metadata { target: MetaTarget, deadline: Instant, reply: Reply<FilesInfo> },
-    Cache { metainfo: Metainfo },
-    Cached { id: TorrentId, reply: Reply<Option<Arc<Metainfo>>> },
-    CachedLocator { id: LocatorId, reply: Reply<Option<Arc<Metainfo>>> },
-    Status { refs: Vec<String>, reply: Reply<Vec<Job>> },
-    WaitingFor { reply: Reply<Option<String>> },
-    Room { reply: Reply<plays::Room> },
-    Pause { refs: Vec<String>, reply: Reply<Vec<Change>> },
-    Resume { refs: Vec<String>, all: bool, reply: Reply<Vec<Change>> },
-    Remove { refs: Vec<String>, files: Disposal, reply: Reply<Vec<Change>> },
-    EndIncognito { session: String, reply: Reply<Vec<Change>> },
-    Verify { reference: String, repair: bool, reply: Reply<Vec<Change>> },
-    Watch { refs: Vec<String>, reply: Reply<(Vec<Job>, broadcast::Receiver<Update>)> },
-    StreamFile { id: TorrentId, index: u32, reply: Reply<StreamFile> },
-    Stream { id: TorrentId, index: u32, reply: Reply<(StreamFile, Lease)> },
-    Library { user: UserId, shelving: Shelving, reply: Reply<()> },
+    Resolve {
+        prefix: HexPrefix,
+        results: Vec<Release>,
+        command: &'static str,
+        reply: Reply<Resolved>,
+    },
+    Get {
+        get: Box<GetCommand>,
+        reply: Reply<GetReply>,
+    },
+    Play {
+        play: Box<PlayCommand>,
+        reply: Reply<(Job, Arc<Metainfo>)>,
+    },
+    Played {
+        id: TorrentId,
+        reply: Reply<()>,
+    },
+    Prefetched {
+        id: TorrentId,
+        reply: Reply<bool>,
+    },
+    Trickled {
+        id: TorrentId,
+        reply: Reply<bool>,
+    },
+    /// A player went from `id` to another source. With `for_good`, `id` may be the first to
+    /// leave the plays folder.
+    LetGo {
+        id: TorrentId,
+        for_good: Option<Switch>,
+    },
+    Release {
+        hold: Hold,
+        reply: Reply<()>,
+    },
+    Metadata {
+        target: MetaTarget,
+        deadline: Instant,
+        reply: Reply<FilesInfo>,
+    },
+    Cache {
+        metainfo: Metainfo,
+    },
+    Cached {
+        id: TorrentId,
+        reply: Reply<Option<Arc<Metainfo>>>,
+    },
+    CachedLocator {
+        id: LocatorId,
+        reply: Reply<Option<Arc<Metainfo>>>,
+    },
+    Status {
+        refs: Vec<String>,
+        reply: Reply<Vec<Job>>,
+    },
+    WaitingFor {
+        reply: Reply<Option<String>>,
+    },
+    Room {
+        reply: Reply<plays::Room>,
+    },
+    Pause {
+        refs: Vec<String>,
+        reply: Reply<Vec<Change>>,
+    },
+    Resume {
+        refs: Vec<String>,
+        all: bool,
+        reply: Reply<Vec<Change>>,
+    },
+    Remove {
+        refs: Vec<String>,
+        files: Disposal,
+        reply: Reply<Vec<Change>>,
+    },
+    EndIncognito {
+        session: String,
+        reply: Reply<Vec<Change>>,
+    },
+    Verify {
+        reference: String,
+        repair: bool,
+        reply: Reply<Vec<Change>>,
+    },
+    Watch {
+        refs: Vec<String>,
+        reply: Reply<(Vec<Job>, broadcast::Receiver<Update>)>,
+    },
+    StreamFile {
+        id: TorrentId,
+        index: u32,
+        reply: Reply<StreamFile>,
+    },
+    Stream {
+        id: TorrentId,
+        index: u32,
+        reply: Reply<(StreamFile, Lease)>,
+    },
+    Library {
+        user: UserId,
+        shelving: Shelving,
+        reply: Reply<()>,
+    },
     RecordResults(Vec<(Release, Option<SavedLink>)>),
-    Shutdown { reply: oneshot::Sender<()> },
-    Restart { reply: Reply<()> },
+    Shutdown {
+        reply: oneshot::Sender<()>,
+    },
+    Restart {
+        reply: Reply<()>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -490,7 +589,7 @@ impl Owner {
             Command::Trickled { id, reply } => {
                 let _ = reply.send(Ok(self.trickled(id)));
             }
-            Command::LetGo { id } => self.tending.left(id),
+            Command::LetGo { id, for_good } => self.tending.left(id, for_good),
             Command::Release { hold, reply } => {
                 self.release(hold);
                 let _ = reply.send(Ok(()));
@@ -881,16 +980,16 @@ impl Owner {
                     let leaving = self.make_room_for(id, plan.selected_size, hidden.unlisted);
                     (plan.space, leaving)
                 }
-                _ => (plan.space, Vec::new()),
+                _ => (plan.space, Leaving::default()),
             };
-            if spare && !leaving.is_empty() {
+            if spare && leaving != Leaving::default() {
                 metrics::plays_refusal(PlaysRefusalReason::Spare);
                 return Err(Error::new(ErrorCode::DiskFull, "there is no room for a second source beside the first"));
             }
             admission::check_disk(
                 self.reclaimable(space, &leaving),
                 plan.needed(0),
-                self.others_remaining(space.device, id, &leaving),
+                self.others_remaining(space.device, id, &leaving.plays),
             )
             .inspect_err(|_| count_refusal(home, PlaysRefusalReason::DiskFull))?;
             self.send_away(leaving);
@@ -1139,9 +1238,10 @@ impl Owner {
         let prefetch = finish == Finish::Prefetch;
         let selected = files.iter().all(|&i| wanted[i as usize]);
         let done = job.is_some_and(|job| matches!(job.record.intent, Intent::Done { .. }));
+        let closed = job.is_some_and(|job| job.record.intent == Intent::Paused && !job.observed.in_engine());
         // A finished download is paused in the engine, so a prefetch can only fetch from it by
-        // selecting the file, as a new download does.
-        let selects = absent || done || !prefetch;
+        // selecting the file, as a new download does. So can it from one the engine let go of.
+        let selects = absent || done || closed || !prefetch;
         let chosen = job.filter(|_| selects && !selected).map(|job| job.record.selection.clone());
         for &i in &files {
             let pattern = globset::escape(&torrential_core::text::sanitize(&metainfo.files[i as usize].path));

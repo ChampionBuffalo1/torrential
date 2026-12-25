@@ -33,7 +33,9 @@ use super::super::downloads::{self, Answer};
 use super::super::magnet::{self, Magnet};
 use super::super::metainfo::Metainfo;
 use super::super::owner::plays::Destination;
-use super::super::owner::{Command, FilesInfo, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
+use super::super::owner::{
+    Command, FilesInfo, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, Switch, TitlePlay,
+};
 use super::super::search_port::{CheckPriority, CheckState, CheckStates, Progress};
 use super::choice::{self, Season, near};
 use super::clock::Clock;
@@ -1181,13 +1183,16 @@ impl<'a> Walk<'a, '_> {
         }
         trial.hold = None;
         let video = self.title.video.clone();
+        let holds = release.span.unwrap_or_else(|| video.episode.map_or(Span::Film, Span::Episode));
+        let switch =
+            user.map(|user| Switch { user: user.clone(), video: video.clone(), known: known.clone(), to: holds });
         if let Some(user) = user.filter(|_| !prefetch)
             && matches!(self.ask.to, Destination::Plays)
             && self.ask.hidden.incognito.is_none()
         {
             let ask = self.ask;
-            let span = release.span.unwrap_or_else(|| self.title.video.episode.map_or(Span::Film, Span::Episode));
-            let seed = Seed { player: ask.player, plays: ask.plays, hidden: ask.hidden.clone(), job: id, file, span };
+            let hidden = ask.hidden.clone();
+            let seed = Seed { player: ask.player, plays: ask.plays, hidden, job: id, file, span: holds };
             ctx.titles.prefetch.seed(user, &video, seed);
         }
         if let Some(user) = user.filter(|_| !prefetch)
@@ -1208,8 +1213,10 @@ impl<'a> Walk<'a, '_> {
         let played = Played { name: self.title.name(), video, release, job: id, file, resume_at, hears, tried };
         let outcome = ended(report, Outcome::Played(Box::new(played)));
         // Someone else may watch either, so each stops only once no one streams it.
-        for old in [self.ask.replace, self.ask.leaving].into_iter().flatten().filter(|old| *old != id) {
-            ctx.owner.tell(Command::LetGo { id: old });
+        for (old, for_good) in [(self.ask.replace, None), (self.ask.leaving, switch)] {
+            if let Some(id) = old.filter(|old| *old != id) {
+                ctx.owner.tell(Command::LetGo { id, for_good });
+            }
         }
         outcome
     }
@@ -1642,10 +1649,6 @@ impl Trial<'_> {
             let id = job.id;
             let tick = looked.elapsed();
             looked = TokioInstant::now();
-            if head.is_none() || !ctx.owner.ask(|reply| Command::Trickled { id, reply }).await.unwrap_or(false) {
-                unheld += tick;
-                silent += tick;
-            }
             let now = match ctx.owner.ask(|reply| Command::Status { refs: vec![id.to_hex()], reply }).await {
                 Ok(mut jobs) if !jobs.is_empty() => jobs.remove(0),
                 Ok(_) => {
@@ -1654,6 +1657,16 @@ impl Trial<'_> {
                 }
                 Err(error) => return Err(Skip::Failed { error }.into()),
             };
+            // One that reads what it has on disk asks no peer for anything yet.
+            let held = now.status == JobStatus::Checking
+                || (head.is_some() && ctx.owner.ask(|reply| Command::Trickled { id, reply }).await.unwrap_or(false));
+            if !held {
+                unheld += tick;
+                silent += tick;
+            }
+            if head.is_none() && looked >= end {
+                unheld = begun.elapsed();
+            }
             if now.progress.down_rate > enough {
                 silent = Duration::ZERO;
             }

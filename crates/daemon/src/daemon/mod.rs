@@ -447,6 +447,7 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             keep_saved: !settings.exposure.server,
             refuse_oversized: settings.exposure.server,
         },
+        trim: if test.filter(TestHooks::fake_engine).is_some() { fake::trim } else { libtorrent::trim },
         trash: trash(env, paths),
         deletion_pause: pause(hooks::DELETION_PAUSE),
         trash_pause: owner::deleter::TrashPause::sleep(pause(hooks::TRASH_PAUSE)),

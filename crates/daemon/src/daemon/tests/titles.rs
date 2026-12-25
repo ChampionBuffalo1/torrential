@@ -1637,6 +1637,36 @@ async fn the_source_picked_for_one_episode_plays_the_next_ones() {
     assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 b6b6b6 file 1 at null", "both packs are here");
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watched_episode_leaves_its_pack_when_room_runs_low_and_comes_back_when_played() {
+    let pack = pack();
+    let h = Harness::with_outside(
+        fake::Search::scripted(
+            vec![listed(&pack, "knaben", Some(40))],
+            vec![fake::Source::answers("knaben", 0)],
+            BTreeMap::new(),
+        ),
+        Outside { timing: PATIENT, plays_max: GIB, idle_after: Duration::from_secs(1), ..Outside::default() },
+    );
+    h.swarm.publish(pack.clone());
+    h.swarm.set_rate(100 * GIB);
+    let whole = |size: u64| move |jobs: &[Job]| jobs[0].progress.size == Some(size) && jobs[0].status.name() == "done";
+    for (episode, size) in [("tt9999901:1:1", GIB), ("tt9999901:1:2", 2 * GIB)] {
+        h.play_title(episode, Some(&pack), None).await;
+        h.until("the episode is here", whole(size)).await;
+    }
+    let paths = [PACK[1], PACK[2]].map(|path| h.play_folder(&pack).join(path));
+    std::fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
+    paths.iter().for_each(|path| std::fs::write(path, [7; 4096]).unwrap());
+    let watched = json!({ "video": "tt9999901:1:1", "position": 2640.0, "duration": 2640.0, "starts": true });
+    assert_eq!(post(&h, "/api/watched", watched).await.0, 200);
+    h.until("the watched episode leaves and the other stays", whole(GIB)).await;
+    assert_eq!(paths.map(|path| std::fs::read(path).unwrap()), [vec![0; 4096], vec![7; 4096]]);
+    let steps = h.play_title("tt9999901:1:1", Some(&pack), None).await;
+    assert!(steps.last().unwrap().starts_with("playing tt9999901:1:1"), "{steps:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_episode_that_did_not_play_leaves_the_download_it_was_added_to() {
     let h = Harness::new();
@@ -1648,6 +1678,30 @@ async fn an_episode_that_did_not_play_leaves_the_download_it_was_added_to() {
     h.until("only the first is", |jobs| jobs[0].progress.size == Some(GIB) && jobs[0].status.name() == "downloading")
         .await;
     assert_eq!(h.states().await, ["downloading"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picked_pack_that_was_deleted_is_found_again_for_the_next_episode() {
+    let pack = |n: u8, group: &str| {
+        let name = format!("Harbor.Lights.S01.1080p.WEB.x264-{group}");
+        let file = |e: u32| format!("Harbor.Lights.S01E0{e}.1080p.WEB.x264-{group}.mp4");
+        torrent(n, &name, &[(&file(1), 128 * MIB), (&file(2), 128 * MIB)])
+    };
+    let (first, picked) = (pack(0xc1, "ONE"), pack(0xc2, "TWO"));
+    let catalog = vec![listed(&first, "knaben", Some(40)), listed(&picked, "knaben", Some(30))];
+    let h = Harness::with_outside(
+        fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
+        Outside { timing: PATIENT, ..Outside::default() },
+    );
+    h.swarm.publish(first.clone());
+    h.swarm.publish(picked.clone());
+    h.swarm.set_rate(100 * GIB);
+    h.play_title("tt9999901:1:1", Some(&picked), None).await;
+    h.watch("tt9999901:1:1", &picked).await;
+    h.changes(Request::Remove { refs: vec![prefix(&picked)], delete: false }).await.unwrap();
+    h.until("the download leaves the list", |jobs| jobs.is_empty()).await;
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 c2c2c2 file 1 at null", "{steps:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

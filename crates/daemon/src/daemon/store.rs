@@ -265,6 +265,22 @@ impl Store {
         })
     }
 
+    /// Notes that a file of `id` was taken out: its selection and progress without that file.
+    pub fn trim(
+        &mut self,
+        id: TorrentId,
+        selection: &Selection,
+        resume: &[u8],
+        verified: u64,
+        files: Option<&[u64]>,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.write(|tx| {
+            save_resume(tx, id, resume, verified, None, files, now)?;
+            tx.execute("UPDATE jobs SET selection = ?2 WHERE id = ?1", params![id.to_hex(), json(selection)]).map(drop)
+        })
+    }
+
     pub fn set_cap(&mut self, id: TorrentId, cap: Cap) -> Result<(), Error> {
         self.write(|tx| {
             tx.execute(

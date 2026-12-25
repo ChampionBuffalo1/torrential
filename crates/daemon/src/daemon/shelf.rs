@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use torrential_core::catalog::Episode;
 use torrential_core::{Error, ErrorCode, Kind, ReleaseId, TitleCard, TitleId, TorrentId, VideoRef, Watched};
 
 use super::accounts::UserId;
@@ -14,6 +15,9 @@ use super::titles::choice::{Season, Source};
 use super::titles::health::Failure;
 
 const WATCHED: &str = "SELECT video, position, duration, release, updated_at FROM watched";
+
+/// Someone who watched nothing of a title for this long has given it up.
+const STILL_WATCHING_S: i64 = 30 * 24 * 60 * 60;
 
 /// A source a season plays from, whether someone picked it, and [`Season::converts_for`].
 type SeasonRow = (Source, bool, Option<UserId>);
@@ -72,6 +76,39 @@ impl Shelf {
             conn.execute("DELETE FROM watched WHERE user = ?1 AND video = ?2", params![user, video.to_string()])
         };
         done.map(drop).map_err(|e| self.fail(e))
+    }
+
+    /// The episodes of `title` that everyone who started them finished or gave the title up since,
+    /// each with when someone last finished it. One that someone who watched the title lately has yet to come to is not among
+    /// them.
+    pub fn finished(&self, title: &TitleId, now: i64) -> Result<BTreeMap<Episode, i64>, Error> {
+        let mut episodes = BTreeMap::<Episode, Option<i64>>::new();
+        let mut watching = Vec::new();
+        for user in self.watchers(title)? {
+            let watched = self.watched(&user, title)?;
+            let still = watched.last().is_some_and(|latest| now - latest.at < STILL_WATCHING_S);
+            for one in &watched {
+                let Some(episode) = one.video.episode.filter(|_| one.finished() || still) else { continue };
+                let last = episodes.entry(episode).or_insert(Some(one.at));
+                *last = last.filter(|_| one.finished()).map(|last| last.max(one.at));
+            }
+            if still {
+                watching.push(watched);
+            }
+        }
+        for watched in watching {
+            let latest = watched.last().and_then(|latest| latest.video.episode);
+            let seen: BTreeSet<Episode> = watched.iter().filter_map(|watched| watched.video.episode).collect();
+            episodes.retain(|episode, _| latest >= Some(*episode) || seen.contains(episode));
+        }
+        Ok(episodes.into_iter().filter_map(|(episode, at)| Some((episode, at?))).collect())
+    }
+
+    fn watchers(&self, title: &TitleId) -> Result<Vec<UserId>, Error> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT DISTINCT user FROM watched WHERE title = ?1").map_err(|e| self.fail(e))?;
+        let rows = stmt.query_map([title.as_str()], |row| row.get(0)).map_err(|e| self.fail(e))?;
+        rows.map(|row| row.map_err(|e| self.fail(e))).collect()
     }
 
     /// Every film or episode of `title` with a position, the most recently watched last. Of two
@@ -432,6 +469,43 @@ mod tests {
         assert_eq!(rows(series.clone()), [("tt9999901:1:1".into(), 120.5, 20), ("tt9999901:1:2".into(), 30.0, 30)]);
         assert_eq!((series[0].duration, series[0].release.as_ref()), (Some(2640.0), Some(&release)));
         assert_eq!(rows(shelf.watched(&ada(), &"tt0100258".parse().unwrap()).unwrap()), []);
+    }
+
+    #[test]
+    fn an_episode_is_finished_once_everyone_who_started_it_finished_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf(&dir);
+        let whole = Some(2640.0);
+        shelf.watch(&ada(), &at("tt9999901:1:1", 2640.0, whole, 10)).unwrap();
+        shelf.watch(&bo(), &at("tt9999901:1:1", 2630.0, whole, 20)).unwrap();
+        shelf.watch(&ada(), &at("tt9999901:1:2", 2640.0, whole, 40)).unwrap();
+        shelf.watch(&bo(), &at("tt9999901:1:2", 60.0, whole, 30)).unwrap();
+        let finished = |now: i64| -> Vec<(u32, i64)> {
+            let finished = shelf.finished(&"tt9999901".parse().unwrap(), now).unwrap();
+            finished.into_iter().map(|(episode, at)| (episode.episode, at)).collect()
+        };
+        assert_eq!(finished(50), [(1, 20)]);
+        assert_eq!(finished(30 + STILL_WATCHING_S), [(1, 20), (2, 40)], "bo gave it up");
+    }
+
+    #[test]
+    fn an_episode_someone_has_yet_to_come_to_is_not_finished_until_they_give_the_title_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf(&dir);
+        let whole = Some(2640.0);
+        for (video, day) in [("tt9999901:1:1", 1), ("tt9999901:1:2", 2)] {
+            shelf.watch(&ada(), &at(video, 2640.0, whole, day)).unwrap();
+        }
+        shelf.watch(&bo(), &at("tt9999901:1:1", 2640.0, whole, 3)).unwrap();
+        let finished = |now| -> Vec<u32> {
+            let finished = shelf.finished(&"tt9999901".parse().unwrap(), now).unwrap();
+            finished.into_keys().map(|episode| episode.episode).collect()
+        };
+        assert_eq!(finished(10), [1], "bo has yet to come to the second");
+        assert_eq!(finished(10 + STILL_WATCHING_S), [1, 2]);
+        shelf.watch(&bo(), &at("tt9999901:1:2", 2640.0, whole, 11)).unwrap();
+        shelf.watch(&bo(), &at("tt9999901:1:1", 60.0, whole, 12)).unwrap();
+        assert_eq!(finished(13), [2], "bo watches the first again, and has seen the second");
     }
 
     #[test]

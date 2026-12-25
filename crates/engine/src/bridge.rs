@@ -96,6 +96,12 @@ pub(crate) mod ffi {
         web_seeds: Vec<String>,
     }
 
+    struct TrimmedResume {
+        bytes: Vec<u8>,
+        offset: u64,
+        length: u64,
+    }
+
     enum Priority {
         Skip,
         Normal,
@@ -249,6 +255,7 @@ pub(crate) mod ffi {
         fn parse_magnet(uri: &str) -> Result<ParsedTorrent>;
         fn parse_metainfo(bytes: &[u8]) -> Result<ParsedTorrent>;
         fn parse_resume_data(bytes: &[u8]) -> Result<ParsedTorrent>;
+        fn trim_resume_data(bytes: &[u8], file: u32) -> Result<TrimmedResume>;
         fn create_torrent(path: &str, piece_size: u32, hybrid: bool) -> Result<Vec<u8>>;
         fn native_path(path: &[u8]) -> Vec<u8>;
     }

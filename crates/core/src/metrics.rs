@@ -3413,6 +3413,8 @@ impl EngineErrorKind {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PlaysEvictionReason {
     MaxQuota,
+    /// A watched episode left its pack.
+    Episode,
     Save,
     Streamed,
     ByHand,
@@ -3422,6 +3424,7 @@ impl PlaysEvictionReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::MaxQuota => "max_quota",
+            Self::Episode => "episode",
             Self::Save => "save",
             Self::Streamed => "streamed",
             Self::ByHand => "by_hand",

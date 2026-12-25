@@ -943,6 +943,32 @@ ParsedTorrent parse_resume_data(rust::Slice<const std::uint8_t> bytes) {
   return parsed(load_resume_data(as_span(bytes)));
 }
 
+// Only the pieces that lie wholly in the file: the files beside it need the ones they share.
+TrimmedResume trim_resume_data(rust::Slice<const std::uint8_t> bytes, std::uint32_t file) {
+  lt::add_torrent_params atp = load_resume_data(as_span(bytes));
+  if (!atp.ti || !atp.ti->is_valid()) fail(FailureKind::NoMetadata, "resume data has no metadata");
+  lt::file_storage const& fs = atp.ti->layout();
+  lt::file_index_t const f = file_at(fs, file);
+  std::int64_t const piece_length = fs.piece_length();
+  std::int64_t const start = fs.file_offset(f);
+  std::int64_t const first = (start + piece_length - 1) / piece_length;
+  std::int64_t const last = (start + fs.file_size(f)) / piece_length;
+  TrimmedResume r{};
+  if (first < last) {
+    for (std::int64_t i = first; i < last; ++i) {
+      lt::piece_index_t const p(static_cast<int>(i));
+      if (p < atp.have_pieces.end_index()) atp.have_pieces.clear_bit(p);
+      if (p < atp.verified_pieces.end_index()) atp.verified_pieces.clear_bit(p);
+      atp.unfinished_pieces.erase(p);
+    }
+    atp.flags &= ~lt::torrent_flags::seed_mode;
+    r.offset = static_cast<std::uint64_t>(first * piece_length - start);
+    r.length = static_cast<std::uint64_t>((last - first) * piece_length);
+  }
+  r.bytes = to_vec(lt::write_resume_data_buf(atp));
+  return r;
+}
+
 rust::Vec<std::uint8_t> create_torrent(rust::Str path, std::uint32_t piece_size, bool hybrid) {
   std::string const root(path);
   lt::create_flags_t flags = lt::create_torrent::no_attributes;

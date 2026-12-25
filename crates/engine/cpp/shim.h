@@ -42,6 +42,7 @@ struct AlertRecord;
 struct PriorityRecord;
 struct PieceCounts;
 struct MissingCounts;
+struct TrimmedResume;
 struct AlertWaker;
 
 class Session {
@@ -97,6 +98,7 @@ std::unique_ptr<Session> new_session(SessionSettings const& settings);
 ParsedTorrent parse_magnet(rust::Str uri);
 ParsedTorrent parse_metainfo(rust::Slice<const std::uint8_t> bytes);
 ParsedTorrent parse_resume_data(rust::Slice<const std::uint8_t> bytes);
+TrimmedResume trim_resume_data(rust::Slice<const std::uint8_t> bytes, std::uint32_t file);
 rust::Vec<std::uint8_t> create_torrent(rust::Str path, std::uint32_t piece_size, bool hybrid);
 rust::Vec<std::uint8_t> native_path(rust::Slice<const std::uint8_t> path);
 
