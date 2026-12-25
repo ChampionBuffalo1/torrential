@@ -76,6 +76,12 @@ impl Swarm {
         self.0.lock().unwrap().published.insert(torrent.info_hash.id(), torrent);
     }
 
+    /// No peer has the files of `id` until it is published again.
+    #[cfg(test)]
+    pub fn unpublish(&self, id: TorrentId) {
+        self.0.lock().unwrap().published.remove(&id);
+    }
+
     #[cfg(test)]
     pub fn set_rate(&self, rate: u64) {
         self.0.lock().unwrap().rate = rate;

@@ -1845,12 +1845,10 @@ async fn the_picked_quality_plays_when_it_starts_in_time_though_another_was_read
     let (h, pack, [first, second, _]) =
         qualities_with(Timing { second: Duration::from_millis(500), quality: Duration::from_secs(15), ..PATIENT });
     picks_1080p(&h, &pack, &first).await;
-    let id = second.info_hash.id();
-    h.swarm.withhold(id, u32::MAX);
-    let swarm = h.swarm.clone();
+    h.swarm.unpublish(second.info_hash.id());
     let late = async {
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        swarm.withhold(id, 0);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        h.swarm.publish(second.clone());
     };
     let (steps, ()) = tokio::join!(h.play_title("tt9999901:1:2", None, None), late);
     assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 d2d2d2 file 0 at null", "{steps:?}");
