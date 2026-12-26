@@ -714,7 +714,12 @@ fn set_saturation(c: &mut Candidate, buckets: &SaturationBuckets, remember: bool
     let Some(title) = &mut c.title else { return };
     let unverified = !(c.verified || c.network_down);
     let previous = buckets.bucket(c.release.id);
-    let saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
+    let mut saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
+    // Others' swarms were counted and this one never answered, so what a site claims for it ranks
+    // with the weakest swarms.
+    if unverified && c.release.live == Some(Live::Unreachable) {
+        saturation = saturation.max(Saturation::Weak(rank::MOST_SHORT));
+    }
     if remember && !unverified {
         buckets.remember(c.release.id, saturation);
     }

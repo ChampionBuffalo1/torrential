@@ -49,7 +49,7 @@ const PLENTY: f64 = 64.0;
 /// Below this many seeders most sources did not start when played.
 const FEWEST_FAIR: f64 = 20.0;
 /// The most halvings a weak swarm counts as short of a fair one.
-const MOST_SHORT: u8 = 5;
+pub(crate) const MOST_SHORT: u8 = 5;
 /// How many releases remember the saturation bucket they last ranked in.
 const MOST_REMEMBERED: usize = 4096;
 

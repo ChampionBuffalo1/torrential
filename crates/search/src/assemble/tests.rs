@@ -2131,7 +2131,7 @@ async fn lawful_private_unreachable_and_checks_off_evidence() {
     let positive = video(0x75, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(8), 3 * GB);
     let checks = Checks::new(5, crate::http::Http::new().unwrap());
     checks.taken(id(0x74), Live::Unreachable);
-    checks.taken(id(0x75), Live::Trackers { seeders: 12, leechers: 0 });
+    checks.taken(id(0x75), Live::Trackers { seeders: 8, leechers: 0 });
     let (result, _, states) = assemble(
         &q,
         Profile::default(),
@@ -2144,6 +2144,11 @@ async fn lawful_private_unreachable_and_checks_off_evidence() {
     .unwrap();
     let info = states[&ReleaseId::Torrent(id(0x74))];
     assert!(!info.verified && !info.network_down, "mixed evidence keeps Unreachable unverified");
+    assert_eq!(
+        result.releases[0].id,
+        ReleaseId::Torrent(id(0x75)),
+        "a counted 8 beats a claimed 40 no tracker confirms"
+    );
     let unreachable_swarm = result.releases.iter().find(|r| r.id == ReleaseId::Torrent(id(0x74))).unwrap().swarm;
     assert_eq!(unreachable_swarm, Some(Swarm::Weak), "Unreachable keeps its Weak cap");
 
