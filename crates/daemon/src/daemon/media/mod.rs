@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
-use torrential_core::metrics::{self, MediaProbeOutcome, MediaProbeSource, SubtitleConversionSource};
+use torrential_core::metrics::{
+    self, KeyframeIndexOutcome, MediaProbeOutcome, MediaProbeSource, SubtitleConversionSource,
+};
 use torrential_core::{Error, ErrorCode, TorrentId};
 
 use super::ctx::Ctx;
@@ -230,6 +232,18 @@ impl keyframes::ReadAt for Torrent<'_> {
     }
 }
 
+/// Records how long a wait for a keyframe index took once it is over, or dropped with its request.
+struct IndexWait {
+    started: std::time::Instant,
+    outcome: KeyframeIndexOutcome,
+}
+
+impl Drop for IndexWait {
+    fn drop(&mut self) {
+        metrics::keyframe_index_wait(self.outcome, self.started.elapsed().as_secs_f64());
+    }
+}
+
 /// The keyframe times of file `index` of a download, read from its own index, or `None` when it
 /// has none this engine reads or its pieces don't come within `INDEX_WAIT`. A file read whole is
 /// remembered; one that timed out is tried again by the next play.
@@ -239,13 +253,16 @@ pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Ar
     }
     let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
     let torrent = Torrent { ctx, id, index, file };
+    let mut wait = IndexWait { started: std::time::Instant::now(), outcome: KeyframeIndexOutcome::Abandoned };
     let Ok(found) = tokio::time::timeout(INDEX_WAIT, keyframes::read(&torrent)).await else {
+        wait.outcome = KeyframeIndexOutcome::Late;
         ctx.media.late.lock().expect("no holder panics").put(id, true);
         return Err(Error::new(
             ErrorCode::Interrupted,
             format!("{} is not ready to play yet: its keyframe index has not arrived", name(&torrent.file)),
         ));
     };
+    wait.outcome = if found.is_some() { KeyframeIndexOutcome::Ok } else { KeyframeIndexOutcome::None };
     let found: Option<Arc<[f64]>> = found.map(Arc::from);
     ctx.media.late.lock().expect("no holder panics").put(id, false);
     ctx.media.keyframes.lock().expect("no holder panics").put((id, index), found.clone());
