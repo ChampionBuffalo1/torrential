@@ -573,7 +573,7 @@ pub(super) async fn begin(
     let files = [playable.video].into_iter().chain(playable.subtitles.iter().copied()).collect();
     let job = start_play(ctx, source, files, hidden).await?;
     let info = metadata(ctx, MetaTarget::Job(job.id), deadline).await?;
-    Ends::of(&info.metainfo.files[playable.video as usize]).fetch_last(ctx, job.id, playable.video);
+    fetch_end(ctx, job.id, playable.video, &info.metainfo.files[playable.video as usize]);
     Ok((job, info))
 }
 
@@ -605,50 +605,29 @@ async fn start_play(ctx: &Ctx, source: Source, files: Vec<u32>, hidden: Hidden) 
 /// engine asks for a range's last piece last, so more would put other pieces before the index.
 pub(super) const MATROSKA_END: u64 = 64 * 1024;
 
+/// Asks the engine for the end of file `index` of a download that starts playing. A player, and
+/// ffprobe, read the file's index there before they can start, so it comes with the first bytes
+/// instead of after them. The engine does this beside the play, which does not wait for it.
+pub(super) fn fetch_end(ctx: &Ctx, id: TorrentId, index: u32, file: &MetaFile) {
+    let size = file.size;
+    let end = match Container::of_path(&file.path) {
+        Some(Container::Mkv | Container::WebM) => MATROSKA_END,
+        _ => RUNTIME_BYTES,
+    };
+    let length = size.min(end);
+    ctx.engine.run(move |engine| {
+        let _ = engine.want_range(id, index, size - length, length);
+    });
+}
+
 /// The start of a file, which says what is in it.
 const OPENING: u64 = 64 * 1024;
 
-/// The parts of a video's file that ffprobe and a player read before they can start.
-#[derive(Clone, Copy)]
-pub(super) struct Ends {
-    size: u64,
-    end: u64,
-    /// The index is at the end. Another container may have it at either end.
-    indexed_last: bool,
-}
-
-impl Ends {
-    pub(super) fn of(file: &MetaFile) -> Self {
-        let indexed_last = matches!(Container::of_path(&file.path), Some(Container::Mkv | Container::WebM));
-        let end = if indexed_last { MATROSKA_END } else { RUNTIME_BYTES };
-        Self { size: file.size, end: file.size.min(end), indexed_last }
-    }
-
-    /// Asks the engine for the end of file `index` of a download that starts playing. A player, and
-    /// ffprobe, read the file's index there before they can start, so it comes with the first bytes
-    /// instead of after them. The engine does this beside the play, which does not wait for it.
-    pub(super) fn fetch_last(self, ctx: &Ctx, id: TorrentId, index: u32) {
-        ctx.engine.run(move |engine| {
-            let _ = engine.want_range(id, index, self.size - self.end, self.end);
-        });
-    }
-
-    /// Whether file `index`, some of which is here, has the parts it cannot start without. Asks
-    /// for its start as ffprobe would: asked for before anything has arrived, it came later. Only a
-    /// `browser` needs the index first, for the engine cuts the video at its keyframes.
-    pub(super) fn here(
-        self,
-        engine: &mut dyn EnginePort,
-        id: TorrentId,
-        index: u32,
-        browser: bool,
-    ) -> Result<bool, Error> {
-        let opening = self.size.min(OPENING);
-        let opened = engine.want_range(id, index, 0, opening)? >= opening;
-        let indexed = !(browser && self.indexed_last)
-            || engine.written(id, index, self.size - self.end, self.end, 1)?.iter().all(|slice| slice.is_complete());
-        Ok(opened && indexed)
-    }
+/// Whether the start of file `index`, some of which is here, is here too. Asks for it as ffprobe
+/// would: asked for before anything has arrived, it came later.
+pub(super) fn opened(engine: &mut dyn EnginePort, id: TorrentId, index: u32, size: u64) -> Result<bool, Error> {
+    let opening = size.min(OPENING);
+    Ok(engine.want_range(id, index, 0, opening)? >= opening)
 }
 
 /// The file to watch and its subtitles: the one the page chose, or the torrent's main video.

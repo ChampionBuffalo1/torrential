@@ -105,6 +105,11 @@ impl State {
         self.late.lock().expect("no holder panics").get(&(id, index)) == Some(true)
     }
 
+    fn keep_index(&self, id: TorrentId, index: u32, found: Option<Arc<[f64]>>) {
+        self.late.lock().expect("no holder panics").put((id, index), false);
+        self.keyframes.lock().expect("no holder panics").put((id, index), found);
+    }
+
     /// How the ffmpeg at `program` paces its reading. Each program is asked until it answers.
     async fn paces(&self, program: &Path) -> Pacing {
         if let Some(known) = self.paces.lock().expect("no holder panics").get(program) {
@@ -282,6 +287,16 @@ struct IndexWait {
     outcome: KeyframeIndexOutcome,
 }
 
+impl IndexWait {
+    fn start() -> Self {
+        Self { started: std::time::Instant::now(), outcome: KeyframeIndexOutcome::Abandoned }
+    }
+
+    fn found(&mut self, found: bool) {
+        self.outcome = if found { KeyframeIndexOutcome::Ok } else { KeyframeIndexOutcome::None };
+    }
+}
+
 impl Drop for IndexWait {
     fn drop(&mut self) {
         metrics::keyframe_index_wait(self.outcome, self.started.elapsed().as_secs_f64());
@@ -299,7 +314,7 @@ pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Ar
     let (file, lease) = ctx.owner.ask(|reply| Command::Stream { id, index, reply }).await?;
     lease.waiting(0);
     let torrent = Torrent { ctx, id, index, file };
-    let mut wait = IndexWait { started: std::time::Instant::now(), outcome: KeyframeIndexOutcome::Abandoned };
+    let mut wait = IndexWait::start();
     let Ok(found) = tokio::time::timeout(INDEX_WAIT, keyframes::read(&torrent)).await else {
         wait.outcome = KeyframeIndexOutcome::Late;
         ctx.media.late.lock().expect("no holder panics").put((id, index), true);
@@ -309,11 +324,27 @@ pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Ar
         )
         .with_hint("try again in a minute, or pick another source"));
     };
-    wait.outcome = if found.is_some() { KeyframeIndexOutcome::Ok } else { KeyframeIndexOutcome::None };
+    wait.found(found.is_some());
     let found: Option<Arc<[f64]>> = found.map(Arc::from);
-    ctx.media.late.lock().expect("no holder panics").put((id, index), false);
-    ctx.media.keyframes.lock().expect("no holder panics").put((id, index), found.clone());
+    ctx.media.keep_index(id, index, found.clone());
     Ok(found)
+}
+
+/// Waits for the keyframe index of file `index` of a download no one watches yet, and keeps it for
+/// the player. Ends too when the file has none this engine reads. It takes no lease, which would
+/// hold the other downloads back.
+pub async fn fetch_index(ctx: &Ctx, id: TorrentId, index: u32) {
+    if ctx.media.keyframes.lock().expect("no holder panics").get(&(id, index)).is_some() {
+        return;
+    }
+    let Ok(file) = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await else { return };
+    let mut wait = IndexWait::start();
+    let found = keyframes::read(&Torrent { ctx, id, index, file }).await;
+    wait.found(found.is_some());
+    // A read that failed looks like a file without one, so only the player's own read says that.
+    if let Some(found) = found {
+        ctx.media.keep_index(id, index, Some(found.into()));
+    }
 }
 
 /// What `probe` has already read about the file, without reading it now.

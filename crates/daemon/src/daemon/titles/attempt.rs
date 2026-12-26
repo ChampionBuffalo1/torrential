@@ -31,6 +31,7 @@ use super::super::book::Hidden;
 use super::super::ctx::{Ctx, OwnerHandle};
 use super::super::downloads::{self, Answer};
 use super::super::magnet::{self, Magnet};
+use super::super::media;
 use super::super::metainfo::Metainfo;
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, FilesInfo, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
@@ -1651,10 +1652,10 @@ impl Trial<'_> {
             ErrorCode::TooLarge | ErrorCode::DiskFull => Skip::TooLarge { error },
             _ => Skip::Failed { error },
         })?;
-        let ends = downloads::Ends::of(&metainfo.files[playable.video as usize]);
+        let video = &metainfo.files[playable.video as usize];
         match head {
             Some(head) => prefetch::fetch_head(ctx, job.id, playable.video, head, size),
-            None => ends.fetch_last(ctx, job.id, playable.video),
+            None => downloads::fetch_end(ctx, job.id, playable.video, video),
         }
 
         let _ = steps.send(Check::FirstBytes);
@@ -1665,13 +1666,23 @@ impl Trial<'_> {
         // One that sends data may take longer over its first piece, and with no other to try as
         // long as the play has.
         let most = if others { timing.first_bytes.max(quiet).min(left) } else { left };
-        let browser = ask.plays.opens == Opens::Browser;
+        // A browser that is sent the picture of a Matroska file as it is starts only once the
+        // file's index is here, for the engine cuts the picture at its keyframes.
+        let mut indexed = head.is_some()
+            || ask.plays.opens != Opens::Browser
+            || filetype::Container::of_path(&video.path) != Some(filetype::Container::Mkv)
+            || !ask.player.copies(Quality::parse(&release.name));
+        let mut index = std::pin::pin!(media::fetch_index(ctx, job.id, playable.video));
+        let mut sent = false;
         let enough = prefetch::rate(size, title.details.runtime_min) / TOO_THIN;
         let start = prefetch::head_bytes(size, title.details.runtime_min);
         let (mut unheld, mut silent, mut looked) = (Duration::ZERO, Duration::ZERO, begun);
         let mut look = tokio::time::interval(LOOK_EVERY);
         loop {
-            look.tick().await;
+            tokio::select! {
+                _ = look.tick() => {}
+                () = &mut index, if sent && !indexed => indexed = true,
+            }
             let id = job.id;
             let tick = looked.elapsed();
             looked = TokioInstant::now();
@@ -1698,16 +1709,17 @@ impl Trial<'_> {
                     let arrived = before.is_some_and(|before| bytes > before);
                     let ahead = engine.written(id, file, 0, start, 1)?.iter().all(|slice| slice.is_complete());
                     let sent = arrived || ahead;
-                    let readable = sent && (head.is_some() || ends.here(engine, id, file, browser)?);
+                    let readable = sent && (head.is_some() || downloads::opened(engine, id, file, size)?);
                     Ok((bytes, arrived, sent, readable))
                 })
                 .await
                 .ok()
                 .filter(|_| now.status != JobStatus::Checking);
-            let (mut arrived, mut sent, mut starts) = (before == Some(0), false, false);
+            let (mut arrived, mut starts) = (before == Some(0), false);
+            sent = false;
             if let Some((bytes, came, some, readable)) = here {
                 before.get_or_insert(bytes);
-                (arrived, sent, starts) = (came, some, readable || bytes >= size);
+                (arrived, sent, starts) = (came, some, (readable && indexed) || bytes >= size);
             }
             let sends = silent < quiet / STOPPED;
             // One that lacks only what a player reads first is waited for beside a second source.
