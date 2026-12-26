@@ -140,14 +140,15 @@ impl Lease {
                 metrics::stream_lead(measured.as_secs_f64());
             }
             self.reading.lock().expect("no holder panics").lead = Some(measured);
-            if !near && measured >= NEXT {
-                near = true;
-                if waited {
-                    metrics::stream_ready(began.elapsed().as_secs_f64());
-                }
-            }
-            waited = true;
+            // `MAX` may also mean that the engine does not hold the download yet.
             if window > 0 && measured != Duration::MAX {
+                if !near && measured >= NEXT {
+                    near = true;
+                    if waited {
+                        metrics::stream_ready(began.elapsed().as_secs_f64());
+                    }
+                }
+                waited = true;
                 let first = if near { window } else { window.min(rate.saturating_mul(NEXT.as_secs())) };
                 ahead.fetch(at, first, rate);
             }
