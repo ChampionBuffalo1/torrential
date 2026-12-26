@@ -47,6 +47,7 @@ export const shortcuts = (episodes: boolean): { title: string; keys: Key[] }[] =
       { keys: "<  >", does: "Slower or faster" },
       { keys: "Page Up  Page Down", does: "Previous or next chapter" },
       { keys: "S", does: "Skip the intro, recap or credits" },
+      { keys: "Enter", does: "Undo an automatic skip, while Undo shows" },
       { keys: "P  N", does: episodes ? "Previous or next episode" : "Previous or next video in the torrent" },
       { keys: "O", does: "Switch to another source" },
     ],
@@ -145,6 +146,15 @@ export function command(event: KeyboardEvent): Command | null {
       : null;
   const found = letter ? LETTERS[letter] : NAMED[key];
   return typeof found === "function" ? found(shift) : (found ?? null);
+}
+
+/**
+ * Whether a key press takes back an automatic skip. Enter does, also after a click left focus on a
+ * button such as Fullscreen, but not on a button or link reached with the keyboard or a remote.
+ */
+export function undoesSkip(event: KeyboardEvent): boolean {
+  if (event.key !== "Enter" || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return false;
+  return !(event.target as Element).closest("button, a")?.matches(":focus-visible");
 }
 
 /**

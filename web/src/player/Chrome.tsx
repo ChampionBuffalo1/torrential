@@ -15,6 +15,7 @@ import { startedByItself, stillWatching } from "./autoplay";
 import { IndexContext, usePlayer } from "./context";
 import { useFileShare } from "./downloaded";
 import type { Fetching } from "./ffmpeg";
+import { undoesSkip } from "./keys";
 import { useVideo } from "./video";
 
 /** A name for what plays, over the picture. */
@@ -475,7 +476,7 @@ export function UpNextCard({ next, lifted, inert, onPlay, onClose }: UpNextCardP
 }
 
 /** How long the Undo of an automatic skip stays. */
-const UNDO_MS = 3000;
+const UNDO_MS = 5000;
 
 /** The corner the Skip button and the Undo share with Up next, above the controls while they show. */
 const CORNER =
@@ -512,17 +513,31 @@ interface SkippedNoteProps {
   what: string;
   lifted: boolean;
   inert: boolean;
+  /** Enter undoes the skip, unless something open over the picture needs the key. */
+  enter: boolean;
   onUndo: () => void;
   onDone: () => void;
 }
 
 /** Says what was skipped by itself, with the way back, for a few seconds. On a TV it holds focus while it shows. */
-export function SkippedNote({ what, lifted, inert, onUndo, onDone }: SkippedNoteProps) {
+export function SkippedNote({ what, lifted, inert, enter, onUndo, onDone }: SkippedNoteProps) {
   const undo = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const timer = setTimeout(onDone, UNDO_MS);
     return () => clearTimeout(timer);
   }, [onDone]);
+  useEffect(() => {
+    if (!enter) return;
+    const pressed = (event: KeyboardEvent) => {
+      if (!undoesSkip(event)) return;
+      // Keeps Enter from also pressing the focused button, or pausing on a TV.
+      event.preventDefault();
+      event.stopPropagation();
+      onUndo();
+    };
+    addEventListener("keydown", pressed, true);
+    return () => removeEventListener("keydown", pressed, true);
+  }, [enter, onUndo]);
   useEffect(() => {
     if (!isTv()) return;
     const before = document.activeElement as HTMLElement | null;
@@ -544,10 +559,12 @@ export function SkippedNote({ what, lifted, inert, onUndo, onDone }: SkippedNote
         <button
           ref={undo}
           type="button"
+          aria-keyshortcuts="Enter"
           onClick={onUndo}
-          className="h-8 rounded-lg px-3 text-sm font-medium text-ink inset-ring inset-ring-white/10 hover:bg-white/10 pointer-coarse:h-11"
+          className="inline-flex h-8 items-center gap-2 rounded-lg pr-2 pl-3 text-sm font-medium text-ink inset-ring inset-ring-white/10 hover:bg-white/10 pointer-coarse:h-11"
         >
           Undo
+          <KeyChip>Enter</KeyChip>
         </button>
       </div>
       <div className="h-0.75 bg-white/15">
