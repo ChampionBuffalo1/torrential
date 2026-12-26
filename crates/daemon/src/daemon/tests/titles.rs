@@ -1750,19 +1750,24 @@ async fn sources_that_send_all_but_the_start_lose_to_one_that_has_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_source_that_sends_all_but_the_start_plays_in_the_end_when_no_other_does() {
-    let film = torrent(0xc0, "Night.of.the.Living.Dead.1968.1080p.WEB.x264", &[("Night.1968.mp4", GIB)]);
+async fn a_source_that_stops_before_its_start_came_plays_in_the_end_when_no_other_does() {
+    let film = torrent(0xc0, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-ONE", &[("Night.1968.mp4", GIB)]);
+    let dead = torrent(0xc2, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-TWO", &[("Night.1968.mp4", GIB)]);
     let search = fake::Search::scripted(
-        vec![listed(&film, "knaben", Some(40))],
+        vec![listed(&film, "knaben", Some(40)), listed(&dead, "knaben", Some(30))],
         vec![fake::Source::answers("knaben", 0)],
         BTreeMap::new(),
     );
-    let timing = Timing { budget: Duration::from_secs(1), ..PATIENT };
+    let timing = Timing { budget: Duration::from_millis(1500), silent: Duration::from_millis(300), ..PATIENT };
     let h = Harness::with_outside(search, Outside { timing, ..Outside::default() });
     h.swarm.publish(film.clone());
     h.swarm.ends_last(film.info_hash.id());
-    h.swarm.set_rate(50 * MIB);
-    let steps = h.play_title("tt0063350", None, None).await;
+    h.swarm.set_rate(100 * MIB);
+    let stops = async {
+        h.until("some of it comes", |jobs| jobs.iter().any(|job| job.progress.verified > 0)).await;
+        h.swarm.set_rate(0);
+    };
+    let (steps, ()) = tokio::join!(h.play_title("tt0063350", None, None), stops);
     assert_eq!(steps.last().unwrap(), "playing tt0063350 c0c0c0 file 0 at null", "{steps:?}");
 }
 

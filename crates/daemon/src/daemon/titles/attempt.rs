@@ -1737,15 +1737,16 @@ impl Trial<'_> {
                 before.get_or_insert(bytes);
                 (arrived, sent, starts) = (came, some, (readable && indexed) || bytes >= size);
             }
-            let sends = silent < quiet / STOPPED;
-            // One that lacks only what a player reads first is waited for beside a second source.
-            // With no better one by the end, it plays, and the player waits for the rest.
-            let within = match (sends, sent) {
-                (true, true) => left,
-                (true, false) => most,
-                (false, _) => quiet,
+            // One that lacks only what a player reads first is waited for beside other sources, however
+            // slow. With no better one by the end, it plays, and the player waits for the rest.
+            let within = if sent {
+                left
+            } else if silent < quiet / STOPPED {
+                most
+            } else {
+                quiet
             };
-            starts |= sent && unheld >= within && (sends || !others);
+            starts |= sent && unheld >= within;
             if sent && !starts && !stuck && unheld >= timing.second {
                 stuck = true;
                 let _ = steps.send(Step::Stuck);
