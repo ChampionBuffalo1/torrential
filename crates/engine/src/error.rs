@@ -13,8 +13,7 @@ pub struct EngineError {
 pub enum ErrorKind {
     /// No torrent in the session has this id.
     UnknownTorrent,
-    /// The call needs the torrent's info dictionary, or for `metainfo` its v2
-    /// piece layers, which have not arrived.
+    /// The call needs the torrent's info dictionary, which has not arrived.
     NoMetadata,
     /// The caller passed a value this crate or libtorrent rejected.
     InvalidInput,

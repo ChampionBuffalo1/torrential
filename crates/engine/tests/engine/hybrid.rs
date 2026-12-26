@@ -46,18 +46,11 @@ fn hybrid_torrent_downloads_and_reports_both_hashes() {
 
     let cached = leecher.session.metainfo(id).unwrap();
     assert_eq!(cached.info_hash(), expected);
-    for key in [&b"info"[..], b"piece layers"] {
-        assert_eq!(
-            bencode::dict_value(cached.as_bytes(), key),
-            bencode::dict_value(torrent.as_bytes(), key),
-            "{} matches the original torrent",
-            String::from_utf8_lossy(key)
-        );
-    }
+    assert_eq!(bencode::dict_value(cached.as_bytes(), b"info"), bencode::dict_value(torrent.as_bytes(), b"info"));
 }
 
 #[test]
-fn a_hybrid_magnet_has_an_info_dictionary_when_metadata_arrives() {
+fn a_hybrid_download_starts_from_the_file_saved_when_metadata_arrives() {
     let fixture = Fixture::new("layers", &[("a.bin", 40_000), ("b.bin", 30_000)], 19);
     let torrent = fixture.torrent(TorrentFormat::Hybrid);
     let hashes = expected_hashes(torrent.as_bytes());
@@ -73,9 +66,17 @@ fn a_hybrid_magnet_has_an_info_dictionary_when_metadata_arrives() {
     let id = leecher.add(add);
     leecher.wait_for("metadata", |a| matches!(a, Alert::MetadataReceived { .. }));
 
-    let info = leecher.session.info_dictionary(id).unwrap();
-    assert_eq!(info.info_hash(), torrent.info_hash());
-    assert_eq!(info.files(), torrent.files());
-    assert_eq!(bencode::dict_value(info.as_bytes(), b"info"), bencode::dict_value(torrent.as_bytes(), b"info"));
-    assert_eq!(bencode::dict_value(info.as_bytes(), b"piece layers"), None);
+    let saved = leecher.session.metainfo(id).unwrap();
+    assert_eq!(saved.info_hash(), torrent.info_hash());
+    assert_eq!(saved.files(), torrent.files());
+
+    let mut player = Node::new(Config::loopback());
+    let watched = TempDir::new().unwrap();
+    let mut add = AddTorrent::new(TorrentSource::Metainfo(saved), watched.path());
+    add.peers = vec![seeder.addr()];
+    let id = player.add(add);
+    player.finish(id);
+    for file in fixture.files.keys() {
+        assert_eq!(sha256_file(&fixture.path_in(watched.path(), file)), Some(fixture.sha256(file)), "{file}");
+    }
 }

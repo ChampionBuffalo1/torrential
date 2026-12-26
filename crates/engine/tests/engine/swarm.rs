@@ -28,7 +28,8 @@ fn magnet_leecher_fetches_metadata_and_only_the_selected_files() {
 
     let mut leecher = Node::new(Config::loopback());
     let download = TempDir::new().unwrap();
-    let magnet = Magnet::parse(&magnet(Some(hashes.0), None)).unwrap();
+    let trackers = "&tr=http%3A%2F%2F127.0.0.1%3A1%2Fa&tr=http%3A%2F%2F127.0.0.1%3A2%2Fb";
+    let magnet = Magnet::parse(&format!("{}{trackers}", magnet(Some(hashes.0), None))).unwrap();
     let mut add = AddTorrent::new(TorrentSource::Magnet(magnet.clone()), download.path());
     add.files = FileSelection::Only(BTreeSet::from([FileIndex::new(0), FileIndex::new(2)]));
     add.peers = vec![seeder.addr()];
@@ -70,6 +71,11 @@ fn magnet_leecher_fetches_metadata_and_only_the_selected_files() {
     let cached = leecher.session.metainfo(id).unwrap();
     assert_eq!(cached.info_hash(), torrent.info_hash());
     assert_eq!(bencode::dict_value(cached.as_bytes(), b"info"), bencode::dict_value(torrent.as_bytes(), b"info"));
+    assert_eq!(
+        bencode::dict_value(cached.as_bytes(), b"announce-list"),
+        Some(&b"ll20:http://127.0.0.1:1/ael20:http://127.0.0.1:2/bee"[..]),
+        "a download started from the cached file keeps the magnet's trackers"
+    );
 }
 
 fn entry(index: u32, path: &str, size: u64) -> FileEntry {

@@ -113,6 +113,7 @@ pub const TITLE_LANGUAGES_CACHE_TOTAL: &str = "torrential_title_languages_cache_
 // Engine, downloads, storage, owner queues.
 pub const JOB_FAILURES_TOTAL: &str = "torrential_job_failures_total";
 pub const ENGINE_ERRORS_TOTAL: &str = "torrential_engine_errors_total";
+pub const TORRENTS_ADDED_TOTAL: &str = "torrential_torrents_added_total";
 pub const DISK_AVAILABLE_BYTES: &str = "torrential_disk_available_bytes";
 pub const PLAYS_USED_BYTES: &str = "torrential_plays_used_bytes";
 pub const PLAYS_MAX_BYTES: &str = "torrential_plays_max_bytes";
@@ -940,6 +941,13 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "Torrent engine errors by kind.",
         labels: &["kind"],
+        buckets: &[],
+    },
+    Metric {
+        name: TORRENTS_ADDED_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Torrents added to the engine, except seeds, by what they start from and whether they have a tracker.",
+        labels: &["source", "trackers"],
         buckets: &[],
     },
     Metric {
@@ -3437,6 +3445,38 @@ impl DiskKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TorrentAddSource {
+    Magnet,
+    File,
+    Resume,
+}
+
+impl TorrentAddSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Magnet => "magnet",
+            Self::File => "file",
+            Self::Resume => "resume",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TorrentTrackers {
+    Present,
+    Missing,
+}
+
+impl TorrentTrackers {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::Missing => "missing",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EngineErrorKind {
     MetadataFailed,
     ResumeDataFailed,
@@ -3875,6 +3915,15 @@ pub fn job_failure(code: crate::error::ErrorCode) {
 
 pub fn engine_error(kind: EngineErrorKind) {
     metrics::counter!(ENGINE_ERRORS_TOTAL, "kind" => kind.as_str()).increment(1);
+}
+
+pub fn torrent_added(source: TorrentAddSource, trackers: TorrentTrackers) {
+    metrics::counter!(
+        TORRENTS_ADDED_TOTAL,
+        "source" => source.as_str(),
+        "trackers" => trackers.as_str()
+    )
+    .increment(1);
 }
 
 pub fn disk_available(disk: DiskKind, bytes: u64) {

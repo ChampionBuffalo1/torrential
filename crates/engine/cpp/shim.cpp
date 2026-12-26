@@ -2,18 +2,16 @@
 
 #include <algorithm>
 #include <cstring>
-#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <vector>
 
 #include <libtorrent/alert_types.hpp>
+#include <libtorrent/announce_entry.hpp>
 #include <libtorrent/aux_/path.hpp>
 #include <libtorrent/aux_/peer_connection.hpp>
 #include <libtorrent/aux_/torrent.hpp>
-#include <libtorrent/bencode.hpp>
 #include <libtorrent/create_torrent.hpp>
-#include <libtorrent/entry.hpp>
 #include <libtorrent/extensions.hpp>
 #include <libtorrent/ip_filter.hpp>
 #include <libtorrent/load_torrent.hpp>
@@ -588,37 +586,14 @@ void Session::add_web_seed(rust::Slice<const std::uint8_t> id, rust::Str url) {
   find(id).add_url_seed(std::string(url));
 }
 
+bool Session::has_trackers(rust::Slice<const std::uint8_t> id) const { return !find(id).trackers().empty(); }
+
 rust::Vec<std::uint8_t> Session::metainfo(rust::Slice<const std::uint8_t> id) const {
-  return torrent_file(id, true);
-}
-
-rust::Vec<std::uint8_t> Session::info_dictionary(rust::Slice<const std::uint8_t> id) const {
-  return torrent_file(id, false);
-}
-
-rust::Vec<std::uint8_t> Session::torrent_file(rust::Slice<const std::uint8_t> id, bool piece_layers) const {
-  lt::torrent_handle const h = find_with_metadata(id);
-  auto const ti = h.torrent_file();
-  lt::entry torrent;
-  auto const info = ti->info_section();
-  torrent["info"].preformatted().assign(info.begin(), info.end());
-  if (piece_layers && ti->v2()) {
-    lt::file_storage const& fs = ti->layout();
-    auto const layers = h.piece_layers();
-    auto& dict = torrent["piece layers"].dict();
-    each_file(fs, [&](lt::file_index_t f) {
-      if (fs.file_size(f) <= fs.piece_length()) return;
-      auto const i = static_cast<std::size_t>(static_cast<int>(f));
-      if (i >= layers.size() || static_cast<int>(layers[i].size()) != fs.file_num_pieces(f)) {
-        fail(FailureKind::NoMetadata, "piece layers are not complete yet");
-      }
-      std::string& layer = dict[fs.root(f).to_string()].string();
-      for (lt::sha256_hash const& hash : layers[i]) layer += hash.to_string();
-    });
-  }
-  std::vector<char> buf;
-  lt::bencode(std::back_inserter(buf), torrent);
-  return to_vec(buf);
+  lt::add_torrent_params atp = find_with_metadata(id).get_resume_data(lt::torrent_handle::save_info_dict);
+  // Peers send v2 piece layers only after the metadata, so here they can be missing or incomplete.
+  atp.merkle_trees.clear();
+  return to_vec(lt::write_torrent_file_buf(
+      atp, lt::write_flags::no_http_seeds | lt::write_flags::allow_missing_piece_layer));
 }
 
 rust::Vec<FileRecord> Session::files(rust::Slice<const std::uint8_t> id) const {
