@@ -31,9 +31,10 @@ const PROBES_KEPT: usize = 256;
 /// Files whose keyframe times are kept. A two-hour film has a few thousand, tens of kilobytes.
 const KEYFRAMES_KEPT: usize = 64;
 /// How long one request waits for a file's keyframe index, which a Matroska file keeps at its end.
-/// Under a minute, as many proxies end a request there. The web player asks again after it.
+/// Under a minute, as many proxies end a request there. The web player asks again after it,
+/// and moves to another source at 45 s, by when this must have counted the index as late.
 const INDEX_WAIT: std::time::Duration =
-    if cfg!(test) { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs(45) };
+    if cfg!(test) { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs(42) };
 /// ffmpeg prints its version at once. One that has not in this long converts unpaced this time
 /// and is asked again the next.
 const VERSION_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
