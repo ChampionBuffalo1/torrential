@@ -590,7 +590,7 @@ bool Session::has_trackers(rust::Slice<const std::uint8_t> id) const { return !f
 
 rust::Vec<std::uint8_t> Session::metainfo(rust::Slice<const std::uint8_t> id) const {
   lt::add_torrent_params atp = find_with_metadata(id).get_resume_data(lt::torrent_handle::save_info_dict);
-  // Peers send v2 piece layers only after the metadata, so here they are missing or incomplete.
+  // Peers send v2 piece layers only after the metadata, so here they can be missing or incomplete.
   atp.merkle_trees.clear();
   return to_vec(lt::write_torrent_file_buf(
       atp, lt::write_flags::no_http_seeds | lt::write_flags::allow_missing_piece_layer));
