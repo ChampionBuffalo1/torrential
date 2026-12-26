@@ -589,6 +589,8 @@ void Session::add_web_seed(rust::Slice<const std::uint8_t> id, rust::Str url) {
   find(id).add_url_seed(std::string(url));
 }
 
+bool Session::has_trackers(rust::Slice<const std::uint8_t> id) const { return !find(id).trackers().empty(); }
+
 rust::Vec<std::uint8_t> Session::metainfo(rust::Slice<const std::uint8_t> id) const {
   return torrent_file(id, true);
 }

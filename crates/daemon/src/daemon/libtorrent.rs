@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
-use torrential_core::metrics::{self, EngineErrorKind};
+use torrential_core::metrics::{self, EngineErrorKind, TorrentAddSource, TorrentTrackers};
 use torrential_core::{Error, ErrorCode, InfoHash, PieceMap, Slice, TorrentId};
 use torrential_engine as lt;
 
@@ -631,6 +631,11 @@ impl Libtorrent {
             }
             None => fallback,
         };
+        let added_from = match &source {
+            lt::TorrentSource::Magnet(_) => TorrentAddSource::Magnet,
+            lt::TorrentSource::Metainfo(_) => TorrentAddSource::File,
+            lt::TorrentSource::Resume(_) => TorrentAddSource::Resume,
+        };
         let mut add = lt::AddTorrent::new(source, save_path);
         add.files = match (&files, &wanted) {
             (Some(_), Some(wanted)) if wanted.iter().all(|w| *w) => lt::FileSelection::All,
@@ -647,6 +652,10 @@ impl Libtorrent {
         add.peers = self.peers.clone();
         if let lt::Added::Existing(_) = self.session.add(add).map_err(engine_error)? {
             return Err(Error::internal(format!("the engine already has torrent {id}")));
+        }
+        if !seed_only && let Ok(has_trackers) = self.session.has_trackers(id) {
+            let trackers = if has_trackers { TorrentTrackers::Present } else { TorrentTrackers::Missing };
+            metrics::torrent_added(added_from, trackers);
         }
         self.torrents.insert(id, Torrent { files, wanted, seed: seed_only, ..Torrent::default() });
         Ok(())

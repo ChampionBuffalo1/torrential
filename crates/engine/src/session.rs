@@ -144,6 +144,10 @@ impl Session {
         r.map_err(|e| with_id(e, id))
     }
 
+    pub fn has_trackers(&self, id: TorrentId) -> Result<bool, EngineError> {
+        self.native.has_trackers(id.as_bytes()).map_err(|e| with_id(e, id))
+    }
+
     /// The info dictionary, plus piece layers for v2 and hybrid torrents, as
     /// a `.torrent` file with the torrent's trackers. Web seeds are not included.
     pub fn metainfo(&self, id: TorrentId) -> Result<Metainfo, EngineError> {

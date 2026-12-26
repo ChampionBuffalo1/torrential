@@ -76,6 +76,9 @@ fn magnet_leecher_fetches_metadata_and_only_the_selected_files() {
         Some(&b"ll20:http://127.0.0.1:1/ael20:http://127.0.0.1:2/bee"[..]),
         "a download started from the cached file keeps the magnet's trackers"
     );
+    let mut restarted = Node::new(Config::loopback());
+    let added = restarted.session.add(AddTorrent::new(TorrentSource::Metainfo(cached), download.path())).unwrap();
+    assert!(restarted.session.has_trackers(added.id()).unwrap());
 }
 
 fn entry(index: u32, path: &str, size: u64) -> FileEntry {
