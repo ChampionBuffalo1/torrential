@@ -220,7 +220,6 @@ pub(crate) mod ffi {
         fn add_web_seed(self: Pin<&mut Session>, id: &[u8], url: &str) -> Result<()>;
         fn has_trackers(self: &Session, id: &[u8]) -> Result<bool>;
         fn metainfo(self: &Session, id: &[u8]) -> Result<Vec<u8>>;
-        fn info_dictionary(self: &Session, id: &[u8]) -> Result<Vec<u8>>;
         fn files(self: &Session, id: &[u8]) -> Result<Vec<FileRecord>>;
         fn status(self: &Session, id: &[u8]) -> Result<StatusRecord>;
         fn piece_slices(self: &Session, id: &[u8], slices: u32) -> Result<Vec<PieceCounts>>;

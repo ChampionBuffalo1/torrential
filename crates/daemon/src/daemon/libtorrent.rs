@@ -437,11 +437,7 @@ impl Libtorrent {
     }
 
     fn metadata(&mut self, id: TorrentId) {
-        let torrent_file = match self.session.metainfo(id) {
-            Err(e) if e.kind() == lt::ErrorKind::NoMetadata => self.session.info_dictionary(id),
-            other => other,
-        };
-        let torrent_file = torrent_file.map_err(engine_error);
+        let torrent_file = self.session.metainfo(id).map_err(engine_error);
         match torrent_file.and_then(|m| Ok((file_indices(&m), metainfo(m)?))) {
             Ok((files, metainfo)) => {
                 self.torrents.get_mut(&id).expect("found by the caller").files = Some(files);

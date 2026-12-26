@@ -148,19 +148,10 @@ impl Session {
         self.native.has_trackers(id.as_bytes()).map_err(|e| with_id(e, id))
     }
 
-    /// The info dictionary, plus piece layers for v2 and hybrid torrents, as
-    /// a `.torrent` file with the torrent's trackers. Web seeds are not included.
+    /// The info dictionary and trackers, as a `.torrent` file. Needs metadata. It leaves out web
+    /// seeds and v2 piece layers, which libtorrent asks peers for again.
     pub fn metainfo(&self, id: TorrentId) -> Result<Metainfo, EngineError> {
         let bytes = self.native.metainfo(id.as_bytes()).map_err(|e| with_id(e, id))?;
-        Metainfo::from_bytes(bytes).map_err(|e| e.about(id))
-    }
-
-    /// The info dictionary and trackers alone, as a `.torrent` file. Unlike `metainfo` it
-    /// is ready when `Alert::MetadataReceived` arrives: libtorrent asks peers
-    /// for v2 piece layers only after that, and it accepts a v2 or hybrid
-    /// `.torrent` without them.
-    pub fn info_dictionary(&self, id: TorrentId) -> Result<Metainfo, EngineError> {
-        let bytes = self.native.info_dictionary(id.as_bytes()).map_err(|e| with_id(e, id))?;
         Metainfo::from_bytes(bytes).map_err(|e| e.about(id))
     }
 

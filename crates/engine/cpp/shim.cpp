@@ -12,7 +12,6 @@
 #include <libtorrent/aux_/peer_connection.hpp>
 #include <libtorrent/aux_/torrent.hpp>
 #include <libtorrent/create_torrent.hpp>
-#include <libtorrent/error_code.hpp>
 #include <libtorrent/extensions.hpp>
 #include <libtorrent/ip_filter.hpp>
 #include <libtorrent/load_torrent.hpp>
@@ -590,28 +589,11 @@ void Session::add_web_seed(rust::Slice<const std::uint8_t> id, rust::Str url) {
 bool Session::has_trackers(rust::Slice<const std::uint8_t> id) const { return !find(id).trackers().empty(); }
 
 rust::Vec<std::uint8_t> Session::metainfo(rust::Slice<const std::uint8_t> id) const {
-  return torrent_file(id, true);
-}
-
-rust::Vec<std::uint8_t> Session::info_dictionary(rust::Slice<const std::uint8_t> id) const {
-  return torrent_file(id, false);
-}
-
-rust::Vec<std::uint8_t> Session::torrent_file(rust::Slice<const std::uint8_t> id, bool piece_layers) const {
   lt::add_torrent_params atp = find_with_metadata(id).get_resume_data(lt::torrent_handle::save_info_dict);
-  lt::write_torrent_flags_t flags = lt::write_flags::no_http_seeds;
-  if (!piece_layers) {
-    atp.merkle_trees.clear();
-    flags |= lt::write_flags::allow_missing_piece_layer;
-  }
-  try {
-    return to_vec(lt::write_torrent_file_buf(atp, flags));
-  } catch (lt::system_error const& e) {
-    if (e.code() == lt::errors::torrent_missing_piece_layer || e.code() == lt::errors::torrent_invalid_piece_layer) {
-      fail(FailureKind::NoMetadata, "piece layers are not complete yet");
-    }
-    throw;
-  }
+  // Peers send v2 piece layers only after the metadata, so here they are missing or incomplete.
+  atp.merkle_trees.clear();
+  return to_vec(lt::write_torrent_file_buf(
+      atp, lt::write_flags::no_http_seeds | lt::write_flags::allow_missing_piece_layer));
 }
 
 rust::Vec<FileRecord> Session::files(rust::Slice<const std::uint8_t> id) const {
