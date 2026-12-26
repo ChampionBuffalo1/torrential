@@ -2053,6 +2053,66 @@ async fn a_prefetch_fetches_the_picked_quality_and_not_the_pack_here() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_prefetch_whose_start_is_stuck_moves_to_another_source_which_then_plays() {
+    let single = |n: u8, e: u32, group: &str| {
+        let name = format!("Harbor.Lights.S01E0{e}.1080p.WEB.x264-{group}");
+        torrent(n, &name, &[(&format!("{name}.mp4"), GIB)])
+    };
+    let (first, stuck, other) = (single(0xd8, 1, "ONE"), single(0xd9, 2, "ONE"), single(0xda, 2, "TWO"));
+    let catalog = [(&first, 40), (&stuck, 40), (&other, 30)].map(|(t, seeders)| listed(t, "knaben", Some(seeders)));
+    let timing = Timing { prefetch_at: Some(85), prefetch_stuck: Duration::from_millis(500), ..PATIENT };
+    let h = Harness::with_outside(
+        fake::Search::scripted(catalog.to_vec(), vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
+        Outside { timing, ..Outside::default() },
+    );
+    for t in [&first, &stuck, &other] {
+        h.swarm.publish(t.clone());
+    }
+    h.swarm.ends_last(stuck.info_hash.id());
+    h.swarm.set_rate(100 * GIB);
+    h.play_title("tt9999901:1:1", None, None).await;
+    h.until("the first episode is here", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
+    h.swarm.set_rate(50 * MIB);
+    h.watch_at("tt9999901:1:1", &first, 2400.0).await;
+    let comes = |t: &fake::TorrentFile, jobs: &[Job]| {
+        jobs.iter().any(|job| job.id == t.info_hash.id() && job.progress.verified > 20 * MIB)
+    };
+    h.until("the first choice comes", |jobs| comes(&stuck, jobs)).await;
+    h.until("another one comes too", |jobs| comes(&other, jobs)).await;
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 dadada file 0 at null", "{steps:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prefetch_that_found_no_other_source_still_plays_without_a_search() {
+    let single = |n: u8, e: u32| {
+        let name = format!("Harbor.Lights.S01E0{e}.1080p.WEB.x264-ONE");
+        torrent(n, &name, &[(&format!("{name}.mp4"), GIB)])
+    };
+    let (first, stuck) = (single(0xdb, 1), single(0xdc, 2));
+    let catalog = vec![listed(&first, "knaben", Some(40)), listed(&stuck, "knaben", Some(40))];
+    let timing = Timing { prefetch_at: Some(85), prefetch_stuck: Duration::from_millis(300), ..PATIENT };
+    let h = Harness::with_outside(
+        fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
+        Outside { timing, ..Outside::default() },
+    );
+    h.swarm.publish(first.clone());
+    h.swarm.publish(stuck.clone());
+    h.swarm.ends_last(stuck.info_hash.id());
+    h.swarm.set_rate(100 * GIB);
+    h.play_title("tt9999901:1:1", None, None).await;
+    h.until("the first episode is here", |jobs| jobs.len() == 1 && jobs[0].status.name() == "done").await;
+    h.swarm.set_rate(50 * MIB);
+    h.watch_at("tt9999901:1:1", &first, 2400.0).await;
+    let searched = h.search.searches();
+    h.until("another source is looked for", |_| h.search.searches() >= searched + 2).await;
+    h.swarm.ends_come(stuck.info_hash.id());
+    let steps = h.play_title("tt9999901:1:2", None, None).await;
+    assert_eq!(steps.last().unwrap(), "playing tt9999901:1:2 dcdcdc file 0 at null", "{steps:?}");
+    assert!(!steps.iter().any(|step| step.starts_with("searched")), "it waited for a search: {steps:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_pack_here_plays_when_the_search_for_the_picked_quality_cannot_start() {
     let h = Harness::with_titles(Arc::new(catalog_port::Fake::without_search()));
     let pack = pack();
