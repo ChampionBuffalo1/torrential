@@ -5,7 +5,7 @@ use torrential_core::{
     Category, Error, ErrorCode, Flag, InfoHash, Release, ReleaseId, Selection, SourceOutcome, TorrentId,
 };
 
-use super::{Order, Search, Source, Swarm, TorrentFile, land};
+use super::{Search, Source, Swarm, TorrentFile, land};
 use crate::daemon::admission::Cap;
 use crate::daemon::book::{Intent, JobRecord};
 use crate::daemon::store::Store;
@@ -399,7 +399,7 @@ pub fn seed(store: &mut Store, downloads: &Path, now: i64) -> Result<(), Error> 
         let size: u64 = seed.torrent.files.iter().map(|(_, size)| size).sum();
         let arrived = size / 100 * seed.done_percent;
         let metainfo = seed.torrent.metainfo()?;
-        let landing = land(&metainfo, &vec![true; metainfo.files.len()], arrived, 0, Order::Mixed);
+        let landing = land(&metainfo, &vec![true; metainfo.files.len()], arrived, 0);
         let id = seed.torrent.info_hash.id();
         let added_at = now - seed.added_days_ago * DAY - 3_600;
         let record = JobRecord {

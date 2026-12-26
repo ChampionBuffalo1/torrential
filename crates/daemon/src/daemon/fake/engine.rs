@@ -47,8 +47,6 @@ struct SwarmState {
     upload_rate: u64,
     damaged: BTreeMap<TorrentId, u32>,
     unavailable: BTreeMap<TorrentId, u32>,
-    /// The torrents whose files get their first and last pieces after every other one.
-    ends_last: BTreeSet<TorrentId>,
     unsaved: BTreeMap<TorrentId, (Error, u32)>,
     /// The torrents the engine was asked to download in playing order.
     streamed: BTreeSet<TorrentId>,
@@ -160,21 +158,9 @@ impl Swarm {
         self.0.lock().unwrap().unavailable.insert(id, pieces);
     }
 
-    /// The first and last pieces of each file of `id` arrive after all the others.
-    #[cfg(test)]
-    pub fn ends_last(&self, id: TorrentId) {
-        self.0.lock().unwrap().ends_last.insert(id);
-    }
-
     #[cfg(test)]
     pub fn add_with_stale_selection(&self, id: TorrentId, wanted: &[bool]) {
         self.0.lock().unwrap().stale.insert(id, wanted.to_vec());
-    }
-
-    /// The ends of the files of `id` arrive after all.
-    #[cfg(test)]
-    pub fn ends_come(&self, id: TorrentId) {
-        self.0.lock().unwrap().ends_last.remove(&id);
     }
 
     #[cfg(test)]
@@ -203,16 +189,6 @@ impl Swarm {
     #[cfg(test)]
     pub fn refused_saves(&self, id: TorrentId) -> u32 {
         self.0.lock().unwrap().unsaved.get(&id).map_or(0, |(_, refused)| *refused)
-    }
-
-    /// A play asks for the ends of its file first.
-    fn order(&self, id: TorrentId) -> Order {
-        let state = self.0.lock().unwrap();
-        match (state.ends_last.contains(&id), state.streamed.contains(&id)) {
-            (true, _) => Order::EndsLast,
-            (_, true) => Order::EndsFirst,
-            _ => Order::Mixed,
-        }
     }
 
     fn unavailable(&self, id: TorrentId) -> u32 {
@@ -249,8 +225,7 @@ struct Torrent {
 impl Torrent {
     fn landing(&self) -> Option<Landing> {
         let unavailable = self.swarm.unavailable(self.id);
-        let order = self.swarm.order(self.id);
-        Some(land(self.metainfo.as_ref()?, self.wanted.as_deref()?, self.arrived as u64, unavailable, order))
+        Some(land(self.metainfo.as_ref()?, self.wanted.as_deref()?, self.arrived as u64, unavailable))
     }
 
     fn progress(&self) -> (u64, Option<PieceMap>) {
@@ -684,15 +659,7 @@ fn piece_size(total: u64) -> u64 {
     total.div_ceil(PIECES)
 }
 
-/// Where the first and last pieces of each file come in the order the torrent's ID decides.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Order {
-    Mixed,
-    EndsFirst,
-    EndsLast,
-}
-
-pub fn land(metainfo: &Metainfo, wanted: &[bool], arrived: u64, unavailable: u32, order: Order) -> Landing {
+pub fn land(metainfo: &Metainfo, wanted: &[bool], arrived: u64, unavailable: u32) -> Landing {
     let total = metainfo.total();
     let mut files = vec![0; metainfo.files.len()];
     if total == 0 {
@@ -702,9 +669,7 @@ pub fn land(metainfo: &Metainfo, wanted: &[bool], arrived: u64, unavailable: u32
     let piece = piece_size(total);
     let pieces = total.div_ceil(piece) as usize;
     let mut want = vec![0; pieces];
-    let mut span = vec![(usize::MAX, 0); metainfo.files.len()];
     for (file, p, bytes) in overlaps(metainfo, piece) {
-        span[file] = (span[file].0.min(p), p);
         if wanted[file] {
             want[p] += bytes;
         }
@@ -718,12 +683,8 @@ pub fn land(metainfo: &Metainfo, wanted: &[bool], arrived: u64, unavailable: u32
     let unavailable = unavailable.min(wanted_pieces);
     let mut have = vec![false; pieces];
     let (mut left, mut landed) = (arrived, 0);
-    let mut turns: Vec<usize> = runs.iter().flat_map(|run| run * RUN..((run + 1) * RUN).min(pieces)).collect();
-    if order != Order::Mixed {
-        let ends: BTreeSet<usize> = span.into_iter().flat_map(|(first, last)| [first, last]).collect();
-        turns.sort_by_key(|p| ends.contains(p) == (order == Order::EndsLast));
-    }
-    for p in turns.into_iter().filter(|&p| want[p] > 0).take((wanted_pieces - unavailable) as usize) {
+    let order = runs.iter().flat_map(|run| run * RUN..((run + 1) * RUN).min(pieces));
+    for p in order.filter(|&p| want[p] > 0).take((wanted_pieces - unavailable) as usize) {
         if want[p] > left {
             break;
         }
@@ -826,9 +787,7 @@ mod tests {
             files: vec![("a.bin".into(), 1 << 30), ("b.bin".into(), 1 << 30)],
         };
         let metainfo = set.metainfo().unwrap();
-        let map = |percent: u64| {
-            land(&metainfo, &[true, false], (1 << 30) * percent / 100, 0, Order::Mixed).piece_map.unwrap()
-        };
+        let map = |percent: u64| land(&metainfo, &[true, false], (1 << 30) * percent / 100, 0).piece_map.unwrap();
         let half = map(50).to_string();
         assert_eq!(half[32..], "-".repeat(32), "b.bin is skipped");
         assert!(half.as_bytes()[..32].windows(2).any(|w| w[0] < w[1]), "{half} does not fill from the start");
@@ -852,12 +811,12 @@ mod tests {
         let metainfo = set.metainfo().unwrap();
         let wanted = [true, false, true];
         for arrived in [0, 1, 123_456_789, 600_000_000, 1_199_000_000] {
-            let landing = land(&metainfo, &wanted, arrived, 0, Order::Mixed);
+            let landing = land(&metainfo, &wanted, arrived, 0);
             assert!(landing.verified <= arrived, "{} verified from {arrived} arrived", landing.verified);
             let map = landing.piece_map.unwrap();
             assert_eq!(disagreement(&metainfo, &wanted, landing.verified, &landing.files, &map), None, "{map}");
         }
-        let full = land(&metainfo, &wanted, 1_200_000_434, 0, Order::Mixed);
+        let full = land(&metainfo, &wanted, 1_200_000_434, 0);
         assert_eq!(full.verified, 1_200_000_434);
         assert_eq!(full.files, [700_000_123, 195_787 + 975_850, 500_000_311], "b.bin shares two pieces");
     }

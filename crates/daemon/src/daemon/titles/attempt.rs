@@ -361,11 +361,9 @@ async fn walk_started(
         // all but its keyframe index cannot play, so it goes behind every other source.
         let sending = jobs.iter().any(|j| j.id == id && j.progress.down_rate > 0);
         let file = held_file(ctx, ask.plays, &title, id).await;
-        // A prefetch leaves only a source whose start or index does not come.
-        index_late = sending && (beside.is_some() || file.is_some_and(|file| ctx.media.index_late(id, file)));
+        index_late = sending && file.is_some_and(|file| ctx.media.index_late(id, file));
         let sends = whole.contains(&replaced) || (sending && !index_late);
-        // What a prefetch leaves still plays at once unless another source takes over.
-        if waiting_for.is_none() && !sends && beside.is_none() {
+        if waiting_for.is_none() && !sends {
             ctx.titles.health.failed(replaced, &title.video, Skip::Stalled, torrential_core::time::now());
         }
         ctx.search.forget_live(replaced);
@@ -1192,9 +1190,6 @@ impl<'a> Walk<'a, '_> {
         // only its index is a last resort for this video, and counts toward no block.
         let replaced = self.ask.replace.map(ReleaseId::Torrent);
         let spared = replaced.filter(|_| self.index_late);
-        if let Some(stuck) = replaced.filter(|_| prefetch) {
-            ctx.titles.health.failed(stuck, &self.title.video, Skip::Stalled, torrential_core::time::now());
-        }
         let tried = self.tried.iter().map(|tried| self.known_as(tried.release)).chain(replaced.map(|r| vec![r]));
         let slower = tried.filter(|names| spared.is_none_or(|spared| !names.contains(&spared))).flatten();
         for release in slower.filter(|_| arrived) {
@@ -1231,11 +1226,8 @@ impl<'a> Walk<'a, '_> {
         let tried = std::mem::take(&mut self.tried);
         let played = Played { name: self.title.name(), video, release, job: id, file, resume_at, hears, tried };
         let outcome = ended(report, Outcome::Played(Box::new(played)));
-        // Someone else may watch either, so each stops only once no one streams it. A prefetch may
-        // leave the pack on screen, which goes on.
-        let on_screen = self.beside.map(|(job, _)| job);
-        let left = [self.ask.replace, self.ask.leaving].into_iter().flatten();
-        for old in left.filter(|old| *old != id && Some(*old) != on_screen) {
+        // Someone else may watch either, so each stops only once no one streams it.
+        for old in [self.ask.replace, self.ask.leaving].into_iter().flatten().filter(|old| *old != id) {
             ctx.owner.tell(Command::LetGo { id: old });
         }
         outcome
@@ -1673,7 +1665,7 @@ impl Trial<'_> {
             let id = job.id;
             let tick = looked.elapsed();
             looked = TokioInstant::now();
-            if head.is_none() || !prefetch::held_back(ctx, id).await {
+            if head.is_none() || !ctx.owner.ask(|reply| Command::Trickled { id, reply }).await.unwrap_or(false) {
                 unheld += tick;
                 silent += tick;
             }

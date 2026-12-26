@@ -104,9 +104,6 @@ pub struct Timing {
     pub home: Duration,
     /// The percent of an episode played after which the next one starts downloading, or `None`.
     pub prefetch_at: Option<u8>,
-    /// How long the start or the end of the next episode may be stuck before its prefetch looks for
-    /// another source.
-    pub prefetch_stuck: Duration,
     /// How long before an episode ends the player shows Up next.
     pub up_next_before: Duration,
     /// How long a video may freeze in all before the web player looks for another source.
@@ -126,7 +123,6 @@ impl Default for Timing {
             tries: 6,
             home: Duration::from_secs(3),
             prefetch_at: None,
-            prefetch_stuck: Duration::from_secs(2 * 60),
             up_next_before: Duration::from_secs(60),
             freeze: Duration::from_secs(60),
         }
