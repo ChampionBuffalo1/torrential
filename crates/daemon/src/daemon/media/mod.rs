@@ -233,7 +233,7 @@ pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Ar
     let Ok(found) = tokio::time::timeout(INDEX_WAIT, keyframes::read(&torrent)).await else {
         return Err(Error::new(
             ErrorCode::Interrupted,
-            format!("{} is not ready to play yet: the end of the file has not arrived", name(&torrent.file)),
+            format!("{} is not ready to play yet: its keyframe index has not arrived", name(&torrent.file)),
         ));
     };
     let found: Option<Arc<[f64]>> = found.map(Arc::from);

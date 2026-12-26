@@ -1569,6 +1569,9 @@ async fn a_file_without_an_index_waits_for_its_download() {
     let tools = without_index(&h, "0.0,K__\n");
     h.swarm.set_rate(GIB / 20);
     let id = playing_blank(&h, 73, 4 * GIB).await;
+    // All but one piece, so the file can be read and the download is not done.
+    h.swarm.withhold(torrent(73, "film", &[("film.ts", 4 * GIB)]).info_hash.id(), 1);
+    h.swarm.set_rate(100 * GIB);
     let refused = get(&h, &format!("/api/stream/{id}/0/copy/{PLAY}/index.m3u8")).await;
     assert_eq!(
         error(&refused),
