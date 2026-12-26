@@ -31,7 +31,6 @@ use super::super::book::Hidden;
 use super::super::ctx::{Ctx, OwnerHandle};
 use super::super::downloads::{self, Answer};
 use super::super::magnet::{self, Magnet};
-use super::super::media;
 use super::super::metainfo::Metainfo;
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, FilesInfo, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
@@ -604,7 +603,11 @@ async fn walk_started(
         }
         let room = now < end
             && race.heard.is_none()
-            && (race.tests.is_empty() || (race.admits() && walk.races() && now >= walk.clock.second));
+            && match (race.tests.len(), &race.ready) {
+                (0, _) => true,
+                (1, None) => walk.races() && !race.full && now >= walk.clock.second,
+                _ => false,
+            };
         if room {
             walk.metrics.cached = cached_from_sources(&search.sources);
             let next = if race.ready.is_some() {
@@ -652,7 +655,7 @@ async fn walk_started(
         }
         let wake = match &race.ready {
             Some(_) => Some(walk.clock.quality.min(end)),
-            None => (!race.tests.is_empty() && race.admits() && walk.races()).then_some(walk.clock.second),
+            None => (race.tests.len() == 1 && walk.races() && !race.full).then_some(walk.clock.second),
         };
         tokio::select! {
             event = race.next() => {
@@ -1010,11 +1013,11 @@ impl<'a> Walk<'a, '_> {
         let spare = others_running.peek().is_some()
             && (!self.wanted(&release) || others_running.any(|test| self.wanted(&test.release)));
         race.full &= !race.tests.is_empty();
-        let (tell, steps) = mpsc::unbounded_channel();
+        let (steps, checks) = mpsc::unbounded_channel();
         let tested = release.clone();
         let running = Box::pin(async move {
             let mut trial = Trial { owner: &scene.ctx.owner, hold: None, phases: Vec::new() };
-            let result = trial.run(scene, &tested, asked, others, spare, &tell).await;
+            let result = trial.run(scene, &tested, asked, others, spare, &steps).await;
             Box::new((trial, result))
         });
         let since = TokioInstant::now();
@@ -1026,9 +1029,8 @@ impl<'a> Walk<'a, '_> {
             spare,
             since,
             check: None,
-            stuck: false,
             left,
-            steps,
+            checks,
             running: Some(running),
             over: None,
         };
@@ -1049,11 +1051,7 @@ impl<'a> Walk<'a, '_> {
         report: &mut (impl FnMut(AttemptEvent) + Send),
     ) -> Option<Outcome> {
         let (at, (mut trial, result)) = match event {
-            Event::Step(at, Step::Stuck) => {
-                race.tests[at].stuck = true;
-                return None;
-            }
-            Event::Step(at, Step::Check(check)) => {
+            Event::Check(at, check) => {
                 race.tests[at].check = Some(check);
                 if at == 0 {
                     report(AttemptEvent::Check { check });
@@ -1463,9 +1461,8 @@ struct Test<'a> {
     since: TokioInstant,
     /// The last step it reached.
     check: Option<Check>,
-    stuck: bool,
     left: Option<Left<'a>>,
-    steps: mpsc::UnboundedReceiver<Step>,
+    checks: mpsc::UnboundedReceiver<Check>,
     running: Option<Running<'a>>,
     /// How it ended, until every step before that is heard.
     over: Option<Box<(Trial<'a>, Tested)>>,
@@ -1497,17 +1494,9 @@ impl Test<'_> {
     }
 }
 
-/// What a trial tells the race while it runs.
-enum Step {
-    Check(Check),
-    /// The source sends, but what a player reads first is still missing after as long as a second
-    /// source waits.
-    Stuck,
-}
-
 /// What the test at a place in a race has to say.
 enum Event<'a> {
-    Step(usize, Step),
+    Check(usize, Check),
     Over(usize, Box<(Trial<'a>, Tested)>),
 }
 
@@ -1528,12 +1517,6 @@ struct Race<'a> {
 }
 
 impl<'a> Race<'a> {
-    /// Whether another source may start beside those under test, once it is time: beside one, or
-    /// beside any number that are stuck.
-    fn admits(&self) -> bool {
-        self.ready.is_none() && !self.full && (self.tests.len() == 1 || self.tests.iter().all(|test| test.stuck))
-    }
-
     /// The next thing a test has to say. With no test it never returns.
     async fn next(&mut self) -> Event<'a> {
         if let Some(event) = self.heard.take() {
@@ -1547,8 +1530,8 @@ impl<'a> Race<'a> {
                     test.running = None;
                     test.over = Some(over);
                 }
-                if let Ok(step) = test.steps.try_recv() {
-                    return Poll::Ready(Event::Step(at, step));
+                if let Ok(check) = test.checks.try_recv() {
+                    return Poll::Ready(Event::Check(at, check));
                 }
                 if let Some(over) = test.over.take() {
                     return Poll::Ready(Event::Over(at, over));
@@ -1586,11 +1569,11 @@ impl Trial<'_> {
         asked: TokioInstant,
         others: bool,
         spare: bool,
-        steps: &mpsc::UnboundedSender<Step>,
+        steps: &mpsc::UnboundedSender<Check>,
     ) -> Tested {
         let Scene { ctx, ask, title, here, end, beside } = scene;
         let timing = ctx.titles.timing;
-        let _ = steps.send(Step::Check(Check::FileList));
+        let _ = steps.send(Check::FileList);
         let deadline = end.min(asked + timing.file_list).max(TokioInstant::now() + ANSWER_WITHIN);
         let files_result = files(ctx, release, deadline).await;
         let (source, metainfo) = match files_result {
@@ -1629,7 +1612,7 @@ impl Trial<'_> {
             let _ = ctx.media.ffmpeg.fetch();
         }
 
-        let _ = steps.send(Step::Check(Check::Start));
+        let _ = steps.send(Check::Start);
         let span = release.span.unwrap_or_else(|| title.video.episode.map_or(Span::Film, Span::Episode));
         let link = TitleLink { title: title.video.title.clone(), span, release: Some(release.id) };
         let hold = Hold::fresh();
@@ -1660,13 +1643,12 @@ impl Trial<'_> {
             ErrorCode::TooLarge | ErrorCode::DiskFull => Skip::TooLarge { error },
             _ => Skip::Failed { error },
         })?;
-        let video = &metainfo.files[playable.video as usize];
         match head {
             Some(head) => prefetch::fetch_head(ctx, job.id, playable.video, head, size),
-            None => downloads::fetch_end(ctx, job.id, playable.video, video),
+            None => downloads::fetch_end(ctx, job.id, playable.video, &metainfo.files[playable.video as usize]),
         }
 
-        let _ = steps.send(Step::Check(Check::FirstBytes));
+        let _ = steps.send(Check::FirstBytes);
         let begun = TokioInstant::now();
         let left = if head.is_some() { Duration::MAX } else { end.saturating_duration_since(begun) };
         let quiet = if others && head.is_none() { timing.silent } else { timing.first_bytes };
@@ -1674,23 +1656,12 @@ impl Trial<'_> {
         // One that sends data may take longer over its first piece, and with no other to try as
         // long as the play has.
         let most = if others { timing.first_bytes.max(quiet).min(left) } else { left };
-        // A browser that is sent the picture of a Matroska file as it is starts only once the
-        // file's index is here, for the engine cuts the picture at its keyframes.
-        let mut indexed = head.is_some()
-            || ask.plays.opens != Opens::Browser
-            || filetype::Container::of_path(&video.path) != Some(filetype::Container::Mkv)
-            || !ask.player.copies(Quality::parse(&release.name));
-        let mut index = std::pin::pin!(media::fetch_index(ctx, job.id, playable.video));
-        let (mut sent, mut stuck) = (false, false);
         let enough = prefetch::rate(size, title.details.runtime_min) / TOO_THIN;
         let start = prefetch::head_bytes(size, title.details.runtime_min);
         let (mut unheld, mut silent, mut looked) = (Duration::ZERO, Duration::ZERO, begun);
         let mut look = tokio::time::interval(LOOK_EVERY);
         loop {
-            tokio::select! {
-                _ = look.tick() => {}
-                () = &mut index, if sent && !indexed => indexed = true,
-            }
+            look.tick().await;
             let id = job.id;
             let tick = looked.elapsed();
             looked = TokioInstant::now();
@@ -1709,39 +1680,19 @@ impl Trial<'_> {
             if now.progress.down_rate > enough {
                 silent = Duration::ZERO;
             }
+            let within = if silent < quiet / STOPPED { most } else { quiet };
             let file = playable.video;
             let here = ctx
                 .engine
-                .ask(move |engine| {
-                    let bytes = engine.file_progress(id)?.get(file as usize).copied().unwrap_or(0);
-                    let arrived = before.is_some_and(|before| bytes > before);
-                    let ahead = engine.written(id, file, 0, start, 1)?.iter().all(|slice| slice.is_complete());
-                    let sent = arrived || ahead;
-                    let readable = sent && (head.is_some() || downloads::opened(engine, id, file, size)?);
-                    Ok((bytes, arrived, sent, readable))
-                })
+                .ask(move |engine| Ok((engine.file_progress(id)?, engine.written(id, file, 0, start, 1)?)))
                 .await
                 .ok()
                 .filter(|_| now.status != JobStatus::Checking);
             let (mut arrived, mut starts) = (before == Some(0), false);
-            sent = false;
-            if let Some((bytes, came, some, readable)) = here {
-                before.get_or_insert(bytes);
-                (arrived, sent, starts) = (came, some, (readable && indexed) || bytes >= size);
-            }
-            // One that lacks only what a player reads first is waited for beside other sources, however
-            // slow. With no better one by the end, it plays, and the player waits for the rest.
-            let within = if sent {
-                left
-            } else if silent < quiet / STOPPED {
-                most
-            } else {
-                quiet
-            };
-            starts |= sent && unheld >= within;
-            if sent && !starts && !stuck && unheld >= timing.second {
-                stuck = true;
-                let _ = steps.send(Step::Stuck);
+            if let Some((files, head)) = here {
+                let bytes = files.get(file as usize).copied().unwrap_or(0);
+                arrived = bytes > *before.get_or_insert(bytes);
+                starts = arrived || bytes >= size || head.iter().all(|slice| slice.is_complete());
             }
             if let Some(outcome) = first_bytes(&now.status, starts, unheld, within) {
                 self.phases.push((Phase::FirstPiece, begun.elapsed()));

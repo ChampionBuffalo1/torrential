@@ -8,7 +8,7 @@ mod search;
 
 #[cfg(test)]
 pub use engine::disagreement;
-pub use engine::{Engine, Order, Swarm, TorrentFile, land, parse};
+pub use engine::{Engine, Swarm, TorrentFile, land, parse};
 #[cfg(test)]
 pub use fixture::isos;
 pub use search::{Search, Source};

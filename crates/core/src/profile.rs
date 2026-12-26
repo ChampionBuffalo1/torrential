@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::language::Language;
-use crate::preferences::{Decoders, Decoding, Playback, Preferences, Screen};
-use crate::quality::{Codec, Quality, Resolution};
+use crate::preferences::{Decoders, Playback, Preferences, Screen};
+use crate::quality::{Quality, Resolution};
 use crate::units::{format_limit, size_text};
 
 /// What the engine detected. Each part is `None` when detection found nothing.
@@ -117,13 +117,6 @@ impl Player {
             Self::Browser { decoders, .. } | Self::Device(Viewer { decoders, .. }) => decoders,
             Self::External => None,
         }
-    }
-
-    /// Whether the player's browser said it decodes a video of `quality`, so its picture is copied
-    /// and not encoded again. A name without a codec may hide the newer HEVC.
-    pub fn copies(self, quality: Quality) -> bool {
-        let codec = quality.codec.unwrap_or(Codec::Hevc);
-        self.decoders().is_some_and(|decoders| decoders.of(codec) != Decoding::No)
     }
 
     /// The screen a browser on this machine measured, which counts only where nothing else says.

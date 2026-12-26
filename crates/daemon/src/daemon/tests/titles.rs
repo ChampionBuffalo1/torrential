@@ -1730,50 +1730,6 @@ async fn a_second_source_starts_beside_a_slow_one_and_the_first_to_start_plays()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sources_that_send_all_but_the_start_lose_to_one_that_has_it() {
-    let sources = [(0xbe, "ONE"), (0xc1, "TWO"), (0xbf, "SIX")].map(|(n, group)| {
-        torrent(n, &format!("Night.of.the.Living.Dead.1968.1080p.WEB.x264-{group}"), &[("Night.1968.mp4", GIB)])
-    });
-    let catalog = [40, 35, 30].iter().zip(&sources).map(|(n, t)| listed(t, "knaben", Some(*n))).collect();
-    let timing = Timing { second: Duration::from_millis(500), ..PATIENT };
-    let h = Harness::with_outside(
-        fake::Search::scripted(catalog, vec![fake::Source::answers("knaben", 0)], BTreeMap::new()),
-        Outside { timing, ..Outside::default() },
-    );
-    for source in &sources {
-        h.swarm.publish(source.clone());
-    }
-    for stuck in &sources[..2] {
-        h.swarm.ends_last(stuck.info_hash.id());
-    }
-    h.swarm.set_rate(50 * MIB);
-    let steps = h.play_title("tt0063350", None, None).await;
-    assert_eq!(steps.last().unwrap(), "playing tt0063350 bfbfbf file 0 at null", "{steps:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_source_that_stops_before_its_start_came_plays_in_the_end_when_no_other_does() {
-    let film = torrent(0xc0, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-ONE", &[("Night.1968.mp4", GIB)]);
-    let dead = torrent(0xc2, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-TWO", &[("Night.1968.mp4", GIB)]);
-    let search = fake::Search::scripted(
-        vec![listed(&film, "knaben", Some(40)), listed(&dead, "knaben", Some(30))],
-        vec![fake::Source::answers("knaben", 0)],
-        BTreeMap::new(),
-    );
-    let timing = Timing { budget: Duration::from_millis(1500), silent: Duration::from_millis(300), ..PATIENT };
-    let h = Harness::with_outside(search, Outside { timing, ..Outside::default() });
-    h.swarm.publish(film.clone());
-    h.swarm.ends_last(film.info_hash.id());
-    h.swarm.set_rate(100 * MIB);
-    let stops = async {
-        h.until("some of it comes", |jobs| jobs.iter().any(|job| job.progress.verified > 0)).await;
-        h.swarm.set_rate(0);
-    };
-    let (steps, ()) = tokio::join!(h.play_title("tt0063350", None, None), stops);
-    assert_eq!(steps.last().unwrap(), "playing tt0063350 c0c0c0 file 0 at null", "{steps:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_second_source_takes_no_play_out_of_a_full_plays_folder() {
     let slow = torrent(0xc8, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-ONE", &[("Night.1968.mp4", GIB / 2)]);
     let other = torrent(0xc9, "Night.of.the.Living.Dead.1968.1080p.WEB.x264-TWO", &[("Night.1968.mp4", GIB)]);
