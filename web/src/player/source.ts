@@ -112,6 +112,10 @@ const BUFFER_BEHIND = 60;
 const ENGINE_WAIT_MS = 120_000;
 /** A starting point not reached by then is given up, as after a seek of the person's own. */
 const TARGET_MS = 15_000;
+/** The engine answered that a file is not ready after this long: it waited for the file, which its next try may get. */
+const WAITED_MS = 10_000;
+/** The pause before asking again for a file the engine said at once is not ready. */
+export const NOT_READY_MS = 5000;
 /** Longest playback stays paused for another audio track to start. */
 export const AUDIO_SWITCH_MS = 5000;
 /** The engine ended the stream this close to the stated duration: the file is a little shorter than it says. */
@@ -283,7 +287,7 @@ export class HlsSource implements Source {
       if (signal.aborted) return;
       const failure = asApiError(error);
       // The file is not ready to play yet, as while its index downloads, so this asks again.
-      return failure.code === "interrupted" ? this.recover(failure, false) : this.fail(failure);
+      return failure.code === "interrupted" ? this.askAgain(failure) : this.fail(failure);
     }
     if (signal.aborted) return;
     this.onState({ kind: "streaming", play: this.play });
@@ -370,6 +374,16 @@ export class HlsSource implements Source {
     const error = mediaError(this.element);
     this.say(`fatal native error ${this.element.error?.code ?? 0}: ${this.element.error?.message || error.message}`);
     this.recover(error, false);
+  }
+
+  /**
+   * Opens the stream again after the engine said the file is not ready. An answer that took long waited for the file's
+   * index, which may take any number of tries. A quick one says what the file lacks, and shows after a few tries.
+   */
+  private askAgain(error: ApiError): void {
+    if (Date.now() - this.opened >= WAITED_MS) return this.restart("not ready yet: asked again");
+    const { signal } = this.run;
+    setTimeout(() => signal.aborted || this.recover(error, false), NOT_READY_MS);
   }
 
   /** The next step after a fatal error, which shows `error` only when reloading keeps failing. */

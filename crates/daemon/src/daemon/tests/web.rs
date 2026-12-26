@@ -745,8 +745,8 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
     assert_eq!(get(&h, &format!("/api/media?id={id}&file=0")).await.1, media);
     assert_eq!(
         tools.calls(),
-        [format!("ffprobe -v error -print_format json -show_format -show_streams -show_chapters {url}")],
-        "the second answer is remembered"
+        [format!("ffprobe -seekable 0 -v error -print_format json -show_format -show_streams -show_chapters {url}")],
+        "it does not wait for the end of the file, and the second answer is remembered"
     );
 
     let base = format!("/api/stream/{id}/0/h264/{PLAY}");

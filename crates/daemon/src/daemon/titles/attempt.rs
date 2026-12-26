@@ -359,7 +359,11 @@ async fn walk_started(
         // One that is all here or still sends was too slow for the player, not dead. One that sends
         // all but its keyframe index cannot play, so it goes behind every other source.
         let sending = jobs.iter().any(|j| j.id == id && j.progress.down_rate > 0);
-        let sends = whole.contains(&replaced) || (sending && !ctx.media.index_late(id));
+        let late = match held_file(ctx, ask.plays, &title, id).await {
+            Some(file) => ctx.media.index_late(id, file),
+            None => false,
+        };
+        let sends = whole.contains(&replaced) || (sending && !late);
         if waiting_for.is_none() && !sends {
             ctx.titles.health.failed(replaced, &title.video, Skip::Stalled, torrential_core::time::now());
         }
@@ -1397,18 +1401,22 @@ impl Drop for Left<'_> {
     }
 }
 
+/// The file of download `id` that the video of `title` plays from.
+async fn held_file(ctx: &Ctx, plays: Plays, title: &Resolved, id: TorrentId) -> Option<u32> {
+    let number = title.video.episode.and_then(|episode| absolute(&title.details, episode));
+    let metainfo = ctx.owner.ask(|reply| Command::Cached { id, reply }).await.ok().flatten()?;
+    let playable = video_of(&metainfo, title.video.episode, number, plays, ctx.media.ffmpeg.converts());
+    playable.ok().map(|playable| playable.video)
+}
+
 /// The downloads of `jobs` that have all of the video of `title` already.
 pub async fn whole(ctx: &Ctx, plays: Plays, title: &Resolved, jobs: &[Job]) -> HashSet<ReleaseId> {
-    let number = title.video.episode.and_then(|episode| absolute(&title.details, episode));
     let mut whole = HashSet::new();
     let holds = |job: &&Job| {
         job.title.as_ref().is_some_and(|link| link.title == title.video.title && link.span.covers(title.video.episode))
     };
     for id in jobs.iter().filter(holds).map(|job| job.id) {
-        let cached = ctx.owner.ask(|reply| Command::Cached { id, reply }).await;
-        let Some(metainfo) = cached.ok().flatten() else { continue };
-        let playable = video_of(&metainfo, title.video.episode, number, plays, ctx.media.ffmpeg.converts());
-        let Ok(Playable { video: index, .. }) = playable else { continue };
+        let Some(index) = held_file(ctx, plays, title, id).await else { continue };
         let Ok(file) = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await else { continue };
         let here = file.complete || {
             let progress = ctx.engine.ask(move |engine| engine.file_progress(id)).await;

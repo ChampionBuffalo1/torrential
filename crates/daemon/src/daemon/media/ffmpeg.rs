@@ -52,6 +52,12 @@ impl Encoder {
     }
 }
 
+/// `probe` that never leaves the front of the file. ffprobe otherwise goes to a Matroska file's end
+/// for its Tags, which may be the last piece to arrive.
+pub fn probe_front(url: &str) -> Vec<String> {
+    [strings(&["-seekable", "0"]), probe(url)].concat()
+}
+
 pub fn probe(url: &str) -> Vec<String> {
     strings(&["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", url])
 }

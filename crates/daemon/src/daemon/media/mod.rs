@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
+use torrential_core::filetype::Container;
 use torrential_core::metrics::{
     self, KeyframeIndexOutcome, MediaProbeOutcome, MediaProbeSource, SubtitleConversionSource,
 };
@@ -34,9 +35,9 @@ const PROBES_KEPT: usize = 256;
 const KEYFRAMES_KEPT: usize = 64;
 /// How long one request waits for a file's keyframe index, which a Matroska file keeps at its end.
 /// Under a minute, as many proxies end a request there. The web player asks again after it,
-/// and moves to another source at 45 s, by when this must have counted the index as late.
+/// and moves to another source at 28 s, by when this must have counted the index as late.
 const INDEX_WAIT: std::time::Duration =
-    if cfg!(test) { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs(42) };
+    if cfg!(test) { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs(25) };
 /// ffmpeg prints its version at once. One that has not in this long converts unpaced this time
 /// and is asked again the next.
 const VERSION_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
@@ -63,8 +64,8 @@ pub struct State {
     probes: Mutex<Kept<(TorrentId, u32), Arc<Media>>>,
     /// Keyframe times by file, `None` for a file without an index this engine reads.
     keyframes: Mutex<Kept<(TorrentId, u32), Option<Arc<[f64]>>>>,
-    /// Whether the last read of a download's keyframe index ran out of time.
-    late: Mutex<Kept<TorrentId, bool>>,
+    /// Whether the last read of a file's keyframe index ran out of time.
+    late: Mutex<Kept<(TorrentId, u32), bool>>,
     pub scans: scan::Scans,
     /// Thumbnails, by file and the start of the seconds each stands for.
     thumbnails: Mutex<Kept<(TorrentId, u32, u32), Made>>,
@@ -91,9 +92,9 @@ impl State {
         }
     }
 
-    /// Whether a play of download `id` waited for its keyframe index and did not get it.
-    pub fn index_late(&self, id: TorrentId) -> bool {
-        self.late.lock().expect("no holder panics").get(&id) == Some(true)
+    /// Whether a play of file `index` of a download waited for its keyframe index and did not get it.
+    pub fn index_late(&self, id: TorrentId, index: u32) -> bool {
+        self.late.lock().expect("no holder panics").get(&(id, index)) == Some(true)
     }
 
     /// How the ffmpeg at `program` paces its reading. Each program is asked until it answers.
@@ -186,16 +187,17 @@ pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, E
             return Err(error);
         }
     };
-    let output = tokio::process::Command::new(&ffprobe)
-        .args(ffmpeg::probe(&url))
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| {
+    let front = match reads_from_front(ctx, id, index, &file).await {
+        true => run_ffprobe(&ffprobe, ffmpeg::probe_front(&url)).await.ok().filter(|output| output.status.success()),
+        false => None,
+    };
+    let output = match front {
+        Some(output) => output,
+        None => run_ffprobe(&ffprobe, ffmpeg::probe(&url)).await.map_err(|e| {
             metrics::media_probe(MediaProbeSource::Ffprobe, MediaProbeOutcome::Failed, started.elapsed().as_secs_f64());
             crate::ffmpeg::cannot_run(&ffprobe, &e)
-        })?;
+        })?,
+    };
     if !output.status.success() {
         let complaint = crate::ffmpeg::complaint(&String::from_utf8_lossy(&output.stderr));
         metrics::media_probe(MediaProbeSource::Ffprobe, MediaProbeOutcome::Failed, started.elapsed().as_secs_f64());
@@ -212,6 +214,25 @@ pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, E
     metrics::media_probe(MediaProbeSource::Ffprobe, MediaProbeOutcome::Ok, started.elapsed().as_secs_f64());
     ctx.media.probes.lock().expect("no holder panics").put((id, index), media.clone());
     Ok(media)
+}
+
+async fn run_ffprobe(ffprobe: &Path, args: Vec<String>) -> std::io::Result<std::process::Output> {
+    tokio::process::Command::new(ffprobe).args(args).stdin(Stdio::null()).kill_on_drop(true).output().await
+}
+
+/// Whether ffprobe should read only the front of a file: a Matroska one still downloading. One that is
+/// something else under a Matroska name may keep what ffprobe needs at its end.
+async fn reads_from_front(ctx: &Ctx, id: TorrentId, index: u32, file: &StreamFile) -> bool {
+    if file.complete || !matches!(Container::of_path(&file.inside), Some(Container::Mkv | Container::WebM)) {
+        return false;
+    }
+    let magic = keyframes::EBML_MAGIC;
+    let length = magic.len() as u64;
+    let here = ctx.engine.ask(move |engine| engine.written(id, index, 0, length, 1)).await;
+    if !here.is_ok_and(|runs| runs.iter().all(|run| run.is_complete())) {
+        return true;
+    }
+    http::read(ctx, id, index, file, 0, length).await.map_or(true, |start| start == magic)
 }
 
 /// A file of a download, read through the engine, which fetches the pieces it asks for first.
@@ -256,7 +277,7 @@ pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Ar
     let mut wait = IndexWait { started: std::time::Instant::now(), outcome: KeyframeIndexOutcome::Abandoned };
     let Ok(found) = tokio::time::timeout(INDEX_WAIT, keyframes::read(&torrent)).await else {
         wait.outcome = KeyframeIndexOutcome::Late;
-        ctx.media.late.lock().expect("no holder panics").put(id, true);
+        ctx.media.late.lock().expect("no holder panics").put((id, index), true);
         return Err(Error::new(
             ErrorCode::Interrupted,
             format!("{} is not ready to play yet: its keyframe index has not arrived", name(&torrent.file)),
@@ -264,7 +285,7 @@ pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Ar
     };
     wait.outcome = if found.is_some() { KeyframeIndexOutcome::Ok } else { KeyframeIndexOutcome::None };
     let found: Option<Arc<[f64]>> = found.map(Arc::from);
-    ctx.media.late.lock().expect("no holder panics").put(id, false);
+    ctx.media.late.lock().expect("no holder panics").put((id, index), false);
     ctx.media.keyframes.lock().expect("no holder panics").put((id, index), found.clone());
     Ok(found)
 }

@@ -49,7 +49,7 @@ export type RecoveryEvent =
 /** A source that kept the video waiting this long in all, with nothing buffered and no bytes arriving, has stalled. */
 const STALLED_MS = 60_000;
 /** A source whose keyframe index has not come in this long gives way to another. Longer than the engine's `INDEX_WAIT`. */
-export const INDEX_LIMIT_MS = 45_000;
+export const INDEX_LIMIT_MS = 28_000;
 /** A freeze adds to those before it when the video played for less than this in between. */
 const RECENT_MS = 180_000;
 /** Less than this many seconds ahead of the playhead is nothing to play. */
