@@ -33,6 +33,7 @@ Every key `config.yaml` takes. All are optional. The [README](README.md#settings
 | `torrent.play_wait` | `5m` | How long a play goes on trying sources before it gives up. Default: `1m`. |
 | `torrent.second_source_wait` | `20s` | How long a play waits for a source's start and its index before it starts a second source beside it, and the first to be ready plays. It is halved when the season's last episode had to play in another quality, and it is also how long such an episode looks for the picked quality. Default: `15s`. |
 | `torrent.picked_quality_wait` | `45s` | How long a play looks for the quality someone picked before it plays another. Default: `30s`. |
+| `torrent.freeze_wait` | `90s` | How long a video may freeze before the web player looks for another source. Freezes less than three minutes apart add up. A download that fails is replaced at once. Default: `1m`. |
 | `torrent.tries` | `8` | How many sources a play tries, best first, before it gives up: 1 to 12. Default: `6`. |
 | `seeding.enabled` | `true` | Uploads pieces to peers, while downloading and after a download finishes. Off by default, and then no piece is ever uploaded. |
 | `seeding.ratio` | `2` | Stops seeding once uploaded bytes reach this many times the downloaded bytes over the download's life, never counting less than the files you selected. With `seeding.time`, stops at the first. With neither, seeds until paused or removed. Default: none. |

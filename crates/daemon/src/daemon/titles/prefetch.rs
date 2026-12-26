@@ -10,12 +10,13 @@ use tokio::task::AbortHandle;
 use torrential_core::metrics::{self, PrefetchOutcome};
 use torrential_core::title::{Span, title_name};
 use torrential_core::watching::{FINISHED_SHARE, FINISHED_WITHIN, Watched, following};
-use torrential_core::{Player, Plays, TorrentId, VideoRef};
+use torrential_core::{Error, Player, Plays, TorrentId, VideoRef};
 
 use super::super::accounts::UserId;
 use super::super::book::Hidden;
 use super::super::ctx::Ctx;
-use super::super::downloads;
+use super::super::downloads::{self, MATROSKA_END};
+use super::super::engine_port::EnginePort;
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, MetaTarget};
 use super::attempt::{self, Outcome, PlayTitle};
@@ -239,25 +240,30 @@ pub fn rate(size: u64, runtime_min: Option<u32>) -> u64 {
     size / (u64::from(runtime_min.filter(|min| *min > 0).unwrap_or(RUNTIME_MIN)) * 60)
 }
 
+/// Asks peers for the first `head` bytes of `file` and its last bytes, and answers how much of each
+/// is on disk without a gap.
+fn want(engine: &mut dyn EnginePort, id: TorrentId, file: u32, head: u64, size: u64) -> Result<(u64, u64), Error> {
+    let (tail, index) = (size.min(RUNTIME_BYTES), size.min(MATROSKA_END));
+    let start = engine.want_range(id, file, 0, head)?;
+    let end = engine.want_range(id, file, size - tail, tail)?;
+    // The piece with an MKV's index would come last of those, so it is asked for again alone.
+    engine.want_range(id, file, size - index, index)?;
+    Ok((start, end))
+}
+
 /// Asks the engine for the first `head` bytes of `file` and its last bytes, and for nothing
 /// more of it.
 pub fn fetch_head(ctx: &Ctx, id: TorrentId, file: u32, head: u64, size: u64) {
-    let tail = size.min(RUNTIME_BYTES);
     ctx.engine.run(move |engine| {
-        let _ = engine.want_range(id, file, 0, head);
-        let _ = engine.want_range(id, file, size - tail, tail);
+        let _ = want(engine, id, file, head, size);
     });
 }
 
 /// Whether the first `head` bytes of `file` and its last bytes are on disk, asking peers for
 /// those that are not.
 pub async fn here(ctx: &Ctx, id: TorrentId, file: u32, head: u64, size: u64) -> bool {
-    let tail = size.min(RUNTIME_BYTES);
-    let written = ctx
-        .engine
-        .ask(move |engine| Ok((engine.want_range(id, file, 0, head)?, engine.want_range(id, file, size - tail, tail)?)))
-        .await;
-    written.is_ok_and(|(start, end)| start >= head && end >= tail)
+    let written = ctx.engine.ask(move |engine| want(engine, id, file, head, size)).await;
+    written.is_ok_and(|(start, end)| start >= head && end >= size.min(RUNTIME_BYTES))
 }
 
 /// Waits until `file` of download `id`, the one on screen, is all here, so the next file of the
