@@ -2,8 +2,10 @@ import { type ApiError, EngineError } from "../api";
 
 /** How long a source that started gets to send enough to read what is in the file. */
 const READ_WITHIN_MS = 15_000;
-/** Another source is looked for only in this share of the time a play tries sources. */
-const REPLACED_WITHIN = 0.75;
+/** Another source is looked for only this soon after the start. */
+const REPLACED_WITHIN_MS = 45_000;
+/** A play tries no new source this long after the start. */
+const TRIES_FOR_MS = 60_000;
 /** A source with no other to turn to may send nothing for this long. */
 const SILENT_FOR_MS = 30_000;
 const LOOK_EVERY_MS = 1000;
@@ -22,16 +24,13 @@ export interface Limits {
   look: number;
 }
 
-/** The limits of a play that tries sources for `playWait` milliseconds. */
-export function limits(playWait: number): Limits {
-  return {
-    read: READ_WITHIN_MS,
-    replaced: playWait * REPLACED_WITHIN,
-    tries: playWait,
-    silent: SILENT_FOR_MS,
-    look: LOOK_EVERY_MS,
-  };
-}
+const LIMITS: Limits = {
+  read: READ_WITHIN_MS,
+  replaced: REPLACED_WITHIN_MS,
+  tries: TRIES_FOR_MS,
+  silent: SILENT_FOR_MS,
+  look: LOOK_EVERY_MS,
+};
 
 /** `media` once it is known, or null after `wait`. */
 async function within<M>(media: Promise<M>, wait: number): Promise<{ media: M } | null> {
@@ -48,7 +47,7 @@ async function within<M>(media: Promise<M>, wait: number): Promise<{ media: M } 
 export async function readWhileSending<M>(
   media: Promise<M>,
   silent: () => boolean,
-  limits: Limits,
+  limits: Limits = LIMITS,
 ): Promise<{ media: M }> {
   let since = performance.now();
   for (;;) {
@@ -71,7 +70,7 @@ export async function readOr<M, B extends object>(
   signal: AbortSignal,
   /** Milliseconds since the person asked for the video. */
   asked: () => number,
-  limits: Limits,
+  limits: Limits = LIMITS,
 ): Promise<{ media: M } | { another: B }> {
   // It is awaited again below, once it is known whether another source plays.
   media.catch(() => {});

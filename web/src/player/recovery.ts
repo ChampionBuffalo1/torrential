@@ -46,6 +46,8 @@ export type RecoveryEvent =
   /** The person asks to look for another source again. */
   | { type: "retry"; now: number };
 
+/** A source that kept the video waiting this long in all, with nothing buffered and no bytes arriving, has stalled. */
+const STALLED_MS = 60_000;
 /** A freeze adds to those before it when the video played for less than this in between. */
 const RECENT_MS = 180_000;
 /** Less than this many seconds ahead of the playhead is nothing to play. */
@@ -58,11 +60,8 @@ function frozen({ froze }: Extract<Recovery, { kind: "watching" }>, now: number)
   return froze && now - froze.until < RECENT_MS ? froze.for : 0;
 }
 
-/**
- * The next state. An event that changes nothing returns `state` itself. A source that kept the video waiting for
- * `freezeWait` milliseconds in all, with nothing buffered and no bytes arriving, has stalled.
- */
-export function recover(state: Recovery, event: RecoveryEvent, freezeWait: number): Recovery {
+/** The next state. An event that changes nothing returns `state` itself. */
+export function recover(state: Recovery, event: RecoveryEvent): Recovery {
   switch (event.type) {
     case "sample": {
       const starved = event.waiting && event.ahead < STARVED_S && !event.receiving;
@@ -75,7 +74,7 @@ export function recover(state: Recovery, event: RecoveryEvent, freezeWait: numbe
           if (event.failed) return { kind: "switching", at: event.time, stalled: false };
           if (event.indexLate) return { kind: "switching", at: event.time, stalled: false, index: true };
           if (!starved) return { kind: "watching", froze: { for: event.now - state.since, until: event.now } };
-          return event.now - state.since >= freezeWait ? { kind: "switching", at: event.time, stalled: true } : state;
+          return event.now - state.since >= STALLED_MS ? { kind: "switching", at: event.time, stalled: true } : state;
         case "switching":
           if (event.failed && state.stalled) return { ...state, stalled: false };
           // This source plays on again, so the search for another ends.
@@ -94,6 +93,6 @@ export function recover(state: Recovery, event: RecoveryEvent, freezeWait: numbe
     case "chosen":
       return WATCHING;
     case "retry":
-      return state.kind === "exhausted" ? { kind: "suspect", since: event.now - freezeWait } : state;
+      return state.kind === "exhausted" ? { kind: "suspect", since: event.now - STALLED_MS } : state;
   }
 }

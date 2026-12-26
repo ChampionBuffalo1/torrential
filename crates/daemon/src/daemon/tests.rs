@@ -65,9 +65,7 @@ const TIMING: Timing = Timing {
     tries: 6,
     home: Duration::from_millis(300),
     prefetch_at: None,
-    prefetch_stuck: Duration::from_secs(20),
     up_next_before: Duration::from_secs(60),
-    freeze: Duration::from_secs(60),
 };
 
 struct Harness {

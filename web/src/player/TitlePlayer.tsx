@@ -23,7 +23,6 @@ import {
   STREAM_FAILED,
   type TitlePage,
 } from "../api";
-import { useFeatures } from "../lib/account";
 import { sentence } from "../lib/format";
 import { isIncognito } from "../lib/incognito";
 import { useJob } from "../lib/jobs";
@@ -337,11 +336,7 @@ function Session({ video, source, picked, onAgain }: SessionProps) {
   );
   const kind = episodeOf(playing) || page?.kind === "series" ? "episode" : "film";
 
-  const { freeze_wait } = useFeatures();
-  const [recovery, dispatch] = useReducer(
-    (state: Recovery, event: RecoveryEvent) => recover(state, event, freeze_wait * 1000),
-    WATCHING,
-  );
+  const [recovery, dispatch] = useReducer(recover, WATCHING);
   const [swapped, setSwapped] = useState<Current | null>(null);
   /** The source on screen before the last switch, to go back to. */
   const [before, setBefore] = useState<Current | null>(null);

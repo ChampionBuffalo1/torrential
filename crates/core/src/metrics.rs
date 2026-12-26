@@ -128,7 +128,6 @@ pub const DISK_REACH_UNREACHABLE: &str = "torrential_disk_reach_unreachable";
 pub const DISK_REACH_EVENTS_TOTAL: &str = "torrential_disk_reach_events_total";
 pub const WATCH_TIME_FLUSH_TOTAL: &str = "torrential_watch_time_flush_total";
 pub const PREFETCH_TOTAL: &str = "torrential_prefetch_total";
-pub const PREFETCH_SWITCHES_TOTAL: &str = "torrential_prefetch_switches_total";
 pub const TITLE_PLAY_RACES_TOTAL: &str = "torrential_title_play_races_total";
 pub const SEASON_SOURCE_TOTAL: &str = "torrential_season_source_total";
 pub const SOURCE_FAILURES_TOTAL: &str = "torrential_source_failures_total";
@@ -1047,13 +1046,6 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "Next episode prefetch outcomes.",
         labels: &["outcome"],
-        buckets: &[],
-    },
-    Metric {
-        name: PREFETCH_SWITCHES_TOTAL,
-        kind: MetricKind::Counter,
-        help: "Prefetches whose source was stuck, by whether another source took over.",
-        labels: &["result"],
         buckets: &[],
     },
     Metric {
@@ -3825,21 +3817,6 @@ impl PrefetchOutcome {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PrefetchSwitch {
-    Switched,
-    NoOther,
-}
-
-impl PrefetchSwitch {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Switched => "switched",
-            Self::NoOther => "no_other",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UpdateEvent {
     CheckOk,
     CheckFailed,
@@ -4021,10 +3998,6 @@ pub fn wrong_password(outcome: WrongPasswordOutcome) {
 
 pub fn prefetch(outcome: PrefetchOutcome) {
     metrics::counter!(PREFETCH_TOTAL, "outcome" => outcome.as_str()).increment(1);
-}
-
-pub fn prefetch_switch(result: PrefetchSwitch) {
-    metrics::counter!(PREFETCH_SWITCHES_TOTAL, "result" => result.as_str()).increment(1);
 }
 
 pub fn title_play_race(winner: RaceWinner) {

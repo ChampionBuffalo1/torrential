@@ -14,9 +14,7 @@ expression: value
       "color": 0
     },
     "features": {
-      "cast": true,
-      "play_wait": 60.0,
-      "freeze_wait": 60.0
+      "cast": true
     }
   }
 }

@@ -189,10 +189,6 @@ pub(super) struct Me<'a> {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct Features {
     cast: bool,
-    /// Seconds a play goes on trying sources.
-    play_wait: f64,
-    /// Seconds a video may freeze in all before the player looks for another source.
-    freeze_wait: f64,
 }
 
 #[derive(Serialize)]
@@ -215,11 +211,7 @@ impl<'a> Me<'a> {
         let Session { user: id, name, role, must_change, .. } = session;
         Ok(Self {
             user: User { id, name, role: *role, must_change: *must_change, color },
-            features: Features {
-                cast: ctx.casts.enabled(),
-                play_wait: ctx.titles.timing.budget.as_secs_f64(),
-                freeze_wait: ctx.titles.timing.freeze.as_secs_f64(),
-            },
+            features: Features { cast: ctx.casts.enabled() },
         })
     }
 }

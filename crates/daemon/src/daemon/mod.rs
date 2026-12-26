@@ -460,7 +460,6 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
                 tries: settings.tries.unwrap_or(default.tries),
                 prefetch_at: settings.prefetch_next,
                 up_next_before: settings.up_next_before.unwrap_or(default.up_next_before),
-                freeze: settings.freeze_wait.unwrap_or(default.freeze),
                 ..default
             }
         }

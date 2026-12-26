@@ -166,12 +166,6 @@ impl Swarm {
         self.0.lock().unwrap().ends_last.insert(id);
     }
 
-    /// The ends of the files of `id` arrive after all.
-    #[cfg(test)]
-    pub fn ends_come(&self, id: TorrentId) {
-        self.0.lock().unwrap().ends_last.remove(&id);
-    }
-
     #[cfg(test)]
     pub fn add_with_stale_selection(&self, id: TorrentId, wanted: &[bool]) {
         self.0.lock().unwrap().stale.insert(id, wanted.to_vec());

@@ -12,7 +12,7 @@ function run(events: RecoveryEvent[], from: Recovery = WATCHING): Recovery[] {
   const states: Recovery[] = [];
   let state = from;
   for (const event of events) {
-    state = recover(state, event, 60_000);
+    state = recover(state, event);
     states.push(state);
   }
   return states;

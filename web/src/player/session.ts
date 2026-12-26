@@ -1,8 +1,7 @@
 import { type DependencyList, useEffect, useState } from "react";
 import { type ApiError, asApiError, type MediaInfo, play, type PlayInfo } from "../api";
-import { useFeatures } from "../lib/account";
 import { type Fetching, readMedia } from "./ffmpeg";
-import { limits, readOr, readWhileSending } from "./waiting";
+import { readOr, readWhileSending } from "./waiting";
 
 /**
  * The steps between opening a video and having something to play, whichever way it starts. `P` is what the start has
@@ -38,14 +37,12 @@ export function useVideoSession<P, S extends { play: PlayInfo }>(
   },
 ): Session<P, S> {
   const [session, setSession] = useState<Session<P, S>>({ stage: "starting", progress: first });
-  const { play_wait } = useFeatures();
 
   useEffect(() => {
     const stop = new AbortController();
     let progress = first;
     let started: S | null = null;
     const asked = performance.now();
-    const waits = limits(play_wait * 1000);
     setSession({ stage: "starting", progress });
     (async () => {
       const report = (now: P) => {
@@ -90,8 +87,8 @@ export function useVideoSession<P, S extends { play: PlayInfo }>(
         const reads = !instead
           ? media.then((media) => ({ media }))
           : replaced
-            ? readWhileSending(media, silent, waits)
-            : readOr(media, silent, another, stop.signal, elapsed, waits);
+            ? readWhileSending(media, silent)
+            : readOr(media, silent, another, stop.signal, elapsed);
         const found = await reads.finally(() => {
           settled = true;
           read.abort();
