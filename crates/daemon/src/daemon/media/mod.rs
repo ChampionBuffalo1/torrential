@@ -37,7 +37,7 @@ const KEYFRAMES_KEPT: usize = 64;
 /// Under a minute, as many proxies end a request there. The web player then moves to another source,
 /// or asks again when there is none.
 const INDEX_WAIT: std::time::Duration =
-    if cfg!(test) { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs(25) };
+    if cfg!(test) { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs(15) };
 /// ffmpeg prints its version at once. One that has not in this long converts unpaced this time
 /// and is asked again the next.
 const VERSION_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
