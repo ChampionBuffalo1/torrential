@@ -64,6 +64,9 @@ pub struct Config {
     /// How long a play looks for the quality someone picked before it plays another. `None` waits
     /// the default.
     pub picked_quality_wait: Option<Duration>,
+    /// How long a video may freeze in all before the web player looks for another source. `None`
+    /// waits the default.
+    pub freeze_wait: Option<Duration>,
     /// How many of a title's sources a play tries, best first. `None` tries the default.
     pub tries: Option<usize>,
     pub branding: Branding,
@@ -463,6 +466,7 @@ struct Torrent {
     play_wait: Option<Spanned<String>>,
     second_source_wait: Option<Spanned<String>>,
     picked_quality_wait: Option<Spanned<String>>,
+    freeze_wait: Option<Spanned<String>>,
     tries: Option<Spanned<i64>>,
 }
 
@@ -1258,6 +1262,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
     let play_wait = wait("play_wait", "1m", file.torrent.play_wait)?;
     let second_source_wait = wait("second_source_wait", "15s", file.torrent.second_source_wait)?;
     let picked_quality_wait = wait("picked_quality_wait", "30s", file.torrent.picked_quality_wait)?;
+    let freeze_wait = wait("freeze_wait", "1m", file.torrent.freeze_wait)?;
     let most = crate::daemon::titles::MOST_CONSIDERED;
     let tries = file
         .torrent
@@ -1335,6 +1340,7 @@ fn parse(text: &str, env: &Env) -> Result<Config, Problem> {
         play_wait,
         second_source_wait,
         picked_quality_wait,
+        freeze_wait,
         tries,
         branding,
         telemetry,

@@ -106,6 +106,8 @@ pub struct Timing {
     pub prefetch_at: Option<u8>,
     /// How long before an episode ends the player shows Up next.
     pub up_next_before: Duration,
+    /// How long a video may freeze in all before the web player looks for another source.
+    pub freeze: Duration,
 }
 
 impl Default for Timing {
@@ -122,6 +124,7 @@ impl Default for Timing {
             home: Duration::from_secs(3),
             prefetch_at: None,
             up_next_before: Duration::from_secs(60),
+            freeze: Duration::from_secs(60),
         }
     }
 }
