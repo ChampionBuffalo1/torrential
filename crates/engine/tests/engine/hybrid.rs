@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use tempfile::TempDir;
 use torrential_engine::{
-    AddTorrent, Alert, Config, FileEntry, FileIndex, FileSelection, Magnet, TorrentFormat, TorrentSource,
+    AddTorrent, Alert, Config, ErrorKind, FileEntry, FileIndex, FileSelection, Magnet, TorrentFormat, TorrentSource,
 };
 
 use crate::support::{Fixture, Node, bencode, expected_hashes, info_hash, magnet, sha256_file};
@@ -78,4 +78,9 @@ fn a_hybrid_magnet_has_an_info_dictionary_when_metadata_arrives() {
     assert_eq!(info.files(), torrent.files());
     assert_eq!(bencode::dict_value(info.as_bytes(), b"info"), bencode::dict_value(torrent.as_bytes(), b"info"));
     assert_eq!(bencode::dict_value(info.as_bytes(), b"piece layers"), None);
+
+    let mut alone = Node::new(Config::loopback());
+    let id = alone.add(AddTorrent::new(TorrentSource::Metainfo(info), download.path()));
+    let incomplete = alone.session.metainfo(id).unwrap_err();
+    assert_eq!(incomplete.kind(), ErrorKind::NoMetadata, "the daemon then saves the info dictionary instead");
 }
