@@ -664,7 +664,15 @@ must_change: boolean,
  */
 color: number, };
 
-export type Features = { cast: boolean, };
+export type Features = { cast: boolean,
+/**
+ * Seconds a play goes on trying sources.
+ */
+play_wait: number,
+/**
+ * Seconds a video may freeze in all before the player looks for another source.
+ */
+freeze_wait: number, };
 
 export type Me = { user: User, features: Features, };
 
