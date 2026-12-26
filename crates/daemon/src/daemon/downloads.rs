@@ -624,7 +624,7 @@ pub(super) fn fetch_end(ctx: &Ctx, id: TorrentId, index: u32, file: &MetaFile) {
 const OPENING: u64 = 64 * 1024;
 
 /// Whether the start of file `index`, some of which is here, is here too. Asks for it as ffprobe
-/// would: asked for before anything has arrived, it came later.
+/// would, since asking before anything has arrived brought it no sooner.
 pub(super) fn opened(engine: &mut dyn EnginePort, id: TorrentId, index: u32, size: u64) -> Result<bool, Error> {
     let opening = size.min(OPENING);
     Ok(engine.want_range(id, index, 0, opening)? >= opening)
