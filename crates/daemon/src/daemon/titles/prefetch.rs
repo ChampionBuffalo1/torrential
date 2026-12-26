@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::task::AbortHandle;
-use torrential_core::metrics::{self, PrefetchOutcome};
+use torrential_core::metrics::{self, PrefetchOutcome, PrefetchSwitch};
 use torrential_core::title::{Span, title_name};
 use torrential_core::watching::{FINISHED_SHARE, FINISHED_WITHIN, Watched, following};
 use torrential_core::{Player, Plays, TorrentId, VideoRef};
@@ -18,7 +18,7 @@ use super::super::ctx::Ctx;
 use super::super::downloads;
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, MetaTarget};
-use super::attempt::{self, Outcome, PlayTitle};
+use super::attempt::{self, Outcome, PlayTitle, Why};
 use crate::log::log;
 use crate::playback::media::RUNTIME_BYTES;
 
@@ -39,6 +39,8 @@ const HEAD_MARGIN_PERCENT: u64 = 150;
 const HEAD_FLOOR: u64 = 8 << 20;
 /// An episode's runtime when the catalog does not know it.
 const RUNTIME_MIN: u32 = 45;
+/// How many times a prefetch leaves a source whose start or end does not come.
+const SWITCHES: usize = 3;
 /// How often a prefetch looks whether its bytes are here.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -249,15 +251,43 @@ pub fn fetch_head(ctx: &Ctx, id: TorrentId, file: u32, head: u64, size: u64) {
     });
 }
 
+/// How much of the first `head` bytes of `file`, and of its last bytes, is on disk without a gap,
+/// asking peers for the rest.
+async fn written(ctx: &Ctx, id: TorrentId, file: u32, head: u64, size: u64) -> (u64, u64) {
+    let tail = size.min(RUNTIME_BYTES);
+    ctx.engine
+        .ask(move |engine| Ok((engine.want_range(id, file, 0, head)?, engine.want_range(id, file, size - tail, tail)?)))
+        .await
+        .unwrap_or_default()
+}
+
 /// Whether the first `head` bytes of `file` and its last bytes are on disk, asking peers for
 /// those that are not.
 pub async fn here(ctx: &Ctx, id: TorrentId, file: u32, head: u64, size: u64) -> bool {
-    let tail = size.min(RUNTIME_BYTES);
-    let written = ctx
-        .engine
-        .ask(move |engine| Ok((engine.want_range(id, file, 0, head)?, engine.want_range(id, file, size - tail, tail)?)))
-        .await;
-    written.is_ok_and(|(start, end)| start >= head && end >= tail)
+    let (start, end) = written(ctx, id, file, head, size).await;
+    start >= head && end >= size.min(RUNTIME_BYTES)
+}
+
+/// Whether download `id` is held to a trickle for the play on screen, so its pace says nothing of
+/// its peers.
+pub async fn held_back(ctx: &Ctx, id: TorrentId) -> bool {
+    ctx.owner.ask(|reply| Command::Trickled { id, reply }).await.unwrap_or(false)
+}
+
+/// Waits until neither end of `file` has grown for as long as a prefetch waits on one source.
+async fn stuck(ctx: &Ctx, id: TorrentId, file: u32, head: u64, size: u64) {
+    let within = ctx.titles.timing.prefetch_stuck;
+    let every = LOOK_EVERY.min(within);
+    let (mut before, mut still) = ((0, 0), Duration::ZERO);
+    while still < within {
+        tokio::time::sleep(every).await;
+        let now = written(ctx, id, file, head, size).await;
+        if now != before {
+            (before, still) = (now, Duration::ZERO);
+        } else if !held_back(ctx, id).await {
+            still += every;
+        }
+    }
 }
 
 /// Waits until `file` of download `id`, the one on screen, is all here, so the next file of the
@@ -273,7 +303,8 @@ pub async fn after(ctx: &Ctx, id: TorrentId, file: u32, size: u64) {
 }
 
 /// Plays the episode after `from` as a prefetch for `user`, then waits for its start to be here
-/// and pauses its download.
+/// and pauses its download. A source whose start or end is stuck goes on while another is tried,
+/// and the first to have both is the one.
 async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
     let prefetch = &ctx.titles.prefetch;
     let fail = |why: String| {
@@ -317,34 +348,58 @@ async fn fetch(ctx: Arc<Ctx>, user: UserId, from: VideoRef, seed: Seed) {
         user: Some(user.clone()),
         held_only: !prefetch.search,
     };
-    let played = match attempt::prefetch(&ctx, ask, (seed.job, seed.file)).await {
-        Outcome::Played(played) => *played,
+    let beside = (seed.job, seed.file);
+    let (mut id, mut file) = match attempt::prefetch(&ctx, ask.clone(), beside).await {
+        Outcome::Played(played) => (played.job, played.file),
         Outcome::Failed { error, .. } => return fail(format!("the start of {name} was not fetched ahead: {error}")),
     };
-    let (id, file) = (played.job, played.file);
-    prefetch.note(&user, |running| running.stage = Stage::Fetching(id));
     let deadline = Instant::now() + BUDGET;
-    let size = match downloads::metadata(&ctx, MetaTarget::Job(id), deadline).await {
-        Ok(info) => info.metainfo.files[file as usize].size,
-        Err(error) => return fail(format!("the start of {name} was not fetched ahead: {error}")),
-    };
-    let head = head_bytes(size, details.runtime_min);
-    while Instant::now() < deadline {
-        if here(&ctx, id, file, head, size).await {
-            prefetch.note(&user, |running| running.stage = Stage::Ready);
-            metrics::prefetch(PrefetchOutcome::Ready);
-            log(&format!("the start of {name} is here"));
-            while Instant::now() < deadline {
-                if ctx.owner.ask(|reply| Command::Prefetched { id, reply }).await.unwrap_or(true) {
-                    return;
-                }
+    let mut switches = 0;
+    loop {
+        prefetch.note(&user, |running| running.stage = Stage::Fetching(id));
+        let size = match downloads::metadata(&ctx, MetaTarget::Job(id), deadline).await {
+            Ok(info) => info.metainfo.files[file as usize].size,
+            Err(error) => return fail(format!("the start of {name} was not fetched ahead: {error}")),
+        };
+        let head = head_bytes(size, details.runtime_min);
+        let comes = async {
+            while !here(&ctx, id, file, head, size).await {
                 tokio::time::sleep(LOOK_EVERY).await;
             }
+        };
+        let another = async {
+            if switches < SWITCHES {
+                stuck(&ctx, id, file, head, size).await;
+                log(&format!("the start of {name} is stuck, so another source is looked for"));
+                let ask = PlayTitle { replace: Some(id), why: Some(Why::Stalled), ..ask.clone() };
+                if let Outcome::Played(played) = attempt::prefetch(&ctx, ask, beside).await {
+                    metrics::prefetch_switch(PrefetchSwitch::Switched);
+                    return (played.job, played.file);
+                }
+                metrics::prefetch_switch(PrefetchSwitch::NoOther);
+            }
+            std::future::pending().await
+        };
+        tokio::select! {
+            () = comes => break,
+            next = another => {
+                (id, file) = next;
+                switches += 1;
+            }
+            () = tokio::time::sleep_until(deadline.into()) => {
+                return fail(format!("the start of {name} did not come in time"));
+            }
+        }
+    }
+    prefetch.note(&user, |running| running.stage = Stage::Ready);
+    metrics::prefetch(PrefetchOutcome::Ready);
+    log(&format!("the start of {name} is here"));
+    while Instant::now() < deadline {
+        if ctx.owner.ask(|reply| Command::Prefetched { id, reply }).await.unwrap_or(true) {
             return;
         }
         tokio::time::sleep(LOOK_EVERY).await;
     }
-    fail(format!("the start of {name} did not come in time"));
 }
 
 #[cfg(test)]

@@ -361,9 +361,11 @@ async fn walk_started(
         // all but its keyframe index cannot play, so it goes behind every other source.
         let sending = jobs.iter().any(|j| j.id == id && j.progress.down_rate > 0);
         let file = held_file(ctx, ask.plays, &title, id).await;
-        index_late = sending && file.is_some_and(|file| ctx.media.index_late(id, file));
+        // A prefetch leaves only a source whose start or index does not come.
+        index_late = sending && (beside.is_some() || file.is_some_and(|file| ctx.media.index_late(id, file)));
         let sends = whole.contains(&replaced) || (sending && !index_late);
-        if waiting_for.is_none() && !sends {
+        // What a prefetch leaves still plays at once unless another source takes over.
+        if waiting_for.is_none() && !sends && beside.is_none() {
             ctx.titles.health.failed(replaced, &title.video, Skip::Stalled, torrential_core::time::now());
         }
         ctx.search.forget_live(replaced);
@@ -1190,6 +1192,9 @@ impl<'a> Walk<'a, '_> {
         // only its index is a last resort for this video, and counts toward no block.
         let replaced = self.ask.replace.map(ReleaseId::Torrent);
         let spared = replaced.filter(|_| self.index_late);
+        if let Some(stuck) = replaced.filter(|_| prefetch) {
+            ctx.titles.health.failed(stuck, &self.title.video, Skip::Stalled, torrential_core::time::now());
+        }
         let tried = self.tried.iter().map(|tried| self.known_as(tried.release)).chain(replaced.map(|r| vec![r]));
         let slower = tried.filter(|names| spared.is_none_or(|spared| !names.contains(&spared))).flatten();
         for release in slower.filter(|_| arrived) {
@@ -1226,8 +1231,11 @@ impl<'a> Walk<'a, '_> {
         let tried = std::mem::take(&mut self.tried);
         let played = Played { name: self.title.name(), video, release, job: id, file, resume_at, hears, tried };
         let outcome = ended(report, Outcome::Played(Box::new(played)));
-        // Someone else may watch either, so each stops only once no one streams it.
-        for old in [self.ask.replace, self.ask.leaving].into_iter().flatten().filter(|old| *old != id) {
+        // Someone else may watch either, so each stops only once no one streams it. A prefetch may
+        // leave the pack on screen, which goes on.
+        let on_screen = self.beside.map(|(job, _)| job);
+        let left = [self.ask.replace, self.ask.leaving].into_iter().flatten();
+        for old in left.filter(|old| *old != id && Some(*old) != on_screen) {
             ctx.owner.tell(Command::LetGo { id: old });
         }
         outcome
@@ -1643,9 +1651,10 @@ impl Trial<'_> {
             ErrorCode::TooLarge | ErrorCode::DiskFull => Skip::TooLarge { error },
             _ => Skip::Failed { error },
         })?;
+        let ends = downloads::Ends::of(&metainfo.files[playable.video as usize]);
         match head {
             Some(head) => prefetch::fetch_head(ctx, job.id, playable.video, head, size),
-            None => downloads::fetch_end(ctx, job.id, playable.video, &metainfo.files[playable.video as usize]),
+            None => ends.fetch_last(ctx, job.id, playable.video),
         }
 
         let _ = steps.send(Check::FirstBytes);
@@ -1656,6 +1665,7 @@ impl Trial<'_> {
         // One that sends data may take longer over its first piece, and with no other to try as
         // long as the play has.
         let most = if others { timing.first_bytes.max(quiet).min(left) } else { left };
+        let browser = ask.plays.opens == Opens::Browser;
         let enough = prefetch::rate(size, title.details.runtime_min) / TOO_THIN;
         let start = prefetch::head_bytes(size, title.details.runtime_min);
         let (mut unheld, mut silent, mut looked) = (Duration::ZERO, Duration::ZERO, begun);
@@ -1665,7 +1675,7 @@ impl Trial<'_> {
             let id = job.id;
             let tick = looked.elapsed();
             looked = TokioInstant::now();
-            if head.is_none() || !ctx.owner.ask(|reply| Command::Trickled { id, reply }).await.unwrap_or(false) {
+            if head.is_none() || !prefetch::held_back(ctx, id).await {
                 unheld += tick;
                 silent += tick;
             }
@@ -1680,20 +1690,34 @@ impl Trial<'_> {
             if now.progress.down_rate > enough {
                 silent = Duration::ZERO;
             }
-            let within = if silent < quiet / STOPPED { most } else { quiet };
             let file = playable.video;
             let here = ctx
                 .engine
-                .ask(move |engine| Ok((engine.file_progress(id)?, engine.written(id, file, 0, start, 1)?)))
+                .ask(move |engine| {
+                    let bytes = engine.file_progress(id)?.get(file as usize).copied().unwrap_or(0);
+                    let arrived = before.is_some_and(|before| bytes > before);
+                    let ahead = engine.written(id, file, 0, start, 1)?.iter().all(|slice| slice.is_complete());
+                    let sent = arrived || ahead;
+                    let readable = sent && (head.is_some() || ends.here(engine, id, file, browser)?);
+                    Ok((bytes, arrived, sent, readable))
+                })
                 .await
                 .ok()
                 .filter(|_| now.status != JobStatus::Checking);
-            let (mut arrived, mut starts) = (before == Some(0), false);
-            if let Some((files, head)) = here {
-                let bytes = files.get(file as usize).copied().unwrap_or(0);
-                arrived = bytes > *before.get_or_insert(bytes);
-                starts = arrived || bytes >= size || head.iter().all(|slice| slice.is_complete());
+            let (mut arrived, mut sent, mut starts) = (before == Some(0), false, false);
+            if let Some((bytes, came, some, readable)) = here {
+                before.get_or_insert(bytes);
+                (arrived, sent, starts) = (came, some, readable || bytes >= size);
             }
+            let sends = silent < quiet / STOPPED;
+            // One that lacks only what a player reads first is waited for beside a second source.
+            // With no better one by the end, it plays, and the player waits for the rest.
+            let within = match (sends, sent) {
+                (true, true) => left,
+                (true, false) => most,
+                (false, _) => quiet,
+            };
+            starts |= sent && unheld >= within && (sends || !others);
             if let Some(outcome) = first_bytes(&now.status, starts, unheld, within) {
                 self.phases.push((Phase::FirstPiece, begun.elapsed()));
                 return outcome.map(|()| (now, file, arrived)).map_err(Box::new);
