@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::playback::media::RUNTIME_BYTES;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -27,6 +26,7 @@ use url::Url;
 
 use super::super::BoxFuture;
 use super::super::admission::GIB;
+use super::super::downloads::MATROSKA_END;
 use super::super::fake;
 use super::super::media::hls::ffmpeg_output;
 use super::super::search_port::SearchPort;
@@ -507,7 +507,7 @@ async fn play_picks_the_video_and_its_subtitles_and_says_where_they_are() {
     assert_eq!(json!([chosen["video"]["index"], chosen["video"]["offset"]]), json!([2, 3 * GIB + 40_000]));
     assert_eq!(selected(&chosen), [true, true, true, false]);
     assert_eq!(h.status().await.len(), 1, "both plays are one download");
-    let tail = RUNTIME_BYTES;
+    let tail = MATROSKA_END;
     let wanted = [(0, 3 * GIB - tail, tail), (2, GIB - tail, tail)];
     let deadline = Instant::now() + Duration::from_secs(10);
     while h.swarm.wanted(film.info_hash.id()).len() < 2 && Instant::now() < deadline {

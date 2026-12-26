@@ -1630,7 +1630,7 @@ impl Trial<'_> {
         })?;
         match head {
             Some(head) => prefetch::fetch_head(ctx, job.id, playable.video, head, size),
-            None => downloads::fetch_end(ctx, job.id, playable.video, size),
+            None => downloads::fetch_end(ctx, job.id, playable.video, &metainfo.files[playable.video as usize]),
         }
 
         let _ = steps.send(Check::FirstBytes);
