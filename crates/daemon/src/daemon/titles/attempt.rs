@@ -16,7 +16,7 @@ use torrential_core::catalog::Episode;
 use torrential_core::filetype;
 use torrential_core::metrics::{
     self, AttemptReason, AttemptResult, Cached, Confidence, FetchKind, FetchOutcome, Phase, PlayPath, PlayResult,
-    RaceWinner, SourceChange, Trigger,
+    PlayedFrom, RaceWinner, SourceChange, Trigger,
 };
 use torrential_core::text::sanitize;
 use torrential_core::title::{Span, absolute};
@@ -1178,6 +1178,10 @@ impl<'a> Walk<'a, '_> {
             return ended(report, Outcome::Failed { error, tried: std::mem::take(&mut self.tried) });
         }
         metrics::title_play_attempt(AttemptResult::Played, AttemptReason::None);
+        if !prefetch {
+            let from = if arrived { PlayedFrom::Peers } else { PlayedFrom::Disk };
+            ctx.media.starts(id, self.metrics.started.into_std(), from);
+        }
         let found_as = job.title.as_ref().and_then(|link| link.release);
         let mut known: Vec<ReleaseId> = [release.id, ReleaseId::Torrent(id)].into_iter().chain(found_as).collect();
         known.dedup();

@@ -284,7 +284,8 @@ async fn a_stream_has_the_film_ahead_of_its_reader_fetched_first_until_it_closes
     }
     let (file, _, length) = h.swarm.ahead(id).unwrap();
     assert_eq!(file, 0);
-    assert!(length > MIB, "minutes of the film come first, not only the megabyte the reader waits for: {length}");
+    // Half a minute of a film whose runtime is not known, which is taken as 45 minutes.
+    assert_eq!(length, 2 * GIB / (45 * 60) * 30, "more waits until the reader's next half minute is here");
 
     // A seek, or a closed tab.
     watching.abort();

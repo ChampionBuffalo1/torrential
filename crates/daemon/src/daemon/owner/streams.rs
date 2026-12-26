@@ -24,6 +24,10 @@ const HOLD_UNDER: Duration = Duration::from_secs(60);
 /// caps change at most about once a minute. Its peers take up to half a minute to come back
 /// once the others are held again, which `HOLD_UNDER` leaves room for.
 const FREE_OVER: Duration = Duration::from_secs(120);
+/// An answer has the engine fetch only this much film first until it is on disk, and `FREE_OVER`
+/// after that. libtorrent does not keep a range it fetches first in order, so more would put
+/// pieces for later beside the ones the player waits for.
+const NEXT: Duration = Duration::from_secs(30);
 /// A film whose players have taken nothing and asked for nothing for this long is paused, and
 /// holds nothing back.
 pub(crate) const IDLE: Duration = Duration::from_secs(60);
@@ -96,7 +100,7 @@ impl Lease {
     }
 
     /// Measures how far the film on disk runs ahead of the answer, at once and then each second
-    /// for as long as it runs, and has the engine fetch the next `FREE_OVER` of it first. `runtime`
+    /// for as long as it runs, and has the engine fetch the next `NEXT` of it first, then `FREE_OVER`. `runtime`
     /// is how long file `file` of `id` plays, once something has read it.
     ///
     /// The engine fetches the bytes the answer waits for itself, but only once it gets there, and a
@@ -111,6 +115,8 @@ impl Lease {
         runtime: impl Fn() -> Option<Duration>,
     ) -> Infallible {
         let mut ahead = Ahead { engine: engine.clone(), id, file, range: None };
+        let began = Instant::now();
+        let (mut near, mut waited) = (false, false);
         loop {
             let at = self.reading.lock().expect("no holder panics").at;
             let rate = bitrate(size, runtime());
@@ -134,8 +140,16 @@ impl Lease {
                 metrics::stream_lead(measured.as_secs_f64());
             }
             self.reading.lock().expect("no holder panics").lead = Some(measured);
+            if !near && measured >= NEXT {
+                near = true;
+                if waited {
+                    metrics::stream_ready(began.elapsed().as_secs_f64());
+                }
+            }
+            waited = true;
             if window > 0 && measured != Duration::MAX {
-                ahead.fetch(at, window, rate);
+                let first = if near { window } else { window.min(rate.saturating_mul(NEXT.as_secs())) };
+                ahead.fetch(at, first, rate);
             }
             tokio::time::sleep(DECIDE_EVERY).await;
         }

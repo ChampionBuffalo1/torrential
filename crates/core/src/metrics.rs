@@ -52,6 +52,8 @@ pub const SEEDS: &str = "torrential_seeds";
 pub const ACTIVE_DOWNLOADS: &str = "torrential_active_downloads";
 pub const VERIFIED_BYTES: &str = "torrential_verified_bytes";
 pub const STREAM_LEAD_SECONDS: &str = "torrential_stream_lead_seconds";
+pub const STREAM_READY_SECONDS: &str = "torrential_stream_ready_seconds";
+pub const PLAY_TO_PICTURE_SECONDS: &str = "torrential_play_to_picture_seconds";
 pub const STREAM_HOLDS_TOTAL: &str = "torrential_stream_holds_total";
 pub const STREAM_BYTES_SERVED_TOTAL: &str = "torrential_stream_bytes_served_total";
 pub const STREAM_WAIT_SECONDS: &str = "torrential_stream_wait_seconds";
@@ -539,6 +541,20 @@ pub const METRICS: &[Metric] = &[
         help: "Stream lead ahead of the player, in seconds.",
         labels: &[],
         buckets: STREAM_LEAD_BUCKETS,
+    },
+    Metric {
+        name: STREAM_READY_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time an answer took to have the next half minute of film on disk, when it was not at first, in seconds.",
+        labels: &[],
+        buckets: PLAY_BUCKETS,
+    },
+    Metric {
+        name: PLAY_TO_PICTURE_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time from asking for a title to the first segment of its picture, in seconds.",
+        labels: &["source"],
+        buckets: PLAY_BUCKETS,
     },
     Metric {
         name: STREAM_HOLDS_TOTAL,
@@ -2774,6 +2790,14 @@ pub fn stream_lead(secs: f64) {
     metrics::histogram!(STREAM_LEAD_SECONDS).record(secs);
 }
 
+pub fn stream_ready(secs: f64) {
+    metrics::histogram!(STREAM_READY_SECONDS).record(secs);
+}
+
+pub fn play_to_picture(source: PlayedFrom, secs: f64) {
+    metrics::histogram!(PLAY_TO_PICTURE_SECONDS, "source" => source.as_str()).record(secs);
+}
+
 pub fn stream_hold(direction: StreamHoldDirection) {
     metrics::counter!(STREAM_HOLDS_TOTAL, "direction" => direction.as_str()).increment(1);
 }
@@ -4132,6 +4156,24 @@ impl HlsPictureReason {
             Self::NotDownloaded => "not_downloaded",
             Self::ScanRunning => "scan_running",
             Self::KeyframeTimeout => "keyframe_timeout",
+        }
+    }
+}
+
+/// Where a title's video came from as it started.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayedFrom {
+    /// Peers sent some of it while the play waited.
+    Peers,
+    /// What it started with was on disk.
+    Disk,
+}
+
+impl PlayedFrom {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Peers => "peers",
+            Self::Disk => "disk",
         }
     }
 }

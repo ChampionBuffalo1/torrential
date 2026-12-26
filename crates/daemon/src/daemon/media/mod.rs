@@ -14,10 +14,11 @@ use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use torrential_core::filetype::Container;
 use torrential_core::metrics::{
-    self, KeyframeIndexOutcome, MediaProbeOutcome, MediaProbeSource, SubtitleConversionSource,
+    self, KeyframeIndexOutcome, MediaProbeOutcome, MediaProbeSource, PlayedFrom, SubtitleConversionSource,
 };
 use torrential_core::{Error, ErrorCode, TorrentId};
 
@@ -33,6 +34,10 @@ pub use tracks::Media;
 const PROBES_KEPT: usize = 256;
 /// Files whose keyframe times are kept. A two-hour film has a few thousand, tens of kilobytes.
 const KEYFRAMES_KEPT: usize = 64;
+/// Titles starting at once whose start is timed.
+const STARTING_KEPT: usize = 64;
+/// A picture later than this is not the start of the play that asked for the title.
+const STARTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// How long one request waits for a file's keyframe index, which a Matroska file keeps at its end.
 /// Under a minute, as many proxies end a request there. The web player asks again after it,
 /// and moves to another source at 28 s, by when this must have counted the index as late.
@@ -66,6 +71,8 @@ pub struct State {
     keyframes: Mutex<Kept<(TorrentId, u32), Option<Arc<[f64]>>>>,
     /// Whether the last read of a file's keyframe index ran out of time.
     late: Mutex<Kept<(TorrentId, u32), bool>>,
+    /// When each title now starting was asked for, until its picture is sent.
+    starting: Mutex<Kept<TorrentId, Option<(Instant, PlayedFrom)>>>,
     pub scans: scan::Scans,
     /// Thumbnails, by file and the start of the seconds each stands for.
     thumbnails: Mutex<Kept<(TorrentId, u32, u32), Made>>,
@@ -84,11 +91,28 @@ impl State {
             probes: Mutex::new(Kept::new(PROBES_KEPT)),
             keyframes: Mutex::new(Kept::new(KEYFRAMES_KEPT)),
             late: Mutex::new(Kept::new(KEYFRAMES_KEPT)),
+            starting: Mutex::new(Kept::new(STARTING_KEPT)),
             scans,
             thumbnails: Mutex::new(Kept::new(thumbnail::KEPT)),
             thumbnailing: tokio::sync::Semaphore::new(thumbnail::AT_ONCE),
             paces: Mutex::default(),
             hls: hls::Plays::new(),
+        }
+    }
+
+    /// A title asked for at `asked` plays from download `id`.
+    pub fn starts(&self, id: TorrentId, asked: Instant, from: PlayedFrom) {
+        self.starting.lock().expect("no holder panics").put(id, Some((asked, from)));
+    }
+
+    /// The web player got a segment of the picture of `id`.
+    fn pictured(&self, id: TorrentId) {
+        let mut starting = self.starting.lock().expect("no holder panics");
+        let Some((asked, from)) = starting.get(&id).flatten() else { return };
+        starting.put(id, None);
+        // Something other than the web player may have played it first.
+        if asked.elapsed() < STARTS_WITHIN {
+            metrics::play_to_picture(from, asked.elapsed().as_secs_f64());
         }
     }
 
@@ -154,7 +178,7 @@ impl<K: Clone + Eq + Hash, V: Clone> Kept<K, V> {
 /// What is inside file `index` of a download. ffprobe reads the file from the engine's own HTTP
 /// server, which fetches the pieces it asks for first.
 pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, Error> {
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let cached = ctx.media.probes.lock().expect("no holder panics").get(&(id, index));
     if let Some(media) = cached {
         metrics::media_probe(MediaProbeSource::Cache, MediaProbeOutcome::Ok, started.elapsed().as_secs_f64());
@@ -255,7 +279,7 @@ impl keyframes::ReadAt for Torrent<'_> {
 
 /// Records how long a wait for a keyframe index took once it is over, or dropped with its request.
 struct IndexWait {
-    started: std::time::Instant,
+    started: Instant,
     outcome: KeyframeIndexOutcome,
 }
 
@@ -274,7 +298,7 @@ pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Ar
     }
     let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
     let torrent = Torrent { ctx, id, index, file };
-    let mut wait = IndexWait { started: std::time::Instant::now(), outcome: KeyframeIndexOutcome::Abandoned };
+    let mut wait = IndexWait { started: Instant::now(), outcome: KeyframeIndexOutcome::Abandoned };
     let Ok(found) = tokio::time::timeout(INDEX_WAIT, keyframes::read(&torrent)).await else {
         wait.outcome = KeyframeIndexOutcome::Late;
         ctx.media.late.lock().expect("no holder panics").put((id, index), true);

@@ -265,6 +265,9 @@ impl Plays {
             Part::Segment(rendition, n) => {
                 let answer = self.media(asked, rendition, Some(n)).await?;
                 self.mark_started(asked);
+                if rendition == Rendition::Video {
+                    ctx.media.pictured(asked.id);
+                }
                 Ok(answer)
             }
         }
