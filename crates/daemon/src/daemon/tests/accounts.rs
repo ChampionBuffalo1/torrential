@@ -212,7 +212,10 @@ async fn this_mac_makes_the_first_admin_once_and_is_signed_in_as_it() {
     assert!(cookie.ends_with("; Path=/; Max-Age=34560000; HttpOnly; SameSite=Strict"), "{cookie}");
     let user = made.json()["user"].clone();
     assert_eq!((&user["name"], &user["role"], &user["must_change"]), (&json!("ada"), &json!("admin"), &json!(false)));
-    assert_eq!(mac.get("/api/me").await.json(), json!({ "user": user, "features": { "cast": true } }));
+    assert_eq!(
+        mac.get("/api/me").await.json(),
+        json!({ "user": user, "features": { "cast": true, "play_wait": 20.0, "freeze_wait": 60.0 } })
+    );
     assert_eq!(mac.get("/login").await.header("location"), Some("/"));
     assert_eq!(mac.get("/api/jobs").await.status, 200);
 

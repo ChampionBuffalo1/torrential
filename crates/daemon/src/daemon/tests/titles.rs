@@ -1570,6 +1570,8 @@ async fn a_held_pack_warms_the_next_episode_with_prefetch_off_and_plays_it_witho
     let head_n = super::super::titles::prefetch::head_bytes(E02_SIZE, Some(44));
     assert!(wanted.contains(&(1, 0, head_n)), "the next file's start was not requested: {wanted:?}");
     assert!(wanted.contains(&(1, E02_SIZE - tail, tail)), "the next file's end was not requested: {wanted:?}");
+    let index = super::super::downloads::MATROSKA_END;
+    assert!(wanted.contains(&(1, E02_SIZE - index, index)), "its index was not requested first: {wanted:?}");
     assert_eq!(h.search.searches(), 1, "warming a held pack never searches");
     assert!(h.outside.segments.asked().is_empty(), "warming a held pack asks for no segments");
     assert_eq!(h.states().await, ["downloading"], "the next file keeps fetching while the first is streamed");
