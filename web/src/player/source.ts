@@ -4,8 +4,12 @@ import type { HlsPlayer } from "./plan";
 import { type Failures, NO_FAILURES, onFatal, RELOADS } from "./reload";
 import { describe, StreamLog, why } from "./report";
 
-/** `play` names an HLS stream's play, which a person can quote from the stats panel in a report. */
-export type SourceState = { kind: "streaming"; play?: string } | { kind: "failed"; error: ApiError; play?: string };
+/**
+ * `play` names an HLS stream's play, which a person can quote from the stats panel in a report. `opening` is set until
+ * the engine answers with the stream's playlist, for which it needs the file's keyframe index.
+ */
+export type SourceState =
+  { kind: "streaming"; play?: string; opening?: true } | { kind: "failed"; error: ApiError; play?: string };
 
 /** Feeds one file to a video element. The element's own events say when it plays, waits, or ends. */
 export interface Source {
@@ -269,7 +273,7 @@ export class HlsSource implements Source {
     const { signal } = this.run;
     const { id, file, video, player } = this.options;
     const url = hlsUrl(id, file, { play: this.play, t: at, audio: this.audio, video });
-    this.onState({ kind: "streaming", play: this.play });
+    this.onState({ kind: "streaming", play: this.play, opening: true });
     // The engine says why it cannot stream, as for a missing audio track. A player only reports a status.
     try {
       const response = await fetch(url, { signal });
@@ -282,6 +286,7 @@ export class HlsSource implements Source {
       return failure.code === "interrupted" ? this.recover(failure, false) : this.fail(failure);
     }
     if (signal.aborted) return;
+    this.onState({ kind: "streaming", play: this.play });
     if (player === "native") {
       // The browser's own HLS can go to an AirPlay screen.
       this.element.disableRemotePlayback = false;

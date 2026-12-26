@@ -1,7 +1,7 @@
 import { ArrowDownIcon, ArrowLeftIcon, CheckIcon, XMarkIcon } from "@heroicons/react/16/solid";
 import { ForwardIcon } from "@heroicons/react/20/solid";
 import { PlayIcon } from "@heroicons/react/24/solid";
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import type { ApiError, Job, PlayInfo, UpNext } from "../api";
 import { bytes, count, day, percent, rate, sentence } from "../lib/format";
 import { useJob, waiting } from "../lib/jobs";
@@ -12,7 +12,7 @@ import { Button } from "../ui/Button";
 import { MagnetIcon } from "../ui/MagnetIcon";
 import { Spinner } from "../ui/Spinner";
 import { startedByItself, stillWatching } from "./autoplay";
-import { usePlayer } from "./context";
+import { IndexLateContext, usePlayer } from "./context";
 import { useFileShare } from "./downloaded";
 import type { Fetching } from "./ffmpeg";
 import { useVideo } from "./video";
@@ -152,10 +152,18 @@ export function Steps({ steps, step, waiting = false }: { steps: Step[]; step: n
   );
 }
 
+const INDEX_LATE =
+  "The start of the video is here and nothing is wrong. Waiting for its index, a small piece at the end of the file, before it can play.";
+
+/** What the last step waits for. */
+function ReadyDetail() {
+  return useContext(IndexLateContext) ? INDEX_LATE : "Buffering the first seconds.";
+}
+
 /** Reading a video once it downloads, then buffering it: the last two steps of every play. */
 export const READING: Step[] = [
   { title: "Reading the video", detail: "Downloading its first pieces to see what is inside." },
-  { title: "Getting ready to play", detail: "Buffering the first seconds." },
+  { title: "Getting ready to play", detail: <ReadyDetail /> },
 ];
 
 const STEPS: Step[] = [

@@ -61,8 +61,9 @@ import {
   UpNextCard,
 } from "./Chrome";
 import { Controls } from "./Controls";
-import { type PlayerParts, PlayerContext, Scrub } from "./context";
+import { IndexLateContext, type PlayerParts, PlayerContext, Scrub } from "./context";
 import { CueTrack } from "./cues";
+import { useIndexLate } from "./downloaded";
 import { EpisodesPanel } from "./EpisodesPanel";
 import { FeedbackLayer } from "./FeedbackLayer";
 import { FeedbackStore } from "./feedback";
@@ -367,6 +368,9 @@ function Stage({
   }, [element, howKind, videoMode, player, id, file.index, file.url, media.duration, attempt, feedback]);
   // Another audio track is another rendition of the same stream: the picture plays on.
   useEffect(() => source.current?.hear(heard ?? undefined), [heard]);
+
+  const opening = sourceState.kind === "streaming" && sourceState.opening === true;
+  const indexLate = useIndexLate(id, file.index, opening && media.container === "matroska");
 
   // A file the browser said it could read, but could not: let the engine repackage it.
   const failure = sourceState.kind === "failed" ? sourceState.error : null;
@@ -786,7 +790,7 @@ function Stage({
           lifted={showControls}
           sample={menu.at(-1) === "style"}
         />
-        {starting && shown.cover}
+        {starting && <IndexLateContext value={indexLate}>{shown.cover}</IndexLateContext>}
         {!stuck && <Buffering play={play} quiet={shown.replacing} />}
         {!stuck && switchingAudio && switchingTo && <SwitchingAudio label={audioLabel(switchingTo)} />}
         <FeedbackLayer />

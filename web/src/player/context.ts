@@ -32,6 +32,9 @@ export interface PlayerParts {
 
 export const PlayerContext = createContext<PlayerParts | null>(null);
 
+/** Whether the video waits only for the keyframe index at the end of its file. */
+export const IndexLateContext = createContext(false);
+
 export function usePlayer(): PlayerParts {
   const parts = useContext(PlayerContext);
   if (!parts) throw new Error("usePlayer needs a PlayerContext above it");
