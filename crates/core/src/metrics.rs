@@ -52,7 +52,6 @@ pub const SEEDS: &str = "torrential_seeds";
 pub const ACTIVE_DOWNLOADS: &str = "torrential_active_downloads";
 pub const VERIFIED_BYTES: &str = "torrential_verified_bytes";
 pub const STREAM_LEAD_SECONDS: &str = "torrential_stream_lead_seconds";
-pub const STREAM_READY_SECONDS: &str = "torrential_stream_ready_seconds";
 pub const PLAY_TO_PICTURE_SECONDS: &str = "torrential_play_to_picture_seconds";
 pub const STREAM_HOLDS_TOTAL: &str = "torrential_stream_holds_total";
 pub const STREAM_BYTES_SERVED_TOTAL: &str = "torrential_stream_bytes_served_total";
@@ -543,16 +542,9 @@ pub const METRICS: &[Metric] = &[
         buckets: STREAM_LEAD_BUCKETS,
     },
     Metric {
-        name: STREAM_READY_SECONDS,
-        kind: MetricKind::Histogram,
-        help: "Time an answer took to have the next half minute of film on disk, when it was not at first, in seconds.",
-        labels: &[],
-        buckets: PLAY_BUCKETS,
-    },
-    Metric {
         name: PLAY_TO_PICTURE_SECONDS,
         kind: MetricKind::Histogram,
-        help: "Time from asking for a title to the first segment of its picture, in seconds.",
+        help: "Time from asking for a title to the first segment of its picture, over every source tried, in seconds.",
         labels: &["source"],
         buckets: PLAY_BUCKETS,
     },
@@ -2788,10 +2780,6 @@ pub fn engine_stats(stats: EngineStats) {
 
 pub fn stream_lead(secs: f64) {
     metrics::histogram!(STREAM_LEAD_SECONDS).record(secs);
-}
-
-pub fn stream_ready(secs: f64) {
-    metrics::histogram!(STREAM_READY_SECONDS).record(secs);
 }
 
 pub fn play_to_picture(source: PlayedFrom, secs: f64) {

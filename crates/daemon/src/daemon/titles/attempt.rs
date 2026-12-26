@@ -1181,8 +1181,13 @@ impl<'a> Walk<'a, '_> {
         }
         metrics::title_play_attempt(AttemptResult::Played, AttemptReason::None);
         if !prefetch {
-            let from = if arrived { PlayedFrom::Peers } else { PlayedFrom::Disk };
-            ctx.media.starts(id, self.metrics.started.into_std(), from);
+            match self.ask.replace.or(self.ask.leaving) {
+                Some(old) => ctx.media.takes_over(id, old),
+                None => {
+                    let from = if arrived { PlayedFrom::Peers } else { PlayedFrom::Disk };
+                    ctx.media.starts(id, self.metrics.started.into_std(), from);
+                }
+            }
         }
         let found_as = job.title.as_ref().and_then(|link| link.release);
         let mut known: Vec<ReleaseId> = [release.id, ReleaseId::Torrent(id)].into_iter().chain(found_as).collect();

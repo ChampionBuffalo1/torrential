@@ -113,6 +113,15 @@ impl State {
         self.starting.lock().expect("no holder panics").put(id, Some((asked, from)));
     }
 
+    /// Download `id` takes over from `old` in a play. It starts the title only when `old` sent no
+    /// picture, and then since the title was first asked for.
+    pub fn takes_over(&self, id: TorrentId, old: TorrentId) {
+        let mut starting = self.starting.lock().expect("no holder panics");
+        let since = starting.get(&old).flatten().map(|(asked, _)| (asked, PlayedFrom::Peers));
+        starting.put(old, None);
+        starting.put(id, since);
+    }
+
     /// The web player got a segment of the picture of `id`.
     fn pictured(&self, id: TorrentId) {
         let mut starting = self.starting.lock().expect("no holder panics");
