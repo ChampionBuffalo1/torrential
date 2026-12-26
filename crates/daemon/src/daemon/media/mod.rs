@@ -34,8 +34,8 @@ const PROBES_KEPT: usize = 256;
 /// Files whose keyframe times are kept. A two-hour film has a few thousand, tens of kilobytes.
 const KEYFRAMES_KEPT: usize = 64;
 /// How long one request waits for a file's keyframe index, which a Matroska file keeps at its end.
-/// Under a minute, as many proxies end a request there. The web player asks again after it,
-/// and moves to another source at 28 s, by when this must have counted the index as late.
+/// Under a minute, as many proxies end a request there. The web player then moves to another source,
+/// or asks again when there is none.
 const INDEX_WAIT: std::time::Duration =
     if cfg!(test) { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs(25) };
 /// ffmpeg prints its version at once. One that has not in this long converts unpaced this time
@@ -57,11 +57,19 @@ pub struct Conversion {
     pub operation: SubtitleConversionSource,
 }
 
+/// What ffprobe said of a file.
+#[derive(Clone)]
+struct Probed {
+    media: Arc<Media>,
+    /// It read only the front, as the file was still downloading, so chapters at the end are missing.
+    front: bool,
+}
+
 /// ffmpeg, and what the engine remembers of the videos it has read.
 pub struct State {
     /// ffmpeg and ffprobe, installed or fetched.
     pub ffmpeg: Ffmpeg,
-    probes: Mutex<Kept<(TorrentId, u32), Arc<Media>>>,
+    probes: Mutex<Kept<(TorrentId, u32), Probed>>,
     /// Keyframe times by file, `None` for a file without an index this engine reads.
     keyframes: Mutex<Kept<(TorrentId, u32), Option<Arc<[f64]>>>>,
     /// Whether the last read of a file's keyframe index ran out of time.
@@ -156,7 +164,9 @@ impl<K: Clone + Eq + Hash, V: Clone> Kept<K, V> {
 pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, Error> {
     let started = std::time::Instant::now();
     let cached = ctx.media.probes.lock().expect("no holder panics").get(&(id, index));
-    if let Some(media) = cached {
+    if let Some(Probed { media, front }) = cached
+        && !(front && downloaded(ctx, id, index).await)
+    {
         metrics::media_probe(MediaProbeSource::Cache, MediaProbeOutcome::Ok, started.elapsed().as_secs_f64());
         return Ok(media);
     }
@@ -187,10 +197,14 @@ pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, E
             return Err(error);
         }
     };
-    let front = match reads_from_front(ctx, id, index, &file).await {
-        true => run_ffprobe(&ffprobe, ffmpeg::probe_front(&url)).await.ok().filter(|output| output.status.success()),
+    let front = match reads_from_front(&file) {
+        true => tokio::select! {
+            output = run_ffprobe(&ffprobe, ffmpeg::probe_front(&url)) => output.ok().filter(|o| o.status.success()),
+            () = is_not_matroska(ctx, id, index, &file) => None,
+        },
         false => None,
     };
+    let only_front = front.is_some();
     let output = match front {
         Some(output) => output,
         None => run_ffprobe(&ffprobe, ffmpeg::probe(&url)).await.map_err(|e| {
@@ -212,27 +226,36 @@ pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, E
         }
     };
     metrics::media_probe(MediaProbeSource::Ffprobe, MediaProbeOutcome::Ok, started.elapsed().as_secs_f64());
-    ctx.media.probes.lock().expect("no holder panics").put((id, index), media.clone());
+    ctx.media
+        .probes
+        .lock()
+        .expect("no holder panics")
+        .put((id, index), Probed { media: media.clone(), front: only_front });
     Ok(media)
+}
+
+/// Whether all of file `index` of a download is here.
+async fn downloaded(ctx: &Ctx, id: TorrentId, index: u32) -> bool {
+    ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await.is_ok_and(|file| file.complete)
 }
 
 async fn run_ffprobe(ffprobe: &Path, args: Vec<String>) -> std::io::Result<std::process::Output> {
     tokio::process::Command::new(ffprobe).args(args).stdin(Stdio::null()).kill_on_drop(true).output().await
 }
 
-/// Whether ffprobe should read only the front of a file: a Matroska one still downloading. One that is
-/// something else under a Matroska name may keep what ffprobe needs at its end.
-async fn reads_from_front(ctx: &Ctx, id: TorrentId, index: u32, file: &StreamFile) -> bool {
-    if file.complete || !matches!(Container::of_path(&file.inside), Some(Container::Mkv | Container::WebM)) {
-        return false;
-    }
+/// Whether ffprobe should read only the front of a file: one named as Matroska and still downloading.
+fn reads_from_front(file: &StreamFile) -> bool {
+    !file.complete && matches!(Container::of_path(&file.inside), Some(Container::Mkv | Container::WebM))
+}
+
+/// Ends once the first bytes of a file are here and are not Matroska's, whatever its name says. Such
+/// a file may keep what ffprobe needs at its end.
+async fn is_not_matroska(ctx: &Ctx, id: TorrentId, index: u32, file: &StreamFile) {
     let magic = keyframes::EBML_MAGIC;
-    let length = magic.len() as u64;
-    let here = ctx.engine.ask(move |engine| engine.written(id, index, 0, length, 1)).await;
-    if !here.is_ok_and(|runs| runs.iter().all(|run| run.is_complete())) {
-        return true;
+    match http::read(ctx, id, index, file, 0, magic.len() as u64).await {
+        Ok(start) if start != magic => {}
+        _ => std::future::pending().await,
     }
-    http::read(ctx, id, index, file, 0, length).await.map_or(true, |start| start == magic)
 }
 
 /// A file of a download, read through the engine, which fetches the pieces it asks for first.
@@ -266,22 +289,25 @@ impl Drop for IndexWait {
 }
 
 /// The keyframe times of file `index` of a download, read from its own index, or `None` when it
-/// has none this engine reads or its pieces don't come within `INDEX_WAIT`. A file read whole is
-/// remembered; one that timed out is tried again by the next play.
+/// has none this engine reads. Fails with `NoSource` when its pieces don't come within `INDEX_WAIT`,
+/// and is read again by the next play.
 pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Arc<[f64]>>, Error> {
     if let Some(known) = ctx.media.keyframes.lock().expect("no holder panics").get(&(id, index)) {
         return Ok(known);
     }
-    let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
+    // The lease keeps the download running while a player waits for the index, and resumes a paused one.
+    let (file, lease) = ctx.owner.ask(|reply| Command::Stream { id, index, reply }).await?;
+    lease.waiting(0);
     let torrent = Torrent { ctx, id, index, file };
     let mut wait = IndexWait { started: std::time::Instant::now(), outcome: KeyframeIndexOutcome::Abandoned };
     let Ok(found) = tokio::time::timeout(INDEX_WAIT, keyframes::read(&torrent)).await else {
         wait.outcome = KeyframeIndexOutcome::Late;
         ctx.media.late.lock().expect("no holder panics").put((id, index), true);
         return Err(Error::new(
-            ErrorCode::Interrupted,
+            ErrorCode::NoSource,
             format!("{} is not ready to play yet: its keyframe index has not arrived", name(&torrent.file)),
-        ));
+        )
+        .with_hint("try again in a minute, or pick another source"));
     };
     wait.outcome = if found.is_some() { KeyframeIndexOutcome::Ok } else { KeyframeIndexOutcome::None };
     let found: Option<Arc<[f64]>> = found.map(Arc::from);
@@ -292,7 +318,7 @@ pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Ar
 
 /// What `probe` has already read about the file, without reading it now.
 pub fn probed(ctx: &Ctx, id: TorrentId, index: u32) -> Option<Arc<Media>> {
-    ctx.media.probes.lock().expect("no holder panics").get(&(id, index))
+    ctx.media.probes.lock().expect("no holder panics").get(&(id, index)).map(|probed| probed.media)
 }
 
 /// The command that writes WebVTT of the subtitle track at `stream` inside file `index` of a

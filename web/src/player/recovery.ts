@@ -34,8 +34,8 @@ export type RecoveryEvent =
       receiving: boolean;
       /** The download stopped with an error. */
       failed: boolean;
-      /** How long the video has waited for only its keyframe index, in milliseconds. */
-      indexLate?: number;
+      /** The engine waited for the file's keyframe index and gave up. */
+      indexLate?: boolean;
     }
   /** Another source plays, from the playhead. */
   | { type: "playing" }
@@ -48,8 +48,6 @@ export type RecoveryEvent =
 
 /** A source that kept the video waiting this long in all, with nothing buffered and no bytes arriving, has stalled. */
 const STALLED_MS = 60_000;
-/** A source whose keyframe index has not come in this long gives way to another. Longer than the engine's `INDEX_WAIT`. */
-export const INDEX_LIMIT_MS = 28_000;
 /** A freeze adds to those before it when the video played for less than this in between. */
 const RECENT_MS = 180_000;
 /** Less than this many seconds ahead of the playhead is nothing to play. */
@@ -67,15 +65,14 @@ export function recover(state: Recovery, event: RecoveryEvent): Recovery {
   switch (event.type) {
     case "sample": {
       const starved = event.waiting && event.ahead < STARVED_S && !event.receiving;
-      const noIndex = (event.indexLate ?? 0) >= INDEX_LIMIT_MS;
       switch (state.kind) {
         case "watching":
           if (event.failed) return { kind: "switching", at: event.time, stalled: false };
-          if (noIndex) return { kind: "switching", at: event.time, stalled: false, index: true };
+          if (event.indexLate) return { kind: "switching", at: event.time, stalled: false, index: true };
           return starved ? { kind: "suspect", since: event.now - frozen(state, event.now) } : state;
         case "suspect":
           if (event.failed) return { kind: "switching", at: event.time, stalled: false };
-          if (noIndex) return { kind: "switching", at: event.time, stalled: false, index: true };
+          if (event.indexLate) return { kind: "switching", at: event.time, stalled: false, index: true };
           if (!starved) return { kind: "watching", froze: { for: event.now - state.since, until: event.now } };
           return event.now - state.since >= STALLED_MS ? { kind: "switching", at: event.time, stalled: true } : state;
         case "switching":
@@ -86,7 +83,7 @@ export function recover(state: Recovery, event: RecoveryEvent): Recovery {
           if (event.failed && state.stalled) return { kind: "switching", at: event.time, stalled: false };
           // Bytes arriving again mean this source came back by itself.
           // Without its index it still cannot play, and every other source was just tried.
-          return event.receiving && !noIndex ? WATCHING : state;
+          return event.receiving && !event.indexLate ? WATCHING : state;
       }
     }
     case "playing":

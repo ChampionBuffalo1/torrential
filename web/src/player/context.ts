@@ -32,8 +32,8 @@ export interface PlayerParts {
 
 export const PlayerContext = createContext<PlayerParts | null>(null);
 
-/** Since when the video waits only for the keyframe index at the end of its file, as `Date.now()`, or null. */
-export const IndexLateContext = createContext<number | null>(null);
+/** Whether the stream waits for the file's keyframe index, and whether the engine gave up on it once. */
+export const IndexContext = createContext<"waiting" | "late" | null>(null);
 
 export function usePlayer(): PlayerParts {
   const parts = useContext(PlayerContext);

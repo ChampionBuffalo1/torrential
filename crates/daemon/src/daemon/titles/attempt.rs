@@ -354,16 +354,15 @@ async fn walk_started(
         Some(TokioInstant::now() + (CHOOSE_BY - already))
     };
     let whole = whole(ctx, ask.plays, &title, &jobs).await;
+    let mut index_late = false;
     if let Some(id) = ask.replace {
         let replaced = ReleaseId::Torrent(id);
         // One that is all here or still sends was too slow for the player, not dead. One that sends
         // all but its keyframe index cannot play, so it goes behind every other source.
         let sending = jobs.iter().any(|j| j.id == id && j.progress.down_rate > 0);
-        let late = match held_file(ctx, ask.plays, &title, id).await {
-            Some(file) => ctx.media.index_late(id, file),
-            None => false,
-        };
-        let sends = whole.contains(&replaced) || (sending && !late);
+        let file = held_file(ctx, ask.plays, &title, id).await;
+        index_late = sending && file.is_some_and(|file| ctx.media.index_late(id, file));
+        let sends = whole.contains(&replaced) || (sending && !index_late);
         if waiting_for.is_none() && !sends {
             ctx.titles.health.failed(replaced, &title.video, Skip::Stalled, torrential_core::time::now());
         }
@@ -393,6 +392,7 @@ async fn walk_started(
         here: &here,
         own: ctx.titles.own(ask.user.as_ref(), &title.video, &jobs),
         whole: &whole,
+        index_late,
         season,
         before,
         prefers,
@@ -787,6 +787,8 @@ struct Walk<'a, 'm> {
     own: Option<ReleaseId>,
     /// The downloads that have all of the video.
     whole: &'a HashSet<ReleaseId>,
+    /// The source this play replaces still sends, but its keyframe index is late.
+    index_late: bool,
     /// As it is for this screen.
     season: Season,
     /// The resolution of the source it takes over from, or else the one the season should play in.
@@ -1184,9 +1186,12 @@ impl<'a> Walk<'a, '_> {
         for release in &known {
             ctx.titles.health.plays(*release, &self.title.video, arrived);
         }
-        // It came in where these did not, so the network was not what held them up.
+        // It came in where these did not, so the network was not what held them up. One that lacked
+        // only its index is a last resort for this video, and counts toward no block.
         let replaced = self.ask.replace.map(ReleaseId::Torrent);
-        let slower = self.tried.iter().flat_map(|tried| self.known_as(tried.release)).chain(replaced);
+        let spared = replaced.filter(|_| self.index_late);
+        let tried = self.tried.iter().map(|tried| self.known_as(tried.release)).chain(replaced.map(|r| vec![r]));
+        let slower = tried.filter(|names| spared.is_none_or(|spared| !names.contains(&spared))).flatten();
         for release in slower.filter(|_| arrived) {
             ctx.titles.health.counts(release, &self.title.video, torrential_core::time::now());
         }

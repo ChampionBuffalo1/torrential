@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-import { BACKOFF_MS, INDEX_LATE_MS, watchIndex, watchPieces } from "./downloaded";
+import { BACKOFF_MS, watchPieces } from "./downloaded";
 
 const realFetch = globalThis.fetch;
 let asked: number;
@@ -83,20 +83,5 @@ test("a hidden page is not asked about until it shows again", async () => {
   page.dispatchEvent(new Event("visibilitychange"));
   await tick(1000);
   expect(asked).toBe(3);
-  stop();
-});
-
-test("the index is late only while the file's start is here and its end is not", async () => {
-  const pieces = (map: string) => () => new Response(JSON.stringify({ pieces: map, verified: 1 }));
-  let late = false;
-  const stop = watchIndex("late", 0, (since) => (late = since !== null));
-  const after = async (map: string) => {
-    answer = pieces(map);
-    for (let ms = 0; ms <= INDEX_LATE_MS + 1000; ms += 1000) await tick(1000);
-    return late;
-  };
-  expect(await after("4000")).toBe(false);
-  expect(await after("8000")).toBe(true);
-  expect(await after("8008")).toBe(false);
   stop();
 });

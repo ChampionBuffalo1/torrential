@@ -32,7 +32,7 @@ crate::words! {
         StorageError = "storage_error",
         VerificationFailed = "verification_failed",
         /// No connected peer or web seed had the pieces a download still needed, for long enough
-        /// that the engine stopped it.
+        /// that the engine stopped it, or none sent the keyframe index a play needs in time.
         NoSource = "no_source",
         Interrupted = "interrupted",
         /// A browser that is not signed in to an account.

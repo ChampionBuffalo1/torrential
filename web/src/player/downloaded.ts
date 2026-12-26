@@ -119,38 +119,6 @@ export function useDownloaded(job: Job, file: StreamedFile, totalSize: number): 
   return done ? WHOLE : (runs ?? coarse ?? WHOLE);
 }
 
-/** The index is the only thing missing for this long before the player says so. */
-export const INDEX_LATE_MS = 3000;
-
-/** The start of a file is on disk and its end, where a Matroska file keeps its keyframe index, is not. */
-const onlyEndMissing = ({ pieces }: FilePieces) => pieces[0] === "8" && pieces.at(-1) !== "8";
-
-/**
- * Tells `listener` since when the file's start has been here without its end, once that is INDEX_LATE_MS, and null
- * otherwise. An answer the engine fails to give changes nothing.
- */
-export function watchIndex(id: string, index: number, listener: (since: number | null) => void): () => void {
-  let since: number | null = null;
-  return watchPieces(id, index, (own) => {
-    if (own) since = onlyEndMissing(own) ? (since ?? Date.now()) : null;
-    listener(since !== null && Date.now() - since >= INDEX_LATE_MS ? since : null);
-  });
-}
-
-/** Since when a stream still `opening` waits only for the keyframe index at the end of its Matroska file. */
-export function useIndexLate(id: string, index: number, opening: boolean): number | null {
-  const [late, setLate] = useState<number | null>(null);
-  useEffect(() => {
-    if (!opening) return;
-    const stop = watchIndex(id, index, setLate);
-    return () => {
-      stop();
-      setLate(null);
-    };
-  }, [id, index, opening]);
-  return opening ? late : null;
-}
-
 /**
  * How much of the playing file has downloaded, from 0 to 1, as the engine says about once a
  * second. Null until it answers.

@@ -528,11 +528,8 @@ async fn layout(
         }
         // Encoding instead would keep a CPU busy for the whole play.
         Err(e) if had.is_none() => {
-            return not_ready(
-                HlsPictureReason::KeyframeTimeout,
-                e.message,
-                "try again in a minute, or pick another source",
-            );
+            metrics::hls_picture(HlsPicture::Refused, HlsPictureReason::KeyframeTimeout);
+            return Err(refused(HlsPlayOpenOutcome::KeyframesNotReady, e));
         }
         // The player has the copied picture's init, which no encoded segment fits.
         Ok(None) | Err(_) => return Err(refused(HlsPlayOpenOutcome::Ended, ended())),

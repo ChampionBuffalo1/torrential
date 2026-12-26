@@ -6,10 +6,12 @@ import { describe, StreamLog, why } from "./report";
 
 /**
  * `play` names an HLS stream's play, which a person can quote from the stats panel in a report. `opening` is set until
- * the engine answers with the stream's playlist, for which it needs the file's keyframe index.
+ * the engine answers with the stream's playlist, for which it needs the file's keyframe index. `indexLate` is set once the
+ * engine has waited for that index and given up.
  */
 export type SourceState =
-  { kind: "streaming"; play?: string; opening?: true } | { kind: "failed"; error: ApiError; play?: string };
+  | { kind: "streaming"; play?: string; opening?: true; indexLate?: true }
+  | { kind: "failed"; error: ApiError; play?: string };
 
 /** Feeds one file to a video element. The element's own events say when it plays, waits, or ends. */
 export interface Source {
@@ -112,10 +114,6 @@ const BUFFER_BEHIND = 60;
 const ENGINE_WAIT_MS = 120_000;
 /** A starting point not reached by then is given up, as after a seek of the person's own. */
 const TARGET_MS = 15_000;
-/** The engine answered that a file is not ready after this long: it waited for the file, which its next try may get. */
-const WAITED_MS = 10_000;
-/** The pause before asking again for a file the engine said at once is not ready. */
-export const NOT_READY_MS = 5000;
 /** Longest playback stays paused for another audio track to start. */
 export const AUDIO_SWITCH_MS = 5000;
 /** The engine ended the stream this close to the stated duration: the file is a little shorter than it says. */
@@ -174,6 +172,8 @@ export class HlsSource implements Source {
   private target: number | null;
   /** When the stream open now was opened. */
   private opened = Date.now();
+  /** The engine waited for the file's keyframe index and gave up. This asks again, and the next wait may get it. */
+  private indexLate?: true;
   /** Why no more video will come, reported once playback has used what is buffered. */
   private shortfall: ApiError | null = null;
   /** The play of the stream open now. Each silent reload opens a new one. */
@@ -277,7 +277,7 @@ export class HlsSource implements Source {
     const { signal } = this.run;
     const { id, file, video, player } = this.options;
     const url = hlsUrl(id, file, { play: this.play, t: at, audio: this.audio, video });
-    this.onState({ kind: "streaming", play: this.play, opening: true });
+    this.onState({ kind: "streaming", play: this.play, opening: true, indexLate: this.indexLate });
     // The engine says why it cannot stream, as for a missing audio track. A player only reports a status.
     try {
       const response = await fetch(url, { signal });
@@ -286,10 +286,12 @@ export class HlsSource implements Source {
     } catch (error) {
       if (signal.aborted) return;
       const failure = asApiError(error);
-      // The file is not ready to play yet, as while its index downloads, so this asks again.
-      return failure.code === "interrupted" ? this.askAgain(failure) : this.fail(failure);
+      if (failure.code !== "no_source") return this.fail(failure);
+      this.indexLate = true;
+      return this.restart("index late: asked again");
     }
     if (signal.aborted) return;
+    this.indexLate = undefined;
     this.onState({ kind: "streaming", play: this.play });
     if (player === "native") {
       // The browser's own HLS can go to an AirPlay screen.
@@ -374,16 +376,6 @@ export class HlsSource implements Source {
     const error = mediaError(this.element);
     this.say(`fatal native error ${this.element.error?.code ?? 0}: ${this.element.error?.message || error.message}`);
     this.recover(error, false);
-  }
-
-  /**
-   * Opens the stream again after the engine said the file is not ready. An answer that took long waited for the file's
-   * index, which may take any number of tries. A quick one says what the file lacks, and shows after a few tries.
-   */
-  private askAgain(error: ApiError): void {
-    if (Date.now() - this.opened >= WAITED_MS) return this.restart("not ready yet: asked again");
-    const { signal } = this.run;
-    setTimeout(() => signal.aborted || this.recover(error, false), NOT_READY_MS);
   }
 
   /** The next step after a fatal error, which shows `error` only when reloading keeps failing. */

@@ -61,9 +61,8 @@ import {
   UpNextCard,
 } from "./Chrome";
 import { Controls } from "./Controls";
-import { IndexLateContext, type PlayerParts, PlayerContext, Scrub } from "./context";
+import { IndexContext, type PlayerParts, PlayerContext, Scrub } from "./context";
 import { CueTrack } from "./cues";
-import { useIndexLate } from "./downloaded";
 import { EpisodesPanel } from "./EpisodesPanel";
 import { FeedbackLayer } from "./FeedbackLayer";
 import { FeedbackStore } from "./feedback";
@@ -93,6 +92,8 @@ const DOUBLE_MS = 220;
 /** Scroll-wheel distance for one 5% step of volume. */
 const WHEEL_STEP = 60;
 const HINT_MS = 12000;
+/** A stream that has not opened in this long waits for the keyframe index of its file. */
+const OPENS_WITHIN_MS = 3000;
 const NO_PARTS: Part[] = [];
 /** What N and P say when nothing plays after or before, as `[after, before]`. */
 const ENDS = {
@@ -370,7 +371,17 @@ function Stage({
   useEffect(() => source.current?.hear(heard ?? undefined), [heard]);
 
   const opening = sourceState.kind === "streaming" && sourceState.opening === true;
-  const indexLate = useIndexLate(id, file.index, opening && media.container === "matroska");
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!opening) return;
+    const timer = setTimeout(() => setSlow(true), OPENS_WITHIN_MS);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [opening]);
+  const late = sourceState.kind === "streaming" && sourceState.indexLate === true;
+  const index = late ? "late" : opening && slow ? "waiting" : null;
 
   // A file the browser said it could read, but could not: let the engine repackage it.
   const failure = sourceState.kind === "failed" ? sourceState.error : null;
@@ -790,7 +801,7 @@ function Stage({
           lifted={showControls}
           sample={menu.at(-1) === "style"}
         />
-        {starting && <IndexLateContext value={indexLate}>{shown.cover}</IndexLateContext>}
+        {starting && <IndexContext value={index}>{shown.cover}</IndexContext>}
         {!stuck && <Buffering play={play} quiet={shown.replacing} />}
         {!stuck && switchingAudio && switchingTo && <SwitchingAudio label={audioLabel(switchingTo)} />}
         <FeedbackLayer />
@@ -854,7 +865,7 @@ function Stage({
           />
         )}
 
-        <IndexLateContext value={indexLate}>{shown.overlay}</IndexLateContext>
+        <IndexContext value={index}>{shown.overlay}</IndexContext>
         {failure && (
           <Problem
             title="The video stopped"
