@@ -4,8 +4,14 @@ import type { HlsPlayer } from "./plan";
 import { type Failures, NO_FAILURES, onFatal, RELOADS } from "./reload";
 import { describe, StreamLog, why } from "./report";
 
-/** `play` names an HLS stream's play, which a person can quote from the stats panel in a report. */
-export type SourceState = { kind: "streaming"; play?: string } | { kind: "failed"; error: ApiError; play?: string };
+/**
+ * `play` names an HLS stream's play, which a person can quote from the stats panel in a report. `opening` is set until
+ * the engine answers with the stream's playlist, for which it needs the file's keyframe index. `indexLate` is set once the
+ * engine has waited for that index and given up.
+ */
+export type SourceState =
+  | { kind: "streaming"; play?: string; opening?: true; indexLate?: true }
+  | { kind: "failed"; error: ApiError; play?: string };
 
 /** Feeds one file to a video element. The element's own events say when it plays, waits, or ends. */
 export interface Source {
@@ -166,6 +172,8 @@ export class HlsSource implements Source {
   private target: number | null;
   /** When the stream open now was opened. */
   private opened = Date.now();
+  /** The engine waited for the file's keyframe index and gave up. This asks again, and the next wait may get it. */
+  private indexLate?: true;
   /** Why no more video will come, reported once playback has used what is buffered. */
   private shortfall: ApiError | null = null;
   /** The play of the stream open now. Each silent reload opens a new one. */
@@ -269,17 +277,22 @@ export class HlsSource implements Source {
     const { signal } = this.run;
     const { id, file, video, player } = this.options;
     const url = hlsUrl(id, file, { play: this.play, t: at, audio: this.audio, video });
-    this.onState({ kind: "streaming", play: this.play });
+    this.onState({ kind: "streaming", play: this.play, opening: true, indexLate: this.indexLate });
     // The engine says why it cannot stream, as for a missing audio track. A player only reports a status.
     try {
       const response = await fetch(url, { signal });
       if (!response.ok) throw await errorOf(response);
       await response.text();
     } catch (error) {
-      if (!signal.aborted) this.fail(asApiError(error));
-      return;
+      if (signal.aborted) return;
+      const failure = asApiError(error);
+      if (failure.code !== "no_source") return this.fail(failure);
+      this.indexLate = true;
+      return this.restart("index late: asked again");
     }
     if (signal.aborted) return;
+    this.indexLate = undefined;
+    this.onState({ kind: "streaming", play: this.play });
     if (player === "native") {
       // The browser's own HLS can go to an AirPlay screen.
       this.element.disableRemotePlayback = false;
@@ -388,7 +401,8 @@ export class HlsSource implements Source {
   /** Opens the stream again, as a new play, where the playhead is, and says `why` in the log. */
   private restart(why: string, resume?: boolean, audioToken?: number): void {
     const { element } = this;
-    const at = element.currentTime;
+    // Before the first stream opens, a browser may say 0 whatever the start is.
+    const at = element.currentTime || (this.target ?? 0);
     let playing: boolean;
     if (resume !== undefined) playing = resume;
     else if (this.audioWait) {

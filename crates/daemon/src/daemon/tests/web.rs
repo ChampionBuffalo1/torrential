@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::playback::media::RUNTIME_BYTES;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -27,6 +26,7 @@ use url::Url;
 
 use super::super::BoxFuture;
 use super::super::admission::GIB;
+use super::super::downloads::MATROSKA_END;
 use super::super::fake;
 use super::super::media::hls::ffmpeg_output;
 use super::super::search_port::SearchPort;
@@ -507,7 +507,7 @@ async fn play_picks_the_video_and_its_subtitles_and_says_where_they_are() {
     assert_eq!(json!([chosen["video"]["index"], chosen["video"]["offset"]]), json!([2, 3 * GIB + 40_000]));
     assert_eq!(selected(&chosen), [true, true, true, false]);
     assert_eq!(h.status().await.len(), 1, "both plays are one download");
-    let tail = RUNTIME_BYTES;
+    let tail = MATROSKA_END;
     let wanted = [(0, 3 * GIB - tail, tail), (2, GIB - tail, tail)];
     let deadline = Instant::now() + Duration::from_secs(10);
     while h.swarm.wanted(film.info_hash.id()).len() < 2 && Instant::now() < deadline {
@@ -745,8 +745,8 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
     assert_eq!(get(&h, &format!("/api/media?id={id}&file=0")).await.1, media);
     assert_eq!(
         tools.calls(),
-        [format!("ffprobe -v error -print_format json -show_format -show_streams -show_chapters {url}")],
-        "the second answer is remembered"
+        [format!("ffprobe -seekable 0 -v error -print_format json -show_format -show_streams -show_chapters {url}")],
+        "it does not wait for the end of the file, and the second answer is remembered"
     );
 
     let base = format!("/api/stream/{id}/0/h264/{PLAY}");
@@ -1569,6 +1569,9 @@ async fn a_file_without_an_index_waits_for_its_download() {
     let tools = without_index(&h, "0.0,K__\n");
     h.swarm.set_rate(GIB / 20);
     let id = playing_blank(&h, 73, 4 * GIB).await;
+    // All but one piece, so the file can be read and the download is not done.
+    h.swarm.withhold(torrent(73, "film", &[("film.ts", 4 * GIB)]).info_hash.id(), 1);
+    h.swarm.set_rate(100 * GIB);
     let refused = get(&h, &format!("/api/stream/{id}/0/copy/{PLAY}/index.m3u8")).await;
     assert_eq!(
         error(&refused),
@@ -1579,6 +1582,27 @@ async fn a_file_without_an_index_waits_for_its_download() {
         )
     );
     assert_eq!((scans(&tools).len(), runs(&tools).len()), (0, 0));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_whose_index_is_late_is_not_encoded() {
+    use torrential_core::protocol::Request;
+
+    let h = Harness::new();
+    let tools = StandIns::install(&h, FILM, &writes_hls(&h, "", ""));
+    let film = torrent(75, "film", &[("Film (2024).mkv", GIB)]);
+    h.swarm.publish(film.clone());
+    h.swarm.withhold(film.info_hash.id(), u32::MAX);
+    let (status, playing) = post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    assert_eq!(status, 200, "{playing}");
+    let id = film.info_hash.id().to_hex();
+    h.changes(Request::Pause { refs: vec![prefix(&film)] }).await.unwrap();
+    let refused = get(&h, &format!("/api/stream/{id}/0/copy/{PLAY}/index.m3u8")).await;
+    let (status, code, _) = error(&refused);
+    assert_eq!((status, code), (503, "no_source"));
+    assert!(runs(&tools).is_empty(), "{:?}", runs(&tools));
+    assert_ne!(h.states().await, ["paused"], "waiting for the index resumes the download");
 }
 
 #[tokio::test(flavor = "multi_thread")]

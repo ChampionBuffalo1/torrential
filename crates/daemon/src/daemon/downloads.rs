@@ -8,7 +8,7 @@ use crate::playback::stream::{self, Playable};
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc};
 use torrential_core::Plays;
-use torrential_core::filetype::FileType;
+use torrential_core::filetype::{Container, FileType};
 use torrential_core::metrics::{self, FetchKind, FetchOutcome};
 use torrential_core::protocol::{Change, Event, FilesReply, GetRequest, METADATA_WAIT, PlayReply, PlayRequest, Stream};
 use torrential_core::text::sanitize;
@@ -572,7 +572,7 @@ pub(super) async fn begin(
     let files = [playable.video].into_iter().chain(playable.subtitles.iter().copied()).collect();
     let job = start_play(ctx, source, files, hidden).await?;
     let info = metadata(ctx, MetaTarget::Job(job.id), deadline).await?;
-    fetch_end(ctx, job.id, playable.video, info.metainfo.files[playable.video as usize].size);
+    fetch_end(ctx, job.id, playable.video, &info.metainfo.files[playable.video as usize]);
     Ok((job, info))
 }
 
@@ -600,11 +600,20 @@ async fn start_play(ctx: &Ctx, source: Source, files: Vec<u32>, hidden: Hidden) 
     Ok(job)
 }
 
+/// The end of a Matroska file asked for as it starts to play. Its keyframe index is there, and the
+/// engine asks for a range's last piece last, so more would put other pieces before the index.
+pub(super) const MATROSKA_END: u64 = 64 * 1024;
+
 /// Asks the engine for the end of file `index` of a download that starts playing. A player, and
 /// ffprobe, read the file's index there before they can start, so it comes with the first bytes
 /// instead of after them. The engine does this beside the play, which does not wait for it.
-pub(super) fn fetch_end(ctx: &Ctx, id: TorrentId, index: u32, size: u64) {
-    let length = size.min(RUNTIME_BYTES);
+pub(super) fn fetch_end(ctx: &Ctx, id: TorrentId, index: u32, file: &MetaFile) {
+    let size = file.size;
+    let end = match Container::of_path(&file.path) {
+        Some(Container::Mkv | Container::WebM) => MATROSKA_END,
+        _ => RUNTIME_BYTES,
+    };
+    let length = size.min(end);
     ctx.engine.run(move |engine| {
         let _ = engine.want_range(id, index, size - length, length);
     });

@@ -12,8 +12,9 @@ export type Recovery =
   /**
    * Asked the engine for the next source, at `at` seconds into the video. The current source keeps playing. One that
    * `stalled` may still come back, so nothing of a lower resolution takes over from it, as it does from one that failed.
+   * One whose `index` never came has not played at all, so any source that plays is better.
    */
-  | { kind: "switching"; at: number; stalled: boolean }
+  | { kind: "switching"; at: number; stalled: boolean; index?: true }
   /** No other source plays. Keep waiting on this one, and say so. */
   | { kind: "exhausted"; error: ApiError; stalled: boolean };
 
@@ -33,6 +34,8 @@ export type RecoveryEvent =
       receiving: boolean;
       /** The download stopped with an error. */
       failed: boolean;
+      /** The engine waited for the file's keyframe index and gave up. */
+      indexLate?: boolean;
     }
   /** Another source plays, from the playhead. */
   | { type: "playing" }
@@ -65,9 +68,11 @@ export function recover(state: Recovery, event: RecoveryEvent): Recovery {
       switch (state.kind) {
         case "watching":
           if (event.failed) return { kind: "switching", at: event.time, stalled: false };
+          if (event.indexLate) return { kind: "switching", at: event.time, stalled: false, index: true };
           return starved ? { kind: "suspect", since: event.now - frozen(state, event.now) } : state;
         case "suspect":
           if (event.failed) return { kind: "switching", at: event.time, stalled: false };
+          if (event.indexLate) return { kind: "switching", at: event.time, stalled: false, index: true };
           if (!starved) return { kind: "watching", froze: { for: event.now - state.since, until: event.now } };
           return event.now - state.since >= STALLED_MS ? { kind: "switching", at: event.time, stalled: true } : state;
         case "switching":
@@ -77,7 +82,8 @@ export function recover(state: Recovery, event: RecoveryEvent): Recovery {
         case "exhausted":
           if (event.failed && state.stalled) return { kind: "switching", at: event.time, stalled: false };
           // Bytes arriving again mean this source came back by itself.
-          return event.receiving ? WATCHING : state;
+          // Without its index it still cannot play, and every other source was just tried.
+          return event.receiving && !event.indexLate ? WATCHING : state;
       }
     }
     case "playing":

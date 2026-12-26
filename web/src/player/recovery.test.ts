@@ -112,3 +112,13 @@ test("answers and Retry outside their state change nothing", () => {
     { kind: "watching" },
   ]);
 });
+
+test("a source whose index never comes gives way to another, and is waited on when no other plays", () => {
+  const late = (now: number, indexLate = true) => sample(now, { receiving: true, indexLate });
+  const switching: Recovery = { kind: "switching", at: 312.5, stalled: false, index: true };
+  const exhausted: Recovery = { kind: "exhausted", error: NO_SOURCE, stalled: false };
+  expect(
+    run([late(0, false), late(1000), { type: "failed", error: NO_SOURCE }, late(2000), late(3000, false)]),
+  ).toEqual([WATCHING, switching, exhausted, exhausted, WATCHING]);
+  expect(run([{ type: "retry", now: 0 }, late(1000)], exhausted).at(-1)).toEqual(switching);
+});

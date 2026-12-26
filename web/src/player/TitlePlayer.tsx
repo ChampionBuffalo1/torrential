@@ -1,4 +1,14 @@
-import { type Dispatch, type RefObject, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  type Dispatch,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import {
   type ApiError,
   artUrl,
@@ -25,7 +35,7 @@ import { episodeCode, episodeName, findEpisode, playingOrder } from "../titles/w
 import { Button } from "../ui/Button";
 import { Spinner } from "../ui/Spinner";
 import { FfmpegReadout, type Heading, PlayingReadout, TopBar } from "./Chrome";
-import { usePlayer } from "./context";
+import { IndexContext, usePlayer } from "./context";
 import { readMedia } from "./ffmpeg";
 import { type Memory, type Neighbor, Playback, type Shown, type Sources } from "./Playback";
 import { usePlayerPage } from "./page";
@@ -121,11 +131,14 @@ interface WatchProps {
   change: Dispatch<SwitchingEvent> | null;
   /** The source before this one. */
   from: Release;
+  /** Downloads that gave way for want of their index. One that is back is the last resort, so it is waited on. */
+  gaveUp: ReadonlySet<string>;
 }
 
 /** Says what the player sees, once a second, to a switch under way or to the recovery. */
-function StallWatch({ started: { play }, element, dispatch, change, from }: WatchProps) {
+function StallWatch({ started: { play }, element, dispatch, change, from, gaveUp }: WatchProps) {
   const parts = usePlayer();
+  const indexLate = useContext(IndexContext) === "late" && !gaveUp.has(play.id);
   const job = useRef(play.job);
   job.current = useJob(play.id) ?? play.job;
 
@@ -153,10 +166,11 @@ function StallWatch({ started: { play }, element, dispatch, change, from }: Watc
         ahead: range ? range[1] - playing.currentTime : 0,
         receiving: progress.down_rate > 0 || state === "done",
         failed: state === "error",
+        indexLate,
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [parts, element, dispatch, change, from]);
+  }, [parts, element, dispatch, change, from, indexLate]);
   return null;
 }
 
@@ -217,7 +231,11 @@ function SourceNotice({ recovery, switching, moved, onRetry, onCancel, onReturn 
     notice = (
       <>
         <Spinner className="size-4 shrink-0 text-ink" />
-        <p className="py-1.5 pr-2">This source stopped sending video. Trying another one.</p>
+        <p className="py-1.5 pr-2">
+          {recovery.index
+            ? "The video index has not arrived. Trying another source."
+            : "This source stopped sending video. Trying another one."}
+        </p>
       </>
     );
   } else if (recovery.kind === "exhausted") {
@@ -359,6 +377,8 @@ function Session({ video, source, picked, onAgain }: SessionProps) {
 
   const recovering = recovery.kind === "switching";
   const stalled = recovering && recovery.stalled;
+  const noIndex = recovering && recovery.index === true;
+  const [gaveUp] = useState(() => new Set<string>());
   useEffect(() => {
     const from = live.current;
     if (!recovering || !from) return;
@@ -380,13 +400,14 @@ function Session({ video, source, picked, onAgain }: SessionProps) {
         poster: still(element.current),
         held: false,
       });
+      if (noIndex) gaveUp.add(from.started.play.id);
       setMoved(true);
       dispatch({ type: "playing" });
     })().catch((thrown) => {
       if (!stop.signal.aborted) dispatch({ type: "failed", error: asApiError(thrown) });
     });
     return () => stop.abort();
-  }, [recovering, stalled]);
+  }, [recovering, stalled, noIndex, gaveUp]);
   useEffect(() => {
     if (!moved) return;
     const timer = setTimeout(() => setMoved(false), SWITCHED_MS);
@@ -556,6 +577,7 @@ function Session({ video, source, picked, onAgain }: SessionProps) {
             dispatch={dispatch}
             change={under ? turn : null}
             from={(before ?? current).started.release}
+            gaveUp={gaveUp}
           />
           <SourceNotice
             recovery={recovery}
@@ -592,6 +614,7 @@ function Session({ video, source, picked, onAgain }: SessionProps) {
     choose,
     onStuck,
     upNext,
+    gaveUp,
   ]);
 
   usePlayerPage(name && `${name}${episode ? ` ${episodeCode(episode)}` : ""}`, shown !== null, back);

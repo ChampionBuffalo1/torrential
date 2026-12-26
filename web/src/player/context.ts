@@ -32,6 +32,9 @@ export interface PlayerParts {
 
 export const PlayerContext = createContext<PlayerParts | null>(null);
 
+/** Whether the stream waits for the file's keyframe index, and whether the engine gave up on it once. */
+export const IndexContext = createContext<"waiting" | "late" | null>(null);
+
 export function usePlayer(): PlayerParts {
   const parts = useContext(PlayerContext);
   if (!parts) throw new Error("usePlayer needs a PlayerContext above it");

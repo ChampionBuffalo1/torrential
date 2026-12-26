@@ -150,6 +150,7 @@ pub const HLS_PLAY_OPEN_TOTAL: &str = "torrential_hls_play_open_total";
 pub const HLS_PLAY_FAILURES_TOTAL: &str = "torrential_hls_play_failures_total";
 pub const MEDIA_PROBE_DURATION_SECONDS: &str = "torrential_media_probe_duration_seconds";
 pub const HLS_PICTURE_TOTAL: &str = "torrential_hls_picture_total";
+pub const KEYFRAME_INDEX_WAIT_SECONDS: &str = "torrential_keyframe_index_wait_seconds";
 pub const KEYFRAME_SCANS_TOTAL: &str = "torrential_keyframe_scans_total";
 pub const KEYFRAME_SCAN_DURATION_SECONDS: &str = "torrential_keyframe_scan_duration_seconds";
 pub const KEYFRAME_SCAN_QUEUE_SECONDS: &str = "torrential_keyframe_scan_queue_seconds";
@@ -1180,6 +1181,13 @@ pub const METRICS: &[Metric] = &[
         help: "HLS picture choices by picture and reason.",
         labels: &["picture", "reason"],
         buckets: &[],
+    },
+    Metric {
+        name: KEYFRAME_INDEX_WAIT_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time each request for a stream waited for its file's keyframe index, in seconds.",
+        labels: &["outcome"],
+        buckets: PLAY_BUCKETS,
     },
     Metric {
         name: KEYFRAME_SCANS_TOTAL,
@@ -4129,6 +4137,28 @@ impl HlsPictureReason {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyframeIndexOutcome {
+    Ok,
+    /// The file has no index the engine reads.
+    None,
+    /// It did not arrive in time.
+    Late,
+    /// The player went away while it waited.
+    Abandoned,
+}
+
+impl KeyframeIndexOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::None => "none",
+            Self::Late => "late",
+            Self::Abandoned => "abandoned",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum KeyframeScanOutcome {
     Ok,
     CacheHit,
@@ -4343,6 +4373,10 @@ pub fn hls_picture(picture: HlsPicture, reason: HlsPictureReason) {
         "reason" => reason.as_str()
     )
     .increment(1);
+}
+
+pub fn keyframe_index_wait(outcome: KeyframeIndexOutcome, secs: f64) {
+    metrics::histogram!(KEYFRAME_INDEX_WAIT_SECONDS, "outcome" => outcome.as_str()).record(secs);
 }
 
 pub fn keyframe_scan(outcome: KeyframeScanOutcome) {

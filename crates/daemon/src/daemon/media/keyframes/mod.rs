@@ -23,7 +23,7 @@ const SAME: f64 = 0.001;
 /// Box types that open an MP4 or QuickTime file, as `FIRST_BOXES` in `playback/media.rs`.
 const FIRST_BOXES: [&[u8]; 7] = [b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot"];
 /// What every Matroska and WebM file starts with: the ID of its EBML header.
-const EBML_MAGIC: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
+pub const EBML_MAGIC: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
 
 /// Random access to a file's bytes, which may wait for a torrent to fetch them.
 pub trait ReadAt {
