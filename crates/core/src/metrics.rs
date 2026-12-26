@@ -946,7 +946,7 @@ pub const METRICS: &[Metric] = &[
     Metric {
         name: TORRENTS_ADDED_TOTAL,
         kind: MetricKind::Counter,
-        help: "Torrents added to the engine to download, by what they start from and whether they have a tracker.",
+        help: "Torrents added to the engine, except seeds, by what they start from and whether they have a tracker.",
         labels: &["source", "trackers"],
         buckets: &[],
     },
