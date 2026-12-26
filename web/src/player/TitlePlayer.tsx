@@ -233,7 +233,7 @@ function SourceNotice({ recovery, switching, moved, onRetry, onCancel, onReturn 
         <Spinner className="size-4 shrink-0 text-ink" />
         <p className="py-1.5 pr-2">
           {recovery.index
-            ? "The index of this video has not arrived. Trying another source."
+            ? "This source's index has not arrived. Trying another one."
             : "This source stopped sending video. Trying another one."}
         </p>
       </>

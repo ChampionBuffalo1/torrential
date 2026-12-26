@@ -152,12 +152,11 @@ export function Steps({ steps, step, waiting = false }: { steps: Step[]; step: n
   );
 }
 
-const INDEX_LATE =
-  "The start of the video is here and nothing is wrong. Waiting for its index, a small piece at the end of the file, before it can play.";
-
 /** What the last step waits for. */
 function ReadyDetail() {
-  return useContext(IndexLateContext) !== null ? INDEX_LATE : "Buffering the first seconds.";
+  return useContext(IndexLateContext) !== null
+    ? "The video is here. Waiting for its index."
+    : "Buffering the first seconds.";
 }
 
 /** Reading a video once it downloads, then buffering it: the last two steps of every play. */
