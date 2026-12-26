@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <libtorrent/alert_types.hpp>
+#include <libtorrent/announce_entry.hpp>
 #include <libtorrent/aux_/path.hpp>
 #include <libtorrent/aux_/peer_connection.hpp>
 #include <libtorrent/aux_/torrent.hpp>
@@ -602,6 +603,15 @@ rust::Vec<std::uint8_t> Session::torrent_file(rust::Slice<const std::uint8_t> id
   lt::entry torrent;
   auto const info = ti->info_section();
   torrent["info"].preformatted().assign(info.begin(), info.end());
+  // A download that starts from this file has no magnet to take its trackers from.
+  lt::entry::list_type tiers;
+  int tier = -1;
+  for (lt::announce_entry const& tracker : h.trackers()) {
+    if (tracker.tier != tier) tiers.emplace_back(lt::entry::list_type());
+    tier = tracker.tier;
+    tiers.back().list().emplace_back(tracker.url);
+  }
+  if (!tiers.empty()) torrent["announce-list"] = std::move(tiers);
   if (piece_layers && ti->v2()) {
     lt::file_storage const& fs = ti->layout();
     auto const layers = h.piece_layers();
