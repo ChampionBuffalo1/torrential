@@ -133,8 +133,8 @@ fn merges_one_torrent_listed_by_two_sources() {
             id: ReleaseId::Torrent(id.parse().unwrap()),
             name: "Ubuntu 24.04 Desktop amd64 ISO".into(),
             size: Some(100),
-            seeders: Some(80),
-            leechers: None,
+            seeders: Some(50),
+            leechers: Some(5),
             published: Some(1000),
             category: Some(Category::Software),
             flags: BTreeSet::from([Flag::Trusted]),
@@ -217,7 +217,7 @@ fn merged_trackers_keep_udp_before_http_and_follow_source_order() {
 }
 
 #[test]
-fn a_count_far_above_another_indexers_still_stands() {
+fn a_count_far_above_another_indexers_does_not_rank_it() {
     let endgame = |hash: u8, seeders: u32, origin: Option<&str>| {
         let mut o = row(&h(hash), "Avengers Endgame.2019.1080p.HDRip.X264.AC3-EVO");
         o.peers = Some(Peers { seeders, leechers: None });
@@ -235,7 +235,7 @@ fn a_count_far_above_another_indexers_still_stands() {
     let (result, _, _) =
         assemble(&q, Profile::default(), &terms, &runs(0x37), 0, &Checks::off(), ArchiveOrg::On).unwrap();
     let release = &result.releases[0];
-    assert_eq!(release.seeders, Some(1105), "the highest count ranks");
+    assert_eq!(release.seeders, Some(1), "the lower count ranks, since one indexer often lists too many");
     assert_eq!(
         release.seeds,
         [
@@ -1420,7 +1420,7 @@ fn a_small_encode_that_streams_comfortably_is_in_band() {
         &knaben(),
         vec![
             video(0x92, "Night Of The Living Dead 1968 720p BRRip x264-x0r", Some(22), 1_700_000_000),
-            video(0x93, "Night of the Living Dead (1968) 2160p BRRip 5.1 10Bit x265 -YTS", Some(50), 4_700_000_000),
+            video(0x93, "Night of the Living Dead (1968) 2160p BRRip 5.1 10Bit x265 -YTS", Some(80), 4_700_000_000),
             video(0x94, "Night of the Living Dead (1968) 1080p BRRip x264 -YTS", Some(232), 1_600_000_000),
         ],
     )];
@@ -1530,8 +1530,8 @@ fn a_plainly_named_release_plays_before_an_alternate_version() {
         played(&night(Namesakes::Leading, 1968), screen, &runs),
         [
             "Night of the Living Dead (1968)",
-            "Night Of The Living Dead (1968) Colorized",
             "Night Of The Living Dead 1968 Svengoolie",
+            "Night Of The Living Dead (1968) Colorized",
             "Night Of The Living Dead (1968) Synthwave Horror Cut",
             "Night of the Living Dead (1968) [colorised, 4k, 60FPS]",
             flesh,
@@ -1548,8 +1548,8 @@ fn a_release_in_another_language_plays_after_the_original() {
         fresh(
             &knaben(),
             vec![
-                video(0x8e, "Night of the Living Dead (1968) 1080p Ita Eng MIRCrew", Some(6), 2_200_000_000),
-                video(0x8f, "Night of the Living Dead 1968 1080p BluRay x264-OFT", Some(7), 4_300_000_000),
+                video(0x8e, "Night of the Living Dead (1968) 1080p Ita Eng MIRCrew", Some(60), 2_200_000_000),
+                video(0x8f, "Night of the Living Dead 1968 1080p BluRay x264-OFT", Some(300), 4_300_000_000),
             ],
         ),
     ];
@@ -1564,8 +1564,8 @@ fn a_release_in_another_language_plays_after_the_original() {
     let runs = [fresh(
         &knaben(),
         vec![
-            video(0x90, "Sintel.2010.720p.SWESUB.x264-SMS", Some(25), 400_000_000),
-            video(0x91, "Sintel.2010.720p.WEB.H264-CLASSiCALHD", Some(5), 400_000_000),
+            video(0x90, "Sintel.2010.720p.SWESUB.x264-SMS", Some(250), 400_000_000),
+            video(0x91, "Sintel.2010.720p.WEB.H264-CLASSiCALHD", Some(80), 400_000_000),
         ],
     )];
     assert_eq!(
@@ -1603,7 +1603,7 @@ fn an_episode_ranks_before_its_season_pack() {
         &knaben(),
         vec![
             video(0x70, "Breaking.Bad.S03.1080p.BluRay.x264-ROVERS", Some(300), 19_500_000_000),
-            video(0x71, "Breaking.Bad.S03E05.1080p.WEB-DL.DD5.1.H.264", Some(25), 1_600_000_000),
+            video(0x71, "Breaking.Bad.S03E05.1080p.WEB-DL.DD5.1.H.264", Some(60), 1_600_000_000),
             video(0x72, "Breaking.Bad.S01-S05.1080p.BluRay.x265", Some(900), 60 * GB),
             video(0x73, "Breaking.Bad.The.Complete.Series.720p.BluRay", Some(200), 40 * GB),
             video(0x74, "Breaking.Bad.S03E06.1080p.WEB-DL.DD5.1.H.264", Some(80), 1_600_000_000),
@@ -1621,6 +1621,16 @@ fn an_episode_ranks_before_its_season_pack() {
             ("Breaking.Bad.The.Complete.Series.720p.BluRay", "complete".to_string()),
         ]
     );
+
+    let scarce = [fresh(
+        &knaben(),
+        vec![
+            video(0x70, "Breaking.Bad.S03.1080p.BluRay.x264-ROVERS", Some(300), 19_500_000_000),
+            video(0x71, "Breaking.Bad.S03E05.1080p.WEB-DL.DD5.1.H.264", Some(3), 1_600_000_000),
+        ],
+    )];
+    let first = search(&for_title(&wanted, Profile::default()), &scarce).releases[0].name.clone();
+    assert_eq!(first, "Breaking.Bad.S03.1080p.BluRay.x264-ROVERS", "a healthy pack beats a scarce episode");
 }
 
 #[test]
@@ -1666,7 +1676,7 @@ fn a_search_without_a_wanted_title_ranks_and_writes_as_before() {
 #[test]
 fn each_source_reports_once_over_a_titles_queries() {
     let yearless = video(0x69, "Night.of.the.Living.Dead.1080p.WEB-DL", Some(400), 3 * GB);
-    let fair = video(0x65, "Night Of The Living Dead 1968 720p BRRip x264", Some(12), 1_200_000_000);
+    let fair = video(0x65, "Night Of The Living Dead 1968 720p BRRip x264", Some(22), 1_200_000_000);
     let runs = [
         fresh(&knaben(), vec![bluray()]),
         fresh(&knaben(), vec![bluray(), yearless]),
@@ -1784,7 +1794,7 @@ fn a_listing_without_a_hash_ranks_as_unknown_once_swarms_are_counted() {
 
     let checks = Checks::off();
     checks.taken(TorrentId::from_bytes([0x37; 20]), Live::Trackers { seeders: 12, leechers: 3 });
-    assert_eq!(ranked(&checks), [(Some(12), Some(Swarm::Fair)), (Some(448), Some(Swarm::Unknown))]);
+    assert_eq!(ranked(&checks), [(Some(12), Some(Swarm::Weak)), (Some(448), Some(Swarm::Unknown))]);
 
     let offline = Checks::off();
     offline.taken(TorrentId::from_bytes([0x37; 20]), Live::Unreachable);
@@ -1931,7 +1941,7 @@ async fn unverified_counts_are_capped_and_rank_just_below_verified_ones() {
     let raw = video(0x81, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(100), 3 * GB);
     let verified = video(0x82, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(8), 3 * GB);
     let zero = video(0x83, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(100), 3 * GB);
-    checks.taken(id(0x82), Live::Trackers { seeders: 12, leechers: 3 });
+    checks.taken(id(0x82), Live::Trackers { seeders: 30, leechers: 3 });
     checks.taken(id(0x83), Live::Trackers { seeders: 0, leechers: 5 });
     let q = for_title(&night(Namesakes::Leading, 1968), Profile::default());
     let (result, _, states) = assemble(
@@ -1959,7 +1969,7 @@ async fn unverified_counts_are_capped_and_rank_just_below_verified_ones() {
     assert_eq!(info(0x81).state, CheckState::Counting);
     assert!(info(0x83).verified, "zero-with-leechers is a fresh checked dead observation");
     let swarm = |hash: u8| result.releases.iter().find(|r| r.id == ReleaseId::Torrent(id(hash))).unwrap().swarm;
-    assert_eq!((swarm(0x82), swarm(0x81), swarm(0x83)), (Some(Swarm::Fair), Some(Swarm::Fair), Some(Swarm::Unknown)));
+    assert_eq!((swarm(0x82), swarm(0x81), swarm(0x83)), (Some(Swarm::Strong), Some(Swarm::Fair), Some(Swarm::Unknown)));
 }
 
 #[tokio::test]
@@ -1973,8 +1983,8 @@ async fn live_evidence_outranks_indexer_counts_in_order() {
     indexer.peers = Some(Peers { seeders: 5000, leechers: None });
     let mut no_evidence = row(0x94);
     no_evidence.peers = Some(Peers { seeders: 5000, leechers: None });
-    checks.taken(id(0x91), Live::Trackers { seeders: 12, leechers: 3 });
-    checks.taken(id(0x92), Live::Dht { peers: 12 });
+    checks.taken(id(0x91), Live::Trackers { seeders: 60, leechers: 3 });
+    checks.taken(id(0x92), Live::Dht { peers: 60 });
     checks.taken(id(0x94), Live::Trackers { seeders: 0, leechers: 0 });
     let q = for_title(&night(Namesakes::Leading, 1968), Profile::default());
     let (result, _, states) = assemble(
@@ -1999,7 +2009,7 @@ async fn live_evidence_outranks_indexer_counts_in_order() {
     let by_hash = |hash: u8| result.releases.iter().find(|r| r.id == ReleaseId::Torrent(id(hash))).unwrap();
     assert_eq!(
         (by_hash(0x91).seeders, by_hash(0x92).seeders, by_hash(0x93).seeders, by_hash(0x94).seeders),
-        (Some(12), Some(12), Some(5000), Some(5000))
+        (Some(60), Some(60), Some(5000), Some(5000))
     );
     assert!(states[&ReleaseId::Torrent(id(0x91))].verified);
     assert!(states[&ReleaseId::Torrent(id(0x92))].verified);
@@ -2064,12 +2074,12 @@ fn a_swarm_bucket_holds_its_edge_between_refreshes() {
             })
             .collect()
     };
-    checks.taken(id(0x91), Live::Trackers { seeders: 10, leechers: 0 });
-    checks.taken(id(0x90), Live::Trackers { seeders: 20, leechers: 0 });
+    checks.taken(id(0x91), Live::Trackers { seeders: 18, leechers: 0 });
+    checks.taken(id(0x90), Live::Trackers { seeders: 30, leechers: 0 });
     assert_eq!(order(), [0x90, 0x91]);
-    checks.taken(id(0x91), Live::Trackers { seeders: 11, leechers: 0 });
+    checks.taken(id(0x91), Live::Trackers { seeders: 22, leechers: 0 });
     assert_eq!(order(), [0x90, 0x91], "crossing the edge does not flip the order yet");
-    checks.taken(id(0x91), Live::Trackers { seeders: 14, leechers: 0 });
+    checks.taken(id(0x91), Live::Trackers { seeders: 27, leechers: 0 });
     assert_eq!(order(), [0x91, 0x90], "a clear margin past the edge moves the bucket");
 }
 
@@ -2121,7 +2131,7 @@ async fn lawful_private_unreachable_and_checks_off_evidence() {
     let positive = video(0x75, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264", Some(8), 3 * GB);
     let checks = Checks::new(5, crate::http::Http::new().unwrap());
     checks.taken(id(0x74), Live::Unreachable);
-    checks.taken(id(0x75), Live::Trackers { seeders: 12, leechers: 0 });
+    checks.taken(id(0x75), Live::Trackers { seeders: 8, leechers: 0 });
     let (result, _, states) = assemble(
         &q,
         Profile::default(),
@@ -2134,6 +2144,11 @@ async fn lawful_private_unreachable_and_checks_off_evidence() {
     .unwrap();
     let info = states[&ReleaseId::Torrent(id(0x74))];
     assert!(!info.verified && !info.network_down, "mixed evidence keeps Unreachable unverified");
+    assert_eq!(
+        result.releases[0].id,
+        ReleaseId::Torrent(id(0x75)),
+        "a counted 8 beats a claimed 40 no tracker confirms"
+    );
     let unreachable_swarm = result.releases.iter().find(|r| r.id == ReleaseId::Torrent(id(0x74))).unwrap().swarm;
     assert_eq!(unreachable_swarm, Some(Swarm::Weak), "Unreachable keeps its Weak cap");
 
@@ -2281,7 +2296,7 @@ fn a_film_plays_in_the_language_it_was_made_in_before_a_dub() {
 fn a_release_that_does_not_say_its_language_comes_after_one_that_does_and_has_seeders_enough() {
     let (unsaid, malayalam) = ("Movie ( 2024) 1080p", "Movie (2024) 720p Malayalam");
     let order = |seeders| in_play_order("ml", None, &[(unsaid, None), (malayalam, Some(seeders))]);
-    assert_eq!(order(19), [malayalam, unsaid]);
+    assert_eq!(order(45), [malayalam, unsaid]);
     assert_eq!(order(2), [unsaid, malayalam], "a swarm of two may never start");
 }
 
@@ -2290,7 +2305,7 @@ fn a_file_in_one_language_comes_before_an_equal_one_in_several() {
     let (many, one) = ("Movie (2024) 1080p Multi Auds[ Tel + Tam + Mal + Hin + Kan]", "Movie (2024) 1080p Malayalam");
     let dual = "Movie (2024) 1080p Dual Audio [Hindi ORG DD 5.1";
     assert_eq!(in_play_order("ml", None, &[(many, None), (dual, None), (one, None)]), [one, many, dual]);
-    assert_eq!(in_play_order("ml", None, &[(many, Some(90)), (one, Some(9))]), [one, many]);
+    assert_eq!(in_play_order("ml", None, &[(many, Some(90)), (one, Some(45))]), [one, many]);
 }
 
 #[test]
@@ -2305,7 +2320,7 @@ fn a_language_the_person_chose_comes_before_the_original_and_then_any_other() {
 #[test]
 fn a_chosen_language_comes_first_among_those_a_film_was_made_in() {
     let (malayalam, tamil, unsaid) = ("Movie (2024) Malayalam 1080p", "Movie (2024) Tamil 1080p", "Movie (2024) 1080p");
-    let all = [(tamil, Some(90)), (unsaid, Some(90)), (malayalam, Some(9))];
+    let all = [(tamil, Some(90)), (unsaid, Some(90)), (malayalam, Some(45))];
     assert_eq!(in_play_order("ml+ta", Some("ml"), &all), [malayalam, unsaid, tamil]);
     assert_eq!(in_play_order("ml+ta", None, &all)[0], tamil, "either is the original");
     let both = "Movie (2024) 1080p English Spanish";
@@ -2325,4 +2340,48 @@ fn an_english_film_ties_whether_or_not_its_name_says_english() {
     assert_eq!(in_play_order("en", None, &[(marked, Some(4)), (plain, Some(90))])[0], plain);
     assert_eq!(in_play_order("en", None, &[(marked, Some(90)), (plain, Some(4))])[0], marked);
     assert_eq!(in_play_order("en", None, &[(plain, Some(4)), (dual, Some(90))])[0], dual, "as before");
+}
+
+#[test]
+fn seeders_enough_for_the_bitrate_come_before_resolution_and_a_streaming_services_name() {
+    let screen = preferring(Preferences { screen: Some(Screen::Tv), ..Preferences::default() });
+    let first = |rows: Vec<Observation>| {
+        played(&night(Namesakes::Leading, 1968), screen.clone(), &[fresh(&knaben(), rows)])[0].clone()
+    };
+    let healthy = "Night.of.the.Living.Dead.1968.1080p.AMZN.WEB-DL.H264-GRP";
+    let scarce = "Night.of.the.Living.Dead.1968.2160p.WEB-DL.x265-GRP";
+    let small = "Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP";
+    assert_eq!(first(vec![video(1, scarce, Some(15), 12 * GB), video(2, healthy, Some(300), 3 * GB)]), healthy);
+    assert_eq!(first(vec![video(1, small, Some(45), 3 * GB), video(2, healthy, Some(300), 3 * GB)]), healthy);
+}
+
+#[test]
+fn a_merged_count_is_the_middle_one_and_a_stale_zero_does_not_drop_a_live_release() {
+    let merged = |counts: &[(&str, u32)]| {
+        let rows = counts.iter().map(|(site, seeders)| {
+            let mut row = video(1, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP", Some(*seeders), 3 * GB);
+            row.origin = Some(site.to_string());
+            row
+        });
+        let result = search(
+            &for_title(&night(Namesakes::Leading, 1968), Profile::default()),
+            &[fresh(&knaben(), rows.collect())],
+        );
+        result.releases.first().and_then(|release| release.seeders)
+    };
+    assert_eq!(merged(&[("a", 1), ("b", 5000), ("c", 50)]), Some(50));
+    assert_eq!(merged(&[("a", 0), ("b", 500)]), Some(500));
+    assert_eq!(merged(&[("a", 0), ("b", 0)]), None);
+    assert_eq!(merged(&[("a", 40), ("thepiratebay", 1105), ("apibay", 1105)]), Some(40), "one site has one vote");
+}
+
+#[test]
+fn a_swarm_too_small_for_its_bitrate_is_not_a_strong_one() {
+    let rows = vec![
+        video(1, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP", Some(30), 3 * GB),
+        video(2, "Night.of.the.Living.Dead.1968.2160p.BluRay.x265-GRP", Some(30), 24 * GB),
+    ];
+    let result = search(&for_title(&night(Namesakes::Leading, 1968), Profile::default()), &[fresh(&knaben(), rows)]);
+    let swarms: Vec<_> = result.releases.iter().map(|release| release.swarm).collect();
+    assert_eq!(swarms, [Some(Swarm::Strong), Some(Swarm::Weak)]);
 }

@@ -132,13 +132,13 @@ async fn merges_two_indexes_into_one_ranked_list() {
     let lts = result.releases.iter().find(|r| r.name == "Ubuntu 22.04 LTS").unwrap();
     assert_eq!(lts.id.to_ref(), "2c6b6858d61da9543d4231a71db4b1c9264b0685");
     assert_eq!(lts.sources, ["knaben", "apibay"]);
-    assert_eq!((lts.seeders, lts.leechers), (Some(37), Some(5)));
+    assert_eq!((lts.seeders, lts.leechers), (Some(28), Some(9)));
     assert_eq!(lts.size, Some(3_654_957_056));
     assert_eq!(lts.flags.iter().collect::<Vec<_>>(), [&Flag::Trusted]);
     let escaped = result.releases.iter().find(|r| r.id.to_ref().starts_with("c426b415")).unwrap();
     assert_eq!(escaped.name, "Linux Command Line (Hands-On) Ubuntu Linux & Linux Scripting");
     assert_eq!(escaped.size, Some(2_464_274_774));
-    assert_eq!((escaped.seeders, escaped.leechers), (Some(13), Some(3)));
+    assert_eq!((escaped.seeders, escaped.leechers), (Some(9), Some(2)));
 }
 
 // Windows retries a refused connection for about two seconds, past the search's deadline, so it reads as a timeout.

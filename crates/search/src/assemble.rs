@@ -12,7 +12,7 @@ use torrential_core::{
 use crate::classify;
 use crate::live::{CheckInfo, CheckPriority, CheckState, Checks, live_evidence, order_trackers};
 use crate::locator::{LocatorCache, LocatorKey, ResolvedLocator};
-use crate::observation::{Identity, Item, Observation, VideoFile, build_magnet};
+use crate::observation::{Identity, Item, Observation, Peers, VideoFile, build_magnet};
 use crate::rank::{self, FAKE_MBPS, Saturation, SaturationBuckets};
 use crate::sources::{Failure, SourceMeta};
 use crate::terms::{Relevance, Terms};
@@ -303,7 +303,7 @@ pub(crate) struct TitleFit {
     pub(crate) undated: bool,
     /// Mbit/s per film or episode. `None` when the size or the runtime is unknown.
     pub(crate) mbps: Option<f64>,
-    /// Words in the name beyond the title, its year, and tags, as an alternate version has.
+    /// Words in the name that say it is another version, or something other than the title.
     pub(crate) other_words: usize,
 }
 
@@ -435,6 +435,25 @@ fn live(candidates: &mut [Candidate], checks: &Checks) -> bool {
     true
 }
 
+/// The lower median of what the indexers count, since one alone often lists many times too many.
+/// A zero is often a stale listing, so it counts only when no indexer sees a seeder.
+fn agreed(group: &[Sighting<'_>]) -> Option<Peers> {
+    let seeders = {
+        let mut counts = seed_counts(group);
+        if counts.iter().any(|count| count.seeders > 0) {
+            counts.retain(|count| count.seeders > 0);
+        }
+        // One site under two names. Knaben counts its swarms anew.
+        if counts.iter().any(|count| count.indexer == "thepiratebay") {
+            counts.retain(|count| count.indexer != "apibay");
+        }
+        let mut counts: Vec<u32> = counts.iter().map(|count| count.seeders).collect();
+        counts.sort_unstable();
+        *counts.get(counts.len().checked_sub(1)? / 2)?
+    };
+    group.iter().filter_map(|(_, o)| o.peers).filter(|peers| peers.seeders == seeders).max()
+}
+
 fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &LocatorCache) -> Candidate {
     fn first<T: Ord + Clone>(group: &[Sighting<'_>], field: impl Fn(&Observation) -> Option<T>) -> Option<T> {
         group.iter().filter_map(|(s, o)| field(o).map(|v| (s.authority, v))).min().map(|(_, v)| v)
@@ -453,7 +472,7 @@ fn combine(id: ReleaseId, group: &[Sighting<'_>], terms: &Terms, locators: &Loca
         .unwrap_or_default();
     let category = first(group, |o| o.category);
     let seeds = seed_counts(group);
-    let peers = group.iter().filter_map(|(_, o)| o.peers).max();
+    let peers = agreed(group);
     let mut flags: BTreeSet<Flag> = group.iter().flat_map(|(_, o)| o.flags.iter().copied()).collect();
     if group.iter().any(|(_, o)| classify::is_cam(o.name(), category)) {
         flags.insert(Flag::Cam);
@@ -698,13 +717,27 @@ fn refresh_swarm(c: &mut Candidate, counted: bool) {
 /// for hysteresis on later checks so a count near an edge does not swap releases between refreshes.
 fn set_saturation(c: &mut Candidate, buckets: &SaturationBuckets, remember: bool) {
     let Some(title) = &mut c.title else { return };
+    // Its files come over HTTP, however few peers a site lists for it.
+    if c.lawful && title.swarm == Swarm::Strong {
+        title.saturation = Saturation::Comfortable;
+        return;
+    }
     let unverified = !(c.verified || c.network_down);
     let previous = buckets.bucket(c.release.id);
-    let saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
+    let mut saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);
+    // Others' swarms were counted and this one never answered, so what a site claims for it ranks
+    // with the weakest swarms.
+    if unverified && c.release.live == Some(Live::Unreachable) {
+        saturation = saturation.max(Saturation::Weak(rank::MOST_SHORT));
+    }
     if remember && !unverified {
         buckets.remember(c.release.id, saturation);
     }
     title.saturation = saturation;
+    // A swarm too small for this bitrate is weak, however many seeders that is.
+    if matches!(saturation, Saturation::Weak(_)) {
+        c.release.swarm = c.release.swarm.max(Some(Swarm::Weak));
+    }
 }
 
 /// US works published up to 1989 could lapse into the public domain for lack of a copyright notice, and newer ones do not.

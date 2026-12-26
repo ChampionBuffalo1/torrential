@@ -546,16 +546,18 @@ impl Wanted {
         }
     }
 
-    /// How many words `release` has beyond this title's own. Numbers and codes such as `5.1`
-    /// and `60FPS` are not words, nor are the tags a title ends at or `Quality` reads, the words
-    /// of a season or an episode, the codes of the countries the title is from, or the group
-    /// after a final dash. A plain release has none. An alternate version names itself, as
-    /// `Night Of The Living Dead (1968) Synthwave Horror Cut` does in three words.
+    /// How many words of `release` say it is another version, or something other than this title.
+    /// Before the first tag that is any word but the title's own, a language, a streaming service,
+    /// an edition, a country, or a word of a season, so `Night Of The Living Dead (1968) Synthwave
+    /// Horror Cut` has two. After it, and anywhere in an episode's name, only the words of another
+    /// version or of several films count, since the rest mostly name the service, the sound and the
+    /// uploader. Numbers and codes such as `5.1` and `60FPS` never count, nor does the group a name
+    /// starts with, as in `[Group] Title`.
     pub fn other_words(&self, release: &str) -> usize {
         const SPANS: [&str; 5] = ["season", "seasons", "episode", "complete", "series"];
         // Tags that `TAGS` leaves out because titles use them, as Charlotte's Web does. The
         // title's own words do not count here, so they are safe.
-        const LOOSE_TAGS: [&str; 2] = ["web", "hd"];
+        const LOOSE_TAGS: [&str; 3] = ["web", "hd", "bd"];
         let own: Vec<String> = std::iter::once(&self.name).chain(&self.aliases).map(|name| normalized(name)).collect();
         let own: Vec<&str> = own.iter().flat_map(|name| name.split(' ')).collect();
         let name = stem(release);
@@ -563,11 +565,17 @@ impl Wanted {
             Some((before, group)) if !group.is_empty() && group.chars().all(char::is_alphanumeric) => before,
             _ => name,
         };
+        let name = match name.trim_start().strip_prefix('[').and_then(|name| name.split_once(']')) {
+            Some((_, rest)) if rest.chars().any(char::is_alphabetic) => rest,
+            _ => name,
+        };
         let words: Vec<String> = name
             .split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '\'' | '’')))
             .map(str::to_lowercase)
-            .filter(|token| !is_tag(token))
-            .flat_map(|token| token.split('-').map(normalized).filter(|word| !word.is_empty()).collect::<Vec<_>>())
+            .flat_map(|token| match is_tag(&token) {
+                true => vec![token],
+                false => token.split('-').map(normalized).filter(|word| !word.is_empty()).collect::<Vec<_>>(),
+            })
             .collect();
         // `Quality` reads `Full HD` and `H 264` from two words that say nothing alone.
         let pairs = |other: &str, pair: String| Quality::parse(&pair) != Quality::parse(other);
@@ -578,16 +586,106 @@ impl Wanted {
                 || words.get(i + 1).is_some_and(|next| pairs(next, format!("{word} {next}")))
         };
         let other = |(i, word): &(usize, &String)| {
-            !(word.bytes().any(|b| b.is_ascii_digit())
+            !(word.bytes().any(|b| b.is_ascii_digit()) && word.as_str() != "3d"
                 || own.contains(&word.as_str())
                 || self.countries.iter().any(|country| country.code().eq_ignore_ascii_case(word))
                 || SPANS.contains(&word.as_str())
                 || LOOSE_TAGS.contains(&word.as_str())
                 || tag(*i, word))
         };
-        words.iter().enumerate().filter(other).count()
+        // A `4k` may stand anywhere in the name of a fan's version, so it ends nothing.
+        let tagged = |word: &String| is_tag(word) && word != "4k" && !own.contains(&word.as_str());
+        let dated = |word: &String| year(word).is_some() && !own.contains(&word.as_str());
+        let start = words.iter().position(dated).unwrap_or(0);
+        let end = words[start..].iter().position(tagged).map_or(words.len(), |i| start + i);
+        let film = self.episode.is_none();
+        let version = |i: usize, word: &str| {
+            let before = i.checked_sub(1).map_or("", |i| words[i].as_str());
+            match word {
+                "collection" => film && before != "criterion",
+                "dubbed" => !Language::is_marked_by(before),
+                _ => {
+                    VERSIONS.contains(&word)
+                        || film && SEVERAL.contains(&word)
+                        || VERSION_PAIRS.contains(&(before, word))
+                }
+            }
+        };
+        let named = |(i, word): &(usize, &String)| {
+            version(*i, word)
+                || *i < end
+                    && film
+                    && !matches!(word.as_str(), "collection" | "dubbed")
+                    && !EDITIONS.contains(&word.as_str())
+                    && !SERVICES.contains(&word.as_str())
+                    && !AUDIO.contains(&word.as_str())
+                    && !Language::is_marked_by(word)
+        };
+        words.iter().enumerate().filter(other).filter(named).count()
     }
 }
+
+/// Words of a version that is not the title itself, or of something about it.
+const VERSIONS: [&str; 19] = [
+    "3d",
+    "hsbs",
+    "abridged",
+    "despecialized",
+    "noir",
+    "rifftrax",
+    "workprint",
+    "bonus",
+    "commentary",
+    "featurette",
+    "featurettes",
+    "soundtrack",
+    "fanedit",
+    "colorized",
+    "colorised",
+    "colourized",
+    "colourised",
+    "trailer",
+    "synthwave",
+];
+
+/// As [`VERSIONS`], in two words.
+const VERSION_PAIRS: [(&str, &str); 5] =
+    [("fan", "edit"), ("deleted", "scenes"), ("special", "features"), ("in", "color"), ("in", "colour")];
+
+/// Words of a pack of several films, whose largest file may be another film.
+const SEVERAL: [&str; 6] = ["anthology", "duology", "hexalogy", "pack", "quadrilogy", "trilogy"];
+
+/// Words of an edition that plays as the title does.
+const EDITIONS: [&str; 22] = [
+    "the",
+    "s",
+    "final",
+    "special",
+    "ultimate",
+    "redux",
+    "director",
+    "remastered",
+    "proper",
+    "criterion",
+    "edition",
+    "cut",
+    "directors",
+    "imax",
+    "internal",
+    "limited",
+    "restored",
+    "unrated",
+    "uncut",
+    "extended",
+    "theatrical",
+    "anniversary",
+];
+
+/// Streaming services, as a name says where its video is from.
+const SERVICES: [&str; 10] = ["amzn", "netflix", "nf", "dsnp", "hulu", "atvp", "hmax", "max", "pcok", "pmtp"];
+
+/// Words about the sound, beside the languages a name marks.
+const AUDIO: [&str; 3] = ["multi", "dual", "audio"];
 
 /// An optional duration as whole seconds.
 mod seconds {
@@ -1341,7 +1439,11 @@ mod tests {
             expect(&releases, &[None; 3])
         );
         let unnamed = Wanted { aliases: Vec::new(), ..first.clone() };
-        assert_eq!((first.other_words(releases[0]), unnamed.other_words(releases[0])), (1, 3), "only the group");
+        assert_eq!(
+            (first.other_words(releases[0]), unnamed.other_words(releases[0])),
+            (0, 0),
+            "an episode's group and names count nothing"
+        );
         assert_eq!(
             first.queries()[5..],
             ["Sousou no Frieren 05", "Sousou no Frieren S01E05", "Sousou no Frieren batch", "Sousou no Frieren"]
@@ -1486,14 +1588,27 @@ mod tests {
         let cases = [
             ("Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP", 0),
             ("Night of the Living Dead (1968) 1080p BRRip x264 -YTS", 0),
-            ("Night of the Living Dead 1968 1080p MAX WEB-DL DDP2 0 H 264-GPRS", 1),
+            ("Night of the Living Dead 1968 1080p MAX WEB-DL DDP2 0 H 264-GPRS", 0),
             ("Night of the Living Dead (1968) 4K UHD Blu-ray Remux", 0),
-            ("Night Of The Living Dead ( 1968) English FULL HD", 1),
+            ("Night Of The Living Dead ( 1968) English FULL HD", 0),
             ("Night Of The Living Dead (1968) Colorized", 1),
             ("Night of the Living Dead (1968) [colorised, 4k, 60FPS]", 1),
             ("Night Of The Living Dead 1968 Svengoolie", 1),
-            ("Night Of The Living Dead (1968) Synthwave Horror Cut", 3),
-            ("Night Of The Living Dead ( 1968) Doblada Al Español FULL HD", 3),
+            ("Night Of The Living Dead (1968) Synthwave Horror Cut", 2),
+            ("Night Of The Living Dead ( 1968) Doblada Al Español FULL HD", 1),
+            ("Night of the Living Dead (1968) MULTi Dual Audio Hindi 1080p BluRay", 0),
+            ("Night of the Living Dead 1968 Director's Cut Criterion Collection 1080p BluRay", 0),
+            ("Night of the Living Dead 1968 4K AMZN WEB-DL", 0),
+            ("[Judas] Night of the Living Dead (1968) [BD 1080p]", 0),
+            ("Night of the Living Dead 1968 1080p BluRay x264 VODO", 0),
+            ("Night of the Living Dead 1968 1080p BluRay Colorized", 1),
+            ("Night of the Living Dead 1968 1080p BluRay Fan Edit", 1),
+            ("Night of the Living Dead 1968 1080p BluRay 3D x264", 1),
+            ("Night of the Living Dead (1968-1985) Collection 1080p BluRay x265", 1),
+            ("Night of the Living Dead 1968 1080p BluRay x264 Trilogy", 1),
+            ("Night of the Living Dead 1968 DUBBED 1080p", 1),
+            ("Night of the Living Dead 1968 Hindi Dubbed 1080p", 0),
+            ("Night of the Living Dead 720p 1968 Svengoolie", 1),
             ("Night of the Living Dead (1968) Super 8 Transfer Lukassen Transfer", 4),
         ];
         let counted = cases.map(|(release, _)| (release, night.other_words(release)));
@@ -1503,13 +1618,13 @@ mod tests {
             ("Pioneer.One.S01E01.720p.x264-VODO", 0),
             ("Pioneer One Season One Complete XviD", 0),
             ("Pioneer One S01E01 [720p HD]", 0),
-            ("Pioneer One S01E01 720p x264 VODO", 1),
+            ("Pioneer One S01E01 720p x264 VODO", 0),
         ];
         assert_eq!(cases.map(|(release, _)| (release, pioneer.other_words(release))), cases);
         let sintel = film_named("Sintel", 2010, Namesakes::None);
         assert_eq!(sintel.other_words("Sintel.2010.1080p.WEB.H264-CLASSiCALHD"), 0);
         let greys = episode_of("Grey's Anatomy", 2005, Namesakes::None, 12, 1);
-        assert_eq!(greys.other_words("Grey's Anatomy Season Twelve 720p"), 1);
+        assert_eq!(greys.other_words("Grey's Anatomy Season Twelve 720p"), 0);
     }
 
     #[test]

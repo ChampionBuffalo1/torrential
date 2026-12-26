@@ -38,10 +38,10 @@ const KNOWN: [Known; 39] = [
         &["spanish", "español", "espanol", "castellano", "latino", "doblada", "doblado"],
         &["spa", "esp"],
     ),
-    known("fr", "French", &["french", "truefrench", "vostfr", "vff", "vfq"], &["fre", "fra"]),
+    known("fr", "French", &["french", "français", "francais", "truefrench", "vostfr", "vff", "vfq"], &["fre", "fra"]),
     known("de", "German", &["german", "deutsch", "ger"], &[]),
     known("it", "Italian", &["italian", "ita"], &[]),
-    known("pt", "Portuguese", &["portuguese", "português", "dublado"], &["por"]),
+    known("pt", "Portuguese", &["portuguese", "português", "portugues", "dublado"], &["por"]),
     known("ru", "Russian", &["russian", "rus"], &[]),
     known("hi", "Hindi", &["hindi"], &["hin"]),
     known("sv", "Swedish", &["swedish", "swesub"], &["swe"]),
@@ -148,6 +148,11 @@ impl Language {
             .iter()
             .find(|known| known.code == text || known.name.to_lowercase() == text)
             .and_then(|known| Language::from_locale(known.code))
+    }
+
+    /// Whether `word`, in lower case, marks a language in a release's name.
+    pub(crate) fn is_marked_by(word: &str) -> bool {
+        marked(word, true).is_some()
     }
 
     pub fn is_english(&self) -> bool {

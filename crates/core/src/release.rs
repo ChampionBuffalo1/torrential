@@ -18,8 +18,8 @@ pub struct Release {
     pub name: String,
     /// Total bytes. `None` when no source reported a size.
     pub size: Option<u64>,
-    /// The live count when one was taken, else what the indexers report. `None` when neither
-    /// says. Never zero by default.
+    /// The live count when one was taken, else the lower median of what the indexers
+    /// report. `None` when neither says. Never zero by default.
     pub seeders: Option<u32>,
     pub leechers: Option<u32>,
     /// Unix seconds.
@@ -215,7 +215,7 @@ impl Serialize for Release {
     }
 }
 
-/// How likely a release's swarm is to send data now. Lower plays first.
+/// How likely a release's swarm is to send data now, fast enough for its bitrate when known. Lower plays first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
