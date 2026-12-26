@@ -606,11 +606,7 @@ async fn walk_started(
         }
         let room = now < end
             && race.heard.is_none()
-            && match (race.tests.len(), &race.ready) {
-                (0, _) => true,
-                (1, None) => walk.races() && !race.full && now >= walk.clock.second,
-                _ => false,
-            };
+            && (race.tests.is_empty() || (race.admits() && walk.races() && now >= walk.clock.second));
         if room {
             walk.metrics.cached = cached_from_sources(&search.sources);
             let next = if race.ready.is_some() {
@@ -658,7 +654,7 @@ async fn walk_started(
         }
         let wake = match &race.ready {
             Some(_) => Some(walk.clock.quality.min(end)),
-            None => (race.tests.len() == 1 && walk.races() && !race.full).then_some(walk.clock.second),
+            None => (!race.tests.is_empty() && race.admits() && walk.races()).then_some(walk.clock.second),
         };
         tokio::select! {
             event = race.next() => {
@@ -1016,11 +1012,11 @@ impl<'a> Walk<'a, '_> {
         let spare = others_running.peek().is_some()
             && (!self.wanted(&release) || others_running.any(|test| self.wanted(&test.release)));
         race.full &= !race.tests.is_empty();
-        let (steps, checks) = mpsc::unbounded_channel();
+        let (tell, steps) = mpsc::unbounded_channel();
         let tested = release.clone();
         let running = Box::pin(async move {
             let mut trial = Trial { owner: &scene.ctx.owner, hold: None, phases: Vec::new() };
-            let result = trial.run(scene, &tested, asked, others, spare, &steps).await;
+            let result = trial.run(scene, &tested, asked, others, spare, &tell).await;
             Box::new((trial, result))
         });
         let since = TokioInstant::now();
@@ -1032,8 +1028,9 @@ impl<'a> Walk<'a, '_> {
             spare,
             since,
             check: None,
+            stuck: false,
             left,
-            checks,
+            steps,
             running: Some(running),
             over: None,
         };
@@ -1054,7 +1051,11 @@ impl<'a> Walk<'a, '_> {
         report: &mut (impl FnMut(AttemptEvent) + Send),
     ) -> Option<Outcome> {
         let (at, (mut trial, result)) = match event {
-            Event::Check(at, check) => {
+            Event::Step(at, Step::Stuck) => {
+                race.tests[at].stuck = true;
+                return None;
+            }
+            Event::Step(at, Step::Check(check)) => {
                 race.tests[at].check = Some(check);
                 if at == 0 {
                     report(AttemptEvent::Check { check });
@@ -1470,8 +1471,9 @@ struct Test<'a> {
     since: TokioInstant,
     /// The last step it reached.
     check: Option<Check>,
+    stuck: bool,
     left: Option<Left<'a>>,
-    checks: mpsc::UnboundedReceiver<Check>,
+    steps: mpsc::UnboundedReceiver<Step>,
     running: Option<Running<'a>>,
     /// How it ended, until every step before that is heard.
     over: Option<Box<(Trial<'a>, Tested)>>,
@@ -1503,9 +1505,17 @@ impl Test<'_> {
     }
 }
 
+/// What a trial tells the race while it runs.
+enum Step {
+    Check(Check),
+    /// The source sends, but what a player reads first is still missing after as long as a second
+    /// source waits.
+    Stuck,
+}
+
 /// What the test at a place in a race has to say.
 enum Event<'a> {
-    Check(usize, Check),
+    Step(usize, Step),
     Over(usize, Box<(Trial<'a>, Tested)>),
 }
 
@@ -1526,6 +1536,12 @@ struct Race<'a> {
 }
 
 impl<'a> Race<'a> {
+    /// Whether another source may start beside those under test, once it is time: beside one, or
+    /// beside any number that are stuck.
+    fn admits(&self) -> bool {
+        self.ready.is_none() && !self.full && (self.tests.len() == 1 || self.tests.iter().all(|test| test.stuck))
+    }
+
     /// The next thing a test has to say. With no test it never returns.
     async fn next(&mut self) -> Event<'a> {
         if let Some(event) = self.heard.take() {
@@ -1539,8 +1555,8 @@ impl<'a> Race<'a> {
                     test.running = None;
                     test.over = Some(over);
                 }
-                if let Ok(check) = test.checks.try_recv() {
-                    return Poll::Ready(Event::Check(at, check));
+                if let Ok(step) = test.steps.try_recv() {
+                    return Poll::Ready(Event::Step(at, step));
                 }
                 if let Some(over) = test.over.take() {
                     return Poll::Ready(Event::Over(at, over));
@@ -1578,11 +1594,11 @@ impl Trial<'_> {
         asked: TokioInstant,
         others: bool,
         spare: bool,
-        steps: &mpsc::UnboundedSender<Check>,
+        steps: &mpsc::UnboundedSender<Step>,
     ) -> Tested {
         let Scene { ctx, ask, title, here, end, beside } = scene;
         let timing = ctx.titles.timing;
-        let _ = steps.send(Check::FileList);
+        let _ = steps.send(Step::Check(Check::FileList));
         let deadline = end.min(asked + timing.file_list).max(TokioInstant::now() + ANSWER_WITHIN);
         let files_result = files(ctx, release, deadline).await;
         let (source, metainfo) = match files_result {
@@ -1621,7 +1637,7 @@ impl Trial<'_> {
             let _ = ctx.media.ffmpeg.fetch();
         }
 
-        let _ = steps.send(Check::Start);
+        let _ = steps.send(Step::Check(Check::Start));
         let span = release.span.unwrap_or_else(|| title.video.episode.map_or(Span::Film, Span::Episode));
         let link = TitleLink { title: title.video.title.clone(), span, release: Some(release.id) };
         let hold = Hold::fresh();
@@ -1658,7 +1674,7 @@ impl Trial<'_> {
             None => downloads::fetch_end(ctx, job.id, playable.video, video),
         }
 
-        let _ = steps.send(Check::FirstBytes);
+        let _ = steps.send(Step::Check(Check::FirstBytes));
         let begun = TokioInstant::now();
         let left = if head.is_some() { Duration::MAX } else { end.saturating_duration_since(begun) };
         let quiet = if others && head.is_none() { timing.silent } else { timing.first_bytes };
@@ -1673,7 +1689,7 @@ impl Trial<'_> {
             || filetype::Container::of_path(&video.path) != Some(filetype::Container::Mkv)
             || !ask.player.copies(Quality::parse(&release.name));
         let mut index = std::pin::pin!(media::fetch_index(ctx, job.id, playable.video));
-        let mut sent = false;
+        let (mut sent, mut stuck) = (false, false);
         let enough = prefetch::rate(size, title.details.runtime_min) / TOO_THIN;
         let start = prefetch::head_bytes(size, title.details.runtime_min);
         let (mut unheld, mut silent, mut looked) = (Duration::ZERO, Duration::ZERO, begun);
@@ -1730,6 +1746,10 @@ impl Trial<'_> {
                 (false, _) => quiet,
             };
             starts |= sent && unheld >= within && (sends || !others);
+            if sent && !starts && !stuck && unheld >= timing.second {
+                stuck = true;
+                let _ = steps.send(Step::Stuck);
+            }
             if let Some(outcome) = first_bytes(&now.status, starts, unheld, within) {
                 self.phases.push((Phase::FirstPiece, begun.elapsed()));
                 return outcome.map(|()| (now, file, arrived)).map_err(Box::new);
