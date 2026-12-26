@@ -549,19 +549,24 @@ impl Wanted {
     /// How many words of `release` say it is another version, or something other than this title.
     /// Before the first tag that is any word but the title's own, a language, a streaming service,
     /// an edition, a country, or a word of a season, so `Night Of The Living Dead (1968) Synthwave
-    /// Horror Cut` has two. After it, and anywhere in an episode's name, only [`VERSIONS`] count,
-    /// since the rest name the service, the sound and the uploader. Numbers and codes such as `5.1`
-    /// and `60FPS` never count.
+    /// Horror Cut` has two. After it, and anywhere in an episode's name, only the words of another
+    /// version or of several films count, since the rest mostly name the service, the sound and the
+    /// uploader. Numbers and codes such as `5.1` and `60FPS` never count, nor does the group a name
+    /// starts with, as in `[Group] Title`.
     pub fn other_words(&self, release: &str) -> usize {
         const SPANS: [&str; 5] = ["season", "seasons", "episode", "complete", "series"];
         // Tags that `TAGS` leaves out because titles use them, as Charlotte's Web does. The
         // title's own words do not count here, so they are safe.
-        const LOOSE_TAGS: [&str; 2] = ["web", "hd"];
+        const LOOSE_TAGS: [&str; 3] = ["web", "hd", "bd"];
         let own: Vec<String> = std::iter::once(&self.name).chain(&self.aliases).map(|name| normalized(name)).collect();
         let own: Vec<&str> = own.iter().flat_map(|name| name.split(' ')).collect();
         let name = stem(release);
         let name = match name.rsplit_once('-') {
             Some((before, group)) if !group.is_empty() && group.chars().all(char::is_alphanumeric) => before,
+            _ => name,
+        };
+        let name = match name.trim_start().strip_prefix('[').and_then(|name| name.split_once(']')) {
+            Some((_, rest)) if rest.chars().any(char::is_alphabetic) => rest,
             _ => name,
         };
         let words: Vec<String> = name
@@ -581,7 +586,7 @@ impl Wanted {
                 || words.get(i + 1).is_some_and(|next| pairs(next, format!("{word} {next}")))
         };
         let other = |(i, word): &(usize, &String)| {
-            !(word.bytes().any(|b| b.is_ascii_digit())
+            !(word.bytes().any(|b| b.is_ascii_digit()) && word.as_str() != "3d"
                 || own.contains(&word.as_str())
                 || self.countries.iter().any(|country| country.code().eq_ignore_ascii_case(word))
                 || SPANS.contains(&word.as_str())
@@ -590,11 +595,27 @@ impl Wanted {
         };
         // A `4k` may stand anywhere in the name of a fan's version, so it ends nothing.
         let tagged = |word: &String| is_tag(word) && word != "4k" && !own.contains(&word.as_str());
-        let end = words.iter().position(tagged).unwrap_or(words.len());
+        let dated = |word: &String| year(word).is_some() && !own.contains(&word.as_str());
+        let start = words.iter().position(dated).unwrap_or(0);
+        let end = words[start..].iter().position(tagged).map_or(words.len(), |i| start + i);
+        let film = self.episode.is_none();
+        let version = |i: usize, word: &str| {
+            let before = i.checked_sub(1).map_or("", |i| words[i].as_str());
+            match word {
+                "collection" => film && before != "criterion",
+                "dubbed" => !Language::is_marked_by(before),
+                _ => {
+                    VERSIONS.contains(&word)
+                        || film && SEVERAL.contains(&word)
+                        || VERSION_PAIRS.contains(&(before, word))
+                }
+            }
+        };
         let named = |(i, word): &(usize, &String)| {
-            VERSIONS.contains(&word.as_str())
+            version(*i, word)
                 || *i < end
-                    && self.episode.is_none()
+                    && film
+                    && !matches!(word.as_str(), "collection" | "dubbed")
                     && !EDITIONS.contains(&word.as_str())
                     && !SERVICES.contains(&word.as_str())
                     && !AUDIO.contains(&word.as_str())
@@ -605,7 +626,14 @@ impl Wanted {
 }
 
 /// Words of a version that is not the title itself, or of something about it.
-const VERSIONS: [&str; 12] = [
+const VERSIONS: [&str; 19] = [
+    "3d",
+    "hsbs",
+    "abridged",
+    "despecialized",
+    "noir",
+    "rifftrax",
+    "workprint",
     "bonus",
     "commentary",
     "featurette",
@@ -620,12 +648,25 @@ const VERSIONS: [&str; 12] = [
     "synthwave",
 ];
 
+/// As [`VERSIONS`], in two words.
+const VERSION_PAIRS: [(&str, &str); 5] =
+    [("fan", "edit"), ("deleted", "scenes"), ("special", "features"), ("in", "color"), ("in", "colour")];
+
+/// Words of a pack of several films, whose largest file may be another film.
+const SEVERAL: [&str; 6] = ["anthology", "duology", "hexalogy", "pack", "quadrilogy", "trilogy"];
+
 /// Words of an edition that plays as the title does.
-const EDITIONS: [&str; 16] = [
+const EDITIONS: [&str; 22] = [
+    "the",
+    "s",
+    "final",
+    "special",
+    "ultimate",
+    "redux",
+    "director",
     "remastered",
     "proper",
     "criterion",
-    "collection",
     "edition",
     "cut",
     "directors",
@@ -641,10 +682,10 @@ const EDITIONS: [&str; 16] = [
 ];
 
 /// Streaming services, as a name says where its video is from.
-const SERVICES: [&str; 9] = ["amzn", "nf", "dsnp", "hulu", "atvp", "hmax", "max", "pcok", "pmtp"];
+const SERVICES: [&str; 10] = ["amzn", "netflix", "nf", "dsnp", "hulu", "atvp", "hmax", "max", "pcok", "pmtp"];
 
 /// Words about the sound, beside the languages a name marks.
-const AUDIO: [&str; 4] = ["multi", "dual", "audio", "dubbed"];
+const AUDIO: [&str; 3] = ["multi", "dual", "audio"];
 
 /// An optional duration as whole seconds.
 mod seconds {
@@ -1558,6 +1599,16 @@ mod tests {
             ("Night of the Living Dead (1968) MULTi Dual Audio Hindi 1080p BluRay", 0),
             ("Night of the Living Dead 1968 Director's Cut Criterion Collection 1080p BluRay", 0),
             ("Night of the Living Dead 1968 4K AMZN WEB-DL", 0),
+            ("[Judas] Night of the Living Dead (1968) [BD 1080p]", 0),
+            ("Night of the Living Dead 1968 1080p BluRay x264 VODO", 0),
+            ("Night of the Living Dead 1968 1080p BluRay Colorized", 1),
+            ("Night of the Living Dead 1968 1080p BluRay Fan Edit", 1),
+            ("Night of the Living Dead 1968 1080p BluRay 3D x264", 1),
+            ("Night of the Living Dead (1968-1985) Collection 1080p BluRay x265", 1),
+            ("Night of the Living Dead 1968 1080p BluRay x264 Trilogy", 1),
+            ("Night of the Living Dead 1968 DUBBED 1080p", 1),
+            ("Night of the Living Dead 1968 Hindi Dubbed 1080p", 0),
+            ("Night of the Living Dead 720p 1968 Svengoolie", 1),
             ("Night of the Living Dead (1968) Super 8 Transfer Lukassen Transfer", 4),
         ];
         let counted = cases.map(|(release, _)| (release, night.other_words(release)));

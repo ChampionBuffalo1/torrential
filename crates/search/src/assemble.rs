@@ -439,10 +439,15 @@ fn live(candidates: &mut [Candidate], checks: &Checks) -> bool {
 /// A zero is often a stale listing, so it counts only when no indexer sees a seeder.
 fn agreed(group: &[Sighting<'_>]) -> Option<Peers> {
     let seeders = {
-        let mut counts: Vec<u32> = seed_counts(group).iter().map(|count| count.seeders).collect();
-        if counts.iter().any(|count| *count > 0) {
-            counts.retain(|count| *count > 0);
+        let mut counts = seed_counts(group);
+        if counts.iter().any(|count| count.seeders > 0) {
+            counts.retain(|count| count.seeders > 0);
         }
+        // One site under two names. Knaben counts its swarms anew.
+        if counts.iter().any(|count| count.indexer == "thepiratebay") {
+            counts.retain(|count| count.indexer != "apibay");
+        }
+        let mut counts: Vec<u32> = counts.iter().map(|count| count.seeders).collect();
         counts.sort_unstable();
         *counts.get(counts.len().checked_sub(1)? / 2)?
     };
@@ -712,6 +717,11 @@ fn refresh_swarm(c: &mut Candidate, counted: bool) {
 /// for hysteresis on later checks so a count near an edge does not swap releases between refreshes.
 fn set_saturation(c: &mut Candidate, buckets: &SaturationBuckets, remember: bool) {
     let Some(title) = &mut c.title else { return };
+    // Its files come over HTTP, however few peers a site lists for it.
+    if c.lawful && title.swarm == Swarm::Strong {
+        title.saturation = Saturation::Comfortable;
+        return;
+    }
     let unverified = !(c.verified || c.network_down);
     let previous = buckets.bucket(c.release.id);
     let mut saturation = rank::saturation(c.release.seeders, title.mbps, title.swarm, unverified, previous);

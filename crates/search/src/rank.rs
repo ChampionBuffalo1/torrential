@@ -471,10 +471,10 @@ struct PlayRank {
     decoding: u8,
     old_container: bool,
     picture: (bool, u32, Reverse<u32>),
+    span: u8,
     supply: Reverse<u32>,
     lean: bool,
     richness: Reverse<u32>,
-    span: u8,
     /// Most first inside a bucket. `Reverse` puts unknown after every count.
     seeders: Reverse<Option<u32>>,
 }
@@ -606,10 +606,10 @@ fn rank_cmp(
             decoding,
             old_container: old_container(opened),
             picture: picture_fit(profile, opened),
-            supply: Reverse(if neutral { 0 } else { supply(c.release.seeders, t.mbps) }),
-            lean: lean(c.quality, t.mbps),
-            richness: Reverse(richness(c.quality, t.mbps)),
             span: breadth(c.release.span),
+            supply: Reverse(if neutral { 0 } else { supply(c.release.seeders, t.mbps) }),
+            lean: !neutral && lean(c.quality, t.mbps),
+            richness: Reverse(if neutral { 0 } else { richness(c.quality, t.mbps) }),
             seeders: if neutral { Reverse(None) } else { Reverse(c.release.seeders) },
         })
     };

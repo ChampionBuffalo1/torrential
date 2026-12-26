@@ -1603,7 +1603,7 @@ fn an_episode_ranks_before_its_season_pack() {
         &knaben(),
         vec![
             video(0x70, "Breaking.Bad.S03.1080p.BluRay.x264-ROVERS", Some(300), 19_500_000_000),
-            video(0x71, "Breaking.Bad.S03E05.1080p.WEB-DL.DD5.1.H.264", Some(300), 1_600_000_000),
+            video(0x71, "Breaking.Bad.S03E05.1080p.WEB-DL.DD5.1.H.264", Some(60), 1_600_000_000),
             video(0x72, "Breaking.Bad.S01-S05.1080p.BluRay.x265", Some(900), 60 * GB),
             video(0x73, "Breaking.Bad.The.Complete.Series.720p.BluRay", Some(200), 40 * GB),
             video(0x74, "Breaking.Bad.S03E06.1080p.WEB-DL.DD5.1.H.264", Some(80), 1_600_000_000),
@@ -2357,10 +2357,10 @@ fn seeders_enough_for_the_bitrate_come_before_resolution_and_a_streaming_service
 
 #[test]
 fn a_merged_count_is_the_middle_one_and_a_stale_zero_does_not_drop_a_live_release() {
-    let merged = |counts: &[u32]| {
-        let rows = counts.iter().enumerate().map(|(i, seeders)| {
+    let merged = |counts: &[(&str, u32)]| {
+        let rows = counts.iter().map(|(site, seeders)| {
             let mut row = video(1, "Night.of.the.Living.Dead.1968.1080p.BluRay.x264-GRP", Some(*seeders), 3 * GB);
-            row.origin = Some(format!("site {i}"));
+            row.origin = Some(site.to_string());
             row
         });
         let result = search(
@@ -2369,9 +2369,10 @@ fn a_merged_count_is_the_middle_one_and_a_stale_zero_does_not_drop_a_live_releas
         );
         result.releases.first().and_then(|release| release.seeders)
     };
-    assert_eq!(merged(&[1, 5000, 50]), Some(50));
-    assert_eq!(merged(&[0, 500]), Some(500));
-    assert_eq!(merged(&[0, 0]), None);
+    assert_eq!(merged(&[("a", 1), ("b", 5000), ("c", 50)]), Some(50));
+    assert_eq!(merged(&[("a", 0), ("b", 500)]), Some(500));
+    assert_eq!(merged(&[("a", 0), ("b", 0)]), None);
+    assert_eq!(merged(&[("a", 40), ("thepiratebay", 1105), ("apibay", 1105)]), Some(40), "one site has one vote");
 }
 
 #[test]
