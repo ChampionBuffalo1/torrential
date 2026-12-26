@@ -35,7 +35,7 @@ import { episodeCode, episodeName, findEpisode, playingOrder } from "../titles/w
 import { Button } from "../ui/Button";
 import { Spinner } from "../ui/Spinner";
 import { FfmpegReadout, type Heading, PlayingReadout, TopBar } from "./Chrome";
-import { IndexLateContext, usePlayer } from "./context";
+import { IndexContext, usePlayer } from "./context";
 import { readMedia } from "./ffmpeg";
 import { type Memory, type Neighbor, Playback, type Shown, type Sources } from "./Playback";
 import { usePlayerPage } from "./page";
@@ -138,7 +138,7 @@ interface WatchProps {
 /** Says what the player sees, once a second, to a switch under way or to the recovery. */
 function StallWatch({ started: { play }, element, dispatch, change, from, gaveUp }: WatchProps) {
   const parts = usePlayer();
-  const indexLate = useContext(IndexLateContext);
+  const indexLate = useContext(IndexContext) === "late" && !gaveUp.has(play.id);
   const job = useRef(play.job);
   job.current = useJob(play.id) ?? play.job;
 
@@ -166,11 +166,11 @@ function StallWatch({ started: { play }, element, dispatch, change, from, gaveUp
         ahead: range ? range[1] - playing.currentTime : 0,
         receiving: progress.down_rate > 0 || state === "done",
         failed: state === "error",
-        indexLate: indexLate === null || gaveUp.has(play.id) ? 0 : Date.now() - indexLate,
+        indexLate,
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [parts, element, dispatch, change, from, indexLate, gaveUp, play.id]);
+  }, [parts, element, dispatch, change, from, indexLate]);
   return null;
 }
 

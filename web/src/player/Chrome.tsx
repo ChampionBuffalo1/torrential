@@ -12,7 +12,7 @@ import { Button } from "../ui/Button";
 import { MagnetIcon } from "../ui/MagnetIcon";
 import { Spinner } from "../ui/Spinner";
 import { startedByItself, stillWatching } from "./autoplay";
-import { IndexLateContext, usePlayer } from "./context";
+import { IndexContext, usePlayer } from "./context";
 import { useFileShare } from "./downloaded";
 import type { Fetching } from "./ffmpeg";
 import { useVideo } from "./video";
@@ -154,7 +154,7 @@ export function Steps({ steps, step, waiting = false }: { steps: Step[]; step: n
 
 /** What the last step waits for. */
 function ReadyDetail() {
-  return useContext(IndexLateContext) !== null ? "Waiting for the video index." : "Buffering the first seconds.";
+  return useContext(IndexContext) ? "Waiting for the video index." : "Buffering the first seconds.";
 }
 
 /** Reading a video once it downloads, then buffering it: the last two steps of every play. */

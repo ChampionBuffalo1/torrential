@@ -1236,11 +1236,17 @@ async fn a_source_replaced_for_want_of_its_index_goes_last_though_it_still_sends
     h.swarm.withhold(late, 0);
     h.swarm.set_rate(100 * MIB);
     h.until("sending", |jobs| jobs[0].progress.down_rate > 0).await;
+    let (health, now) = (&h.running.ctx.titles.health, torrential_core::time::now());
+    for other in ["tt0000001", "tt0000002"] {
+        let other = other.parse().unwrap();
+        health.failed(ReleaseId::Torrent(late), &other, Skip::Stalled, now);
+        health.counts(ReleaseId::Torrent(late), &other, now);
+    }
     let steps = h.play_title("tt0063350", None, Some(late)).await;
     assert_eq!(steps.last().unwrap(), "playing tt0063350 a4a4a4 file 0 at null");
     let video = "tt0063350".parse().unwrap();
-    let why = h.running.ctx.titles.health.why(ReleaseId::Torrent(late), &video, torrential_core::time::now());
-    assert_eq!(why, Some(Skip::Stalled));
+    assert_eq!(health.why(ReleaseId::Torrent(late), &video, now), Some(Skip::Stalled));
+    assert!(!health.blocked(ReleaseId::Torrent(late), now), "a late index is no third strike");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -51,7 +51,7 @@ const Events = {
 const ErrorTypes = { NETWORK_ERROR: "networkError", MEDIA_ERROR: "mediaError", OTHER_ERROR: "otherError" };
 const ErrorDetails = { FRAG_PARSING_ERROR: "fragParsingError" };
 mock.module("hls.js", () => ({ default: FakeHls, Events, ErrorTypes, ErrorDetails }));
-const { HlsSource, audioTrackOf, SEEK_AHEAD, SETTLE_MS, AUDIO_SWITCH_MS, NOT_READY_MS } = await import("./source");
+const { HlsSource, audioTrackOf, SEEK_AHEAD, SETTLE_MS, AUDIO_SWITCH_MS } = await import("./source");
 
 class FakeElement extends EventTarget {
   currentTime = 0;
@@ -163,48 +163,17 @@ test("the engine's reason for refusing a stream is the failure", async () => {
   expect(failure()?.error).toEqual({ code: "usage", message: "film.mkv has no audio track at stream 2" });
 });
 
-/** Lets answers arrive while the timers are fake. */
-const arrive = async () => {
-  for (let i = 0; i < 50; i++) await Promise.resolve();
-};
-
-test("a file that is not ready yet is asked for again after a pause, from the same place", async () => {
-  jest.useFakeTimers();
-  try {
-    answers = [engineError(503, "interrupted", "film.mkv is not ready to play yet")];
-    open();
-    await arrive();
-    expect(asked).toHaveLength(1);
-    jest.advanceTimersByTime(NOT_READY_MS);
-    await arrive();
-    expect(asked).toHaveLength(2);
-    expect(asked[1]).toContain("t=30.500");
-    expect(FakeHls.made).toHaveLength(1);
-    expect(failure()).toBeUndefined();
-  } finally {
-    jest.useRealTimers();
-  }
-});
-
-test("a file whose index is late is asked for as long as it takes", async () => {
-  jest.useFakeTimers();
-  try {
-    const waits: ((answer: Response) => void)[] = [];
-    globalThis.fetch = ((url: string) =>
-      url.startsWith("/api/stream/")
-        ? new Promise<Response>((resolve) => waits.push(resolve))
-        : Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;
-    open();
-    for (let n = 0; n < 6; n++) {
-      jest.advanceTimersByTime(25_000);
-      waits[n]!(engineError(503, "interrupted", "its keyframe index has not arrived"));
-      await arrive();
-    }
-    expect(waits).toHaveLength(7);
-    expect(failure()).toBeUndefined();
-  } finally {
-    jest.useRealTimers();
-  }
+test("a file whose index is late is asked for as long as it takes, from the same place", async () => {
+  answers = Array.from({ length: 6 }, () => engineError(503, "no_source", "its keyframe index has not arrived"));
+  open();
+  await settle();
+  await settle();
+  expect(asked).toHaveLength(7);
+  expect(asked[6]).toContain("t=30.500");
+  expect(FakeHls.made).toHaveLength(1);
+  expect(failure()).toBeUndefined();
+  expect(states.filter((state) => state.kind === "streaming" && state.indexLate)).toHaveLength(6);
+  expect(states.at(-1)).toEqual({ kind: "streaming", play: expect.any(String) });
 });
 
 /** The play a stream URL names. */
