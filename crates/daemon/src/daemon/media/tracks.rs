@@ -211,7 +211,8 @@ impl Media {
             .chapters
             .iter()
             .filter_map(|c| {
-                Some(Chapter { start: seconds(&c.start_time)?, end: seconds(&c.end_time)?, title: text(&c.tags.title) })
+                let title = text(&c.tags.title).filter(|title| !is_timestamp(title));
+                Some(Chapter { start: seconds(&c.start_time)?, end: seconds(&c.end_time)?, title })
             })
             .filter(|chapter| chapter.end > chapter.start)
             .collect();
@@ -364,6 +365,20 @@ fn rate(text: &str) -> Option<f64> {
     (frames > 0.0 && seconds > 0.0).then(|| (frames / seconds * 1000.0).round() / 1000.0)
 }
 
+/// Whether a chapter's title is only its start time, such as `00:18:42.329` or `(02)00:18:42:329`.
+fn is_timestamp(title: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let time = title
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+        .filter(|(number, _)| digits(number))
+        .map_or(title, |(_, time)| time.trim_start());
+    let mut parts = time.splitn(3, ':');
+    let (Some(hours), Some(minutes), Some(rest)) = (parts.next(), parts.next(), parts.next()) else { return false };
+    let (seconds, fraction) = rest.split_once([':', '.']).unwrap_or((rest, "0"));
+    [hours, minutes, seconds, fraction].into_iter().all(digits) && minutes.len() == 2 && seconds.len() == 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,6 +495,23 @@ mod tests {
         assert_eq!(media.audio_track(None).map(|a| a.stream), Some(1));
         assert_eq!(media.audio_track(Some(2)).map(|a| a.stream), Some(2));
         assert_eq!(media.audio_track(Some(3)), None);
+    }
+
+    #[test]
+    fn a_chapter_title_that_is_only_a_time_is_dropped() {
+        let title = |title: &str| {
+            let json = format!(
+                r#"{{"streams":[],"chapters":[{{"start_time":"0","end_time":"40","tags":{{"title":"{title}"}}}}],
+                    "format":{{"format_name":"matroska,webm"}}}}"#
+            );
+            Media::from_ffprobe(json.as_bytes(), "Film.mkv").unwrap().chapters.remove(0).title
+        };
+        for time in ["00:00:00.000", "(02)00:18:42:329", "(3) 1:02:03"] {
+            assert_eq!(title(time), None, "{time}");
+        }
+        for name in ["Opening", "24:00", "3:10 to Yuma", "Chapter 5: 11:14", "(1)", "00:18:42 Opening"] {
+            assert_eq!(title(name).as_deref(), Some(name));
+        }
     }
 
     #[test]
