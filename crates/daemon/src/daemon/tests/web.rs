@@ -1581,6 +1581,23 @@ async fn a_file_without_an_index_waits_for_its_download() {
     assert_eq!((scans(&tools).len(), runs(&tools).len()), (0, 0));
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_whose_index_is_late_is_not_encoded() {
+    let h = Harness::new();
+    let tools = StandIns::install(&h, FILM, &writes_hls(&h, "", ""));
+    let film = torrent(75, "film", &[("Film (2024).mkv", GIB)]);
+    h.swarm.publish(film.clone());
+    h.swarm.withhold(film.info_hash.id(), u32::MAX);
+    let (status, playing) = post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    assert_eq!(status, 200, "{playing}");
+    let id = film.info_hash.id().to_hex();
+    let refused = get(&h, &format!("/api/stream/{id}/0/copy/{PLAY}/index.m3u8")).await;
+    let (status, code, _) = error(&refused);
+    assert_eq!((status, code), (503, "interrupted"));
+    assert!(runs(&tools).is_empty(), "{:?}", runs(&tools));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs an ffmpeg on the PATH that encodes H.264; run it with --ignored"]
 async fn a_transport_stream_named_mp4_is_copied_and_resumes_at_its_keyframes() {

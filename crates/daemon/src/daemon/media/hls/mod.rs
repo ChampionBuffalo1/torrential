@@ -526,7 +526,14 @@ async fn layout(
                 "try again once the download is done",
             );
         }
-        Err(e) if had.is_none() => return encoded(HlsPictureReason::KeyframeTimeout, e.message),
+        // Encoding instead would keep a CPU busy for the whole play.
+        Err(e) if had.is_none() => {
+            return not_ready(
+                HlsPictureReason::KeyframeTimeout,
+                e.message,
+                "try again in a minute, or pick another source",
+            );
+        }
         // The player has the copied picture's init, which no encoded segment fits.
         Ok(None) | Err(_) => return Err(refused(HlsPlayOpenOutcome::Ended, ended())),
     };

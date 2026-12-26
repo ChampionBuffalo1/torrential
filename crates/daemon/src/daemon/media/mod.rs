@@ -30,10 +30,10 @@ pub use tracks::Media;
 const PROBES_KEPT: usize = 256;
 /// Files whose keyframe times are kept. A two-hour film has a few thousand, tens of kilobytes.
 const KEYFRAMES_KEPT: usize = 64;
-/// How long a play waits for a file's keyframe index, which a Matroska file keeps at its end. A
-/// torrent whose last pieces don't come by then has its picture encoded instead of copied. hls.js
-/// gives up on a playlist after 20 s, and probing the file comes first.
-const INDEX_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
+/// How long one request waits for a file's keyframe index, which a Matroska file keeps at its end.
+/// Under a minute, as many proxies end a request there. The web player asks again after it.
+const INDEX_WAIT: std::time::Duration =
+    if cfg!(test) { std::time::Duration::from_secs(1) } else { std::time::Duration::from_secs(45) };
 /// ffmpeg prints its version at once. One that has not in this long converts unpaced this time
 /// and is asked again the next.
 const VERSION_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
@@ -233,7 +233,7 @@ pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Ar
     let Ok(found) = tokio::time::timeout(INDEX_WAIT, keyframes::read(&torrent)).await else {
         return Err(Error::new(
             ErrorCode::Interrupted,
-            format!("the keyframe index of {} did not arrive in {} s", name(&torrent.file), INDEX_WAIT.as_secs()),
+            format!("{} is not ready to play yet: the end of the file has not arrived", name(&torrent.file)),
         ));
     };
     let found: Option<Arc<[f64]>> = found.map(Arc::from);

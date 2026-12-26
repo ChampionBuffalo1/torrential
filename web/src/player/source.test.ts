@@ -163,6 +163,16 @@ test("the engine's reason for refusing a stream is the failure", async () => {
   expect(failure()?.error).toEqual({ code: "usage", message: "film.mkv has no audio track at stream 2" });
 });
 
+test("a file that is not ready yet is asked for again from the same place", async () => {
+  answers = [engineError(503, "interrupted", "film.mkv is not ready to play yet")];
+  open();
+  await settle();
+  expect(asked).toHaveLength(2);
+  expect(asked[1]).toContain("t=30.500");
+  expect(FakeHls.made).toHaveLength(1);
+  expect(failure()).toBeUndefined();
+});
+
 /** The play a stream URL names. */
 const playOf = (url: string | null) => url?.split("/")[6];
 
@@ -489,7 +499,7 @@ test("a track picked before hls.js lists the tracks is picked once it does, and 
 
   first.emit(Events.ERROR, { fatal: true, type: ErrorTypes.MEDIA_ERROR, details: ErrorDetails.FRAG_PARSING_ERROR });
   await settle();
-  expect(FakeHls.made[1]?.loaded).toMatch(/\/index\.m3u8\?t=0\.000&audio=1$/);
+  expect(FakeHls.made[1]?.loaded).toMatch(/\/index\.m3u8\?t=30\.500&audio=1$/);
 });
 
 test("the browser's own HLS opens the stream again with the other track, where the playhead is", async () => {

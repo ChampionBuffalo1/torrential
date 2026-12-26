@@ -276,8 +276,10 @@ export class HlsSource implements Source {
       if (!response.ok) throw await errorOf(response);
       await response.text();
     } catch (error) {
-      if (!signal.aborted) this.fail(asApiError(error));
-      return;
+      if (signal.aborted) return;
+      const failure = asApiError(error);
+      // The file is not ready to play yet, as while its index downloads, so this asks again.
+      return failure.code === "interrupted" ? this.recover(failure, false) : this.fail(failure);
     }
     if (signal.aborted) return;
     if (player === "native") {
@@ -388,7 +390,8 @@ export class HlsSource implements Source {
   /** Opens the stream again, as a new play, where the playhead is, and says `why` in the log. */
   private restart(why: string, resume?: boolean, audioToken?: number): void {
     const { element } = this;
-    const at = element.currentTime;
+    // Before the first stream opens, a browser may say 0 whatever the start is.
+    const at = element.currentTime || (this.target ?? 0);
     let playing: boolean;
     if (resume !== undefined) playing = resume;
     else if (this.audioWait) {
