@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { leaveOnBack, shortcuts } from "./keys";
+import { leaveOnBack, shortcuts, undoesSkip } from "./keys";
 
 /** A key press as the starting player hears it, which records whether it was cancelled. */
 function press(key: string, { keyCode = 0, metaKey = false } = {}) {
@@ -49,4 +49,13 @@ test("The shortcut sheet says N and P move between episodes for a title, and bet
       .find((key) => key.keys === "P  N")?.does;
   expect(said(true)).toBe("Previous or next episode");
   expect(said(false)).toBe("Previous or next video in the torrent");
+});
+
+test("Enter undoes a skip after a click left focus on a button, but still presses a button reached by keyboard", () => {
+  const enter = (byKeyboard: boolean) => {
+    const button = { closest: () => button, matches: () => byKeyboard };
+    return undoesSkip({ ...press("Enter"), target: button } as unknown as KeyboardEvent);
+  };
+  expect(enter(false)).toBe(true);
+  expect(enter(true)).toBe(false);
 });

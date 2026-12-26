@@ -1032,6 +1032,7 @@ function Stage({
               what={skipping.skipped.passed.map((part) => `the ${part.kind}`).join(" and ")}
               lifted={showControls}
               inert={overlaid}
+              enter={!sheet && !covered.current}
               onUndo={skipping.undo}
               onDone={dismissSkipped}
             />
