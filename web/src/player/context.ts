@@ -32,8 +32,8 @@ export interface PlayerParts {
 
 export const PlayerContext = createContext<PlayerParts | null>(null);
 
-/** Whether the video waits only for the keyframe index at the end of its file. */
-export const IndexLateContext = createContext(false);
+/** Since when the video waits only for the keyframe index at the end of its file, as `Date.now()`, or null. */
+export const IndexLateContext = createContext<number | null>(null);
 
 export function usePlayer(): PlayerParts {
   const parts = useContext(PlayerContext);

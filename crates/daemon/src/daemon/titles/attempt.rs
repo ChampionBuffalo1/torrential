@@ -356,8 +356,10 @@ async fn walk_started(
     let whole = whole(ctx, ask.plays, &title, &jobs).await;
     if let Some(id) = ask.replace {
         let replaced = ReleaseId::Torrent(id);
-        // One that is all here or still sends was too slow for the player, not dead.
-        let sends = whole.contains(&replaced) || jobs.iter().any(|j| j.id == id && j.progress.down_rate > 0);
+        // One that is all here or still sends was too slow for the player, not dead. One that sends
+        // all but its keyframe index cannot play, so it goes behind every other source.
+        let sending = jobs.iter().any(|j| j.id == id && j.progress.down_rate > 0);
+        let sends = whole.contains(&replaced) || (sending && !ctx.media.index_late(id));
         if waiting_for.is_none() && !sends {
             ctx.titles.health.failed(replaced, &title.video, Skip::Stalled, torrential_core::time::now());
         }

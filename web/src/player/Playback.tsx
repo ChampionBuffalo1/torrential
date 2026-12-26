@@ -854,7 +854,7 @@ function Stage({
           />
         )}
 
-        {shown.overlay}
+        <IndexLateContext value={indexLate}>{shown.overlay}</IndexLateContext>
         {failure && (
           <Problem
             title="The video stopped"

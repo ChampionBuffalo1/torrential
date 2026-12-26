@@ -15,7 +15,7 @@ use torrential_core::protocol::{Request, Response, TitleRequest};
 use torrential_core::title::Span;
 use torrential_core::{
     AttemptEvent, Category, Check, Error, ErrorCode, Job, Live, LocatorId, Player, Preferences, Release, ReleaseId,
-    Screen, SearchQuery, TitleLink, TorrentId,
+    Screen, SearchQuery, Skip, TitleLink, TorrentId,
 };
 use torrential_search::CheckState;
 
@@ -23,12 +23,12 @@ use super::super::admission::GIB;
 use super::super::downloads::{self, Answer};
 use super::super::engine_port::EngineEvent;
 use super::super::fake::{self, Swarm};
-use super::super::magnet;
 use super::super::owner::plays::Destination;
 use super::super::owner::{Command, Finish, Hold, MetaTarget, Origin, PlayCommand, Source, TitlePlay};
 use super::super::search_port::Progress;
 use super::super::titles::attempt::{self, PlayTitle};
 use super::super::titles::{Timing, catalog_port};
+use super::super::{magnet, media};
 use super::web::{magnet_link, post};
 use super::{Gate, Gated, Harness, MIB, Outside, Player as Reader, ROOMY, TIMING, prefix, torrent};
 
@@ -1223,6 +1223,24 @@ async fn replace_plays_another_source_and_the_one_that_stalled_stops_once_no_one
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(h.search.forgotten().contains(&ReleaseId::Torrent(stalled)), "the stalled source's live count is dropped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_replaced_for_want_of_its_index_goes_last_though_it_still_sends() {
+    let (h, night) = night();
+    let late = night[2].info_hash.id();
+    h.swarm.withhold(late, u32::MAX);
+    let _held = h.play_for(&night[2], &[0], Some("tt0063350")).await.unwrap();
+    h.played(&night[2]).await;
+    assert!(media::keyframes(&h.running.ctx, late, 0).await.is_err(), "its index has not arrived");
+    h.swarm.withhold(late, 0);
+    h.swarm.set_rate(100 * MIB);
+    h.until("sending", |jobs| jobs[0].progress.down_rate > 0).await;
+    let steps = h.play_title("tt0063350", None, Some(late)).await;
+    assert_eq!(steps.last().unwrap(), "playing tt0063350 a4a4a4 file 0 at null");
+    let video = "tt0063350".parse().unwrap();
+    let why = h.running.ctx.titles.health.why(ReleaseId::Torrent(late), &video, torrential_core::time::now());
+    assert_eq!(why, Some(Skip::Stalled));
 }
 
 #[tokio::test(flavor = "multi_thread")]

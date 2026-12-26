@@ -89,7 +89,7 @@ test("a hidden page is not asked about until it shows again", async () => {
 test("the index is late only while the file's start is here and its end is not", async () => {
   const pieces = (map: string) => () => new Response(JSON.stringify({ pieces: map, verified: 1 }));
   let late = false;
-  const stop = watchIndex("late", 0, (now) => (late = now));
+  const stop = watchIndex("late", 0, (since) => (late = since !== null));
   const after = async (map: string) => {
     answer = pieces(map);
     for (let ms = 0; ms <= INDEX_LATE_MS + 1000; ms += 1000) await tick(1000);

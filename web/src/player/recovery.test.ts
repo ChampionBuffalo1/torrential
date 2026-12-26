@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type Recovery, type RecoveryEvent, recover, WATCHING } from "./recovery";
+import { INDEX_LIMIT_MS, type Recovery, type RecoveryEvent, recover, WATCHING } from "./recovery";
 
 const NO_SOURCE = { code: "no_source", message: "no other source of The Simpsons S03E05 plays" };
 
@@ -111,4 +111,20 @@ test("answers and Retry outside their state change nothing", () => {
     { kind: "watching" },
     { kind: "watching" },
   ]);
+});
+
+test("a source whose index never comes gives way to another, and is waited on when no other plays", () => {
+  const late = (now: number, indexLate: number) => sample(now, { receiving: true, indexLate });
+  const switching: Recovery = { kind: "switching", at: 312.5, stalled: false, index: true };
+  const exhausted: Recovery = { kind: "exhausted", error: NO_SOURCE, stalled: false };
+  expect(
+    run([
+      late(0, INDEX_LIMIT_MS - 1),
+      late(1000, INDEX_LIMIT_MS),
+      { type: "failed", error: NO_SOURCE },
+      late(2000, INDEX_LIMIT_MS + 1000),
+      late(3000, 0),
+    ]),
+  ).toEqual([WATCHING, switching, exhausted, exhausted, WATCHING]);
+  expect(run([{ type: "retry", now: 0 }, late(1000, INDEX_LIMIT_MS)], exhausted).at(-1)).toEqual(switching);
 });

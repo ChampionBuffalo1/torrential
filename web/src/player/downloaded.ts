@@ -125,27 +125,30 @@ export const INDEX_LATE_MS = 3000;
 /** The start of a file is on disk and its end, where a Matroska file keeps its keyframe index, is not. */
 const onlyEndMissing = ({ pieces }: FilePieces) => pieces[0] === "8" && pieces.at(-1) !== "8";
 
-/** Tells `listener` whether the file's start has been here for INDEX_LATE_MS while its end is still missing. */
-export function watchIndex(id: string, index: number, listener: (late: boolean) => void): () => void {
+/**
+ * Tells `listener` since when the file's start has been here without its end, once that is INDEX_LATE_MS, and null
+ * otherwise. An answer the engine fails to give changes nothing.
+ */
+export function watchIndex(id: string, index: number, listener: (since: number | null) => void): () => void {
   let since: number | null = null;
   return watchPieces(id, index, (own) => {
-    since = own && onlyEndMissing(own) ? (since ?? Date.now()) : null;
-    listener(since !== null && Date.now() - since >= INDEX_LATE_MS);
+    if (own) since = onlyEndMissing(own) ? (since ?? Date.now()) : null;
+    listener(since !== null && Date.now() - since >= INDEX_LATE_MS ? since : null);
   });
 }
 
-/** Whether a stream still `opening` waits only for the keyframe index at the end of its Matroska file. */
-export function useIndexLate(id: string, index: number, opening: boolean): boolean {
-  const [late, setLate] = useState(false);
+/** Since when a stream still `opening` waits only for the keyframe index at the end of its Matroska file. */
+export function useIndexLate(id: string, index: number, opening: boolean): number | null {
+  const [late, setLate] = useState<number | null>(null);
   useEffect(() => {
     if (!opening) return;
     const stop = watchIndex(id, index, setLate);
     return () => {
       stop();
-      setLate(false);
+      setLate(null);
     };
   }, [id, index, opening]);
-  return opening && late;
+  return opening ? late : null;
 }
 
 /**

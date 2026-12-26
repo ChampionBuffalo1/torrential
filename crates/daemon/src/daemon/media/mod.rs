@@ -60,6 +60,8 @@ pub struct State {
     probes: Mutex<Kept<(TorrentId, u32), Arc<Media>>>,
     /// Keyframe times by file, `None` for a file without an index this engine reads.
     keyframes: Mutex<Kept<(TorrentId, u32), Option<Arc<[f64]>>>>,
+    /// Whether the last read of a download's keyframe index ran out of time.
+    late: Mutex<Kept<TorrentId, bool>>,
     pub scans: scan::Scans,
     /// Thumbnails, by file and the start of the seconds each stands for.
     thumbnails: Mutex<Kept<(TorrentId, u32, u32), Made>>,
@@ -77,12 +79,18 @@ impl State {
             ffmpeg,
             probes: Mutex::new(Kept::new(PROBES_KEPT)),
             keyframes: Mutex::new(Kept::new(KEYFRAMES_KEPT)),
+            late: Mutex::new(Kept::new(KEYFRAMES_KEPT)),
             scans,
             thumbnails: Mutex::new(Kept::new(thumbnail::KEPT)),
             thumbnailing: tokio::sync::Semaphore::new(thumbnail::AT_ONCE),
             paces: Mutex::default(),
             hls: hls::Plays::new(),
         }
+    }
+
+    /// Whether a play of download `id` waited for its keyframe index and did not get it.
+    pub fn index_late(&self, id: TorrentId) -> bool {
+        self.late.lock().expect("no holder panics").get(&id) == Some(true)
     }
 
     /// How the ffmpeg at `program` paces its reading. Each program is asked until it answers.
@@ -231,12 +239,14 @@ pub async fn keyframes(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Ar
     let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
     let torrent = Torrent { ctx, id, index, file };
     let Ok(found) = tokio::time::timeout(INDEX_WAIT, keyframes::read(&torrent)).await else {
+        ctx.media.late.lock().expect("no holder panics").put(id, true);
         return Err(Error::new(
             ErrorCode::Interrupted,
             format!("{} is not ready to play yet: its keyframe index has not arrived", name(&torrent.file)),
         ));
     };
     let found: Option<Arc<[f64]>> = found.map(Arc::from);
+    ctx.media.late.lock().expect("no holder panics").put(id, false);
     ctx.media.keyframes.lock().expect("no holder panics").put((id, index), found.clone());
     Ok(found)
 }

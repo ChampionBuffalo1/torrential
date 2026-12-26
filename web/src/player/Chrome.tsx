@@ -157,7 +157,7 @@ const INDEX_LATE =
 
 /** What the last step waits for. */
 function ReadyDetail() {
-  return useContext(IndexLateContext) ? INDEX_LATE : "Buffering the first seconds.";
+  return useContext(IndexLateContext) !== null ? INDEX_LATE : "Buffering the first seconds.";
 }
 
 /** Reading a video once it downloads, then buffering it: the last two steps of every play. */
