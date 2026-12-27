@@ -1,5 +1,6 @@
-import { type CSSProperties, useEffect, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import type { SubtitleStyle } from "../lib/storage";
+import { type Timing, written } from "./autosync";
 import { usePlayer } from "./context";
 import type { CueTrack } from "./cues";
 import { useFrame } from "./frame";
@@ -41,8 +42,10 @@ function Lines({ cue, boxed }: { cue: Cue; boxed: boolean }) {
 
 interface Props {
   track: CueTrack | null;
-  /** Seconds the lines show later than written. Negative shows them earlier. */
-  offset: number;
+  /** Where the lines belong in the video. */
+  timing: Timing;
+  /** Seconds the viewer added by hand, on top of `timing`. */
+  hand: number;
   style: SubtitleStyle;
   /** The controls are showing, so the lines move up clear of them. */
   lifted: boolean;
@@ -57,16 +60,17 @@ const NATIVE = new WeakMap<HTMLVideoElement, TextTrack>();
 
 /**
  * Safari on iPhone plays full screen in its own player, which covers the page and these lines with
- * it. While it does, the same lines, shifted by `offset`, go to a text track that player draws.
+ * it. While it does, the same lines, timed by `timing` and `hand`, go to a text track that player draws.
  */
-function useNativeLines(element: HTMLVideoElement, track: CueTrack | null, offset: number): void {
+function useNativeLines(element: HTMLVideoElement, track: CueTrack | null, timing: Timing, hand: number): void {
   useEffect(() => {
     let native: TextTrack | null = null;
     const shown = new Map<string, VTTCue>();
     const sync = () => {
       if (!native) return;
-      const from = element.currentTime - offset;
-      const wanted = new Map((track?.during(from, from + AHEAD) ?? []).map((cue) => [`${cue.start}:${cue.text}`, cue]));
+      const at = written(element.currentTime, timing, hand);
+      const until = written(element.currentTime + AHEAD, timing, hand);
+      const wanted = new Map((track?.during(at, until) ?? []).map((cue) => [`${cue.start}:${cue.text}`, cue]));
       for (const [key, line] of shown) {
         if (wanted.has(key)) continue;
         native.removeCue(line);
@@ -74,7 +78,9 @@ function useNativeLines(element: HTMLVideoElement, track: CueTrack | null, offse
       }
       for (const [key, cue] of wanted) {
         if (shown.has(key)) continue;
-        const line = new VTTCue(cue.start + offset, cue.end + offset, cueText(cue));
+        const start = cue.start * timing.speed + timing.shift + hand;
+        const end = cue.end * timing.speed + timing.shift + hand;
+        const line = new VTTCue(start, end, cueText(cue));
         if (cue.place === "top") line.line = 0;
         if (cue.place === "middle") {
           line.snapToLines = false;
@@ -106,18 +112,72 @@ function useNativeLines(element: HTMLVideoElement, track: CueTrack | null, offse
       stop.abort();
       end();
     };
-  }, [element, track, offset]);
+  }, [element, track, timing, hand]);
+}
+
+function sameTiming(a: Timing, b: Timing): boolean {
+  return a.shift === b.shift && a.speed === b.speed;
+}
+
+/** `timing` and `hand` as the lines on screen use them: a new timing waits for a gap between lines, 3 s at most. */
+function useCalmTiming(
+  element: HTMLVideoElement,
+  track: CueTrack | null,
+  timing: Timing,
+  hand: number,
+): { timing: Timing; hand: number } {
+  const [used, setUsed] = useState({ timing, hand });
+  const [seen, setSeen] = useState(track);
+  const latest = useRef({ timing, hand });
+  const wait = useRef<{ track: CueTrack; shift: number; speed: number; until: number } | null>(null);
+  latest.current = { timing, hand };
+
+  if (track !== seen) {
+    setSeen(track);
+    setUsed({ timing, hand });
+  } else if ((!track || sameTiming(timing, used.timing)) && (hand !== used.hand || !sameTiming(timing, used.timing))) {
+    setUsed({ timing, hand });
+  }
+
+  useEffect(() => {
+    if (!track || sameTiming(timing, used.timing)) {
+      wait.current = null;
+      return;
+    }
+    const waiting = wait.current;
+    if (!waiting || waiting.track !== track || waiting.shift !== timing.shift || waiting.speed !== timing.speed) {
+      wait.current = { track, shift: timing.shift, speed: timing.speed, until: performance.now() + 3000 };
+    }
+    const check = () => {
+      const limit = wait.current;
+      if (!limit) return;
+      const free =
+        element.seeking ||
+        performance.now() >= limit.until ||
+        track.at(written(element.currentTime, used.timing, used.hand)).length === 0;
+      if (!free) return;
+      clearInterval(interval);
+      wait.current = null;
+      setUsed(latest.current);
+    };
+    const interval = setInterval(check, 100);
+    check();
+    return () => clearInterval(interval);
+  }, [element, track, timing, hand, used]);
+
+  return used;
 }
 
 /** The subtitle lines over the picture. Follows the playhead every frame and renders when the lines change. */
-export function SubtitleLayer({ track, offset, style, lifted, sample }: Props) {
+export function SubtitleLayer({ track, timing, hand, style, lifted, sample }: Props) {
   const { element } = usePlayer();
   const [cues, setCues] = useState<Cue[]>([]);
-  useNativeLines(element, track, offset);
+  const calm = useCalmTiming(element, track, timing, hand);
+  useNativeLines(element, track, calm.timing, calm.hand);
   const shown = cues.map((cue) => `${cue.start}:${cue.text}`).join("|");
 
   useFrame(() => {
-    const active = track ? track.at(element.currentTime - offset) : [];
+    const active = track ? track.at(written(element.currentTime, calm.timing, calm.hand)) : [];
     if (active.map((cue) => `${cue.start}:${cue.text}`).join("|") !== shown) setCues(active);
   });
 

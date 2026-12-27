@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type MediaInfo, type OnlineSubtitle, onlineSubtitles, type PlayInfo } from "../api";
 import { languageCode, languageInPath, languageLabel, languageName, preferredLanguages } from "../lib/language";
 import { fileName } from "../lib/release";
@@ -114,14 +114,14 @@ function useOnlineLookup(id: string, file: number): OnlineLookup {
 
 /**
  * The exact match to show in place of `showing`, an online track timed for another release, or
- * null to keep it. A track the person `picked` from the menu stays.
+ * null to keep it. A track whose key is in `kept` (picked from the menu, or synced) stays.
  */
 export function upgrade(
   showing: SubtitleOption | null,
-  picked: string | null,
+  kept: (string | null)[],
   found: SubtitleOption[],
 ): SubtitleOption | null {
-  if (!showing || showing.exact || showing.key === picked) return null;
+  if (!showing || showing.exact || kept.includes(showing.key)) return null;
   return found.find((option) => option.exact && option.tag === showing.tag) ?? null;
 }
 
@@ -155,7 +155,7 @@ export interface Subtitles {
  * best online track in that language turns on by itself once it is found, and gives way to one
  * timed for this exact file when the engine finds that later.
  */
-export function useSubtitleTracks(play: PlayInfo, media: MediaInfo): Subtitles {
+export function useSubtitleTracks(play: PlayInfo, media: MediaInfo, synced: RefObject<string | null>): Subtitles {
   const local = useMemo(() => localOptions(play, media), [play, media]);
   const online = useOnlineLookup(play.id, play.video.index);
   const found = online.kind === "found" ? online.options : null;
@@ -175,7 +175,7 @@ export function useSubtitleTracks(play: PlayInfo, media: MediaInfo): Subtitles {
     if (!found) return;
     const showing = found.find((option) => option.key === key) ?? null;
     const turnOn = !decided.current && key === null && wanted.current ? bestIn(found, [wanted.current]) : null;
-    const next = upgrade(showing, picked.current, found) ?? turnOn;
+    const next = upgrade(showing, [picked.current, synced.current], found) ?? turnOn;
     if (next) {
       last.current = next.key;
       setKey(next.key);

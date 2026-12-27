@@ -1,7 +1,7 @@
 import { ArrowDownIcon, ArrowLeftIcon, CheckIcon, XMarkIcon } from "@heroicons/react/16/solid";
 import { ForwardIcon } from "@heroicons/react/20/solid";
 import { PlayIcon } from "@heroicons/react/24/solid";
-import { type CSSProperties, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, type Ref, useContext, useEffect, useRef, useState } from "react";
 import type { ApiError, Job, PlayInfo, UpNext } from "../api";
 import { bytes, count, day, percent, rate, sentence } from "../lib/format";
 import { useJob, waiting } from "../lib/jobs";
@@ -508,6 +508,55 @@ export function SkipButton({ label, lifted, inert, onSkip }: SkipButtonProps) {
   );
 }
 
+interface NoteProps {
+  lifted: boolean;
+  inert?: boolean;
+  title: string;
+  detail?: string | null;
+  undoRef?: Ref<HTMLButtonElement>;
+  /** Shown in the button and announced as its key. */
+  undoKey?: string;
+  onUndo: (() => void) | null;
+}
+
+/** The card behind the skip and sync notes. */
+function Note({ lifted, inert, title, detail, undoRef, undoKey, onUndo }: NoteProps) {
+  return (
+    <div
+      role="status"
+      inert={inert}
+      data-lifted={lifted ? "" : undefined}
+      className={`${CORNER} flex flex-col overflow-hidden rounded-xl bg-raised/95 inset-ring inset-ring-white/10 backdrop-blur-md`}
+    >
+      <div className="flex items-center gap-3 py-2 pr-2 pl-3.5">
+        <ForwardIcon className="size-4 shrink-0 fill-action" />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="text-sm font-medium text-ink">{title}</span>
+          {detail && <span className="text-xs text-pencil">{detail}</span>}
+        </div>
+        {onUndo && (
+          <button
+            ref={undoRef}
+            type="button"
+            aria-keyshortcuts={undoKey}
+            onClick={onUndo}
+            className="inline-flex h-8 items-center gap-2 rounded-lg pr-2 pl-3 text-sm font-medium text-ink inset-ring inset-ring-white/10 hover:bg-white/10 pointer-coarse:h-11"
+          >
+            Undo
+            {undoKey && <KeyChip>{undoKey}</KeyChip>}
+          </button>
+        )}
+      </div>
+      <div className="h-0.75 bg-white/15">
+        <div
+          className="h-full origin-left animate-drain bg-ink motion-reduce:animate-none"
+          style={{ animationDuration: `${UNDO_MS}ms` } as CSSProperties}
+        />
+      </div>
+    </div>
+  );
+}
+
 interface SkippedNoteProps {
   /** `the intro`, `the recap`, `the recap and the intro`, or `the credits`. */
   what: string;
@@ -547,34 +596,30 @@ export function SkippedNote({ what, lifted, inert, enter, onUndo, onDone }: Skip
     };
   }, []);
   return (
-    <div
-      role="status"
-      inert={inert}
-      data-lifted={lifted ? "" : undefined}
-      className={`${CORNER} flex flex-col overflow-hidden rounded-xl bg-raised/95 inset-ring inset-ring-white/10 backdrop-blur-md`}
-    >
-      <div className="flex items-center gap-3 py-2 pr-2 pl-3.5">
-        <ForwardIcon className="size-4 fill-action" />
-        <span className="text-sm font-medium text-ink">Skipped {what}</span>
-        <button
-          ref={undo}
-          type="button"
-          aria-keyshortcuts="Enter"
-          onClick={onUndo}
-          className="inline-flex h-8 items-center gap-2 rounded-lg pr-2 pl-3 text-sm font-medium text-ink inset-ring inset-ring-white/10 hover:bg-white/10 pointer-coarse:h-11"
-        >
-          Undo
-          <KeyChip>Enter</KeyChip>
-        </button>
-      </div>
-      <div className="h-0.75 bg-white/15">
-        <div
-          className="h-full origin-left animate-drain bg-ink motion-reduce:animate-none"
-          style={{ animationDuration: `${UNDO_MS}ms` } as CSSProperties}
-        />
-      </div>
-    </div>
+    <Note lifted={lifted} inert={inert} title={`Skipped ${what}`} undoRef={undo} undoKey="Enter" onUndo={onUndo} />
   );
+}
+
+interface SyncedNoteProps {
+  title: string;
+  detail: string | null;
+  /** The controls are showing, so it sits above them. */
+  lifted: boolean;
+  inert: boolean;
+  /** Null hides the button. */
+  onUndo: (() => void) | null;
+  onDone: () => void;
+}
+
+/** Says a subtitle was synced, with a way back, for a few seconds, without taking the focus. */
+export function SyncedNote({ title, detail, lifted, inert, onUndo, onDone }: SyncedNoteProps) {
+  const done = useRef(onDone);
+  done.current = onDone;
+  useEffect(() => {
+    const timer = setTimeout(() => done.current(), UNDO_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return <Note lifted={lifted} inert={inert} title={title} detail={detail} onUndo={onUndo} />;
 }
 
 /** The countdown to the next video, as a bar that fills. */

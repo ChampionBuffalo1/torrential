@@ -27,14 +27,7 @@ import { useFeatures } from "../lib/account";
 import { clock } from "../lib/format";
 import { languageCode } from "../lib/language";
 import { sourceName } from "../lib/release";
-import {
-  preferences,
-  savePreferences,
-  saveSubtitleOffset,
-  type SkipMode,
-  subtitleOffset,
-  type SubtitleStyle,
-} from "../lib/storage";
+import { preferences, savePreferences, savedHandShift, type SkipMode, type SubtitleStyle } from "../lib/storage";
 import { isIncognito } from "../lib/incognito";
 import { isTv } from "../lib/tv";
 import { videoOf } from "../lib/video";
@@ -56,6 +49,7 @@ import {
   Problem,
   SkipButton,
   SkippedNote,
+  SyncedNote,
   SwitchingAudio,
   TopBar,
   UpNextCard,
@@ -69,9 +63,10 @@ import { FeedbackStore } from "./feedback";
 import { FilesPanel } from "./FilesPanel";
 import { type Command, command } from "./keys";
 import type { SearchState } from "../search/useSearch";
+import { useAutoSync } from "./autosync";
 import { plan, startingAudio } from "./plan";
 import { SeekBar } from "./SeekBar";
-import { audioLabel, offsetText, Settings, type SettingsPage } from "./Settings";
+import { audioLabel, offsetText, Settings, type SettingsPage, signed } from "./Settings";
 import { Shortcuts } from "./Shortcuts";
 import { fitting, type Part, useSegments, useSkipping } from "./skip";
 import { SourcesPanel } from "./SourcesPanel";
@@ -466,11 +461,18 @@ function Stage({
   }, [resumeNotice]);
 
   // Subtitles: which track, its cues, its timing, and its look.
-  const subtitles = useSubtitleTracks(play, media);
+  const synced = useRef<string | null>(null);
+  const subtitles = useSubtitleTracks(play, media, synced);
   const { chosen } = subtitles;
   const [track, setTrack] = useState<CueTrack | null>(null);
   const chosenKey = chosen?.key ?? null;
   const chosenSource = chosen?.source ?? null;
+  const {
+    sync: autoSync,
+    note: syncedNote,
+    dismiss: dismissSynced,
+  } = useAutoSync(element, id, file.index, chosen, heard);
+  synced.current = autoSync.on && autoSync.known ? chosenKey : null;
   useEffect(() => {
     if (!chosenSource) return setTrack(null);
     const made = new CueTrack(element, id, file.index, chosenSource);
@@ -479,22 +481,28 @@ function Stage({
     // The key stands for the source, which is a new object on every render.
   }, [element, id, file.index, chosenKey]);
 
-  const storedOffset = useMemo(
-    () => (chosenKey ? subtitleOffset(id, file.index, chosenKey) : 0),
-    [id, file.index, chosenKey],
-  );
-  const [shifted, setShifted] = useState<{ key: string; seconds: number } | null>(null);
-  const offset = shifted && shifted.key === chosenKey ? shifted.seconds : storedOffset;
-  const setOffset = useCallback(
+  const shiftSubtitles = useCallback(
     (seconds: number) => {
       if (!chosenKey) return feedback.note("Subtitles are off");
-      const next = Math.round(seconds * 10) / 10;
-      setShifted({ key: chosenKey, seconds: next });
-      saveSubtitleOffset(id, file.index, chosenKey, next);
-      feedback.note(next === 0 ? "Subtitles in sync" : `Subtitles ${offsetText(next)}`);
+      autoSync.shiftBy(seconds);
+      const next = Math.round((autoSync.hand + seconds) * 10) / 10;
+      const byHand = next === 0 ? "Subtitles: original timing" : `Subtitles ${offsetText(next)}`;
+      feedback.note(autoSync.on ? `By hand ${signed(next)}` : byHand);
     },
-    [chosenKey, id, file.index, feedback],
+    [chosenKey, feedback, autoSync],
   );
+  const settingsSync = useMemo(() => ({ ...autoSync, shiftBy: shiftSubtitles }), [autoSync, shiftSubtitles]);
+  const undoSync = useCallback(() => {
+    autoSync.undo();
+    dismissSynced();
+    feedback.note("Auto sync is off for this subtitle");
+  }, [autoSync, dismissSynced, feedback]);
+  const noteKey = useRef(0);
+  const lastNote = useRef(syncedNote);
+  if (lastNote.current !== syncedNote) {
+    lastNote.current = syncedNote;
+    if (syncedNote) noteKey.current += 1;
+  }
   const [style, setStyle] = useState<SubtitleStyle>(() => preferences().subtitleStyle);
   const restyle = useCallback((change: Partial<SubtitleStyle>) => {
     setStyle((before) => {
@@ -516,13 +524,16 @@ function Stage({
     const online = chosen?.source?.kind === "online" ? (chosen.exact ? ", timed for this file" : ", found online") : "";
     if (!first) feedback.note(chosen ? `Subtitles: ${chosen.label}${online}` : "Subtitles off");
     // A track already shifted on an earlier visit needs no telling.
-    setHint(loose && subtitleOffset(id, file.index, loose) === 0 ? loose : null);
-  }, [chosenKey, chosen, loose, feedback, id, file.index]);
+    setHint(loose && !autoSync.on && savedHandShift(id, file.index, loose) === null ? loose : null);
+  }, [chosenKey, chosen, loose, feedback, id, file.index, autoSync.on]);
+  useEffect(() => {
+    if (autoSync.on && hint) setHint(null);
+  }, [autoSync.on, hint]);
   useEffect(() => {
     if (!hint) return;
     const timer = setTimeout(() => setHint(null), HINT_MS);
     return () => clearTimeout(timer);
-  }, [hint, offset]);
+  }, [hint, autoSync.hand]);
 
   const [skipMode, setSkipMode] = useState<SkipMode>(() => preferences().skip);
   const segments = useSegments(shown.kind === "torrent" ? null : shown.video, started);
@@ -633,7 +644,7 @@ function Stage({
           }
           return;
         case "subtitleDelay":
-          return setOffset(offset + action.seconds);
+          return shiftSubtitles(action.seconds);
         case "audio": {
           if (media.audio.length < 2) return feedback.note("This video has one audio track");
           const now = media.audio.findIndex((option) => option.stream === heard);
@@ -668,8 +679,7 @@ function Stage({
       skipNow,
       skipMode,
       subtitles,
-      offset,
-      setOffset,
+      shiftSubtitles,
       media.audio,
       heard,
       goNext,
@@ -796,7 +806,8 @@ function Stage({
 
         <SubtitleLayer
           track={track}
-          offset={offset}
+          timing={autoSync.timing}
+          hand={autoSync.hand}
           style={style}
           lifted={showControls}
           sample={menu.at(-1) === "style"}
@@ -859,7 +870,7 @@ function Stage({
             how={how}
             play={play}
             subtitle={chosen}
-            offset={offset}
+            autoSync={autoSync}
             audio={heard}
             playId={sourceState.play}
           />
@@ -905,7 +916,7 @@ function Stage({
           </Problem>
         )}
 
-        {hint && hint === chosenKey && !stuck && menu.length === 0 && !offered && !skipShown && (
+        {hint && hint === chosenKey && !stuck && menu.length === 0 && !offered && !skipShown && !syncedNote && (
           <div
             role="group"
             aria-label="Subtitle timing"
@@ -913,21 +924,31 @@ function Stage({
           >
             <div className="flex flex-col">
               <p className="font-medium tabular-nums">
-                {offset === 0 ? "Out of sync?" : `Subtitles ${offsetText(offset)}`}
+                {autoSync.hand === 0 ? "Out of sync?" : `Subtitles ${offsetText(autoSync.hand)}`}
               </p>
               <p className="text-xs text-ink/65">Shift them with G and H, or here.</p>
             </div>
+            <Button
+              variant="quiet"
+              size="small"
+              onClick={() => {
+                autoSync.setOn(true);
+                setHint(null);
+              }}
+            >
+              Auto sync
+            </Button>
             <div className="flex items-center gap-1">
               <ControlButton
                 label="Show subtitles 0.1 s earlier (G)"
-                onClick={() => setOffset(offset - 0.1)}
+                onClick={() => shiftSubtitles(-0.1)}
                 className="size-8 *:[svg]:size-4"
               >
                 <MinusIcon />
               </ControlButton>
               <ControlButton
                 label="Show subtitles 0.1 s later (H)"
-                onClick={() => setOffset(offset + 0.1)}
+                onClick={() => shiftSubtitles(0.1)}
                 className="size-8 *:[svg]:size-4"
               >
                 <PlusIcon />
@@ -997,9 +1018,7 @@ function Stage({
                   onBack={() => setMenu((path) => path.slice(0, -1))}
                   onClose={closeMenu}
                   subtitles={subtitles}
-                  offset={offset}
-                  onShift={(seconds) => setOffset(offset + seconds)}
-                  onResetOffset={() => setOffset(0)}
+                  autoSync={settingsSync}
                   style={style}
                   onStyle={restyle}
                   audioTracks={media.audio}
@@ -1024,6 +1043,17 @@ function Stage({
             inert={overlaid}
             onPlay={goNext}
             onClose={() => setDismissed(true)}
+          />
+        )}
+        {syncedNote && !offered && !skipShown && !stuck && menu.length === 0 && (
+          <SyncedNote
+            key={noteKey.current}
+            title="Subtitles synced"
+            detail={syncedNote.detail}
+            lifted={showControls}
+            inert={overlaid}
+            onUndo={undoSync}
+            onDone={dismissSynced}
           />
         )}
         {skipShown &&

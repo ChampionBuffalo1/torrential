@@ -4,7 +4,8 @@ import { count, rate } from "../lib/format";
 import { usePlayingJob } from "./Chrome";
 import { usePlayer } from "./context";
 import type { Plan } from "./plan";
-import { offsetText } from "./Settings";
+import type { AutoSync } from "./autosync";
+import { timingText } from "./Settings";
 import type { SubtitleOption } from "./tracks";
 import { bufferedAround } from "./video";
 
@@ -19,7 +20,7 @@ interface Props {
   how: Plan;
   play: PlayInfo;
   subtitle: SubtitleOption | null;
-  offset: number;
+  autoSync: AutoSync;
   /** The audio stream being heard. */
   audio: number | null;
   /** The HLS stream's play ID, which the engine's log lines carry. None for a file the browser reads itself. */
@@ -27,7 +28,7 @@ interface Props {
 }
 
 /** Playback details for the curious, behind `I`. Reads the element twice a second. */
-export function Stats({ media, how, play, subtitle, offset, audio, playId }: Props) {
+export function Stats({ media, how, play, subtitle, autoSync, audio, playId }: Props) {
   const { element } = usePlayer();
   const job = usePlayingJob(play);
   const [, refresh] = useState(0);
@@ -59,7 +60,7 @@ export function Stats({ media, how, play, subtitle, offset, audio, playId }: Pro
     ],
     [
       "Subtitles",
-      subtitle ? `${subtitle.label} · ${subtitle.source?.kind ?? "none"} · ${offsetText(offset).toLowerCase()}` : "Off",
+      subtitle ? `${subtitle.label} · ${subtitle.source?.kind ?? "none"} · ${timingText(autoSync)}` : "Off",
     ],
   ];
   if (playId) rows.push(["Play", playId]);
