@@ -132,6 +132,9 @@ impl Speech {
     /// The next of `pieces` to hear: on disk and not heard. One that failed comes last, and only when it may work now.
     pub fn next(&self, pieces: &[u32], arrived: &Arrived, size: u64) -> Option<u32> {
         let map = self.0.lock().expect("no holder panics");
+        if gave_up(&map) {
+            return None;
+        }
         let mut retry = None;
         for (i, &piece) in pieces.iter().enumerate() {
             if !arrived.there.get(i).copied().unwrap_or(false) {
@@ -186,16 +189,7 @@ impl Speech {
 
     /// No piece could be heard, though the whole file is there: 3 failures in all with the file complete.
     pub fn unreadable(&self) -> bool {
-        let map = self.0.lock().expect("no holder panics");
-        let heard = map.values().filter(|piece| matches!(piece, Piece::Heard(_))).count();
-        let failed: u32 = map
-            .values()
-            .filter_map(|piece| match piece {
-                Piece::Failed { whole, .. } => Some(*whole),
-                Piece::Heard(_) => None,
-            })
-            .sum();
-        heard == 0 && failed >= FAILURES
+        gave_up(&self.0.lock().expect("no holder panics"))
     }
 
     /// Reads and hears one piece, and keeps the result.
@@ -223,6 +217,18 @@ impl Speech {
         }
         metrics::subtitle_sync_audio(outcome, started.elapsed().as_secs_f64());
     }
+}
+
+fn gave_up(map: &HashMap<u32, Piece>) -> bool {
+    let heard = map.values().filter(|piece| matches!(piece, Piece::Heard(_))).count();
+    let failed: u32 = map
+        .values()
+        .filter_map(|piece| match piece {
+            Piece::Failed { whole, .. } => Some(*whole),
+            Piece::Heard(_) => None,
+        })
+        .sum();
+    heard == 0 && failed >= FAILURES
 }
 
 async fn read(
@@ -340,6 +346,14 @@ mod tests {
         failed(&before, 10, 100, 0);
         assert_eq!(before.next(&pieces, &arrived(vec![true], 10_000, true), 10_000), Some(10));
         assert!(!before.unreadable());
+
+        let fresh = Speech::default();
+        failed(&fresh, 10, 0, 1);
+        failed(&fresh, 11, 0, 1);
+        failed(&fresh, 12, 0, 1);
+        assert!(fresh.unreadable());
+        let all = arrived(vec![true; 4], 10_000, true);
+        assert_eq!(fresh.next(&[10, 11, 12, 13], &all, 10_000), None);
     }
 
     #[test]
