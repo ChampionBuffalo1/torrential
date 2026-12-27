@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.10.0"
@@ -11,6 +12,12 @@ license = "MIT"
 opt-level = 3
 
 [profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.torrential-sync]
+opt-level = 3
+
+[profile.dev.package.earshot]
 opt-level = 3
 
 [profile.release]
