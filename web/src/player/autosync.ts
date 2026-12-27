@@ -51,6 +51,9 @@ export interface SyncNote {
   detail: string | null;
 }
 
+/** A note that shows, with an ID that is new for each. */
+type ShownNote = SyncNote & { id: number };
+
 /** What to say when the timing goes from `before` to `now` with the playhead at `at`, or null for nothing. */
 export function syncNote(change: {
   before: Timing;
@@ -249,11 +252,7 @@ function readMarks(id: string, file: number, key: string | null): Marks {
 
 function useMarks(id: string, file: number, key: string | null, markKey: string | null) {
   const savedMarks = useMemo(() => readMarks(id, file, key), [id, file, key]);
-  const [override, setOverride] = useState<{
-    markKey: string;
-    undone: boolean;
-    hand: HandShift | null;
-  } | null>(null);
+  const [override, setOverride] = useState<(Marks & { markKey: string }) | null>(null);
   const currentMarks = override !== null && override.markKey === markKey ? override : savedMarks;
   const { undone, hand } = currentMarks;
 
@@ -261,12 +260,8 @@ function useMarks(id: string, file: number, key: string | null, markKey: string 
     (change: Partial<Marks>) => {
       if (key === null || markKey === null) return;
       if (change.undone !== undefined) saveAutoSyncUndone(id, file, key, change.undone);
-      if ("hand" in change) saveHandShift(id, file, key, change.hand ?? null);
-      setOverride({
-        markKey,
-        undone: change.undone ?? currentMarks.undone,
-        hand: "hand" in change ? (change.hand ?? null) : currentMarks.hand,
-      });
+      if (change.hand !== undefined) saveHandShift(id, file, key, change.hand);
+      setOverride({ undone: currentMarks.undone, hand: currentMarks.hand, ...change, markKey });
     },
     [id, file, key, markKey, currentMarks],
   );
@@ -295,15 +290,9 @@ function useSyncNote({
   parts,
   hand,
   saved,
-}: NoteInput): { changedAt: number | null; note: (SyncNote & { id: number }) | null; dismiss: () => void } {
-  const [changedState, setChangedState] = useState<{
-    key: string;
-    value: { at: number };
-  } | null>(null);
-  const [noteState, setNoteState] = useState<{
-    key: string | null;
-    note: (SyncNote & { id: number }) | null;
-  } | null>(null);
+}: NoteInput): { changedAt: number | null; note: ShownNote | null; dismiss: () => void } {
+  const [changedState, setChangedState] = useState<{ key: string; at: number } | null>(null);
+  const [noteState, setNoteState] = useState<{ key: string | null; note: ShownNote | null } | null>(null);
   const noteId = useRef(0);
   const handTrace = useRef<{ hand: number; saved: HandShift | null } | null>(null);
   const tracking = useRef<{
@@ -349,7 +338,7 @@ function useSyncNote({
     const handBefore = trace !== null && trace.saved === saved ? trace.hand : hand;
     handTrace.current = { hand, saved };
     const jumped = Date.now() - lastSeek.current < 2000;
-    if (movedBySelf) setChangedState({ key: markKey!, value: { at: time } });
+    if (movedBySelf) setChangedState({ key: markKey!, at: time });
     const next = syncNote({ before, now, at: time, first: prev.first, jumped, handBefore, handNow: hand });
     if (next !== null) {
       noteId.current += 1;
@@ -358,7 +347,7 @@ function useSyncNote({
     tracking.current = { key: markKey, on, timing, first: false };
   }, [markKey, on, casting, timing, parts, element, hand, saved]);
 
-  const changedAt = changedState !== null && changedState.key === markKey ? changedState.value.at : null;
+  const changedAt = changedState !== null && changedState.key === markKey ? changedState.at : null;
   const noteKey = on ? markKey : null;
   const note = noteState !== null && noteState.key === noteKey ? noteState.note : null;
   const dismiss = useCallback(() => setNoteState(null), []);
@@ -373,7 +362,7 @@ export function useAutoSync(
   file: number,
   chosen: { key: string; source: SubtitleSource | null } | null,
   audio: number | null,
-): { sync: AutoSync; note: (SyncNote & { id: number }) | null; dismiss: () => void } {
+): { sync: AutoSync; note: ShownNote | null; dismiss: () => void } {
   const key = chosen?.key ?? null;
   const markKey = key === null ? null : JSON.stringify([id, file, key]);
 
@@ -428,10 +417,8 @@ export function useAutoSync(
         forceRender((n) => n + 1);
       }
     };
-    const seeking = () => follow();
-    element.addEventListener("timeupdate", follow, { signal: stop.signal });
-    element.addEventListener("seeking", seeking, { signal: stop.signal });
-    element.addEventListener("seeked", follow, { signal: stop.signal });
+    for (const name of ["timeupdate", "seeking", "seeked"])
+      element.addEventListener(name, follow, { signal: stop.signal });
     return () => stop.abort();
   }, [element, parts]);
 
@@ -444,10 +431,7 @@ export function useAutoSync(
     [mark],
   );
 
-  const undo = useCallback(() => {
-    if (key === null || markKey === null) return;
-    mark({ undone: true });
-  }, [key, markKey, mark]);
+  const undo = useCallback(() => mark({ undone: true }), [mark]);
 
   const shiftBy = useCallback(
     (seconds: number) => {
@@ -462,10 +446,7 @@ export function useAutoSync(
     [key, markKey, element, timing, saved, mark],
   );
 
-  const resetHand = useCallback(() => {
-    if (key === null || markKey === null) return;
-    mark({ hand: null });
-  }, [key, markKey, mark]);
+  const resetHand = useCallback(() => mark({ hand: null }), [mark]);
 
   const sync = useMemo<AutoSync>(
     () => ({
