@@ -3,7 +3,9 @@
 pub fn hear(samples: &[i16]) -> Vec<u8> {
     let mut detector = earshot::Detector::default_boxed();
     samples
-        .chunks_exact(256)
+        .as_chunks::<256>()
+        .0
+        .iter()
         .map(|frame| {
             let score = detector.predict_i16(frame);
             (score * 255.0).round().clamp(0.0, 255.0) as u8

@@ -6,7 +6,7 @@ mod timing;
 
 pub use follow::{Follower, Part};
 pub use hear::hear;
-pub use timing::{Timed, time_lines};
+use timing::{Timed, time_lines};
 
 /// Seconds of sound behind one speech score.
 pub const FRAME: f64 = 0.016;

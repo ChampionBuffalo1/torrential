@@ -57,10 +57,10 @@ fn shown_start(t: &Timed, written: f64) -> f64 {
 /// Builds the new parts from sure lines, carrying the timing forward between lines and from old parts.
 fn parts_from(lines: &[Line], timed: &[Timed], old: &[Part]) -> Vec<Part> {
     let mut current = None;
-    if let Some(first) = lines.first() {
-        if let Some(part) = old.iter().rev().find(|p| p.from <= first.start) {
-            current = Some(Timing { speed: part.speed, shift: part.shift });
-        }
+    if let Some(first) = lines.first()
+        && let Some(part) = old.iter().rev().find(|p| p.from <= first.start)
+    {
+        current = Some(Timing { speed: part.speed, shift: part.shift });
     }
     let mut out: Vec<Part> = Vec::new();
     for (line, t) in lines.iter().zip(timed) {
@@ -77,13 +77,15 @@ fn parts_from(lines: &[Line], timed: &[Timed], old: &[Part]) -> Vec<Part> {
         };
         let from = line.start * timing.speed + timing.shift;
         let to = line.end * timing.speed + timing.shift;
-        if let Some(last) = out.last_mut() {
-            if last.speed == timing.speed && last.shift == timing.shift && from <= last.to + APART {
-                if to > last.to {
-                    last.to = to;
-                }
-                continue;
+        if let Some(last) = out.last_mut()
+            && last.speed == timing.speed
+            && last.shift == timing.shift
+            && from <= last.to + APART
+        {
+            if to > last.to {
+                last.to = to;
             }
+            continue;
         }
         while let Some(last) = out.last_mut() {
             if from < last.to {
@@ -127,13 +129,15 @@ fn merge(old: &[Part], new: Vec<Part>) -> Vec<Part> {
     all.sort_by(|a, b| a.from.partial_cmp(&b.from).unwrap_or(std::cmp::Ordering::Equal));
     let mut out: Vec<Part> = Vec::with_capacity(all.len());
     for part in all {
-        if let Some(last) = out.last_mut() {
-            if last.speed == part.speed && last.shift == part.shift && part.from - last.to <= APART {
-                if part.to > last.to {
-                    last.to = part.to;
-                }
-                continue;
+        if let Some(last) = out.last_mut()
+            && last.speed == part.speed
+            && last.shift == part.shift
+            && part.from - last.to <= APART
+        {
+            if part.to > last.to {
+                last.to = part.to;
             }
+            continue;
         }
         out.push(part);
     }
@@ -176,10 +180,10 @@ impl Follower {
             fresh = Some((i, *timed));
         }
         let mut timed = time_lines(scores, first, used, WEIGHT);
-        if let Some((i, early)) = fresh {
-            if timed[i].sure < SURE {
-                timed[i] = early;
-            }
+        if let Some((i, early)) = fresh
+            && timed[i].sure < SURE
+        {
+            timed[i] = early;
         }
         let new_parts = parts_from(used, &timed, &self.parts);
         self.parts = merge(&self.parts, new_parts);
