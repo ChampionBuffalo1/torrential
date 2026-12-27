@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EngineError, subtitleSync } from "../api";
-import type { SubtitleSync, SubtitleSyncState } from "../wire";
+import { EngineError, subtitleSync, type SyncSource } from "../api";
+import type { SubtitlePart, SubtitleSync, SubtitleSyncState } from "../wire";
 import {
   autoSyncUndone,
   OWN,
@@ -36,11 +36,12 @@ export interface AutoSync {
   moved: number;
   /** Seconds added by hand that count now. */
   hand: number;
-  /** The last time the lines moved by themselves: where in the video, and how far they are moved since. */
-  changed: { at: number } | null;
+  /** Where in the video the lines last moved by themselves. */
+  changedAt: number | null;
   setOn: (on: boolean) => void;
   undo: () => void;
-  shiftBy: (seconds: number) => void;
+  /** Returns the new shift by hand, 0 when no subtitle shows. */
+  shiftBy: (seconds: number) => number;
   resetHand: () => void;
 }
 
@@ -74,13 +75,7 @@ export function syncNote(change: {
   return { detail };
 }
 
-/** A stretch of the video whose timing is confirmed, in video seconds. */
-export interface Part extends Timing {
-  from: number;
-  to: number;
-}
-
-export function timingAt(parts: Part[], at: number): Timing {
+export function timingAt(parts: SubtitlePart[], at: number): Timing {
   const first = parts[0];
   if (!first) return OWN;
   let chosen: Timing = first;
@@ -94,6 +89,18 @@ export function written(video: number, timing: Timing, hand: number): number {
   return (video - hand - timing.shift) / timing.speed;
 }
 
+/** When a line written at `line` shows, the reverse of `written`. */
+export function shownAt(line: number, timing: Timing, hand: number): number {
+  return line * timing.speed + timing.shift + hand;
+}
+
+/** Rounded to 0.1 s, as shifts by hand are kept and shown. */
+export const tenths = (seconds: number) => Math.round(seconds * 10) / 10;
+
+export function sameTiming(a: Timing, b: Timing): boolean {
+  return a.shift === b.shift && a.speed === b.speed;
+}
+
 const TOLERANCE = 1e-6;
 
 /**
@@ -105,12 +112,12 @@ export function handShift(hand: HandShift | null, now: Timing, at: number): numb
   if (!hand) return 0;
   if (Math.abs(hand.shift) <= 0.2 + TOLERANCE) return hand.shift;
   const line = written(at, now, 0);
-  const before = line * hand.on.speed + hand.on.shift;
+  const before = shownAt(line, hand.on, 0);
   if (Math.abs(before - at) <= 0.3 + TOLERANCE) return hand.shift;
   return 0;
 }
 
-function sourceQuery(source: SubtitleSource | null): { online: string } | { track: number } | null {
+function sourceQuery(source: SubtitleSource | null): SyncSource | null {
   if (!source || source.kind === "embedded") return null;
   return source.kind === "file" ? { track: source.index } : { online: source.id };
 }
@@ -119,7 +126,7 @@ const RETRY_START_MS = 15_000;
 const RETRY_MAX_MS = 120_000;
 
 /** The engine's answers about `source` while `active`, or null before the first. */
-export function useSubtitleSync(
+function useSubtitleSync(
   element: HTMLVideoElement,
   id: string,
   file: number,
@@ -133,18 +140,11 @@ export function useSubtitleSync(
   const stopped = useRef(new Set<string>());
 
   useEffect(() => {
-    if (!key || !active || stopped.current.has(key)) return;
-    const [askId, askFile, askSource, askAudio] = JSON.parse(key) as [
-      string,
-      number,
-      { online: string } | { track: number },
-      number | null,
-    ];
+    if (query === null || key === null || !active || stopped.current.has(key)) return;
     let timer: number | undefined;
     let stop: AbortController | null = null;
     let failures = 0;
     let pausedSynced = false;
-    let gone = false;
 
     const clear = () => {
       if (timer !== undefined) {
@@ -154,19 +154,19 @@ export function useSubtitleSync(
     };
     const schedule = (delay: number) => {
       clear();
-      if (gone || document.hidden || stopped.current.has(key)) return;
+      if (document.hidden || stopped.current.has(key)) return;
       timer = window.setTimeout(ask, delay);
     };
     const ask = () => {
       clear();
-      if (gone || document.hidden || stopped.current.has(key)) return;
+      if (document.hidden || stopped.current.has(key)) return;
       if (element.paused && pausedSynced) return;
       stop?.abort();
       const request = new AbortController();
       stop = request;
-      subtitleSync(askId, askFile, askSource, element.currentTime, askAudio, request.signal).then(
+      subtitleSync(id, file, query, element.currentTime, audio, request.signal).then(
         (result) => {
-          if (gone || request.signal.aborted) return;
+          if (request.signal.aborted) return;
           stop = null;
           failures = 0;
           setAnswer({ key, value: result });
@@ -181,7 +181,7 @@ export function useSubtitleSync(
           schedule(result.again * 1000);
         },
         (error) => {
-          if (gone || request.signal.aborted) return;
+          if (request.signal.aborted) return;
           stop = null;
           if (error instanceof EngineError && error.error.code === "not_found") {
             stopped.current.add(key);
@@ -194,7 +194,7 @@ export function useSubtitleSync(
       );
     };
     const seeking = () => {
-      if (gone || stopped.current.has(key)) return;
+      if (stopped.current.has(key)) return;
       stop?.abort();
       stop = null;
       clear();
@@ -203,7 +203,7 @@ export function useSubtitleSync(
       timer = window.setTimeout(ask, 1000);
     };
     const play = () => {
-      if (gone || !pausedSynced) return;
+      if (!pausedSynced) return;
       pausedSynced = false;
       ask();
     };
@@ -220,19 +220,19 @@ export function useSubtitleSync(
     document.addEventListener("visibilitychange", visibility);
     ask();
     return () => {
-      gone = true;
       clear();
       stop?.abort();
       element.removeEventListener("seeking", seeking);
       element.removeEventListener("play", play);
       document.removeEventListener("visibilitychange", visibility);
     };
+    // The key stands for the values, as the query is a new object on every render.
   }, [key, element, active]);
 
   return answer?.key === key ? answer.value : null;
 }
 
-const NONE: Part[] = [];
+const NONE: SubtitlePart[] = [];
 
 interface Marks {
   undone: boolean;
@@ -247,18 +247,7 @@ function readMarks(id: string, file: number, key: string | null): Marks {
   };
 }
 
-/** Auto sync for `chosen`, the subtitle that shows. */
-export function useAutoSync(
-  element: HTMLVideoElement,
-  id: string,
-  file: number,
-  chosen: { key: string; source: SubtitleSource | null } | null,
-  audio: number | null,
-): { sync: AutoSync; note: SyncNote | null; dismiss: () => void } {
-  const key = chosen?.key ?? null;
-  const markKey = key === null ? null : JSON.stringify([id, file, key]);
-
-  const [preference, setPreference] = useState(() => preferences().autoSync);
+function useMarks(id: string, file: number, key: string | null, markKey: string | null) {
   const savedMarks = useMemo(() => readMarks(id, file, key), [id, file, key]);
   const [override, setOverride] = useState<{
     markKey: string;
@@ -266,52 +255,73 @@ export function useAutoSync(
     hand: HandShift | null;
   } | null>(null);
   const currentMarks = override !== null && override.markKey === markKey ? override : savedMarks;
-  const { undone, hand: saved } = currentMarks;
+  const { undone, hand } = currentMarks;
 
-  const builtIn = chosen?.source?.kind === "embedded";
-  const casting = useOnAirPlay(element);
-  const on = preference && !undone && !builtIn && chosen !== null;
+  const mark = useCallback(
+    (change: Partial<Marks>) => {
+      if (key === null || markKey === null) return;
+      if (change.undone !== undefined) saveAutoSyncUndone(id, file, key, change.undone);
+      if ("hand" in change) saveHandShift(id, file, key, change.hand ?? null);
+      setOverride({
+        markKey,
+        undone: change.undone ?? currentMarks.undone,
+        hand: "hand" in change ? (change.hand ?? null) : currentMarks.hand,
+      });
+    },
+    [id, file, key, markKey, currentMarks],
+  );
 
-  const answer = useSubtitleSync(element, id, file, chosen?.source ?? null, audio, on && !casting);
-  const parts = on && !casting ? (answer?.parts ?? NONE) : NONE;
-  const known = parts.length > 0;
-  const state = answer?.state ?? null;
+  return { undone, hand, mark };
+}
 
-  const timingRef = useRef<Timing>(OWN);
-  const computed = timingAt(parts, element.currentTime);
-  let timing = timingRef.current;
-  if (timing.shift !== computed.shift || timing.speed !== computed.speed) {
-    timing = computed === OWN ? OWN : { shift: computed.shift, speed: computed.speed };
-    timingRef.current = timing;
-  }
+interface NoteInput {
+  element: HTMLVideoElement;
+  markKey: string | null;
+  on: boolean;
+  casting: boolean;
+  timing: Timing;
+  parts: SubtitlePart[];
+  hand: number;
+  saved: HandShift | null;
+}
 
-  const at = element.currentTime;
-  const moved = at - written(at, timing, 0);
-  const hand = handShift(saved, timing, at);
-
+/** Where the lines last moved by themselves, and the note about it. */
+function useSyncNote({
+  element,
+  markKey,
+  on,
+  casting,
+  timing,
+  parts,
+  hand,
+  saved,
+}: NoteInput): { changedAt: number | null; note: (SyncNote & { id: number }) | null; dismiss: () => void } {
   const [changedState, setChangedState] = useState<{
     key: string;
     value: { at: number };
   } | null>(null);
-  const [noteState, setNoteState] = useState<{ key: string | null; note: SyncNote | null } | null>(null);
-  const changed = changedState && changedState.key === markKey ? changedState.value : null;
-  const noteKey = on ? markKey : null;
-  const note = noteState && noteState.key === noteKey ? noteState.note : null;
-
-  const [, forceRender] = useState(0);
-  const lastSeek = useRef(-Infinity);
-  const savedRef = useRef(saved);
-  savedRef.current = saved;
-  const handRef = useRef(hand);
-  handRef.current = hand;
+  const [noteState, setNoteState] = useState<{
+    key: string | null;
+    note: (SyncNote & { id: number }) | null;
+  } | null>(null);
+  const noteId = useRef(0);
   const handTrace = useRef<{ hand: number; saved: HandShift | null } | null>(null);
-
   const tracking = useRef<{
     key: string | null;
     on: boolean;
     timing: Timing;
     first: boolean;
   } | null>(null);
+  const lastSeek = useRef(-Infinity);
+
+  useEffect(() => {
+    const stop = new AbortController();
+    const seeking = () => {
+      lastSeek.current = Date.now();
+    };
+    element.addEventListener("seeking", seeking, { signal: stop.signal });
+    return () => stop.abort();
+  }, [element]);
 
   useEffect(() => {
     const prev = tracking.current;
@@ -321,7 +331,6 @@ export function useAutoSync(
       setNoteState(null);
       if (prev === null || prev.key !== markKey) {
         setChangedState(null);
-        setOverride(null);
       }
       return;
     }
@@ -339,12 +348,75 @@ export function useAutoSync(
     const trace = handTrace.current;
     const handBefore = trace !== null && trace.saved === saved ? trace.hand : hand;
     handTrace.current = { hand, saved };
-    const jumped = !prev.first && Date.now() - lastSeek.current < 2000;
+    const jumped = Date.now() - lastSeek.current < 2000;
     if (movedBySelf) setChangedState({ key: markKey!, value: { at: time } });
     const next = syncNote({ before, now, at: time, first: prev.first, jumped, handBefore, handNow: hand });
-    if (next !== null) setNoteState({ key: markKey, note: next });
+    if (next !== null) {
+      noteId.current += 1;
+      setNoteState({ key: markKey, note: { ...next, id: noteId.current } });
+    }
     tracking.current = { key: markKey, on, timing, first: false };
   }, [markKey, on, casting, timing, parts, element, hand, saved]);
+
+  const changedAt = changedState !== null && changedState.key === markKey ? changedState.value.at : null;
+  const noteKey = on ? markKey : null;
+  const note = noteState !== null && noteState.key === noteKey ? noteState.note : null;
+  const dismiss = useCallback(() => setNoteState(null), []);
+
+  return { changedAt, note, dismiss };
+}
+
+/** Auto sync for `chosen`, the subtitle that shows. */
+export function useAutoSync(
+  element: HTMLVideoElement,
+  id: string,
+  file: number,
+  chosen: { key: string; source: SubtitleSource | null } | null,
+  audio: number | null,
+): { sync: AutoSync; note: (SyncNote & { id: number }) | null; dismiss: () => void } {
+  const key = chosen?.key ?? null;
+  const markKey = key === null ? null : JSON.stringify([id, file, key]);
+
+  const [preference, setPreference] = useState(() => preferences().autoSync);
+  const { undone, hand: saved, mark } = useMarks(id, file, key, markKey);
+
+  const builtIn = chosen?.source?.kind === "embedded";
+  const casting = useOnAirPlay(element);
+  const on = preference && !undone && !builtIn && chosen !== null;
+
+  const answer = useSubtitleSync(element, id, file, chosen?.source ?? null, audio, on && !casting);
+  const parts = on && !casting ? (answer?.parts ?? NONE) : NONE;
+  const known = parts.length > 0;
+  const state = answer?.state ?? null;
+
+  const timingRef = useRef<Timing>(OWN);
+  const computed = timingAt(parts, element.currentTime);
+  let timing = timingRef.current;
+  if (!sameTiming(timing, computed)) {
+    timing = computed === OWN ? OWN : { shift: computed.shift, speed: computed.speed };
+    timingRef.current = timing;
+  }
+
+  const at = element.currentTime;
+  const moved = at - written(at, timing, 0);
+  const hand = handShift(saved, timing, at);
+
+  const [, forceRender] = useState(0);
+  const savedRef = useRef(saved);
+  savedRef.current = saved;
+  const handRef = useRef(hand);
+  handRef.current = hand;
+
+  const { changedAt, note, dismiss } = useSyncNote({
+    element,
+    markKey,
+    on,
+    casting,
+    timing,
+    parts,
+    hand,
+    saved,
+  });
 
   useEffect(() => {
     const stop = new AbortController();
@@ -352,18 +424,11 @@ export function useAutoSync(
       const time = element.currentTime;
       const next = parts.length === 0 ? OWN : timingAt(parts, time);
       const current = timingRef.current;
-      if (
-        next.shift !== current.shift ||
-        next.speed !== current.speed ||
-        handShift(savedRef.current, next, time) !== handRef.current
-      ) {
+      if (!sameTiming(next, current) || handShift(savedRef.current, next, time) !== handRef.current) {
         forceRender((n) => n + 1);
       }
     };
-    const seeking = () => {
-      lastSeek.current = Date.now();
-      follow();
-    };
+    const seeking = () => follow();
     element.addEventListener("timeupdate", follow, { signal: stop.signal });
     element.addEventListener("seeking", seeking, { signal: stop.signal });
     element.addEventListener("seeked", follow, { signal: stop.signal });
@@ -374,40 +439,33 @@ export function useAutoSync(
     (value: boolean) => {
       savePreferences({ autoSync: value });
       setPreference(value);
-      if (value && key !== null && markKey !== null) {
-        saveAutoSyncUndone(id, file, key, false);
-        setOverride({ markKey, undone: false, hand: currentMarks.hand });
-      }
+      if (value) mark({ undone: false });
     },
-    [id, file, key, markKey, currentMarks],
+    [mark],
   );
 
   const undo = useCallback(() => {
     if (key === null || markKey === null) return;
-    saveAutoSyncUndone(id, file, key, true);
-    setOverride({ markKey, undone: true, hand: currentMarks.hand });
-  }, [id, file, key, markKey, currentMarks]);
+    mark({ undone: true });
+  }, [key, markKey, mark]);
 
   const shiftBy = useCallback(
     (seconds: number) => {
-      if (key === null || markKey === null) return;
+      if (key === null || markKey === null) return 0;
       const time = element.currentTime;
-      const base = handShift(currentMarks.hand, timing, time);
-      const shift = Math.round((base + seconds) * 10) / 10;
+      const base = handShift(saved, timing, time);
+      const shift = tenths(base + seconds);
       const next = shift === 0 ? null : { shift, on: timing };
-      saveHandShift(id, file, key, next);
-      setOverride({ markKey, undone: currentMarks.undone, hand: next });
+      mark({ hand: next });
+      return shift;
     },
-    [id, file, key, markKey, element, timing, currentMarks],
+    [key, markKey, element, timing, saved, mark],
   );
 
   const resetHand = useCallback(() => {
     if (key === null || markKey === null) return;
-    saveHandShift(id, file, key, null);
-    setOverride({ markKey, undone: currentMarks.undone, hand: null });
-  }, [id, file, key, markKey, currentMarks]);
-
-  const dismiss = useCallback(() => setNoteState(null), []);
+    mark({ hand: null });
+  }, [key, markKey, mark]);
 
   const sync = useMemo<AutoSync>(
     () => ({
@@ -420,13 +478,13 @@ export function useAutoSync(
       timing,
       moved,
       hand,
-      changed,
+      changedAt,
       setOn,
       undo,
       shiftBy,
       resetHand,
     }),
-    [on, undone, builtIn, casting, state, known, timing, moved, hand, changed, setOn, undo, shiftBy, resetHand],
+    [on, undone, builtIn, casting, state, known, timing, moved, hand, changedAt, setOn, undo, shiftBy, resetHand],
   );
 
   return { sync, note, dismiss };

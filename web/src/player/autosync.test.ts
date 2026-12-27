@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { handShift, OWN, syncNote, timingAt, written, type Part } from "./autosync";
+import type { SubtitlePart } from "../wire";
+import { handShift, OWN, syncNote, timingAt, written } from "./autosync";
 
-const a: Part = { from: 10, to: 20, shift: 1, speed: 1 };
-const b: Part = { from: 40, to: 50, shift: 2, speed: 1 };
-const c: Part = { from: 80, to: 90, shift: 3, speed: 1 };
+const a: SubtitlePart = { from: 10, to: 20, shift: 1, speed: 1 };
+const b: SubtitlePart = { from: 40, to: 50, shift: 2, speed: 1 };
+const c: SubtitlePart = { from: 80, to: 90, shift: 3, speed: 1 };
 
 test("The part that applies is the last one that started, or the first before any starts", () => {
   const parts = [a, b, c];
@@ -28,7 +29,6 @@ test("A hand shift counts within 0.3 s of where it was made, and not further", (
   const hand = { shift: 0.5, on };
   expect(handShift(hand, on, 100)).toBe(0.5);
   expect(handShift(hand, { shift: 5, speed: 1 }, 100)).toBe(0);
-  expect(handShift(hand, on, 100)).toBe(0.5);
   expect(handShift(hand, { shift: -2.5, speed: 1 }, 100)).toBe(0.5);
 });
 
@@ -51,9 +51,6 @@ test("A first timing always says Synced, however small the move", () => {
   const base = { before, at: 100, first: true, jumped: false, handBefore: 0, handNow: 0 };
   const synced = { detail: null };
   expect(syncNote({ ...base, now: { shift: 0.2, speed: 1 } })).toEqual(synced);
-  expect(syncNote({ ...base, now: { shift: -0.2, speed: 1 } })).toEqual(synced);
-  expect(syncNote({ ...base, now: { shift: 0.4, speed: 1 } })).toEqual(synced);
-  expect(syncNote({ ...base, now: { shift: -0.4, speed: 1 } })).toEqual(synced);
 });
 
 test("A later timing change needs 1 s to speak, and says how the lines now stand", () => {

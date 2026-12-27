@@ -5,7 +5,7 @@ import { clock } from "../lib/format";
 import { languageCode, languageName, preferredLanguages } from "../lib/language";
 import { preferences, type SkipMode, type SubtitleBacking, type SubtitleStyle } from "../lib/storage";
 import { SPEEDS } from "./actions";
-import type { AutoSync } from "./autosync";
+import { tenths, type AutoSync } from "./autosync";
 import { Menu, MenuButton, MenuChoice, MenuLink, MenuNote, MenuRow, MenuSection, MenuToggle } from "./Menu";
 import type { SubtitleOption, Subtitles } from "./tracks";
 
@@ -42,22 +42,22 @@ function audioDetail(track: AudioTrack): string {
 
 /** `0.3 s later`, `2.5 s earlier`, or `Original timing`. Rounded to one decimal first. */
 export function offsetText(seconds: number): string {
-  const rounded = Math.round(seconds * 10) / 10;
+  const rounded = tenths(seconds);
   if (rounded === 0) return "Original timing";
   return `${Math.abs(rounded).toFixed(1)} s ${rounded > 0 ? "later" : "earlier"}`;
 }
 
 /** `+0.3 s`, `−2.2 s`, or `0.0 s`. Rounded to one decimal. */
 export function signed(seconds: number): string {
-  const rounded = Math.round(seconds * 10) / 10;
+  const rounded = tenths(seconds);
   const sign = rounded > 0 ? "+" : rounded < 0 ? "\u2212" : "";
   return `${sign}${Math.abs(rounded).toFixed(1)} s`;
 }
 
 /** How the subtitles' timing differs from the file's, for the timing row. */
 export function timingText(sync: AutoSync): string {
-  const moved = Math.round(sync.moved * 10) / 10;
-  const hand = Math.round(sync.hand * 10) / 10;
+  const moved = tenths(sync.moved);
+  const hand = tenths(sync.hand);
   if (moved === 0 && hand === 0) return "Original timing";
   if (moved === 0 && !sync.on) return offsetText(sync.hand);
   const parts: string[] = [];
@@ -67,7 +67,7 @@ export function timingText(sync: AutoSync): string {
 }
 
 /** What Auto sync is doing, for the switch's detail. */
-export function autoSyncText(sync: AutoSync): string {
+function autoSyncText(sync: AutoSync): string {
   let detail: string;
   if (sync.builtIn) detail = "Not for subtitles inside the video file";
   else if (sync.undone) detail = "Turned off for this subtitle";
@@ -80,8 +80,8 @@ export function autoSyncText(sync: AutoSync): string {
   else if (sync.state === "unsure") detail = sync.known ? "Checking this part" : "Waiting for more speech";
   else if (sync.state === "nomatch") detail = "This subtitle may not match. Try another";
   else detail = "Can't listen to this video";
-  if (sync.on && !sync.casting && sync.changed !== null) {
-    detail += ` · last moved at ${clock(sync.changed.at)}`;
+  if (sync.on && !sync.casting && sync.changedAt !== null) {
+    detail += ` · last moved at ${clock(sync.changedAt)}`;
   }
   return detail;
 }

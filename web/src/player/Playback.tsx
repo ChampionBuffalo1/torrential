@@ -483,11 +483,14 @@ function Stage({
 
   const shiftSubtitles = useCallback(
     (seconds: number) => {
-      if (!chosenKey) return feedback.note("Subtitles are off");
-      autoSync.shiftBy(seconds);
-      const next = Math.round((autoSync.hand + seconds) * 10) / 10;
+      if (!chosenKey) {
+        feedback.note("Subtitles are off");
+        return 0;
+      }
+      const next = autoSync.shiftBy(seconds);
       const byHand = next === 0 ? "Subtitles: original timing" : `Subtitles ${offsetText(next)}`;
       feedback.note(autoSync.on ? `By hand ${signed(next)}` : byHand);
+      return next;
     },
     [chosenKey, feedback, autoSync],
   );
@@ -497,12 +500,6 @@ function Stage({
     dismissSynced();
     feedback.note("Auto sync is off for this subtitle");
   }, [autoSync, dismissSynced, feedback]);
-  const noteKey = useRef(0);
-  const lastNote = useRef(syncedNote);
-  if (lastNote.current !== syncedNote) {
-    lastNote.current = syncedNote;
-    if (syncedNote) noteKey.current += 1;
-  }
   const [style, setStyle] = useState<SubtitleStyle>(() => preferences().subtitleStyle);
   const restyle = useCallback((change: Partial<SubtitleStyle>) => {
     setStyle((before) => {
@@ -1047,8 +1044,7 @@ function Stage({
         )}
         {syncedNote && !offered && !skipShown && !stuck && menu.length === 0 && (
           <SyncedNote
-            key={noteKey.current}
-            title="Subtitles synced"
+            key={syncedNote.id}
             detail={syncedNote.detail}
             lifted={showControls}
             inert={overlaid}

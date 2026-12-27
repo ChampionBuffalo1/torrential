@@ -1,6 +1,6 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import type { SubtitleStyle } from "../lib/storage";
-import { type Timing, written } from "./autosync";
+import { type Timing, sameTiming, shownAt, written } from "./autosync";
 import { usePlayer } from "./context";
 import type { CueTrack } from "./cues";
 import { useFrame } from "./frame";
@@ -78,8 +78,8 @@ function useNativeLines(element: HTMLVideoElement, track: CueTrack | null, timin
       }
       for (const [key, cue] of wanted) {
         if (shown.has(key)) continue;
-        const start = cue.start * timing.speed + timing.shift + hand;
-        const end = cue.end * timing.speed + timing.shift + hand;
+        const start = shownAt(cue.start, timing, hand);
+        const end = shownAt(cue.end, timing, hand);
         const line = new VTTCue(start, end, cueText(cue));
         if (cue.place === "top") line.line = 0;
         if (cue.place === "middle") {
@@ -113,10 +113,6 @@ function useNativeLines(element: HTMLVideoElement, track: CueTrack | null, timin
       end();
     };
   }, [element, track, timing, hand]);
-}
-
-function sameTiming(a: Timing, b: Timing): boolean {
-  return a.shift === b.shift && a.speed === b.speed;
 }
 
 /** `timing` and `hand` as the lines on screen use them: a new timing waits for a gap between lines, 3 s at most. */

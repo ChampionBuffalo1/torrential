@@ -510,18 +510,23 @@ export function SkipButton({ label, lifted, inert, onSkip }: SkipButtonProps) {
 
 interface NoteProps {
   lifted: boolean;
-  inert?: boolean;
+  inert: boolean;
   icon: ReactNode;
   title: string;
   detail?: string | null;
   undoRef?: Ref<HTMLButtonElement>;
   /** Shown in the button and announced as its key. */
   undoKey?: string;
-  onUndo: (() => void) | null;
+  onUndo: () => void;
+  onDone: () => void;
 }
 
 /** The card behind the skip and sync notes. */
-function Note({ lifted, inert, icon, title, detail, undoRef, undoKey, onUndo }: NoteProps) {
+function Note({ lifted, inert, icon, title, detail, undoRef, undoKey, onUndo, onDone }: NoteProps) {
+  useEffect(() => {
+    const timer = setTimeout(onDone, UNDO_MS);
+    return () => clearTimeout(timer);
+  }, [onDone]);
   return (
     <div
       role="status"
@@ -535,18 +540,16 @@ function Note({ lifted, inert, icon, title, detail, undoRef, undoKey, onUndo }: 
           <span className="text-sm font-medium text-ink">{title}</span>
           {detail && <span className="text-xs text-pencil">{detail}</span>}
         </div>
-        {onUndo && (
-          <button
-            ref={undoRef}
-            type="button"
-            aria-keyshortcuts={undoKey}
-            onClick={onUndo}
-            className="inline-flex h-8 items-center gap-2 rounded-lg pr-2 pl-3 text-sm font-medium text-ink inset-ring inset-ring-white/10 hover:bg-white/10 pointer-coarse:h-11"
-          >
-            Undo
-            {undoKey && <KeyChip>{undoKey}</KeyChip>}
-          </button>
-        )}
+        <button
+          ref={undoRef}
+          type="button"
+          aria-keyshortcuts={undoKey}
+          onClick={onUndo}
+          className="inline-flex h-8 items-center gap-2 rounded-lg pr-2 pl-3 text-sm font-medium text-ink inset-ring inset-ring-white/10 hover:bg-white/10 pointer-coarse:h-11"
+        >
+          Undo
+          {undoKey && <KeyChip>{undoKey}</KeyChip>}
+        </button>
       </div>
       <div className="h-0.75 bg-white/15">
         <div
@@ -572,10 +575,6 @@ interface SkippedNoteProps {
 /** Says what was skipped by itself, with the way back, for a few seconds. On a TV it holds focus while it shows. */
 export function SkippedNote({ what, lifted, inert, enter, onUndo, onDone }: SkippedNoteProps) {
   const undo = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const timer = setTimeout(onDone, UNDO_MS);
-    return () => clearTimeout(timer);
-  }, [onDone]);
   useEffect(() => {
     if (!enter) return;
     const pressed = (event: KeyboardEvent) => {
@@ -605,37 +604,31 @@ export function SkippedNote({ what, lifted, inert, enter, onUndo, onDone }: Skip
       undoRef={undo}
       undoKey="Enter"
       onUndo={onUndo}
+      onDone={onDone}
     />
   );
 }
 
 interface SyncedNoteProps {
-  title: string;
   detail: string | null;
   /** The controls are showing, so it sits above them. */
   lifted: boolean;
   inert: boolean;
-  /** Null hides the button. */
-  onUndo: (() => void) | null;
+  onUndo: () => void;
   onDone: () => void;
 }
 
 /** Says a subtitle was synced, with a way back, for a few seconds, without taking the focus. */
-export function SyncedNote({ title, detail, lifted, inert, onUndo, onDone }: SyncedNoteProps) {
-  const done = useRef(onDone);
-  done.current = onDone;
-  useEffect(() => {
-    const timer = setTimeout(() => done.current(), UNDO_MS);
-    return () => clearTimeout(timer);
-  }, []);
+export function SyncedNote({ detail, lifted, inert, onUndo, onDone }: SyncedNoteProps) {
   return (
     <Note
       lifted={lifted}
       inert={inert}
       icon={<CheckIcon className="size-4 shrink-0 fill-action" />}
-      title={title}
+      title="Subtitles synced"
       detail={detail}
       onUndo={onUndo}
+      onDone={onDone}
     />
   );
 }
