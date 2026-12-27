@@ -1948,6 +1948,8 @@ sources:
         assert_eq!(enabled.upload_limit_watching, NonZeroU32::new(250_000));
         let low = parse("seeding:\n  enabled: true\n  upload_limit: 50KB/s\n", &env()).unwrap().seeding.unwrap();
         assert_eq!(low.upload_limit_watching, NonZeroU32::new(50_000));
+        let wide = parse("seeding:\n  enabled: true\n  upload_limit: 2MB/s\n", &env()).unwrap().seeding.unwrap();
+        assert_eq!(wide.upload_limit_watching, NonZeroU32::new(1_000_000));
         let unmetered = parse("seeding:\n  enabled: true\n  upload_limit: none\n", &env()).unwrap().seeding.unwrap();
         assert_eq!(unmetered.upload_limit_watching, NonZeroU32::new(250_000));
         let watching_off =

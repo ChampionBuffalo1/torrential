@@ -405,12 +405,12 @@ fn serve(env: &Env, paths: &Paths, service: bool, http_port: Option<u16>, server
             };
             let watching = match seeding.upload_limit_watching {
                 Some(rate) => format!(
-                    "at most {} while someone watches",
+                    "seeds at most {} while someone watches",
                     torrential_core::units::format_rate(u64::from(rate.get()))
                 ),
-                None => "no slowdown while someone watches".to_string(),
+                None => "seeds not slowed while someone watches".to_string(),
             };
-            log(&format!("seeding is on, uploading {total}, and {watching}"));
+            log(&format!("seeding is on, uploading {total}; {watching}"));
             if seeding.upload_is_low() {
                 log("seeding.upload_limit is low, so downloads may be slower while uploading");
             }
