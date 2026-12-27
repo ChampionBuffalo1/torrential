@@ -21,14 +21,14 @@ const SHIFTS: usize = 1201;
 const SHIFT_CENTER: usize = SHIFTS / 2;
 /// Seconds between neighbouring shifts.
 const SHIFT_STEP: f64 = 0.1;
-const STATES: usize = 3 * SHIFTS;
+const STATES: usize = SPEEDS.len() * SHIFTS;
 /// Probability of each speed before seeing any sound.
-const PRIOR: [f64; 3] = [0.8, 0.1, 0.1];
+const PRIOR: [f64; SPEEDS.len()] = [0.8, 0.1, 0.1];
 const BLOCK: usize = 9375;
 const MARGIN: usize = 4687;
 
 /// Probability of staying at the same shift from one line to the next.
-const STAY: f64 = 0.98;
+const STAY: f64 = 1.0 - 2.0 * SLIDE;
 /// Probability of sliding to a neighbouring shift.
 const SLIDE: f64 = 0.01;
 /// Probability of jumping to a random speed and shift.
@@ -149,7 +149,7 @@ fn likelihoods(scores: &[Option<u8>], first: usize, lines: &[Line], weight: f64)
     let shift_frames: Vec<i64> = (0..SHIFTS).map(|s| frame((s as f64 - SHIFT_CENTER as f64) * SHIFT_STEP)).collect();
     let mut likes = vec![0.0f32; lines.len() * STATES];
     for i in 0..lines.len() {
-        for k in 0..3 {
+        for k in 0..SPEEDS.len() {
             for s in 0..SHIFTS {
                 let e = evidence((&sp, &qu), first, lines, weight, i, k, shift_frames[s]);
                 likes[i * STATES + k * SHIFTS + s] = e.exp() as f32;
@@ -204,7 +204,7 @@ fn forward(likes: &[f32], n: usize) -> (Vec<f32>, Vec<f32>) {
                 next[base + s] = (p * likes[i * STATES + base + s] as f64) as f32;
             }
         }
-        let next_lost = prev_lost * STAY + all_sum * LOSE;
+        let next_lost = prev_lost * (1.0 - FIND) + all_sum * LOSE;
         let sum = scale_by_row(&mut next, next_lost);
         fwd[i * STATES..(i + 1) * STATES].copy_from_slice(&next);
         fwd_lost[i] = (next_lost / sum) as f32;
@@ -224,7 +224,7 @@ fn backward_step(x: &[f32], x_lost: f64, out: &mut [f32]) -> f64 {
         }
         sum_all += mean * prior * FIND;
     }
-    x_lost * STAY + sum_all
+    x_lost * (1.0 - FIND) + sum_all
 }
 
 fn result_at(fw: &[f32], fw_lost: f32, bw: &[f32], bw_lost: f32) -> Timed {

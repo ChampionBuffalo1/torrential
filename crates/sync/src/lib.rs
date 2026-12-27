@@ -14,7 +14,7 @@ pub const FRAME: f64 = 0.016;
 pub const PIECE: f64 = 30.0;
 pub const FRAMES_PER_PIECE: usize = 1875;
 /// How fast a subtitle may run against the video.
-pub const SPEEDS: [f64; 3] = [1.0, 25.0 / 23.976, 23.976 / 25.0];
+pub(crate) const SPEEDS: [f64; 3] = [1.0, 25.0 / 23.976, 23.976 / 25.0];
 
 /// When a subtitle line is spoken, in seconds as written in the subtitle.
 #[derive(Clone, Copy, Debug, PartialEq)]
