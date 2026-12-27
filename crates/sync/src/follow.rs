@@ -403,10 +403,7 @@ mod tests {
     #[test]
     fn carries_on_from_the_old_part_in_video_time() {
         let lines = [Line { start: 970.0, end: 972.0 }, Line { start: 980.0, end: 982.0 }];
-        let timed = [
-            Timed { sure: 1.0, speed: 1, shift: 1.05 },
-            Timed { sure: 1.0, speed: 1, shift: 1.05 },
-        ];
+        let timed = [Timed { sure: 1.0, speed: 1, shift: 1.05 }, Timed { sure: 1.0, speed: 1, shift: 1.05 }];
         let old = [
             Part { from: 900.0, to: 960.0, shift: 1.0, speed: SPEEDS[1] },
             Part { from: 1000.0, to: 1012.0, shift: 1.1, speed: SPEEDS[1] },
