@@ -39,6 +39,7 @@ Every key `config.yaml` takes. All are optional. The [README](README.md#settings
 | `seeding.ratio` | `2` | Stops seeding once uploaded bytes reach this many times the downloaded bytes over the download's life, never counting less than the files you selected. With `seeding.time`, stops at the first. With neither, seeds until paused or removed. Default: none. |
 | `seeding.time` | `90m` | Stops seeding after this long. Counts only while really seeding, also with no peers, and not while paused, waiting or with the engine off. A bare number is seconds, so write `90m`. Default: none. |
 | `seeding.upload_limit` | `500KB/s` | One total for all uploads, while downloading and seeding. `KB/s` is bytes and `Mbps` is bits, so `500kb/s` is kilobits, or `62.5 KB/s`. At least `50KB/s`, or `none`. Default: `500KB/s`. |
+| `seeding.upload_limit_watching` | `250KB/s` | One total for all seeds while someone is watching, split equally between them. `seeding.upload_limit` still caps the total. At least `50KB/s`, or `none` for no slowdown. Leave room for streams to people outside the home. Default: `64KiB/s`. |
 | `server` | `true` | `true` makes the engine listen on the network even before any account exists. `install.sh --server` sets this. Default: `false`. |
 | `cast.enabled` | `false` | Turns off TV discovery and every TV-casting flow, including `torrential tv`. Local playback and ffmpeg still work. It does not change `preferences.screen` or the TV-browser layout. Default: `true`. |
 | `public_address` | `https://tv.example.com` | The `http://` or `https://` address, with no path, that people use to reach the server, such as a domain behind Caddy or a tailnet name with a port. Takes a list, such as `[https://tv.example.com, https://watch.example.org]`, for more than one; links name the first. |
@@ -65,11 +66,12 @@ seeding:
   ratio: 2
   time: 90m
   upload_limit: 500KB/s
+  upload_limit_watching: 250KB/s
 ```
 
 With `seeding.enabled` off, torrential never uploads a piece, and a download stops as soon as it finishes. With it on, it uploads while downloading too, and keeps seeding after a download finishes.
 
-At most 5 downloads seed at once; the others wait. While someone is watching, seeds together drop to 64 KiB/s.
+At most 5 downloads seed at once; the others wait. While someone is watching, seeds together get `seeding.upload_limit_watching`, `64KiB/s` by default, split equally between them. Leave room for streams to people outside the home, because they share your uplink with the seeds.
 
 Keep `seeding.upload_limit` under about 70% of your uplink; on a 3 Mbps uplink that is `2Mbps`. Under `150KB/s`, downloads may slow. A low limit makes a ratio slow to reach: uploading 16 GB at 500 KB/s takes about 9 hours, so set `seeding.time` as well.
 

@@ -22,7 +22,7 @@ async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
 const FAST: u64 = 100 * GIB;
 
 fn limits(ratio: Option<f64>, time: Option<Duration>) -> Seeding {
-    Seeding { ratio, time, upload_limit: NonZeroU32::new(500_000) }
+    Seeding { ratio, time, upload_limit: NonZeroU32::new(500_000), upload_limit_watching: None }
 }
 
 fn outside(seeding: Option<Seeding>) -> Outside {
@@ -361,9 +361,9 @@ async fn the_sixth_finish_displaces_the_oldest_and_resuming_does_not_make_six() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn streaming_holds_two_seeds_to_32k_each_and_releases_them() {
+async fn streaming_holds_two_seeds_to_half_the_watching_limit_each_and_releases_them() {
     let _guard = serial().await;
-    let h = with_seeding(limits(None, None));
+    let h = with_seeding(Seeding { upload_limit_watching: NonZeroU32::new(100_000), ..limits(None, None) });
     let s1 = torrent(175, "s1", &[("s1.mkv", GIB)]);
     let s2 = torrent(176, "s2", &[("s2.mkv", GIB)]);
     let id1 = seeded_job(&h, &s1).await;
@@ -376,8 +376,8 @@ async fn streaming_holds_two_seeds_to_32k_each_and_releases_them() {
     let path = format!("/{}/0/film.mkv", id_film.to_hex());
     let mut player = Player::connect(&h).await;
     let reading = tokio::spawn(async move { player.get(&path, "bytes=1000000-1000000099").await });
-    let per_seed = NonZeroU32::new(32 * 1024);
-    eventually("seeds held to 32 KiB/s each", || {
+    let per_seed = NonZeroU32::new(50_000);
+    eventually("seeds held to half the watching limit each", || {
         h.swarm.upload_limit(id1) == per_seed && h.swarm.upload_limit(id2) == per_seed
     })
     .await;

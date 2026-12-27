@@ -92,9 +92,12 @@ pub struct Seeding {
     pub time: Option<Duration>,
     /// Bytes per second for all torrents together. `None` is no limit.
     pub upload_limit: Option<NonZeroU32>,
+    /// Bytes per second for all seeds together while anyone watches. `None` is no limit.
+    pub upload_limit_watching: Option<NonZeroU32>,
 }
 
 const DEFAULT_UPLOAD_LIMIT: u32 = 500_000;
+const DEFAULT_WATCHING_LIMIT: u32 = 64 * 1024;
 const LEAST_UPLOAD_LIMIT: u32 = 50_000;
 const LOW_UPLOAD_LIMIT: u32 = 150_000;
 
@@ -385,12 +388,30 @@ struct SeedingFile {
     ratio: Option<Spanned<f64>>,
     time: Option<Spanned<String>>,
     upload_limit: Option<Spanned<String>>,
+    upload_limit_watching: Option<Spanned<String>>,
 }
 
 impl SeedingFile {
+    fn speed(key: &str, spanned: Spanned<String>) -> Result<Option<NonZeroU32>, Problem> {
+        let Spanned { value, referenced, .. } = spanned;
+        if value.trim() == "none" {
+            return Ok(None);
+        }
+        let line = Some(referenced.line());
+        let not_a_speed = || (line, format!("{key} {value} is not a speed; use a form like 500KB/s or 4Mbps, or none"));
+        let rate = units::parse_rate(&value).ok_or_else(not_a_speed)?;
+        if rate < u64::from(LEAST_UPLOAD_LIMIT) {
+            return Err((line, format!("{key} {value} is too low; use 50KB/s or more")));
+        }
+        u32::try_from(rate).ok().and_then(NonZeroU32::new).map(Some).ok_or_else(not_a_speed)
+    }
+
     fn read(self) -> Result<(Option<Seeding>, bool), Problem> {
-        let present =
-            self.enabled.is_some() || self.ratio.is_some() || self.time.is_some() || self.upload_limit.is_some();
+        let present = self.enabled.is_some()
+            || self.ratio.is_some()
+            || self.time.is_some()
+            || self.upload_limit.is_some()
+            || self.upload_limit_watching.is_some();
         let ratio = self
             .ratio
             .map(|Spanned { value, referenced, .. }| {
@@ -407,40 +428,20 @@ impl SeedingFile {
                     .ok_or_else(|| (Some(referenced.line()), format!("seeding.time {value} is not a time such as 90m")))
             })
             .transpose()?;
-        let upload_limit = self
-            .upload_limit
-            .map(|Spanned { value, referenced, .. }| {
-                if value.trim() == "none" {
-                    return Ok(None);
-                }
-                let line = Some(referenced.line());
-                let not_a_speed = || {
-                    (
-                        line,
-                        format!(
-                            "seeding.upload_limit {value} is not a speed; use a form like 500KB/s or 4Mbps, or none"
-                        ),
-                    )
-                };
-                let rate = units::parse_rate(&value).ok_or_else(not_a_speed)?;
-                if rate < u64::from(LEAST_UPLOAD_LIMIT) {
-                    return Err((
-                        line,
-                        format!("seeding.upload_limit {value} is too low to keep downloads fast; use 50KB/s or more"),
-                    ));
-                }
-                let limit = u32::try_from(rate).ok().and_then(NonZeroU32::new).ok_or_else(not_a_speed)?;
-                Ok(Some(limit))
-            })
-            .transpose()?;
+        let upload_limit = self.upload_limit.map(|limit| Self::speed("seeding.upload_limit", limit)).transpose()?;
+        let watching_limit =
+            self.upload_limit_watching.map(|limit| Self::speed("seeding.upload_limit_watching", limit)).transpose()?;
         let enabled = self.enabled.unwrap_or(false);
-        let seeding = enabled.then(|| Seeding {
-            ratio,
-            time,
-            upload_limit: match upload_limit {
+        let seeding = enabled.then(|| {
+            let upload_limit = match upload_limit {
                 Some(limit) => limit,
                 None => NonZeroU32::new(DEFAULT_UPLOAD_LIMIT),
-            },
+            };
+            let upload_limit_watching = match watching_limit {
+                Some(limit) => limit,
+                None => NonZeroU32::new(DEFAULT_WATCHING_LIMIT),
+            };
+            Seeding { ratio, time, upload_limit, upload_limit_watching }
         });
         Ok((seeding, present && !enabled))
     }
@@ -1941,9 +1942,14 @@ sources:
 
         let enabled = parse("seeding:\n  enabled: true\n", &env()).unwrap().seeding.unwrap();
         assert_eq!(enabled.upload_limit, NonZeroU32::new(500_000));
+        assert_eq!(enabled.upload_limit_watching, NonZeroU32::new(65_536));
+        let watching_off =
+            parse("seeding:\n  enabled: true\n  upload_limit_watching: none\n", &env()).unwrap().seeding.unwrap();
+        assert_eq!(watching_off.upload_limit_watching, None);
 
         assert!(parse("seeding:\n  enabled: true\n  upload_limit: 49KB/s\n", &env()).is_err());
         assert!(parse("seeding:\n  enabled: true\n  upload_limit: 500\n", &env()).is_err());
+        assert!(parse("seeding:\n  enabled: true\n  upload_limit_watching: 49KB/s\n", &env()).is_err());
     }
 
     #[test]
