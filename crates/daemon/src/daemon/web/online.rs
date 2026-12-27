@@ -15,7 +15,7 @@ use torrential_sync::Line;
 
 use super::super::ctx::Ctx;
 use super::super::http::Request;
-use super::super::media::{self, Made};
+use super::super::media::{self, Made, on_disk};
 use super::super::owner::{Command, StreamFile};
 use super::{file_of, required};
 
@@ -161,8 +161,7 @@ async fn hash(ctx: &Ctx, id: TorrentId, index: u32, file: &StreamFile) -> Option
     }
     if !file.complete {
         for offset in ends {
-            let written = ctx.engine.ask(move |e| e.written(id, index, offset, reach, 1)).await.ok()?;
-            if !written.iter().all(|run| run.is_complete()) {
+            if !on_disk(ctx, id, index, offset, reach).await {
                 return None;
             }
         }

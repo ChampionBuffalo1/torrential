@@ -27,6 +27,8 @@ const REMEMBERED: usize = 8;
 const MOVED: f64 = 5.0;
 /// Ten minutes of sound with no sure line: the subtitle may be for another video.
 const NO_MATCH_AFTER: usize = 20;
+/// Seconds of sound behind the viewer that are looked at. More than the 11 minutes of lines the follower times.
+const LOOK_BEHIND: f64 = 780.0;
 
 /// The subtitle to time.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -130,11 +132,11 @@ pub async fn look(
     let arrived = speech::arrived(ctx, id, index, &file, sound.start, sound.duration, &pieces).await;
     let sound = Arc::new(sound);
     let deadline = started + HEAR_FOR;
-    hear(ctx, &track, &program, sound, &pieces, &arrived, file.size, deadline).await;
+    hear(ctx, &track, &program, sound, &arrived, deadline).await;
 
     let known = follow(ctx, &track, &following, at).await;
-    let next = track.speech.next(&pieces, &arrived, file.size);
-    let state = state(&track, &pieces, &arrived, &known, next.is_some());
+    let next = track.speech.next(&arrived);
+    let state = state(&track, &arrived, &known, next.is_some());
     let again = if next.is_some() { AGAIN_SOON } else { AGAIN_LATER };
     Ok(answer(state, known.parts, again))
 }
@@ -166,18 +168,15 @@ async fn sound(
     Ok(Sound { path: file.path.clone(), stream: track.stream, start: media.start, duration })
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn hear(
     ctx: &Ctx,
     track: &Arc<Track>,
     program: &std::path::Path,
     sound: Arc<Sound>,
-    pieces: &[u32],
     arrived: &speech::Arrived,
-    size: u64,
     deadline: Instant,
 ) {
-    while track.speech.next(pieces, arrived, size).is_some() {
+    while track.speech.next(arrived).is_some() {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             break;
@@ -186,7 +185,7 @@ async fn hear(
             Ok(Ok(permit)) => permit,
             _ => break,
         };
-        let Some(piece) = track.speech.next(pieces, arrived, size) else {
+        let Some(piece) = track.speech.next(arrived) else {
             break;
         };
         let left = deadline.saturating_duration_since(Instant::now());
@@ -220,7 +219,7 @@ async fn follow(ctx: &Ctx, track: &Arc<Track>, following: &Arc<Following>, at: f
     let timings = ctx.media.syncs.timings.clone();
     let looked = tokio::task::spawn_blocking(move || {
         let mut guard = guard;
-        let (scores, first) = seen_track.speech.scores(at - 780.0, at + 600.0);
+        let (scores, first) = seen_track.speech.scores(at - LOOK_BEHIND, at + speech::AHEAD);
         let before = guard.follower.parts().to_vec();
         guard.follower.look(&scores, first, &seen_following.lines, at);
         guard.looked = Some((heard, at));
@@ -240,7 +239,7 @@ async fn follow(ctx: &Ctx, track: &Arc<Track>, following: &Arc<Following>, at: f
     }
 }
 
-fn state(track: &Track, pieces: &[u32], arrived: &speech::Arrived, known: &Known, next: bool) -> SubtitleSyncState {
+fn state(track: &Track, arrived: &speech::Arrived, known: &Known, next: bool) -> SubtitleSyncState {
     if known.confirmed {
         SubtitleSyncState::Synced
     } else if track.speech.unreadable() {
@@ -249,11 +248,7 @@ fn state(track: &Track, pieces: &[u32], arrived: &speech::Arrived, known: &Known
         SubtitleSyncState::Listening
     } else if !known.matches && track.speech.count() >= NO_MATCH_AFTER {
         SubtitleSyncState::NoMatch
-    } else if pieces
-        .iter()
-        .enumerate()
-        .any(|(i, piece)| !arrived.there.get(i).copied().unwrap_or(false) && !track.speech.has(*piece))
-    {
+    } else if arrived.pieces.iter().any(|&(piece, there)| !there && !track.speech.has(piece)) {
         SubtitleSyncState::Waiting
     } else {
         SubtitleSyncState::Unsure

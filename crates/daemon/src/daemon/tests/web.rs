@@ -1725,6 +1725,29 @@ async fn a_video_without_subtitles_gets_them_from_online_sources() {
     assert_eq!(h.outside.subtitles.asked().len(), 3);
 }
 
+#[cfg(unix)]
+async fn sync_once_heard(h: &Harness, path: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (status, body) = get(h, path).await;
+        assert_eq!(status, 200, "{body}");
+        if body["state"] != "listening" {
+            return body;
+        }
+        assert!(Instant::now() < deadline, "sound never stopped being heard: {body}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(unix)]
+fn sound_calls(tools: &StandIns, second: &str) -> usize {
+    tools
+        .calls()
+        .into_iter()
+        .filter(|call| call.contains("-f s16le") && call.contains(&format!("-ss {second}")))
+        .count()
+}
+
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -1752,21 +1775,10 @@ esac"#,
     h.until("done", |jobs| jobs[0].status.name() == "done").await;
 
     let path = format!("/api/subtitles/sync?id={id}&file=0&at=0&online=fake-spa-1");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let answer = loop {
-        let (status, body) = get(&h, &path).await;
-        assert_eq!(status, 200, "{body}");
-        if body["state"] != "listening" {
-            break body;
-        }
-        assert!(Instant::now() < deadline, "sound never stopped being heard: {body}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
+    let answer = sync_once_heard(&h, &path).await;
     assert_ne!(answer["state"], "unreadable", "{answer}");
-    let sound: Vec<String> = tools.calls().into_iter().filter(|call| call.contains("-f s16le")).collect();
-    let at = |second: &str| sound.iter().filter(|call| call.contains(&format!("-ss {second}"))).count();
-    assert_eq!(at("0.000"), 2, "{sound:#?}");
-    assert_eq!(at("30.000"), 1, "{sound:#?}");
+    assert_eq!(sound_calls(&tools, "0.000"), 2, "{:#?}", tools.calls());
+    assert_eq!(sound_calls(&tools, "30.000"), 1, "{:#?}", tools.calls());
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
@@ -1800,20 +1812,9 @@ esac"#;
     }
     drop(stream);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let (status, body) = get(&h, &path).await;
-        assert_eq!(status, 200, "{body}");
-        if body["state"] != "listening" {
-            break;
-        }
-        assert!(Instant::now() < deadline, "sound never stopped being heard: {body}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let sound: Vec<String> = tools.calls().into_iter().filter(|call| call.contains("-f s16le")).collect();
-    let at = |second: &str| sound.iter().filter(|call| call.contains(&format!("-ss {second}"))).count();
-    assert_eq!(at("0.000"), 1, "{sound:#?}");
-    assert_eq!(at("30.000"), 1, "{sound:#?}");
+    let _ = sync_once_heard(&h, &path).await;
+    assert_eq!(sound_calls(&tools, "0.000"), 1, "{:#?}", tools.calls());
+    assert_eq!(sound_calls(&tools, "30.000"), 1, "{:#?}", tools.calls());
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
