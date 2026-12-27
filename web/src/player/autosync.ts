@@ -281,16 +281,7 @@ interface NoteInput {
 }
 
 /** Where the lines last moved by themselves, and the note about it. */
-function useSyncNote({
-  element,
-  markKey,
-  on,
-  casting,
-  timing,
-  parts,
-  hand,
-  saved,
-}: NoteInput): { changedAt: number | null; note: ShownNote | null; dismiss: () => void } {
+function useSyncNote({ element, markKey, on, casting, timing, parts, hand, saved }: NoteInput) {
   const [changedState, setChangedState] = useState<{ key: string; at: number } | null>(null);
   const [noteState, setNoteState] = useState<{ key: string | null; note: ShownNote | null } | null>(null);
   const noteId = useRef(0);
