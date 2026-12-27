@@ -14,8 +14,8 @@ use super::{file_of, number, value};
 /// sound on disk as needed.
 pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let (id, file) = file_of(request)?;
-    let at = number::<f64>(request, "at")?
-        .ok_or_else(|| Error::new(ErrorCode::Usage, "the request has no at parameter"))?;
+    let at =
+        number::<f64>(request, "at")?.ok_or_else(|| Error::new(ErrorCode::Usage, "the request has no at parameter"))?;
     if !at.is_finite() || at < 0.0 {
         return Err(Error::new(ErrorCode::Usage, format!("at={at} is not a place in the video")));
     }
