@@ -15,7 +15,7 @@ import {
 import { useOnAirPlay } from "./system";
 import type { SubtitleSource } from "./tracks";
 
-export { OWN, type HandShift, type Timing } from "../lib/storage";
+export { OWN, type Timing } from "../lib/storage";
 
 /** Auto sync for the subtitle that shows, as the player's menu and lines need it. */
 export interface AutoSync {
@@ -37,7 +37,7 @@ export interface AutoSync {
   /** Seconds added by hand that count now. */
   hand: number;
   /** The last time the lines moved by themselves: where in the video, and how far they are moved since. */
-  changed: { at: number; moved: number } | null;
+  changed: { at: number } | null;
   setOn: (on: boolean) => void;
   undo: () => void;
   shiftBy: (seconds: number) => void;
@@ -62,12 +62,9 @@ export function syncNote(change: {
 }): SyncNote | null {
   const { before, now, at, first, jumped, handBefore, handNow } = change;
   if (handBefore !== 0 && handNow === 0) return { detail: "Your shift by hand no longer applies" };
-  const nowMoved = at - written(at, now, 0);
-  if (first) {
-    if (Math.abs(nowMoved) < 0.3) return null;
-    return { detail: null };
-  }
+  if (first) return { detail: null };
   if (jumped) return null;
+  const nowMoved = at - written(at, now, 0);
   const movedBy = nowMoved - (at - written(at, before, 0));
   if (Math.abs(movedBy) < 1) return null;
   const detail =
@@ -294,7 +291,7 @@ export function useAutoSync(
 
   const [changedState, setChangedState] = useState<{
     key: string;
-    value: { at: number; moved: number };
+    value: { at: number };
   } | null>(null);
   const [noteState, setNoteState] = useState<{ key: string | null; note: SyncNote | null } | null>(null);
   const changed = changedState && changedState.key === markKey ? changedState.value : null;
@@ -305,6 +302,9 @@ export function useAutoSync(
   const lastSeek = useRef(-Infinity);
   const savedRef = useRef(saved);
   savedRef.current = saved;
+  const handRef = useRef(hand);
+  handRef.current = hand;
+  const handTrace = useRef<{ hand: number; saved: HandShift | null } | null>(null);
 
   const tracking = useRef<{
     key: string | null;
@@ -328,30 +328,35 @@ export function useAutoSync(
     const active = on && !casting && parts.length > 0;
     if (!active) {
       tracking.current = { key: markKey, on, timing, first: prev.first };
+      handTrace.current = { hand, saved };
       return;
     }
-    if (timing === prev.timing) return;
     const before = prev.timing;
     const now = timing;
     const time = element.currentTime;
     const movedAt = (t: Timing) => time - written(time, t, 0);
-    if (Math.abs(movedAt(now) - movedAt(before)) >= 0.05) {
-      setChangedState({ key: markKey!, value: { at: time, moved: movedAt(now) } });
-      const handBefore = handShift(savedRef.current, before, time);
-      const handNow = handShift(savedRef.current, now, time);
-      const jumped = Date.now() - lastSeek.current < 2000;
-      const next = syncNote({ before, now, at: time, first: prev.first, jumped, handBefore, handNow });
-      if (next !== null) setNoteState({ key: markKey, note: next });
-    }
+    const movedBySelf = Math.abs(movedAt(now) - movedAt(before)) >= 0.05;
+    const trace = handTrace.current;
+    const handBefore = trace !== null && trace.saved === saved ? trace.hand : hand;
+    handTrace.current = { hand, saved };
+    const jumped = !prev.first && Date.now() - lastSeek.current < 2000;
+    if (movedBySelf) setChangedState({ key: markKey!, value: { at: time } });
+    const next = syncNote({ before, now, at: time, first: prev.first, jumped, handBefore, handNow: hand });
+    if (next !== null) setNoteState({ key: markKey, note: next });
     tracking.current = { key: markKey, on, timing, first: false };
-  }, [markKey, on, casting, timing, parts, element]);
+  }, [markKey, on, casting, timing, parts, element, hand, saved]);
 
   useEffect(() => {
     const stop = new AbortController();
     const follow = () => {
-      const next = parts.length === 0 ? OWN : timingAt(parts, element.currentTime);
+      const time = element.currentTime;
+      const next = parts.length === 0 ? OWN : timingAt(parts, time);
       const current = timingRef.current;
-      if (next.shift !== current.shift || next.speed !== current.speed) {
+      if (
+        next.shift !== current.shift ||
+        next.speed !== current.speed ||
+        handShift(savedRef.current, next, time) !== handRef.current
+      ) {
         forceRender((n) => n + 1);
       }
     };

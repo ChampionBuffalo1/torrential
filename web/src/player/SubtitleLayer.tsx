@@ -129,7 +129,7 @@ function useCalmTiming(
   const [used, setUsed] = useState({ timing, hand });
   const [seen, setSeen] = useState(track);
   const latest = useRef({ timing, hand });
-  const wait = useRef<{ track: CueTrack; shift: number; speed: number; until: number } | null>(null);
+  const wait = useRef<{ track: CueTrack; until: number } | null>(null);
   latest.current = { timing, hand };
 
   if (track !== seen) {
@@ -145,8 +145,8 @@ function useCalmTiming(
       return;
     }
     const waiting = wait.current;
-    if (!waiting || waiting.track !== track || waiting.shift !== timing.shift || waiting.speed !== timing.speed) {
-      wait.current = { track, shift: timing.shift, speed: timing.speed, until: performance.now() + 3000 };
+    if (!waiting || waiting.track !== track) {
+      wait.current = { track, until: performance.now() + 3000 };
     }
     const check = () => {
       const limit = wait.current;

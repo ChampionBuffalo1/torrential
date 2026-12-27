@@ -46,12 +46,12 @@ test("The 0.3 s limit scales with the playback speed of the timing it was made o
   expect(handShift(hand, now, 3000)).toBe(0);
 });
 
-test("A first timing says nothing under 0.3 s and Synced from there", () => {
+test("A first timing always says Synced, however small the move", () => {
   const before = OWN;
   const base = { before, at: 100, first: true, jumped: false, handBefore: 0, handNow: 0 };
-  expect(syncNote({ ...base, now: { shift: 0.2, speed: 1 } })).toBeNull();
-  expect(syncNote({ ...base, now: { shift: -0.2, speed: 1 } })).toBeNull();
   const synced = { detail: null };
+  expect(syncNote({ ...base, now: { shift: 0.2, speed: 1 } })).toEqual(synced);
+  expect(syncNote({ ...base, now: { shift: -0.2, speed: 1 } })).toEqual(synced);
   expect(syncNote({ ...base, now: { shift: 0.4, speed: 1 } })).toEqual(synced);
   expect(syncNote({ ...base, now: { shift: -0.4, speed: 1 } })).toEqual(synced);
 });

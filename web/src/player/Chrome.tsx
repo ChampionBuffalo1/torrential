@@ -511,6 +511,7 @@ export function SkipButton({ label, lifted, inert, onSkip }: SkipButtonProps) {
 interface NoteProps {
   lifted: boolean;
   inert?: boolean;
+  icon: ReactNode;
   title: string;
   detail?: string | null;
   undoRef?: Ref<HTMLButtonElement>;
@@ -520,7 +521,7 @@ interface NoteProps {
 }
 
 /** The card behind the skip and sync notes. */
-function Note({ lifted, inert, title, detail, undoRef, undoKey, onUndo }: NoteProps) {
+function Note({ lifted, inert, icon, title, detail, undoRef, undoKey, onUndo }: NoteProps) {
   return (
     <div
       role="status"
@@ -529,7 +530,7 @@ function Note({ lifted, inert, title, detail, undoRef, undoKey, onUndo }: NotePr
       className={`${CORNER} flex flex-col overflow-hidden rounded-xl bg-raised/95 inset-ring inset-ring-white/10 backdrop-blur-md`}
     >
       <div className="flex items-center gap-3 py-2 pr-2 pl-3.5">
-        <ForwardIcon className="size-4 shrink-0 fill-action" />
+        {icon}
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="text-sm font-medium text-ink">{title}</span>
           {detail && <span className="text-xs text-pencil">{detail}</span>}
@@ -596,7 +597,15 @@ export function SkippedNote({ what, lifted, inert, enter, onUndo, onDone }: Skip
     };
   }, []);
   return (
-    <Note lifted={lifted} inert={inert} title={`Skipped ${what}`} undoRef={undo} undoKey="Enter" onUndo={onUndo} />
+    <Note
+      lifted={lifted}
+      inert={inert}
+      icon={<ForwardIcon className="size-4 shrink-0 fill-action" />}
+      title={`Skipped ${what}`}
+      undoRef={undo}
+      undoKey="Enter"
+      onUndo={onUndo}
+    />
   );
 }
 
@@ -619,7 +628,16 @@ export function SyncedNote({ title, detail, lifted, inert, onUndo, onDone }: Syn
     const timer = setTimeout(() => done.current(), UNDO_MS);
     return () => clearTimeout(timer);
   }, []);
-  return <Note lifted={lifted} inert={inert} title={title} detail={detail} onUndo={onUndo} />;
+  return (
+    <Note
+      lifted={lifted}
+      inert={inert}
+      icon={<CheckIcon className="size-4 shrink-0 fill-action" />}
+      title={title}
+      detail={detail}
+      onUndo={onUndo}
+    />
+  );
 }
 
 /** The countdown to the next video, as a bar that fills. */
