@@ -97,7 +97,7 @@ pub struct Seeding {
 }
 
 const DEFAULT_UPLOAD_LIMIT: u32 = 500_000;
-const DEFAULT_WATCHING_LIMIT: u32 = 250_000;
+const DEFAULT_WATCHING_LIMIT: u32 = 64 * 1024;
 const LEAST_UPLOAD_LIMIT: u32 = 50_000;
 const LOW_UPLOAD_LIMIT: u32 = 150_000;
 
@@ -439,10 +439,7 @@ impl SeedingFile {
             };
             let upload_limit_watching = match watching_limit {
                 Some(limit) => limit,
-                None => match upload_limit {
-                    Some(limit) => NonZeroU32::new((limit.get() / 2).max(LEAST_UPLOAD_LIMIT)),
-                    None => NonZeroU32::new(DEFAULT_WATCHING_LIMIT),
-                },
+                None => NonZeroU32::new(DEFAULT_WATCHING_LIMIT),
             };
             Seeding { ratio, time, upload_limit, upload_limit_watching }
         });
@@ -1945,13 +1942,7 @@ sources:
 
         let enabled = parse("seeding:\n  enabled: true\n", &env()).unwrap().seeding.unwrap();
         assert_eq!(enabled.upload_limit, NonZeroU32::new(500_000));
-        assert_eq!(enabled.upload_limit_watching, NonZeroU32::new(250_000));
-        let low = parse("seeding:\n  enabled: true\n  upload_limit: 50KB/s\n", &env()).unwrap().seeding.unwrap();
-        assert_eq!(low.upload_limit_watching, NonZeroU32::new(50_000));
-        let wide = parse("seeding:\n  enabled: true\n  upload_limit: 2MB/s\n", &env()).unwrap().seeding.unwrap();
-        assert_eq!(wide.upload_limit_watching, NonZeroU32::new(1_000_000));
-        let unmetered = parse("seeding:\n  enabled: true\n  upload_limit: none\n", &env()).unwrap().seeding.unwrap();
-        assert_eq!(unmetered.upload_limit_watching, NonZeroU32::new(250_000));
+        assert_eq!(enabled.upload_limit_watching, NonZeroU32::new(65_536));
         let watching_off =
             parse("seeding:\n  enabled: true\n  upload_limit_watching: none\n", &env()).unwrap().seeding.unwrap();
         assert_eq!(watching_off.upload_limit_watching, None);
