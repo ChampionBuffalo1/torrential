@@ -1,5 +1,15 @@
 import { beforeEach, expect, test } from "bun:test";
-import { forgetHistory, keepHistoryFor, positions, preferences, savePosition, savePreferences } from "./storage";
+import {
+  OWN,
+  forgetHistory,
+  keepHistoryFor,
+  positions,
+  preferences,
+  saveHandShift,
+  savePosition,
+  savePreferences,
+  savedHandShift,
+} from "./storage";
 
 const kept = new Map<string, string>();
 Object.assign(globalThis, {
@@ -38,4 +48,12 @@ test("forgetting history forgets only the person's and keeps how the player is s
   expect(preferences().volume).toBe(0.5);
   keepHistoryFor("bo");
   expect(ids()).toEqual(["tears-of-steel"]);
+});
+
+test("an old subtitle offset reads as a hand shift on the subtitle's own timing", () => {
+  keepHistoryFor("ada");
+  kept.set("torrential:subtitle-offsets:ada", JSON.stringify({ "sintel:0:en": 2.5 }));
+  expect(savedHandShift("sintel", 0, "en")).toEqual({ shift: 2.5, on: OWN });
+  saveHandShift("sintel", 0, "en", { shift: -1, on: { shift: 3, speed: 1.02 } });
+  expect(savedHandShift("sintel", 0, "en")).toEqual({ shift: -1, on: { shift: 3, speed: 1.02 } });
 });
