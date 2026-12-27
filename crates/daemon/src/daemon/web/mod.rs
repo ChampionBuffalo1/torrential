@@ -12,7 +12,7 @@ pub mod assets;
 mod cast;
 mod explore;
 mod live;
-mod online;
+pub(super) mod online;
 pub mod play;
 mod playing;
 mod plays;
@@ -21,6 +21,7 @@ pub mod report;
 mod segments;
 mod sessions;
 mod storage;
+mod sync;
 pub(super) mod titles;
 mod users;
 pub mod watch;
@@ -198,6 +199,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
             let (id, file) = file_of(request)?;
             value(&*media::probe(ctx, id, file).await?)
         }
+        (Method::Get, "subtitles/sync") => sync::find(ctx, request).await,
         (Method::Get, "subtitles/online") => {
             let (id, file) = file_of(request)?;
             online::list(ctx, id, file).await

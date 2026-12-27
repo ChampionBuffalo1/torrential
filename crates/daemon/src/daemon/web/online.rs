@@ -11,10 +11,11 @@ use torrential_core::{Error, ErrorCode, TorrentId, title};
 
 use crate::playback::subtitle;
 use torrential_search::subtitles::{FileHash, Found, Video};
+use torrential_sync::Line;
 
 use super::super::ctx::Ctx;
 use super::super::http::Request;
-use super::super::media;
+use super::super::media::{self, Made};
 use super::super::owner::{Command, StreamFile};
 use super::{file_of, required};
 
@@ -80,7 +81,18 @@ pub(super) struct Listed<'a> {
 pub async fn vtt(ctx: &Ctx, request: &Request) -> Result<Arc<Vec<u8>>, Error> {
     let (id, index) = file_of(request)?;
     let wanted = required(request, "subtitle")?;
-    let key = (id, index, wanted.clone());
+    converted(ctx, id, index, &wanted).await
+}
+
+/// When the lines of one of those subtitles are spoken.
+pub async fn lines(ctx: &Ctx, id: TorrentId, index: u32, wanted: &str) -> Result<Vec<Line>, Error> {
+    let vtt = converted(ctx, id, index, wanted).await?;
+    Ok(subtitle::spoken(&String::from_utf8_lossy(&vtt)))
+}
+
+/// One of the online subtitles, downloaded, converted to WebVTT and kept.
+async fn converted(ctx: &Ctx, id: TorrentId, index: u32, wanted: &str) -> Result<Made, Error> {
+    let key = (id, index, wanted.to_string());
     let kept = ctx.web.converted.lock().expect("no holder panics").get(&key);
     if let Some(vtt) = kept {
         metrics::subtitle_request(SubtitleOperation::Vtt, SubtitleOutcome::CacheHit);

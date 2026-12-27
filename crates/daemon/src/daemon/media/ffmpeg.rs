@@ -72,6 +72,36 @@ pub fn thumbnail(path: &Path, t: f64) -> Vec<String> {
     args
 }
 
+/// The audio track `stream` of the file on disk as 16 kHz mono samples, for `length` seconds from
+/// `t`. Gaps become silence, so every sample keeps its time.
+pub fn speech(path: &Path, stream: u32, t: f64, length: f64) -> Vec<String> {
+    let input = format!("file:{}", path.display());
+    let mut args = strings(&[
+        "-v",
+        "error",
+        "-nostdin",
+        "-threads",
+        "1",
+        "-ss",
+        &seconds(t),
+        "-t",
+        &seconds(length),
+        "-i",
+        &input,
+    ]);
+    args.extend(strings(&[
+        "-map",
+        &format!("0:{stream}"),
+        "-vn",
+        "-sn",
+        "-dn",
+        "-af",
+        "aresample=async=1:first_pts=0",
+    ]));
+    args.extend(strings(&["-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"]));
+    args
+}
+
 pub fn packets(path: &Path, stream: u32) -> Vec<String> {
     let input = format!("file:{}", path.display());
     let mut args = strings(&["-v", "error", "-select_streams", &stream.to_string()]);
@@ -409,6 +439,16 @@ mod tests {
             args,
             "-v error -nostdin -ss 1230.000 -i file:/downloads/Film (2024)/film.mkv -frames:v 1 -an -sn -dn \
              -vf scale=240:-2 -q:v 5 -f mjpeg pipe:1"
+        );
+    }
+
+    #[test]
+    fn speech_is_read_from_the_file_on_disk() {
+        let args = speech(Path::new("/downloads/Film (2024)/film.mkv"), 2, 1230.0, 15.5).join(" ");
+        assert_eq!(
+            args,
+            "-v error -nostdin -threads 1 -ss 1230.000 -t 15.500 -i file:/downloads/Film (2024)/film.mkv \
+             -map 0:2 -vn -sn -dn -af aresample=async=1:first_pts=0 -ac 1 -ar 16000 -f s16le pipe:1"
         );
     }
 

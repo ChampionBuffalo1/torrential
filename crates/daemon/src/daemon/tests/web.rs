@@ -1725,6 +1725,158 @@ async fn a_video_without_subtitles_gets_them_from_online_sources() {
     assert_eq!(h.outside.subtitles.asked().len(), 3);
 }
 
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn sound_that_ffmpeg_cannot_read_once_is_read_again() {
+    let h = Harness::new();
+    let film = torrent(80, "film", &[("Film (2024).mkv", 4 * super::MIB)]);
+    h.swarm.publish(film.clone());
+    let flag = h.dir.path().join("failed-once");
+    let ffmpeg = format!(
+        r#"case "$*" in
+  *"-f s16le"*)
+    if [ ! -e "{flag}" ]; then
+      touch "{flag}"
+      exit 1
+    fi
+    head -c 960000 /dev/zero;;
+esac"#,
+        flag = flag.display()
+    );
+    let tools = StandIns::install(&h, &FILM.replace("5400.0", "60.0"), &ffmpeg);
+    let id = film.info_hash.id().to_hex();
+    h.swarm.set_rate(100 * GIB);
+    post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    written(&h.play_folder(&film).join("film/Film (2024).mkv"), 4 * super::MIB);
+    h.until("done", |jobs| jobs[0].status.name() == "done").await;
+
+    let path = format!("/api/subtitles/sync?id={id}&file=0&at=0&online=fake-spa-1");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let answer = loop {
+        let (status, body) = get(&h, &path).await;
+        assert_eq!(status, 200, "{body}");
+        if body["state"] != "listening" {
+            break body;
+        }
+        assert!(Instant::now() < deadline, "sound never stopped being heard: {body}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_ne!(answer["state"], "unreadable", "{answer}");
+    let sound: Vec<String> = tools.calls().into_iter().filter(|call| call.contains("-f s16le")).collect();
+    let at = |second: &str| sound.iter().filter(|call| call.contains(&format!("-ss {second}"))).count();
+    assert_eq!(at("0.000"), 2, "{sound:#?}");
+    assert_eq!(at("30.000"), 1, "{sound:#?}");
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_is_cut_off_keeps_what_was_heard() {
+    let h = Harness::new();
+    let film = torrent(81, "film", &[("Film (2024).mkv", 4 * super::MIB)]);
+    h.swarm.publish(film.clone());
+    let ffmpeg = r#"case "$*" in
+  *"-f s16le"*)
+    sleep 0.4
+    head -c 960000 /dev/zero;;
+esac"#;
+    let tools = StandIns::install(&h, &FILM.replace("5400.0", "60.0"), ffmpeg);
+    let id = film.info_hash.id().to_hex();
+    h.swarm.set_rate(100 * GIB);
+    post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    written(&h.play_folder(&film).join("film/Film (2024).mkv"), 4 * super::MIB);
+    h.until("done", |jobs| jobs[0].status.name() == "done").await;
+
+    let path = format!("/api/subtitles/sync?id={id}&file=0&at=0&online=fake-spa-1");
+    let port = h.running.ctx.http_port;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{}\r\n\r\n", super::cookie());
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !tools.calls().iter().any(|call| call.contains("-f s16le")) {
+        assert!(Instant::now() < deadline, "no sound call was made");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(stream);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (status, body) = get(&h, &path).await;
+        assert_eq!(status, 200, "{body}");
+        if body["state"] != "listening" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "sound never stopped being heard: {body}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let sound: Vec<String> = tools.calls().into_iter().filter(|call| call.contains("-f s16le")).collect();
+    let at = |second: &str| sound.iter().filter(|call| call.contains(&format!("-ss {second}"))).count();
+    assert_eq!(at("0.000"), 1, "{sound:#?}");
+    assert_eq!(at("30.000"), 1, "{sound:#?}");
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subtitle_file_still_downloading_waits_and_asks_peers_for_nothing() {
+    let h = Harness::new();
+    let sound = r#"case "$*" in
+  *"-f s16le"*) head -c 960000 /dev/zero;;
+esac"#;
+    let tools = StandIns::install(&h, &FILM.replace("5400.0", "60.0"), sound);
+    let film = torrent(82, "film", &[("Film (2024).mkv", 4 * super::MIB), ("Film.srt", 1_000)]);
+    h.swarm.publish(film.clone());
+    let id = film.info_hash.id().to_hex();
+    post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    let (status, media) = get(&h, &format!("/api/media?id={id}&file=0")).await;
+    assert_eq!(status, 200, "{media}");
+
+    let torrent_id = film.info_hash.id();
+    // Earlier requests may still reach the swarm, so wait for its wanted and ahead parts to settle.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut before = (h.swarm.wanted(torrent_id), h.swarm.ahead(torrent_id));
+    let mut stable = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let now = (h.swarm.wanted(torrent_id), h.swarm.ahead(torrent_id));
+        if now != before {
+            before = now;
+            stable = Instant::now();
+        } else if stable.elapsed() >= Duration::from_millis(200) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the swarm never settled");
+    }
+    let path = format!("/api/subtitles/sync?id={id}&file=0&at=0&track=1");
+    for _ in 0..3 {
+        let (status, answer) = get(&h, &path).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer, json!({ "state": "waiting", "parts": [], "again": 15 }));
+    }
+    let after = (h.swarm.wanted(torrent_id), h.swarm.ahead(torrent_id));
+    assert_eq!(after, before, "the question asks peers for nothing");
+    assert!(!tools.calls().iter().any(|call| call.contains("-f s16le")), "it hears no sound yet");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_question_needs_a_place_and_one_subtitle() {
+    let h = Harness::new();
+    let id = "ab".repeat(20);
+    let path = |query: &str| format!("/api/subtitles/sync?id={id}&file=0{query}");
+    let asked = [
+        path("&online=fake-spa-1"),
+        path("&at=-1&online=fake-spa-1"),
+        path("&at=NaN&online=fake-spa-1"),
+        path("&at=0"),
+        path("&at=0&online=fake-spa-1&track=1"),
+    ];
+    for query in &asked {
+        let (status, body) = get(&h, query).await;
+        assert_eq!((status, body["error"]["code"].as_str()), (400, Some("usage")), "GET {query}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_videos_recap_intro_and_credits_are_asked_for_once() {
     let h = Harness::new();

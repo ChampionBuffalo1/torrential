@@ -291,6 +291,7 @@ pub fn start(
     let shelf = Arc::new(shelf::Shelf::open(db)?);
     let history = history::History::open(db)?;
     let scans = media::scan::Scans::open(db)?;
+    let timings = media::Timings::open(db)?;
     let watch_time = Arc::new(titles::watch_time::WatchTime::open(db, listen.telemetry)?);
     runtime.spawn(watch_time.clone().run());
     let play_log = Arc::new(titles::play_log::PlayLog::open(db, listen.telemetry)?);
@@ -327,7 +328,7 @@ pub fn start(
         http_port,
         request_wait,
         web: web::State::new(ports.subtitles, ports.segments),
-        media: media::State::new(ports.ffmpeg, scans),
+        media: media::State::new(ports.ffmpeg, scans, timings),
         titles: titles::Titles::new(ports.catalog, shelf, watch_time, play_log, timing, ctx.clone()),
         playing,
         news,

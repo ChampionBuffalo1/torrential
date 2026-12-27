@@ -75,6 +75,49 @@ pub fn to_vtt(text: &str) -> Option<String> {
     Some(vtt)
 }
 
+/// When each cue of a WebVTT text that says something shows, in seconds. Cues with only music or a
+/// description of a sound, such as `[door slams]`, are left out.
+pub fn spoken(vtt: &str) -> Vec<torrential_sync::Line> {
+    let mut cues: Vec<((u64, u64), String)> = Vec::new();
+    let mut open = false;
+    for line in vtt.lines() {
+        if let Some(times) = times(line) {
+            cues.push((times, String::new()));
+            open = true;
+        } else if line.trim().is_empty() {
+            open = false;
+        } else if let Some((_, said)) = cues.last_mut().filter(|_| open) {
+            said.push_str(line);
+            said.push(' ');
+        }
+    }
+    let seconds = |millis: u64| millis as f64 / 1000.0;
+    let said = cues.into_iter().filter(|((start, end), said)| start < end && says(said));
+    let mut lines: Vec<torrential_sync::Line> =
+        said.map(|((start, end), _)| torrential_sync::Line { start: seconds(start), end: seconds(end) }).collect();
+    lines.sort_by(|a, b| a.start.total_cmp(&b.start));
+    lines
+}
+
+/// Whether anything is said outside of tags, brackets and songs.
+fn says(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.starts_with('#') && trimmed.ends_with('#') {
+        return false;
+    }
+    let mut inside = 0usize;
+    for c in text.chars() {
+        match c {
+            '♪' | '♫' if inside == 0 => return false,
+            '<' | '[' | '(' | '{' => inside += 1,
+            '>' | ']' | ')' | '}' => inside = inside.saturating_sub(1),
+            c if inside == 0 && c.is_alphanumeric() => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The start and end of a cue in milliseconds, from a line such as `00:01:47,250 --> 00:01:50,500`.
 fn times(line: &str) -> Option<(u64, u64)> {
     let (start, end) = line.split_once("-->")?;
@@ -175,5 +218,23 @@ mod tests {
         assert_eq!(to_vtt("WEBVTT\n\n"), None);
         assert_eq!(to_vtt("1\nsoon --> later\nHello\n"), None);
         assert_eq!(to_vtt(""), None);
+    }
+
+    #[test]
+    fn only_cues_that_say_something_are_spoken() {
+        let vtt = "WEBVTT\n\n1\n00:01.000 --> 00:02.000\n<i>Run!</i>\n\n2\n00:03.000 --> 00:04.000\n- [door\nslams]\n\n\
+                   3\n00:05.000 --> 00:06.500 line:0\n(sighs) Fine.\n\n4\n00:07.000 --> 00:08.000\n♪ La la la\n\n\
+                   5\n00:09.000 --> 00:10.000\n#1 fan\n\n6\n00:11.000 --> 00:12.000\n# La la #\n\n\
+                   7\n00:20.000 --> 00:21.000\nLater\n\n8\n00:15.000 --> 00:16.000\nEarlier\n";
+        assert_eq!(
+            spoken(vtt),
+            [
+                torrential_sync::Line { start: 1.0, end: 2.0 },
+                torrential_sync::Line { start: 5.0, end: 6.5 },
+                torrential_sync::Line { start: 9.0, end: 10.0 },
+                torrential_sync::Line { start: 15.0, end: 16.0 },
+                torrential_sync::Line { start: 20.0, end: 21.0 },
+            ]
+        );
     }
 }

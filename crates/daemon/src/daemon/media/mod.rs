@@ -6,18 +6,28 @@ pub mod ffmpeg;
 pub mod hls;
 pub mod keyframes;
 pub mod scan;
+mod speech;
+pub mod sync;
 pub mod thumbnail;
+mod timings;
 pub mod tracks;
+
+pub use timings::Timings;
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::io::AsyncWriteExt;
+use torrential_sync::Line;
 
 use torrential_core::filetype::Container;
 use torrential_core::metrics::{
-    self, KeyframeIndexOutcome, MediaProbeOutcome, MediaProbeSource, SubtitleConversionSource,
+    self, KeyframeIndexOutcome, MediaProbeOutcome, MediaProbeSource, SubtitleConversionOutcome,
+    SubtitleConversionSource,
 };
 use torrential_core::{Error, ErrorCode, TorrentId};
 
@@ -43,6 +53,8 @@ const INDEX_WAIT: std::time::Duration =
 const VERSION_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 /// A subtitle file is text. Anything larger is something else with a subtitle's name.
 const LARGEST_SUBTITLE_FILE: u64 = 16 * 1024 * 1024;
+/// How long converting a subtitle file to WebVTT may take.
+const SUBTITLE_WITHIN: Duration = Duration::from_secs(10);
 
 /// A whole file the engine made and keeps: a converted subtitle, or a thumbnail.
 pub type Made = Arc<Vec<u8>>;
@@ -82,10 +94,11 @@ pub struct State {
     paces: Mutex<HashMap<PathBuf, Pacing>>,
     /// What the web player streams over HLS now.
     pub hls: hls::Plays,
+    pub syncs: sync::Syncs,
 }
 
 impl State {
-    pub fn new(ffmpeg: Ffmpeg, scans: scan::Scans) -> Self {
+    pub fn new(ffmpeg: Ffmpeg, scans: scan::Scans, timings: Timings) -> Self {
         hls::forget(ffmpeg.state().join("hls"));
         Self {
             ffmpeg,
@@ -97,6 +110,7 @@ impl State {
             thumbnailing: tokio::sync::Semaphore::new(thumbnail::AT_ONCE),
             paces: Mutex::default(),
             hls: hls::Plays::new(),
+            syncs: sync::Syncs::new(timings),
         }
     }
 
@@ -328,9 +342,7 @@ pub async fn subtitles(ctx: &Ctx, id: TorrentId, index: u32, stream: Option<u32>
     let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
     let name = name(&file);
     let Some(stream) = stream else {
-        if file.size > LARGEST_SUBTITLE_FILE {
-            return Err(Error::new(ErrorCode::Usage, format!("{name} is too large to be a subtitle file")));
-        }
+        subtitle_size(&name, file.size)?;
         let bytes = http::read(ctx, id, index, &file, 0, file.size)
             .await
             .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot read {name}: {e}")))?;
@@ -363,6 +375,108 @@ pub async fn subtitles(ctx: &Ctx, id: TorrentId, index: u32, stream: Option<u32>
         grant: Some(grant),
         operation: SubtitleConversionSource::Embedded,
     })
+}
+
+/// Refuses a subtitle file larger than any real one, which is something else with a subtitle's name.
+fn subtitle_size(name: &str, size: u64) -> Result<(), Error> {
+    if size > LARGEST_SUBTITLE_FILE {
+        return Err(Error::new(ErrorCode::Usage, format!("{name} is too large to be a subtitle file")));
+    }
+    Ok(())
+}
+
+/// When the lines of file `index` of a download, a subtitle file, are spoken. `None` until all of
+/// it is on disk: this never asks peers for a piece.
+pub async fn spoken(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Vec<Line>>, Error> {
+    let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
+    let name = name(&file);
+    subtitle_size(&name, file.size)?;
+    if file.size == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    let size = file.size;
+    let complete = file.complete
+        || ctx
+            .engine
+            .ask(move |e| e.written(id, index, 0, size, 1))
+            .await
+            .is_ok_and(|written| written.iter().all(|run| run.is_complete()))
+        || {
+            // A download that finishes leaves the engine a moment before it is marked done.
+            let now = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
+            now.complete
+        };
+    if !complete {
+        return Ok(None);
+    }
+    let bytes = tokio::fs::read(&file.path)
+        .await
+        .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot read {name}: {e}")))?;
+    let text = crate::playback::subtitle::decode(&bytes);
+    let lower = name.to_ascii_lowercase();
+    let ffmpeg_only = lower.ends_with(".ass") || lower.ends_with(".ssa");
+    let vtt = if ffmpeg_only { None } else { crate::playback::subtitle::to_vtt(&text) };
+    let vtt = match vtt {
+        Some(vtt) => vtt,
+        None => convert_subtitle(ctx, &name, &text).await?,
+    };
+    Ok(Some(crate::playback::subtitle::spoken(&vtt)))
+}
+
+/// WebVTT of a subtitle file's text in any format ffmpeg reads.
+async fn convert_subtitle(ctx: &Ctx, name: &str, text: &str) -> Result<String, Error> {
+    let program = ctx.media.ffmpeg.now()?.ffmpeg;
+    let started = std::time::Instant::now();
+    let mut command = tokio::process::Command::new(&program);
+    command
+        .args(ffmpeg::subtitle_file(ffmpeg::subtitle_format(name)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    crate::process::lowest_priority(&mut command);
+    let failed = || {
+        metrics::subtitle_conversion(
+            SubtitleConversionSource::File,
+            SubtitleConversionOutcome::Failed,
+            started.elapsed().as_secs_f64(),
+        );
+    };
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            failed();
+            return Err(crate::ffmpeg::cannot_run(&program, &e));
+        }
+    };
+    let input = text.as_bytes().to_vec();
+    if let Some(mut stdin) = child.stdin.take() {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&input).await;
+        });
+    }
+    let output = match tokio::time::timeout(SUBTITLE_WITHIN, child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(e)) => {
+            failed();
+            return Err(crate::ffmpeg::cannot_run(&program, &e));
+        }
+        Err(_) => {
+            failed();
+            return Err(Error::internal(format!("ffmpeg cannot convert {name}: it took too long")));
+        }
+    };
+    if !output.status.success() {
+        failed();
+        let printed = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::internal(format!("ffmpeg cannot convert {name}: {}", crate::ffmpeg::complaint(&printed))));
+    }
+    metrics::subtitle_conversion(
+        SubtitleConversionSource::File,
+        SubtitleConversionOutcome::Ok,
+        started.elapsed().as_secs_f64(),
+    );
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The URL ffmpeg reads file `index` of a download at, which works while the grant lives.
