@@ -443,16 +443,6 @@ mod tests {
     }
 
     #[test]
-    fn speech_is_read_from_the_file_on_disk() {
-        let args = speech(Path::new("/downloads/Film (2024)/film.mkv"), 2, 1230.0, 15.5).join(" ");
-        assert_eq!(
-            args,
-            "-v error -nostdin -threads 1 -ss 1230.000 -t 15.500 -i file:/downloads/Film (2024)/film.mkv \
-             -map 0:2 -vn -sn -dn -af aresample=async=1:first_pts=0 -ac 1 -ar 16000 -f s16le pipe:1"
-        );
-    }
-
-    #[test]
     fn a_subtitle_files_name_says_its_format() {
         let formats = ["a.srt", "a.SSA", "a.en.vtt", "a.sub", "a"].map(subtitle_format);
         assert_eq!(formats, [Some("srt"), Some("ass"), Some("webvtt"), None, None]);

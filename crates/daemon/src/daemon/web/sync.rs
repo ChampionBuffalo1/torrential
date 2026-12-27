@@ -8,18 +8,16 @@ use torrential_core::{Error, ErrorCode};
 use super::super::ctx::Ctx;
 use super::super::http::Request;
 use super::super::media::{self, sync::Subtitle};
-use super::{file_of, number, required, value};
+use super::{file_of, number, value};
 
 /// `GET /api/subtitles/sync`: what is known of a subtitle at the viewer's place, hearing the
 /// sound on disk as needed.
 pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let (id, file) = file_of(request)?;
-    let at_text = required(request, "at")?;
-    let at: f64 = at_text
-        .parse()
-        .map_err(|_| Error::new(ErrorCode::Usage, format!("at={at_text} is not a number this route takes")))?;
+    let at = number::<f64>(request, "at")?
+        .ok_or_else(|| Error::new(ErrorCode::Usage, "the request has no at parameter"))?;
     if !at.is_finite() || at < 0.0 {
-        return Err(Error::new(ErrorCode::Usage, format!("at={at_text} is not a place in the video")));
+        return Err(Error::new(ErrorCode::Usage, format!("at={at} is not a place in the video")));
     }
     let audio = number::<u32>(request, "audio")?;
     let online = request.param("online");

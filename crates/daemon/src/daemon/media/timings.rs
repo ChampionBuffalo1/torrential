@@ -41,20 +41,8 @@ impl Timings {
             .optional()
             .map_err(|e| sql_error(&self.path, e))?;
         Ok(saved.map_or_else(Vec::new, |bytes| {
-            bytes
-                .as_chunks::<32>()
-                .0
-                .iter()
-                .map(|chunk| {
-                    let mut fields = chunk.as_chunks::<8>().0.iter().map(|field| f64::from_le_bytes(*field));
-                    Part {
-                        from: fields.next().unwrap_or_default(),
-                        to: fields.next().unwrap_or_default(),
-                        shift: fields.next().unwrap_or_default(),
-                        speed: fields.next().unwrap_or_default(),
-                    }
-                })
-                .collect()
+            let fields = bytes.as_chunks::<8>().0.iter().map(|field| f64::from_le_bytes(*field)).collect::<Vec<f64>>();
+            fields.as_chunks::<4>().0.iter().map(|&[from, to, shift, speed]| Part { from, to, shift, speed }).collect()
         }))
     }
 

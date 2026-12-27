@@ -4,10 +4,9 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::process::Stdio;
-use std::time::Instant;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use torrential_core::metrics::{self, SubtitleConversionOutcome, SubtitleConversionSource};
+use torrential_core::metrics;
 use torrential_core::protocol::Event;
 use torrential_core::{Error, TorrentId};
 
@@ -16,7 +15,7 @@ use super::super::ctx::Ctx;
 use super::super::downloads::JobEvents;
 use super::super::http::{Connection, Request};
 use super::super::media::hls::{self, Answer, Opening};
-use super::super::media::{self, Conversion};
+use super::super::media::{self, Conversion, ConversionMetric};
 use super::{fail, file_of, number};
 use crate::log::log;
 
@@ -155,29 +154,6 @@ async fn subtitle_conversion(ctx: &Ctx, request: &Request) -> Result<Conversion,
 
 /// Runs a conversion and sends what it writes as it writes it. The program stops when the browser
 /// stops reading: it is killed once this returns.
-struct ConversionMetric {
-    operation: SubtitleConversionSource,
-    started: Instant,
-    finished: bool,
-}
-
-impl ConversionMetric {
-    fn finish(&mut self, ok: bool) {
-        if self.finished {
-            return;
-        }
-        self.finished = true;
-        let outcome = if ok { SubtitleConversionOutcome::Ok } else { SubtitleConversionOutcome::Failed };
-        metrics::subtitle_conversion(self.operation, outcome, self.started.elapsed().as_secs_f64());
-    }
-}
-
-impl Drop for ConversionMetric {
-    fn drop(&mut self) {
-        self.finish(false);
-    }
-}
-
 async fn pipe(
     conn: &mut Connection<'_>,
     request: &Request,
@@ -185,7 +161,7 @@ async fn pipe(
     content_type: &str,
 ) -> io::Result<bool> {
     let Conversion { program, args, input, grant: _grant, operation } = conversion;
-    let mut metric = ConversionMetric { operation, started: Instant::now(), finished: false };
+    let mut metric = ConversionMetric::start(operation);
     let mut command = tokio::process::Command::new(&program);
     command
         .args(args)

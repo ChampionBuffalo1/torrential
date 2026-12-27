@@ -11,7 +11,7 @@ use torrential_core::metrics::{self, SubtitleSyncAudioOutcome};
 use torrential_sync::{FRAME, FRAMES_PER_PIECE, PIECE};
 
 use super::super::ctx::Ctx;
-use super::super::owner::{Command, StreamFile};
+use super::super::owner::StreamFile;
 use super::ffmpeg;
 use super::thumbnail::{MARGIN, MARGIN_SHARE};
 use crate::log::log;
@@ -20,11 +20,15 @@ const MIB: u64 = 1024 * 1024;
 const HEAR_WITHIN: Duration = Duration::from_secs(20);
 const BYTES_A_SECOND: f64 = 16_000.0 * 2.0;
 const FAILURES: u32 = 3;
+/// Seconds before the viewer that are heard, for the lines on screen after a seek.
+const BEFORE: f64 = 120.0;
+/// Seconds ahead of the viewer that are heard.
+pub const AHEAD: f64 = 600.0;
 
 /// The pieces worth hearing for a viewer at `at`: the one they are in, those ahead, then those behind, nearest first.
 pub fn pieces_around(at: f64, end: f64) -> Vec<u32> {
-    let lo = (at - 120.0).max(0.0);
-    let hi = (at + 600.0).min(end);
+    let lo = (at - BEFORE).max(0.0);
+    let hi = (at + AHEAD).min(end);
     let first = (lo / PIECE).floor() as u32;
     let after = (hi / PIECE).ceil() as u32;
     if after <= first {
@@ -39,10 +43,12 @@ pub fn pieces_around(at: f64, end: f64) -> Vec<u32> {
 /// Which pieces of sound are on disk.
 #[derive(Clone)]
 pub struct Arrived {
-    /// Same order as the pieces asked for.
-    pub there: Vec<bool>,
+    /// The pieces asked for, in the order they are worth hearing, and whether each is on disk.
+    pub pieces: Vec<(u32, bool)>,
     /// Verified bytes of the file.
     pub bytes: u64,
+    /// Bytes of the whole file.
+    pub size: u64,
     pub complete: bool,
 }
 
@@ -56,11 +62,12 @@ pub async fn arrived(
     duration: f64,
     pieces: &[u32],
 ) -> Arrived {
+    let all = |there: bool| pieces.iter().map(|&p| (p, there)).collect();
     if file.size == 0 || pieces.is_empty() {
-        return Arrived { there: vec![false; pieces.len()], bytes: 0, complete: false };
+        return Arrived { pieces: all(false), bytes: 0, size: file.size, complete: false };
     }
     if file.complete {
-        return Arrived { there: vec![true; pieces.len()], bytes: file.size, complete: true };
+        return Arrived { pieces: all(true), bytes: file.size, size: file.size, complete: true };
     }
     let margin = MARGIN.max(file.size / MARGIN_SHARE);
     let byte_at = |t: f64| -> u64 {
@@ -92,26 +99,27 @@ pub async fn arrived(
         Ok((written, progress)) => {
             let there = ranges
                 .iter()
-                .map(|&(lo, hi)| {
-                    (0..u64::from(runs))
+                .zip(pieces)
+                .map(|(&(lo, hi), &piece)| {
+                    let there = (0..u64::from(runs))
                         .filter(|&i| {
                             let run_from = from + i * length / u64::from(runs);
                             let run_to = from + (i + 1) * length / u64::from(runs);
                             run_from < hi && run_to > lo
                         })
-                        .all(|i| written.get(i as usize).is_some_and(|run| run.is_complete()))
+                        .all(|i| written.get(i as usize).is_some_and(|run| run.is_complete()));
+                    (piece, there)
                 })
                 .collect();
             let bytes = progress.get(index as usize).copied().unwrap_or(0);
-            Arrived { there, bytes, complete: false }
+            Arrived { pieces: there, bytes, size: file.size, complete: false }
         }
         Err(_) => {
             // A download that finishes leaves the engine a moment before it is marked done.
-            match ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await {
-                Ok(file) if file.complete => {
-                    Arrived { there: vec![true; pieces.len()], bytes: file.size, complete: true }
-                }
-                _ => Arrived { there: vec![false; pieces.len()], bytes: 0, complete: false },
+            if super::downloaded(ctx, id, index).await {
+                Arrived { pieces: all(true), bytes: file.size, size: file.size, complete: true }
+            } else {
+                Arrived { pieces: all(false), bytes: 0, size: file.size, complete: false }
             }
         }
     }
@@ -130,14 +138,14 @@ enum Piece {
 
 impl Speech {
     /// The next of `pieces` to hear: on disk and not heard. One that failed comes last, and only when it may work now.
-    pub fn next(&self, pieces: &[u32], arrived: &Arrived, size: u64) -> Option<u32> {
+    pub fn next(&self, arrived: &Arrived) -> Option<u32> {
         let map = self.0.lock().expect("no holder panics");
         if gave_up(&map) {
             return None;
         }
         let mut retry = None;
-        for (i, &piece) in pieces.iter().enumerate() {
-            if !arrived.there.get(i).copied().unwrap_or(false) {
+        for &(piece, there) in &arrived.pieces {
+            if !there {
                 continue;
             }
             match map.get(&piece) {
@@ -145,7 +153,7 @@ impl Speech {
                 Some(Piece::Heard(_)) => {}
                 Some(Piece::Failed { bytes, whole }) => {
                     let may = (arrived.complete && *whole < FAILURES)
-                        || (!arrived.complete && arrived.bytes >= bytes.saturating_add(size / 50));
+                        || (!arrived.complete && arrived.bytes >= bytes.saturating_add(arrived.size / 50));
                     if may && retry.is_none() {
                         retry = Some(piece);
                     }
@@ -295,8 +303,8 @@ mod tests {
         speech.0.lock().expect("no holder panics").insert(piece, Piece::Failed { bytes, whole });
     }
 
-    fn arrived(there: Vec<bool>, bytes: u64, complete: bool) -> Arrived {
-        Arrived { there, bytes, complete }
+    fn arrived(pieces: &[(u32, bool)], bytes: u64, complete: bool) -> Arrived {
+        Arrived { pieces: pieces.to_vec(), bytes, size: 10_000, complete }
     }
 
     #[test]
@@ -312,39 +320,37 @@ mod tests {
     #[test]
     fn next_takes_fresh_pieces_before_failed_ones() {
         let speech = Speech::default();
-        let pieces = [10, 11, 12, 9];
-        let all = arrived(vec![true; 4], 100, true);
-        assert_eq!(speech.next(&pieces, &all, 10_000), Some(10));
+        let all = arrived(&[(10, true), (11, true), (12, true), (9, true)], 100, true);
+        assert_eq!(speech.next(&all), Some(10));
         failed(&speech, 10, 0, 0);
-        assert_eq!(speech.next(&pieces, &all, 10_000), Some(11));
+        assert_eq!(speech.next(&all), Some(11));
         heard(&speech, 11, 1);
-        assert_eq!(speech.next(&pieces, &all, 10_000), Some(12));
+        assert_eq!(speech.next(&all), Some(12));
         heard(&speech, 12, 1);
-        assert_eq!(speech.next(&pieces, &all, 10_000), Some(9));
+        assert_eq!(speech.next(&all), Some(9));
         heard(&speech, 9, 1);
-        assert_eq!(speech.next(&pieces, &all, 10_000), Some(10));
+        assert_eq!(speech.next(&all), Some(10));
 
         let skipped = Speech::default();
-        assert_eq!(skipped.next(&[10, 11], &arrived(vec![false, true], 100, false), 10_000), Some(11));
+        assert_eq!(skipped.next(&arrived(&[(10, false), (11, true)], 100, false)), Some(11));
     }
 
     #[test]
     fn next_waits_for_more_bytes_and_gives_up_after_three_whole_failures() {
         let speech = Speech::default();
         failed(&speech, 10, 1_000, 0);
-        let pieces = [10];
-        assert_eq!(speech.next(&pieces, &arrived(vec![true], 1_199, false), 10_000), None);
-        assert_eq!(speech.next(&pieces, &arrived(vec![true], 1_200, false), 10_000), Some(10));
+        assert_eq!(speech.next(&arrived(&[(10, true)], 1_199, false)), None);
+        assert_eq!(speech.next(&arrived(&[(10, true)], 1_200, false)), Some(10));
 
         failed(&speech, 10, 1_000, 2);
-        assert_eq!(speech.next(&pieces, &arrived(vec![true], 1_000, true), 10_000), Some(10));
+        assert_eq!(speech.next(&arrived(&[(10, true)], 1_000, true)), Some(10));
         failed(&speech, 10, 1_000, 3);
-        assert_eq!(speech.next(&pieces, &arrived(vec![true], 10_000, true), 10_000), None);
+        assert_eq!(speech.next(&arrived(&[(10, true)], 10_000, true)), None);
         assert!(speech.unreadable());
 
         let before = Speech::default();
         failed(&before, 10, 100, 0);
-        assert_eq!(before.next(&pieces, &arrived(vec![true], 10_000, true), 10_000), Some(10));
+        assert_eq!(before.next(&arrived(&[(10, true)], 10_000, true)), Some(10));
         assert!(!before.unreadable());
 
         let fresh = Speech::default();
@@ -352,8 +358,8 @@ mod tests {
         failed(&fresh, 11, 0, 1);
         failed(&fresh, 12, 0, 1);
         assert!(fresh.unreadable());
-        let all = arrived(vec![true; 4], 10_000, true);
-        assert_eq!(fresh.next(&[10, 11, 12, 13], &all, 10_000), None);
+        let all = arrived(&[(10, true), (11, true), (12, true), (13, true)], 10_000, true);
+        assert_eq!(fresh.next(&all), None);
     }
 
     #[test]

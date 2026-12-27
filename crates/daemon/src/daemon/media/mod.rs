@@ -19,7 +19,7 @@ use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::AsyncWriteExt;
 use torrential_sync::Line;
@@ -67,6 +67,34 @@ pub struct Conversion {
     pub input: Option<Vec<u8>>,
     pub grant: Option<CastGrant>,
     pub operation: SubtitleConversionSource,
+}
+
+/// Counts and times a subtitle conversion. One dropped before `finish` counts as failed.
+pub struct ConversionMetric {
+    operation: SubtitleConversionSource,
+    started: Instant,
+    finished: bool,
+}
+
+impl ConversionMetric {
+    pub fn start(operation: SubtitleConversionSource) -> Self {
+        Self { operation, started: Instant::now(), finished: false }
+    }
+
+    pub fn finish(&mut self, ok: bool) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        let outcome = if ok { SubtitleConversionOutcome::Ok } else { SubtitleConversionOutcome::Failed };
+        metrics::subtitle_conversion(self.operation, outcome, self.started.elapsed().as_secs_f64());
+    }
+}
+
+impl Drop for ConversionMetric {
+    fn drop(&mut self) {
+        self.finish(false);
+    }
 }
 
 /// What ffprobe said of a file.
@@ -253,6 +281,14 @@ async fn downloaded(ctx: &Ctx, id: TorrentId, index: u32) -> bool {
     ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await.is_ok_and(|file| file.complete)
 }
 
+/// Whether `length` bytes from `from` of a file are verified and on disk. Asks peers for nothing.
+pub async fn on_disk(ctx: &Ctx, id: TorrentId, index: u32, from: u64, length: u64) -> bool {
+    ctx.engine
+        .ask(move |e| e.written(id, index, from, length, 1))
+        .await
+        .is_ok_and(|written| written.iter().all(|run| run.is_complete()))
+}
+
 async fn run_ffprobe(ffprobe: &Path, args: Vec<String>) -> std::io::Result<std::process::Output> {
     tokio::process::Command::new(ffprobe).args(args).stdin(Stdio::null()).kill_on_drop(true).output().await
 }
@@ -396,16 +432,9 @@ pub async fn spoken(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Vec<L
     }
     let size = file.size;
     let complete = file.complete
-        || ctx
-            .engine
-            .ask(move |e| e.written(id, index, 0, size, 1))
-            .await
-            .is_ok_and(|written| written.iter().all(|run| run.is_complete()))
-        || {
-            // A download that finishes leaves the engine a moment before it is marked done.
-            let now = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
-            now.complete
-        };
+        || on_disk(ctx, id, index, 0, size).await
+        // A download that finishes leaves the engine a moment before it is marked done.
+        || downloaded(ctx, id, index).await;
     if !complete {
         return Ok(None);
     }
@@ -413,10 +442,7 @@ pub async fn spoken(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Vec<L
         .await
         .map_err(|e| Error::new(ErrorCode::StorageError, format!("cannot read {name}: {e}")))?;
     let text = crate::playback::subtitle::decode(&bytes);
-    let lower = name.to_ascii_lowercase();
-    let ffmpeg_only = lower.ends_with(".ass") || lower.ends_with(".ssa");
-    let vtt = if ffmpeg_only { None } else { crate::playback::subtitle::to_vtt(&text) };
-    let vtt = match vtt {
+    let vtt = match crate::playback::subtitle::to_vtt(&text) {
         Some(vtt) => vtt,
         None => convert_subtitle(ctx, &name, &text).await?,
     };
@@ -426,7 +452,7 @@ pub async fn spoken(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Option<Vec<L
 /// WebVTT of a subtitle file's text in any format ffmpeg reads.
 async fn convert_subtitle(ctx: &Ctx, name: &str, text: &str) -> Result<String, Error> {
     let program = ctx.media.ffmpeg.now()?.ffmpeg;
-    let started = std::time::Instant::now();
+    let mut metric = ConversionMetric::start(SubtitleConversionSource::File);
     let mut command = tokio::process::Command::new(&program);
     command
         .args(ffmpeg::subtitle_file(ffmpeg::subtitle_format(name)))
@@ -435,19 +461,9 @@ async fn convert_subtitle(ctx: &Ctx, name: &str, text: &str) -> Result<String, E
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     crate::process::lowest_priority(&mut command);
-    let failed = || {
-        metrics::subtitle_conversion(
-            SubtitleConversionSource::File,
-            SubtitleConversionOutcome::Failed,
-            started.elapsed().as_secs_f64(),
-        );
-    };
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(e) => {
-            failed();
-            return Err(crate::ffmpeg::cannot_run(&program, &e));
-        }
+        Err(e) => return Err(crate::ffmpeg::cannot_run(&program, &e)),
     };
     let input = text.as_bytes().to_vec();
     if let Some(mut stdin) = child.stdin.take() {
@@ -457,25 +473,14 @@ async fn convert_subtitle(ctx: &Ctx, name: &str, text: &str) -> Result<String, E
     }
     let output = match tokio::time::timeout(SUBTITLE_WITHIN, child.wait_with_output()).await {
         Ok(Ok(output)) => output,
-        Ok(Err(e)) => {
-            failed();
-            return Err(crate::ffmpeg::cannot_run(&program, &e));
-        }
-        Err(_) => {
-            failed();
-            return Err(Error::internal(format!("ffmpeg cannot convert {name}: it took too long")));
-        }
+        Ok(Err(e)) => return Err(crate::ffmpeg::cannot_run(&program, &e)),
+        Err(_) => return Err(Error::internal(format!("ffmpeg cannot convert {name}: it took too long"))),
     };
     if !output.status.success() {
-        failed();
         let printed = String::from_utf8_lossy(&output.stderr);
         return Err(Error::internal(format!("ffmpeg cannot convert {name}: {}", crate::ffmpeg::complaint(&printed))));
     }
-    metrics::subtitle_conversion(
-        SubtitleConversionSource::File,
-        SubtitleConversionOutcome::Ok,
-        started.elapsed().as_secs_f64(),
-    );
+    metric.finish(true);
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 

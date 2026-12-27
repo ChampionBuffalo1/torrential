@@ -9,7 +9,7 @@ use torrential_core::{Error, ErrorCode, TorrentId};
 
 use super::super::ctx::Ctx;
 use super::super::owner::{Command, StreamFile};
-use super::{ffmpeg, name, probed};
+use super::{ffmpeg, name, on_disk, probed};
 
 /// How many ffmpeg processes make thumbnails at once. A seek bar asks for many in a row.
 pub const AT_ONCE: usize = 2;
@@ -62,7 +62,7 @@ pub async fn jpeg(ctx: &Ctx, id: TorrentId, index: u32, t: f64) -> Result<Arc<Ve
         metrics::thumbnail_request(ThumbnailOutcome::CacheHit);
         return Ok(jpeg);
     }
-    if !file.complete && !on_disk(ctx, id, index, &file, t / duration).await {
+    if !file.complete && !frame_on_disk(ctx, id, index, &file, t / duration).await {
         // A download that finishes leaves the engine a moment before it is marked done.
         let now = match ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await {
             Ok(now) => now,
@@ -118,15 +118,12 @@ pub async fn jpeg(ctx: &Ctx, id: TorrentId, index: u32, t: f64) -> Result<Arc<Ve
 /// Whether the stretch of the file around the frame `share` of the way into it has all arrived.
 /// The container's index, at one end of the file, is not checked: the player's own reading has
 /// fetched what it needs of it, and a frame read from bytes that are missing fails in ffmpeg.
-async fn on_disk(ctx: &Ctx, id: TorrentId, index: u32, file: &StreamFile, share: f64) -> bool {
+async fn frame_on_disk(ctx: &Ctx, id: TorrentId, index: u32, file: &StreamFile, share: f64) -> bool {
     if file.size == 0 {
         return false;
     }
     let margin = MARGIN.max(file.size / MARGIN_SHARE);
     let at = ((file.size as f64 * share) as u64).min(file.size - 1);
     let (from, to) = (at.saturating_sub(margin), (at + margin).min(file.size));
-    match ctx.engine.ask(move |e| e.written(id, index, from, to - from, 1)).await {
-        Ok(written) => written.iter().all(|run| run.is_complete()),
-        Err(_) => false,
-    }
+    on_disk(ctx, id, index, from, to - from).await
 }

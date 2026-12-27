@@ -54,13 +54,28 @@ fn shown_start(t: &Timed, written: f64) -> f64 {
     written * SPEEDS[t.speed] + t.shift as f64
 }
 
+/// Extends the last part when the new one has the same timing and sits close enough.
+fn extends(out: &mut [Part], part: &Part) -> bool {
+    let Some(last) = out.last_mut() else {
+        return false;
+    };
+    if last.speed != part.speed || last.shift != part.shift || part.from > last.to + APART {
+        return false;
+    }
+    if part.to > last.to {
+        last.to = part.to;
+    }
+    true
+}
+
 /// Builds the new parts from sure lines, carrying the timing forward between lines and from old parts.
 fn parts_from(lines: &[Line], timed: &[Timed], old: &[Part]) -> Vec<Part> {
     let mut current = None;
-    if let Some(first) = lines.first()
-        && let Some(part) = old.iter().rev().find(|p| p.from <= first.start)
-    {
-        current = Some(Timing { speed: part.speed, shift: part.shift });
+    if let Some((line, t)) = lines.iter().zip(timed).find(|(_, t)| t.sure >= SURE) {
+        let shown = shown_start(t, line.start);
+        if let Some(part) = old.iter().rev().find(|p| p.from <= shown + SAME) {
+            current = Some(Timing { speed: part.speed, shift: part.shift });
+        }
     }
     let mut out: Vec<Part> = Vec::new();
     for (line, t) in lines.iter().zip(timed) {
@@ -77,14 +92,8 @@ fn parts_from(lines: &[Line], timed: &[Timed], old: &[Part]) -> Vec<Part> {
         };
         let from = line.start * timing.speed + timing.shift;
         let to = line.end * timing.speed + timing.shift;
-        if let Some(last) = out.last_mut()
-            && last.speed == timing.speed
-            && last.shift == timing.shift
-            && from <= last.to + APART
-        {
-            if to > last.to {
-                last.to = to;
-            }
+        let part = Part { from, to, shift: timing.shift, speed: timing.speed };
+        if extends(&mut out, &part) {
             continue;
         }
         while let Some(last) = out.last_mut() {
@@ -99,7 +108,7 @@ fn parts_from(lines: &[Line], timed: &[Timed], old: &[Part]) -> Vec<Part> {
                 break;
             }
         }
-        out.push(Part { from, to, shift: timing.shift, speed: timing.speed });
+        out.push(part);
     }
     out
 }
@@ -129,14 +138,7 @@ fn merge(old: &[Part], new: Vec<Part>) -> Vec<Part> {
     all.sort_by(|a, b| a.from.partial_cmp(&b.from).unwrap_or(std::cmp::Ordering::Equal));
     let mut out: Vec<Part> = Vec::with_capacity(all.len());
     for part in all {
-        if let Some(last) = out.last_mut()
-            && last.speed == part.speed
-            && last.shift == part.shift
-            && part.from - last.to <= APART
-        {
-            if part.to > last.to {
-                last.to = part.to;
-            }
+        if extends(&mut out, &part) {
             continue;
         }
         out.push(part);
@@ -157,7 +159,7 @@ impl Follower {
         let Some((heard_from, heard_to)) = heard(scores, first) else {
             return;
         };
-        let lo = lines.partition_point(|l| l.start * SPEEDS[1] < max(at - BEHIND, heard_from) - REACH);
+        let lo = lines.partition_point(|l| l.start * SPEEDS[1] < (at - BEHIND).max(heard_from) - REACH);
         let hi = lines.partition_point(|l| l.start * SPEEDS[2] < heard_to);
         if lo >= hi {
             return;
@@ -193,10 +195,6 @@ impl Follower {
         &self.parts
     }
 
-    pub fn fits(&self) -> bool {
-        self.fits
-    }
-
     /// Whether a line was ever timed, or is sure further on, where the viewer has not come yet.
     pub fn matches(&self) -> bool {
         self.fits || self.sure_ahead
@@ -206,10 +204,6 @@ impl Follower {
     pub fn confirmed(&self, at: f64) -> bool {
         self.parts.iter().any(|part| part.from <= at && at <= part.to)
     }
-}
-
-fn max(a: f64, b: f64) -> f64 {
-    if a > b { a } else { b }
 }
 
 #[cfg(test)]
@@ -280,7 +274,7 @@ mod tests {
         let shown: Vec<_> = lines.iter().map(|l| (l.start - 5.0, l.end - 5.0)).collect();
         let scores = paint(900.0, &shown);
         let f = follow_all(&scores, 0, &lines, 900.0);
-        assert!(f.fits());
+        assert!(f.fits);
         assert!(f.confirmed(300.0));
         let p = part_at(&f, 300.0).unwrap();
         assert!((p.shift + 5.0).abs() < SAME, "shift {}", p.shift);
@@ -296,7 +290,7 @@ mod tests {
         let scores = paint_range(first_sec, 3600.0, &shown);
         let mut f = Follower::default();
         f.look(&scores, first, &lines, 3000.0);
-        assert!(f.fits());
+        assert!(f.fits);
         let p = part_at(&f, 3000.0).unwrap();
         assert!((p.speed - SPEEDS[1]).abs() < 1e-9, "speed {}", p.speed);
         for l in &lines {
@@ -316,7 +310,7 @@ mod tests {
         let scores = paint(900.0, &shown);
         let f = follow_all(&scores, 0, &sub, 900.0);
         assert!(f.parts().is_empty());
-        assert!(!f.fits());
+        assert!(!f.fits);
         assert!(!f.matches());
     }
 
@@ -328,7 +322,7 @@ mod tests {
         let mut f = Follower::default();
         f.look(&scores, 0, &lines, 60.0);
         assert!(f.parts().is_empty());
-        assert!(!f.fits());
+        assert!(!f.fits);
         assert!(f.matches());
         let at = 200.0;
         let end_frame = (((at + AHEAD) / FRAME).round() as usize).min(scores.len());
@@ -393,7 +387,7 @@ mod tests {
         let original = follow_all(&scores, 0, &lines, 900.0);
         let early = part_at(&original, 100.0).unwrap();
         let mut restarted = Follower::from_parts(original.parts().to_vec());
-        assert!(restarted.fits());
+        assert!(restarted.fits);
         let first_sec = 300.0;
         let first = (first_sec / FRAME).round() as usize;
         let late_scores = paint_range(first_sec, 900.0, &shown);
@@ -404,5 +398,21 @@ mod tests {
         assert!(restarted.confirmed(600.0));
         let late = part_at(&restarted, 600.0).unwrap();
         assert!((late.shift + 5.0).abs() < SAME, "shift {}", late.shift);
+    }
+
+    #[test]
+    fn carries_on_from_the_old_part_in_video_time() {
+        let lines = [Line { start: 970.0, end: 972.0 }, Line { start: 980.0, end: 982.0 }];
+        let timed = [
+            Timed { sure: 1.0, speed: 1, shift: 1.05 },
+            Timed { sure: 1.0, speed: 1, shift: 1.05 },
+        ];
+        let old = [
+            Part { from: 900.0, to: 960.0, shift: 1.0, speed: SPEEDS[1] },
+            Part { from: 1000.0, to: 1012.0, shift: 1.1, speed: SPEEDS[1] },
+        ];
+        let got = parts_from(&lines, &timed, &old);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].shift, 1.1);
     }
 }
