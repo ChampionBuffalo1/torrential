@@ -13,7 +13,7 @@ runs:
   steps:
     - shell: bash
       run: |
-        git submodule update --init --depth 1 vendor/libtorrent
+        git submodule update --init --depth 1 vendor/libtorrent vendor/earshot
         git -C vendor/libtorrent submodule update --init --depth 1 deps/try_signal
     - if: runner.os == 'macOS'
       uses: cachix/install-nix-action@v31
