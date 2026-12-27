@@ -286,10 +286,10 @@ impl Streams {
 }
 
 impl Owner {
-    /// Holds every seed in the engine to an equal share of `TRICKLE` while anyone watches a
-    /// download, and lifts the hold otherwise. A seed's birth in the engine starts with no
-    /// per-torrent limit, so sending only changes is enough, but a seed that leaves is forgotten
-    /// because adding it again resets what was sent.
+    /// Holds every seed in the engine to an equal share of the configured limit while anyone
+    /// watches a download, and lifts the hold otherwise. `None` means no hold. A seed's birth in
+    /// the engine starts with no per-torrent limit, so sending only changes is enough, but a seed
+    /// that leaves is forgotten because adding it again resets what was sent.
     pub(super) fn apply_seed_hold(&mut self, now: Instant) {
         let seeds: Vec<TorrentId> = self
             .jobs
@@ -300,6 +300,7 @@ impl Owner {
         if seeds.is_empty() && self.streams.seed_limits.is_empty() {
             return;
         }
+        let limit = self.config.seeding.as_ref().and_then(|seeding| seeding.upload_limit_watching);
         let Owner { jobs, streams, engine, .. } = self;
         let any_watched = streams
             .readers
@@ -307,7 +308,9 @@ impl Owner {
             .chain(streams.ended.keys())
             .any(|id| jobs.contains_key(id) && streams.watched(id, now).is_some());
         let desired = if any_watched && !seeds.is_empty() {
-            NonZeroU32::new((TRICKLE.get() / u32::try_from(seeds.len()).unwrap_or(u32::MAX)).max(1))
+            limit.and_then(|limit| {
+                NonZeroU32::new((limit.get() / u32::try_from(seeds.len()).unwrap_or(u32::MAX)).max(1))
+            })
         } else {
             None
         };
