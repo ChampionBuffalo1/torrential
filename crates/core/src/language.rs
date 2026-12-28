@@ -247,7 +247,10 @@ impl Spoken {
                 continue;
             }
             // Without the title's words, any word before the year may be one of them.
-            let marked = (i > titled || !query_words.is_empty()).then(|| marked(word.text, i > titled)).flatten();
+            let marked = match i > titled && brazilian(&words, i) {
+                true => Language::from_locale("pt"),
+                false => (i > titled || !query_words.is_empty()).then(|| marked(word.text, i > titled)).flatten(),
+            };
             if let Some(language) = marked.filter(|language| !spoken.languages.contains(language)) {
                 spoken.languages.push(language);
             }
@@ -340,6 +343,14 @@ fn subtitled(words: &[Word<'_>]) -> Vec<bool> {
     subtitled
 }
 
+/// Whether `pt` at `i` starts `PT-BR`, unless it is what the subtitles are in, as in `Legendado
+/// PT-BR`, `Subs PT-BR`, and `PT-BR Subs`. Either half alone says nothing.
+fn brazilian(words: &[Word<'_>], i: usize) -> bool {
+    let at = |i: usize| words.get(i).map_or("", |word| word.text);
+    let subtitles = |word: &str| is_subtitle(word) || word.starts_with("legenda");
+    at(i) == "pt" && at(i + 1) == "br" && !subtitles(at(i + 2)) && !(i > 0 && subtitles(at(i - 1)))
+}
+
 /// Whether the word at `i` says the audio is in several languages: `MULTi`, `Dual Audio`, `Tri
 /// Audio` or `Multi Auds`, but not `Multi Subs`.
 fn several(words: &[Word<'_>], i: usize) -> bool {
@@ -410,6 +421,25 @@ mod tests {
         assert_eq!(film("[K] Movie [BD 1080p x264 AAC Sub(Chi,Jap,Eng,Fre,Ger,Kor)].mkv"), "");
         assert_eq!(film("Movie 2024 1080p Tamil ESub"), "ta");
         assert_eq!(film("Movie 2024 Hindi 1080p English Subs"), "hi");
+    }
+
+    #[test]
+    fn pt_br_is_portuguese_after_the_title_and_outside_the_subtitles() {
+        let film = |name| says(name).0;
+        for name in ["Movie 2024 1080p [PT-BR Dub]", "Movie S01 1080p PT BR WEB-DL", "Movie.2024.720p.pt_br"] {
+            assert_eq!(film(name), "pt", "{name}");
+        }
+        let unsaid = [
+            "Movie 2024 1080p PT WEB",
+            "Movie 2024 1080p BR x264",
+            "Movie PT-BR 2024 1080p",
+            "Movie 2024 1080p Legendado PT-BR",
+            "Movie 2024 1080p Subs [PT-BR]",
+            "Movie 2024 1080p PT-BR Subs",
+        ];
+        for name in unsaid {
+            assert_eq!(film(name), "", "{name}");
+        }
     }
 
     #[test]
