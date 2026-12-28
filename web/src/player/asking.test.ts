@@ -17,7 +17,6 @@ function json(extra: Record<string, unknown> = {}): Response {
       heard_from: 0,
       heard_to: 700,
       more: false,
-      again: 15,
       ...extra,
     }),
   );

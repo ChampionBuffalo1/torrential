@@ -1990,8 +1990,7 @@ esac"#;
                 "parts": [],
                 "heard_from": 0.0,
                 "heard_to": 0.0,
-                "more": false,
-                "again": 15
+                "more": false
             })
         );
     }

@@ -24,7 +24,6 @@ const answer = (shift: number, state: SubtitleSyncState = "synced"): SubtitleSyn
   heard_from: 0,
   heard_to: 700,
   more: false,
-  again: 15,
 });
 
 test("A first timing always says Synced, however small the move", () => {
