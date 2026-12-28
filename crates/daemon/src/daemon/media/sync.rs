@@ -242,7 +242,8 @@ fn close_by(found: &mut Found, at: f64, speech: &Speech, near: &Arrived) -> bool
     let Some(part) = found.closest(at, CLOSE) else {
         return false;
     };
-    found.parts = vec![part];
+    // Last, so a part wins in its own range before the stretched one, which the player takes first.
+    found.parts.push(part);
     true
 }
 

@@ -1958,17 +1958,19 @@ async fn a_timing_from_close_by_is_used_until_the_place_itself_is_sure() {
     assert_eq!(answer["state"], "nearby", "{answer}");
     assert_eq!(answer["more"], false, "{answer}");
     let parts = answer["parts"].as_array().unwrap();
-    assert_eq!(parts.len(), 1, "{answer}");
-    assert!(parts[0]["from"].as_f64().unwrap() <= 0.0, "{answer}");
-    assert!((parts[0]["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{answer}");
+    assert!(parts.len() >= 2, "{answer}");
+    let last = parts.last().unwrap();
+    assert!(last["from"].as_f64().unwrap() <= 0.0, "{answer}");
+    assert!((last["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{answer}");
 
     let (status, answer) = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=0&track=1&synced=1")).await;
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["state"], "nearby", "{answer}");
     let parts = answer["parts"].as_array().unwrap();
-    assert_eq!(parts.len(), 1, "{answer}");
-    assert!(parts[0]["from"].as_f64().unwrap() <= 0.0, "{answer}");
-    assert!((parts[0]["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{answer}");
+    assert!(parts.len() >= 2, "{answer}");
+    let last = parts.last().unwrap();
+    assert!(last["from"].as_f64().unwrap() <= 0.0, "{answer}");
+    assert!((last["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{answer}");
 
     let (status, answer) = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=400&track=1")).await;
     assert_eq!(status, 200, "{answer}");
@@ -1985,9 +1987,10 @@ async fn a_short_video_uses_a_timing_from_close_by_too() {
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["state"], "nearby", "{answer}");
     let parts = answer["parts"].as_array().unwrap();
-    assert_eq!(parts.len(), 1, "{answer}");
-    assert!(parts[0]["from"].as_f64().unwrap() <= 0.0, "{answer}");
-    assert!((parts[0]["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{answer}");
+    assert!(parts.len() >= 2, "{answer}");
+    let last = parts.last().unwrap();
+    assert!(last["from"].as_f64().unwrap() <= 0.0, "{answer}");
+    assert!((last["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{answer}");
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.

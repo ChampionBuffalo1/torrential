@@ -57,7 +57,8 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
 pub(super) struct Sync {
     /// What is happening at the viewer's place. `parts` apply in every state.
     state: State,
-    /// Stretches around the viewer whose timing is sure, in order.
+    /// Stretches around the viewer whose timing is sure, in order. When nearby, the closest comes once more at
+    /// the end, stretched to the viewer's place.
     parts: Vec<Part>,
     /// The unbroken stretch heard around the viewer, in video seconds. Both are the viewer's place when nothing was
     /// heard there.

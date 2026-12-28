@@ -532,7 +532,8 @@ export type SubtitleSync = {
  */
 state: SubtitleSyncState,
 /**
- * Stretches around the viewer whose timing is sure, in order.
+ * Stretches around the viewer whose timing is sure, in order. When nearby, the closest comes once more at
+ * the end, stretched to the viewer's place.
  */
 parts: Array<SubtitlePart>,
 /**
