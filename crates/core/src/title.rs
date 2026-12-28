@@ -439,8 +439,8 @@ impl Wanted {
     /// normalized and without its spaces, since `It's` is also written `It s`, or one of the
     /// title's other names, or two of them side by side. Edition words may end it, as in
     /// `Title Extended Cut 2004`. A film's year may be 1 off the catalog's, since a release can
-    /// name the year after the premiere. A series' year must be the year it began. A country code after the
-    /// name must be one this title is from, or with no country known, no other title may share
+    /// name the year after the premiere. A series' year must be the year it began. A country code
+    /// after the name must be one this title is from, or with no country known, no other title may share
     /// the name. A release without a year fits unless another title of the name is listed first,
     /// or for a series when it names this title's country. For an episode, the release holds the
     /// episode itself or a pack that covers it, or counts episodes from the series' first on and
