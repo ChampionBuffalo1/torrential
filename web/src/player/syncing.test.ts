@@ -141,3 +141,10 @@ test("Seconds on disk add the overlap with each run by its share", () => {
   expect(onDisk([], 400, 0, 100)).toBe(0);
   expect(onDisk(downloaded, 0, 0, 100)).toBe(0);
 });
+
+test("A built-in subtitle with keepWritten stays at 0.5 s and moves at 0.6 s", () => {
+  const near = { from: 100, to: 200, shift: 0.5, speed: 1 };
+  expect(follow(null, [near], 100, true, true)).toBeNull();
+  const far = { from: 100, to: 200, shift: 0.6, speed: 1 };
+  expect(follow(null, [far], 100, true, true)).toEqual({ shift: 0, on: { shift: 0.6, speed: 1 } });
+});

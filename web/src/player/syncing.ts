@@ -22,6 +22,8 @@ export function offsetText(seconds: number): string {
 }
 
 const TOLERANCE = 1e-6;
+/** A built-in subtitle this close to the speech, in seconds, is right and stays as written. */
+const RIGHT = 0.5;
 
 /**
  * The hand shift that still counts now. After Auto sync has moved the lines, a shift the viewer made
@@ -52,10 +54,17 @@ export function partAt(parts: SubtitlePart[], at: number): Timing | null {
 }
 
 /** The timing after an answer or as the viewer moves on. Returns `saved` itself when nothing changes. */
-export function follow(saved: HandShift | null, parts: SubtitlePart[], at: number, synced: boolean): HandShift | null {
+export function follow(
+  saved: HandShift | null,
+  parts: SubtitlePart[],
+  at: number,
+  synced: boolean,
+  keepWritten = false,
+): HandShift | null {
   const now = partAt(parts, at);
   if (now === null) return saved;
   if (!synced || saved === null) {
+    if (saved === null && keepWritten && Math.abs(movedAt(now, at)) <= RIGHT + TOLERANCE) return saved;
     // A small shift by hand is taste, not a correction.
     const small = saved !== null && Math.abs(saved.shift) <= 0.2 + TOLERANCE ? saved.shift : 0;
     return { shift: small, on: now };
