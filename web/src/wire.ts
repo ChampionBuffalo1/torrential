@@ -522,7 +522,7 @@ export type Segment = { start: number, end: number, };
 
 export type Segments = { recap: Segment | null, intro: Segment | null, credits: Segment | null, };
 
-export type SubtitleSyncState = "synced" | "listening" | "waiting" | "unsure" | "nomatch" | "unreadable";
+export type SubtitleSyncState = "synced" | "nearby" | "listening" | "waiting" | "unsure" | "nomatch" | "unreadable";
 
 export type SubtitlePart = { from: number, to: number, shift: number, speed: number, };
 

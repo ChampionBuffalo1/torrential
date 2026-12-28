@@ -34,12 +34,13 @@ test("A first timing always says Synced, however small the move", () => {
       at: 100,
       first: true,
       jumped: false,
+      state: "synced",
     }),
   ).toEqual({ detail: null });
 });
 
 test("A later timing change needs 1 s to speak, and says how the lines now stand", () => {
-  const base = { at: 100, first: false, jumped: false };
+  const base = { at: 100, first: false, jumped: false, state: "synced" as const };
   expect(syncNote({ ...base, before: hand(0), now: hand(0.5) })).toBeNull();
   expect(syncNote({ ...base, before: hand(0), now: hand(2.1) })).toEqual({
     detail: "Now 2.1 s later",
@@ -60,6 +61,7 @@ test("A later change on a seek says nothing", () => {
       at: 100,
       first: false,
       jumped: true,
+      state: "synced",
     }),
   ).toBeNull();
 });
@@ -67,12 +69,12 @@ test("A later change on a seek says nothing", () => {
 test("Undo brings back the timing from before the sync, and it holds", () => {
   const syncer = new Syncer("film", 0, "en", false);
   syncer.shiftBy(-1, 100);
-  syncer.heard(answer(2), 100, 100, 5400);
+  syncer.heard(answer(2), 100, 100);
   expect(syncer.snapshot().saved?.on.shift).toBe(2);
   syncer.undo();
   expect(syncer.snapshot().saved).toEqual(hand(-1));
   expect(syncer.snapshot().on).toBe(false);
-  syncer.heard(answer(2), 100, 100, 5400);
+  syncer.heard(answer(2), 100, 100);
   expect(syncer.snapshot().saved).toEqual(hand(-1));
   const again = new Syncer("film", 0, "en", false);
   expect(again.snapshot().saved).toEqual(hand(-1));
@@ -81,12 +83,12 @@ test("Undo brings back the timing from before the sync, and it holds", () => {
 
 test("Reset goes back to the original timing and holds the same way", () => {
   const syncer = new Syncer("film", 0, "en", false);
-  syncer.heard(answer(2), 100, 100, 5400);
+  syncer.heard(answer(2), 100, 100);
   expect(syncer.snapshot().saved?.on.shift).toBe(2);
   syncer.reset();
   expect(syncer.snapshot().saved).toBeNull();
   expect(syncer.snapshot().on).toBe(false);
-  syncer.heard(answer(2), 100, 100, 5400);
+  syncer.heard(answer(2), 100, 100);
   expect(syncer.snapshot().saved).toBeNull();
   const again = new Syncer("film", 0, "en", false);
   expect(again.snapshot().saved).toBeNull();
@@ -95,10 +97,10 @@ test("Reset goes back to the original timing and holds the same way", () => {
 
 test("An answer after the switch went off changes nothing, and the timing stays", () => {
   const syncer = new Syncer("film", 0, "en", false);
-  syncer.heard(answer(2), 100, 100, 5400);
+  syncer.heard(answer(2), 100, 100);
   const saved = syncer.snapshot().saved;
   syncer.setOn(false);
-  syncer.heard(answer(3), 100, 100, 5400);
+  syncer.heard(answer(3), 100, 100);
   expect(syncer.snapshot().saved).toEqual(saved);
   expect(syncer.snapshot().on).toBe(false);
 });
@@ -118,9 +120,9 @@ test("A subtitle timed by hand opens with the switch off, and one synced before 
 test("A correction while the note still shows keeps Undo at the timing from before both", () => {
   const syncer = new Syncer("film", 0, "en", false);
   syncer.shiftBy(-1, 100);
-  syncer.heard(answer(2), 100, 100, 5400);
+  syncer.heard(answer(2), 100, 100);
   expect(syncer.snapshot().note).not.toBeNull();
-  syncer.heard(answer(5), 100, 100, 5400);
+  syncer.heard(answer(5), 100, 100);
   expect(syncer.snapshot().note).not.toBeNull();
   syncer.undo();
   expect(syncer.snapshot().saved).toEqual(hand(-1));
@@ -133,25 +135,10 @@ test("Turning it on again keeps the old timing until an answer is sure", () => {
   expect(syncer.snapshot().on).toBe(false);
   syncer.setOn(true);
   expect(syncer.snapshot().saved?.on.shift).toBe(5);
-  syncer.heard(answer(2, "listening"), 100, 100, 5400);
+  syncer.heard(answer(2, "listening"), 100, 100);
   expect(syncer.snapshot().saved?.on.shift).toBe(5);
-  syncer.heard(answer(2, "synced"), 100, 100, 5400);
+  syncer.heard(answer(2, "synced"), 100, 100);
   expect(syncer.snapshot().saved?.on.shift).toBe(2);
-});
-
-test("Complete says it has heard all it listens to here", () => {
-  const syncer = new Syncer("film", 0, "en", false);
-  const heard = (heardFrom: number, heardTo: number): SubtitleSync => ({
-    ...answer(2, "listening"),
-    heard_from: heardFrom,
-    heard_to: heardTo,
-  });
-  syncer.heard(heard(0, 700), 100, 100, 5400);
-  expect(syncer.snapshot().complete).toBe(true);
-  syncer.heard(heard(0, 600), 100, 100, 5400);
-  expect(syncer.snapshot().complete).toBe(false);
-  syncer.heard(heard(0, 600), 100, 100, 620);
-  expect(syncer.snapshot().complete).toBe(true);
 });
 
 test("An answer already synced moves by the playhead now, not the place it asked about", () => {
@@ -161,20 +148,41 @@ test("An answer already synced moves by the playhead now, not the place it asked
     { from: 600, to: 1200, shift: 3, speed: 1 },
   ];
   const two = { ...answer(0), parts };
-  syncer.heard(two, 601, 601, 5400);
+  syncer.heard(two, 601, 601);
   syncer.passed(601);
   syncer.shiftBy(0.5, 601);
-  syncer.heard(two, 598, 602, 5400);
+  syncer.heard(two, 598, 602);
   expect(syncer.snapshot().saved).toEqual({ shift: 0.5, on: { shift: 3, speed: 1 } });
 });
 
 test("After a jump no note is made until an answer without a listening state", () => {
   const syncer = new Syncer("film", 0, "en", false);
-  syncer.heard(answer(0), 100, 100, 5400);
+  syncer.heard(answer(0), 100, 100);
   syncer.dismiss();
   syncer.jumped();
-  syncer.heard(answer(3), 100, 100, 5400);
+  syncer.heard(answer(3), 100, 100);
   expect(syncer.snapshot().note).toBeNull();
-  syncer.heard(answer(6), 100, 100, 5400);
+  syncer.heard(answer(6), 100, 100);
   expect(syncer.snapshot().note).not.toBeNull();
+});
+
+test("A nearby timing moves the lines at once and stays open until one is sure", () => {
+  const syncer = new Syncer("film", 0, "en", false);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  expect(syncer.snapshot().saved?.on.shift).toBe(2);
+  expect(syncer.snapshot().synced).toBe(true);
+  expect(syncer.snapshot().sure).toBe(false);
+  expect(syncer.snapshot().note?.detail).toBe("May still change");
+
+  const note = syncer.snapshot().note;
+  syncer.heard(answer(2, "synced"), 100, 100);
+  expect(syncer.snapshot().sure).toBe(true);
+  expect(syncer.snapshot().note).toBe(note);
+  expect(syncer.snapshot().saved?.on.shift).toBe(2);
+
+  const second = new Syncer("film2", 0, "en", false);
+  second.heard(answer(2, "nearby"), 100, 100);
+  expect(second.snapshot().saved?.on.shift).toBe(2);
+  second.heard(answer(5, "synced"), 100, 100);
+  expect(second.snapshot().saved?.on.shift).toBe(5);
 });

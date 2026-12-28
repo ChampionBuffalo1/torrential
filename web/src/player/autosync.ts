@@ -34,10 +34,6 @@ export interface AutoSync {
   state: SubtitleSyncState | null;
   /** A timing was found for this subtitle. */
   synced: boolean;
-  /** Seconds heard around the viewer. */
-  heard: number;
-  /** It has heard all it listens to here. */
-  complete: boolean;
   /** The timing found, or the subtitle's own. */
   timing: Timing;
   /** Seconds added by hand, on top of `timing`. */
@@ -66,9 +62,10 @@ export function syncNote(change: {
   at: number;
   first: boolean;
   jumped: boolean;
+  state: SubtitleSyncState;
 }): SyncNote | null {
-  const { before, now, at, first, jumped } = change;
-  if (first) return { detail: null };
+  const { before, now, at, first, jumped, state } = change;
+  if (first) return { detail: state === "nearby" ? "May still change" : null };
   if (jumped) return null;
   const total = shiftedAt(now, at);
   if (Math.abs(total - shiftedAt(before, at)) < 1) return null;
@@ -80,10 +77,10 @@ interface State {
   /** The timing found and the shift by hand, as stored. */
   saved: HandShift | null;
   synced: boolean;
+  /** The engine was sure of a timing at the viewer's place, now or before. */
+  sure: boolean;
   byItself: boolean;
   state: SubtitleSyncState | null;
-  heard: number;
-  complete: boolean;
   note: (SyncNote & { id: number }) | null;
 }
 
@@ -111,10 +108,9 @@ export class Syncer {
       on,
       saved,
       synced,
+      sure: synced,
       byItself: false,
       state: null,
-      heard: 0,
-      complete: false,
       note: null,
     };
   }
@@ -130,32 +126,29 @@ export class Syncer {
     if (value) {
       saveAutoSyncUndone(this.id, this.file, this.key, false);
       this.parts = [];
-      this.set({ on: true, synced: false, state: null, heard: 0, complete: false, note: null });
+      this.set({ on: true, synced: false, sure: false, state: null, note: null });
     } else {
       this.set({ on: false, note: null });
     }
   };
 
   /** Takes an answer about second `at`, with the playhead at `now`. */
-  heard = (answer: SubtitleSync, at: number, now: number, duration: number): void => {
+  heard = (answer: SubtitleSync, at: number, now: number): void => {
     if (!this.state.on) return;
     this.parts = answer.parts;
-    if (this.state.synced) this.move(now);
-    else if (answer.state === "synced") this.move(at);
+    if (this.state.synced) this.move(now, answer.state);
+    else if (answer.state === "synced" || answer.state === "nearby") this.move(at, answer.state);
     if (answer.state !== "listening") this.jumping = false;
-    const complete =
-      answer.heard_from <= Math.max(0, at - 300) + 30 && answer.heard_to >= Math.min(duration, at + 600) - 30;
     this.set({
       state: answer.state,
-      heard: answer.heard_to - answer.heard_from,
-      complete,
-      synced: this.state.synced || answer.state === "synced",
+      synced: this.state.synced || answer.state === "synced" || answer.state === "nearby",
+      sure: this.state.sure || answer.state === "synced",
     });
   };
 
   /** Follows the last answer as the viewer moves on. */
   passed = (at: number): void => {
-    if (this.state.on && this.state.synced) this.move(at);
+    if (this.state.on && this.state.synced) this.move(at, "synced");
   };
 
   jumped = (): void => {
@@ -163,7 +156,7 @@ export class Syncer {
   };
 
   /** Moves the timing for the speech at `at`. */
-  private move(at: number): void {
+  private move(at: number, state: SubtitleSyncState): void {
     const saved = this.state.saved;
     const next = follow(saved, this.parts, at, this.state.synced);
     if (next === saved || next === null) return;
@@ -173,6 +166,7 @@ export class Syncer {
       at,
       first: !this.state.synced,
       jumped: this.jumping,
+      state,
     });
     if (note !== null && this.state.note === null) this.before = saved;
     if (!isIncognito()) saveHandShift(this.id, this.file, this.key!, next);
@@ -207,7 +201,7 @@ export class Syncer {
     saveHandShift(this.id, this.file, this.key, saved);
     saveAutoSyncUndone(this.id, this.file, this.key, true);
     this.parts = [];
-    this.set({ saved, on: false, synced: false, byItself: false, note: null });
+    this.set({ saved, on: false, synced: false, sure: false, byItself: false, note: null });
   }
 
   dismiss = (): void => {
@@ -259,8 +253,6 @@ export function useAutoSync(
       casting,
       state: now.state,
       synced: now.synced,
-      heard: now.heard,
-      complete: now.complete,
       timing,
       hand,
       shifted,
@@ -305,8 +297,8 @@ export function Listening({
       element,
       { id: play.id, file: play.video.index, source, audio },
       {
-        synced: () => syncer.snapshot().synced,
-        heard: (answer, at) => syncer.heard(answer, at, element.currentTime, room.current.duration),
+        synced: () => syncer.snapshot().sure,
+        heard: (answer, at) => syncer.heard(answer, at, element.currentTime),
       },
       room.current,
     );
