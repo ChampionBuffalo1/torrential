@@ -379,6 +379,13 @@ pub struct Wanted {
     pub name: String,
     /// A film's year, or the year a series began.
     pub year: Option<u16>,
+    /// The year IMDb has for it, which releases may carry in place of `year`. `None` when the
+    /// lookup of its namesakes did not list the title with a year.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_year: Option<u16>,
+    /// The years of the other titles of its name, as far as the lookup lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rival_years: Vec<u16>,
     /// `None` for a film.
     pub episode: Option<Episode>,
     pub namesakes: Namesakes,
@@ -415,6 +422,15 @@ impl Wanted {
         let card = &details.card;
         let season_episodes = season_episodes(details, episode)?;
         let shared = namesakes.iter().any(|other| other.id != card.id);
+        let own = namesakes.iter().find(|other| other.id == card.id);
+        // Without the title's own row its releases may carry a year not known here, so a rival's
+        // year tells nothing.
+        let mut rival_years: Vec<u16> = match own {
+            Some(_) => namesakes.iter().filter(|other| other.id != card.id).filter_map(|other| other.year).collect(),
+            None => Vec::new(),
+        };
+        rival_years.sort_unstable();
+        rival_years.dedup();
         let namesakes = match namesakes.first() {
             _ if !shared => Namesakes::None,
             Some(first) if first.id == card.id => Namesakes::Leading,
@@ -423,6 +439,8 @@ impl Wanted {
         Ok(Wanted {
             name: card.name.clone(),
             year: card.year,
+            second_year: own.and_then(|own| own.year),
+            rival_years,
             episode,
             namesakes,
             runtime: details.runtime_min.map(|minutes| Duration::from_secs(u64::from(minutes) * 60)),
@@ -435,13 +453,28 @@ impl Wanted {
         })
     }
 
+    /// Whether `year` is one a catalog has for this title.
+    pub fn known_year(&self, year: u16) -> bool {
+        [self.year, self.second_year].contains(&Some(year))
+    }
+
+    /// Whether a release that names `year` may be this title: a year a catalog has for it, or for
+    /// a film 1 off, since a release can name the year after the premiere, unless another title of
+    /// the name has that year. With no year known, any but another title's.
+    fn year_fits(&self, year: u16) -> bool {
+        let near = match self.year.or(self.second_year) {
+            Some(own) => own.abs_diff(year) <= year_slack(self.episode.is_some()),
+            None => true,
+        };
+        self.known_year(year) || near && !self.rival_years.contains(&year)
+    }
+
     /// The reading of `release` that is this title, or `None`. The name must be the same once
     /// normalized, where `It's` may also be written `It s`, or one of the title's other names, or
-    /// two of them side by side. Right before the title's exact year it may also end in edition words,
-    /// as in `Title Extended Cut 2004`, since anywhere else it may be another title. A film's
-    /// year may otherwise be 1 off the catalog's, since a release can name the year after the
-    /// premiere. A series' year must be the year it began. A country code after the name must be
-    /// one this title is from, or with no country known, no other title may share the name. A
+    /// two of them side by side. Right before a year known for the title it may also end in edition
+    /// words, as in `Title Extended Cut 2004`, since anywhere else it may be another title. The
+    /// year must fit as `year_fits` tells. A country code after the name must be one this title is
+    /// from, or with no country known, no other title may share the name. A
     /// release without a year fits unless another title of the name is listed first, or for a
     /// series when it names this title's country. For an episode, the release holds the episode
     /// itself or a pack that covers it, or counts episodes from the series' first on and
@@ -464,12 +497,12 @@ impl Wanted {
         };
         // A release may give two of the title's names, as `Mushishi | Mushi-Shi` does.
         // A fansub's pack may end the name with `Batch`, and a release may name an edition right
-        // before the title's year. Both are tried without them only after the name as it stands,
+        // before a year of the title. Both are tried without them only after the name as it stands,
         // as Star Wars: The Bad Batch ends so itself.
         let same =
             |name: &str| names.iter().any(|a| a == name || names.iter().any(|b| a != b && format!("{a} {b}") == name));
         let edition = |name: &str, year: Option<u16>| {
-            year.is_some_and(|year| self.year == Some(year) && year_follows(release, name, year))
+            year.is_some_and(|year| self.known_year(year) && year_follows(release, name, year))
                 && std::iter::successors(without_edition(name), |name| without_edition(name)).any(same)
         };
         let named = |name: &str, year: Option<u16>| {
@@ -481,12 +514,9 @@ impl Wanted {
                 Some(_) if self.countries.is_empty() => self.namesakes == Namesakes::None,
                 Some(country) => self.countries.contains(country),
             };
-            let year = match (reading.year, self.year) {
-                (None, _) => {
-                    self.namesakes != Namesakes::Shadowed || reading.country.is_some() && self.episode.is_some()
-                }
-                (Some(_), None) => true,
-                (Some(named), Some(year)) => named.abs_diff(year) <= year_slack(self.episode.is_some()),
+            let year = match reading.year {
+                Some(year) => self.year_fits(year),
+                None => self.namesakes != Namesakes::Shadowed || reading.country.is_some() && self.episode.is_some(),
             };
             let span = span(&reading).filter(|_| country && year && named(&normalized(&reading.name), reading.year))?;
             Some(Named { span, ..reading })
@@ -1165,6 +1195,8 @@ mod tests {
         Wanted {
             name: name.into(),
             year: Some(year),
+            second_year: None,
+            rival_years: Vec::new(),
             episode: None,
             namesakes,
             runtime: None,
@@ -1505,6 +1537,30 @@ mod tests {
         assert_eq!(film.queries(), ["Your Name. 2016", "Your Name.", "Kimi no Na wa. 2016", "Kimi no Na wa."]);
         assert!(film.fit("[Group] Kimi no Na wa. (2016) [BD 1080p HEVC FLAC]").is_some());
         assert!(film.fit("[Group] Kimi no Na wa. (2019) [BD 1080p]").is_none());
+    }
+
+    #[test]
+    fn a_release_may_carry_another_catalogs_year_but_not_another_films() {
+        let film = Wanted {
+            second_year: Some(2014),
+            rival_years: vec![2015, 2020],
+            ..film_named("Harbor Light", 2016, Namesakes::Leading)
+        };
+        let years = |wanted: &Wanted| -> Vec<u16> {
+            (2012..=2021).filter(|year| wanted.fit(&format!("Harbor.Light.{year}.1080p.BluRay")).is_some()).collect()
+        };
+        assert_eq!(years(&film), [2014, 2016, 2017]);
+        assert_eq!(years(&Wanted { rival_years: Vec::new(), ..film.clone() }), [2014, 2015, 2016, 2017]);
+        assert_eq!(years(&Wanted { year: None, ..film.clone() }), [2013, 2014]);
+        let unknown = Wanted { year: None, second_year: None, ..film.clone() };
+        assert_eq!(years(&unknown), [2012, 2013, 2014, 2016, 2017, 2018, 2019, 2021]);
+
+        let cuts = ["Harbor Light Extended 2014 1080p", "Harbor Light Extended 2017 1080p"];
+        assert_eq!(fits(&film, &cuts), expect(&cuts, &[Some("film"), None]));
+
+        let show = Wanted { second_year: Some(2014), ..episode_of("Harbor Light", 2016, Namesakes::None, 1, 1) };
+        let packs = ["Harbor Light 2014 S01 1080p", "Harbor Light 2016 S01 1080p", "Harbor Light 2015 S01 1080p"];
+        assert_eq!(fits(&show, &packs), expect(&packs, &[Some("s1"), Some("s1"), None]));
     }
 
     #[test]
