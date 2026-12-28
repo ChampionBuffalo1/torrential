@@ -45,6 +45,20 @@ impl Terms {
         &self.text
     }
 
+    /// The text once per way in `apostrophes` to write its apostrophes, without repeats: `it's` as
+    /// `its` for an empty one. A text without any has one spelling.
+    pub fn spellings(&self, apostrophes: [&str; 2]) -> Vec<String> {
+        let mut spellings = Vec::new();
+        for apostrophe in apostrophes {
+            let spelled = self.text.replace(['\'', '’', '`'], apostrophe);
+            let spelled = spelled.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !spellings.contains(&spelled) {
+                spellings.push(spelled);
+            }
+        }
+        spellings
+    }
+
     pub fn words(&self) -> &[String] {
         &self.words
     }

@@ -5,7 +5,7 @@ use torrential_core::metrics::{self, SourceRowOutcome};
 use torrential_core::{Category, Flag};
 use url::Url;
 
-use super::{Ctx, Failure, at};
+use super::{Ctx, Failure, any_spelling, at};
 use crate::observation::{Identity, Observation, Peers, count, infohash, percent, tracker, unescape_html};
 
 /// The trackers thepiratebay.org adds to the magnets it prints (`print_trackers` in
@@ -20,10 +20,15 @@ const TRACKERS: [&str; 6] = [
 ];
 
 pub(super) async fn search(ctx: &Ctx<'_>, base: &Url, source: &str) -> Result<Vec<Observation>, Failure> {
-    let mut url = at(base, "q.php");
-    url.set_query(Some(&format!("q={}&cat=0", percent(ctx.terms.text()))));
-    let body = ctx.http.get(&url, 4 << 20, ctx.deadline).await?;
-    parse(&body, source).map_err(Failure::BadResponse)
+    // It finds nothing for a text with an apostrophe, and `dante s` only as `Dante's`, not `Dantes`.
+    let spellings = ctx.terms.spellings([" ", ""]);
+    let asked = spellings.iter().map(|text| async move {
+        let mut url = at(base, "q.php");
+        url.set_query(Some(&format!("q={}&cat=0", percent(text))));
+        let body = ctx.http.get(&url, 4 << 20, ctx.deadline).await?;
+        parse(&body, source).map_err(Failure::BadResponse)
+    });
+    any_spelling(ctx, asked).await
 }
 
 #[derive(Deserialize)]

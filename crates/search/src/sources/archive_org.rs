@@ -15,6 +15,7 @@ use super::{Ctx, Failure, at};
 use crate::http::Http;
 use crate::observation::{Identity, Observation, VideoCodec, VideoFile, infohash, web_url};
 use crate::store::{FRESH_FOR, Store};
+use crate::terms::Terms;
 
 /// The items of the wanted title, most downloaded first, whose files a title's search reads.
 const FILES_OF: usize = 12;
@@ -84,7 +85,7 @@ const VIDEO_FORMATS: [&str; 14] = [
 pub(super) async fn search(ctx: &Ctx<'_>, base: &Url, source: &str) -> Result<Vec<Observation>, Failure> {
     let mut url = at(base, "advancedsearch.php");
     {
-        let q = format!("title:({}) AND btih:* AND NOT mediatype:collection", ctx.terms.words().join(" "));
+        let q = format!("title:({}) AND btih:* AND NOT mediatype:collection", titles(ctx.terms));
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("q", &q);
         for field in FIELDS {
@@ -108,6 +109,19 @@ pub(super) async fn search(ctx: &Ctx<'_>, base: &Url, source: &str) -> Result<Ve
         .await;
     }
     Ok(items.into_iter().map(|(_, observation)| observation).collect())
+}
+
+/// The titles to look for, in archive.org's query syntax: each spelling as plain words, since any
+/// other punctuation could be an operator.
+fn titles(terms: &Terms) -> String {
+    let plain = |text: String| {
+        let words = text.split(|c: char| !(c.is_alphanumeric() || c == '\''));
+        words.filter(|word| word.contains(char::is_alphanumeric)).collect::<Vec<_>>().join(" ")
+    };
+    match terms.spellings(["'", ""]).into_iter().map(plain).collect::<Vec<_>>().as_slice() {
+        [only] => only.clone(),
+        several => format!("({})", several.join(") OR (")),
+    }
 }
 
 /// The video files of the item `id`, from archive.org's list of its files, by `until`. `None` when
@@ -474,6 +488,12 @@ fn mirrors(body: &[u8], item: &Item) -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
     use crate::sources::fixture;
+
+    #[test]
+    fn asks_for_a_title_with_and_without_its_apostrophe() {
+        assert_eq!(titles(&Terms::parse("Mirra's Lantern: 1931")), "(mirra's lantern 1931) OR (mirras lantern 1931)");
+        assert_eq!(titles(&Terms::parse("Lantern (1931)")), "lantern 1931");
+    }
 
     #[test]
     fn reads_items_with_their_licenses() {
