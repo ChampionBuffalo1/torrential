@@ -36,19 +36,22 @@ test("A first timing always says Synced, however small the move", () => {
       jumped: false,
       state: "synced",
     }),
-  ).toEqual({ detail: null });
+  ).toEqual({ title: "Subtitles synced", detail: null });
 });
 
 test("A later timing change needs 1 s to speak, and says how the lines now stand", () => {
   const base = { at: 100, first: false, jumped: false, state: "synced" as const };
   expect(syncNote({ ...base, before: hand(0), now: hand(0.5) })).toBeNull();
   expect(syncNote({ ...base, before: hand(0), now: hand(2.1) })).toEqual({
+    title: "Subtitles synced",
     detail: "Now 2.1 s later",
   });
   expect(syncNote({ ...base, before: hand(0), now: hand(-2.1) })).toEqual({
+    title: "Subtitles synced",
     detail: "Now 2.1 s earlier",
   });
   expect(syncNote({ ...base, before: hand(-2), now: hand(0) })).toEqual({
+    title: "Subtitles synced",
     detail: "Now as written",
   });
 });
@@ -284,4 +287,63 @@ test("A hand shift on a nearby timing reopens unsure with its shift", () => {
   expect(again.snapshot().synced).toBe(true);
   expect(again.snapshot().sure).toBe(false);
   expect(again.snapshot().saved).toEqual(hand(0.1, { shift: 2, speed: 1 }));
+});
+
+test("A guess after a sure timing is a guess and keeps the hand shift", () => {
+  const syncer = new Syncer("filmA", 0, "en", false);
+  syncer.heard(answer(2), 100, 100);
+  syncer.shiftBy(1, 100);
+  syncer.jumped();
+  syncer.heard(answer(5, "nearby"), 100, 100);
+  expect(syncer.snapshot().saved).toEqual(hand(1, { shift: 2, speed: 1 }));
+  expect(syncer.snapshot().sure).toBe(false);
+  expect(new Syncer("filmA", 0, "en", false).snapshot().saved).toEqual(hand(1, { shift: 2, speed: 1 }));
+});
+
+test("A guess after a sure timing is not saved over the sure timing", () => {
+  const syncer = new Syncer("filmB", 0, "en", false);
+  syncer.heard(answer(2), 100, 100);
+  syncer.jumped();
+  syncer.heard(answer(5, "nearby"), 100, 100);
+  expect(syncer.snapshot().saved).toEqual(hand(0, { shift: 5, speed: 1 }));
+  expect(new Syncer("filmB", 0, "en", false).snapshot().saved).toEqual(hand(0, { shift: 2, speed: 1 }));
+});
+
+test("A shift by hand closes the note so undo goes back to before the sure timing", () => {
+  const syncer = new Syncer("filmC", 0, "en", false);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  syncer.shiftBy(1.5, 100);
+  syncer.heard(answer(5, "synced"), 100, 100);
+  syncer.undo();
+  expect(syncer.snapshot().saved).toEqual(hand(1.5, { shift: 2, speed: 1 }));
+});
+
+test("Switching off keeps a guess that is in use as unsure", () => {
+  const syncer = new Syncer("filmD", 0, "en", false);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  syncer.setOn(false);
+  const again = new Syncer("filmD", 0, "en", false);
+  expect(again.snapshot().saved).toEqual(hand(0, { shift: 2, speed: 1 }));
+  expect(again.snapshot().synced).toBe(true);
+  expect(again.snapshot().sure).toBe(false);
+});
+
+test("A jump clears the state unless it is unreadable", () => {
+  const syncer = new Syncer("filmE", 0, "en", false);
+  syncer.heard(answer(2), 100, 100);
+  syncer.jumped();
+  expect(syncer.snapshot().state).toBeNull();
+  syncer.heard(answer(2, "unreadable"), 100, 100);
+  expect(syncer.snapshot().state).toBe("unreadable");
+  syncer.jumped();
+  expect(syncer.snapshot().state).toBe("unreadable");
+});
+
+test("Undo after guesses and a sure timing goes back to before Auto sync", () => {
+  const syncer = new Syncer("filmF", 0, "en", false);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  syncer.heard(answer(5, "nearby"), 100, 100);
+  syncer.heard(answer(9, "synced"), 100, 100);
+  syncer.undo();
+  expect(syncer.snapshot().saved).toBeNull();
 });

@@ -470,7 +470,7 @@ function Stage({
   const chosenSource = chosen?.source ?? null;
   const listenTo = syncSource(chosenSource);
   const { sync: autoSync, syncer, note: syncedNote } = useAutoSync(element, id, file.index, chosen);
-  synced.current = autoSync.on && autoSync.synced ? chosenKey : null;
+  synced.current = autoSync.on && autoSync.sure ? chosenKey : null;
   useEffect(() => {
     if (!chosenSource) return setTrack(null);
     const made = new CueTrack(element, id, file.index, chosenSource);
@@ -1045,6 +1045,7 @@ function Stage({
         {syncedNote && !offered && !skipShown && !stuck && menu.length === 0 && (
           <SyncedNote
             key={syncedNote.id}
+            title={syncedNote.title}
             detail={syncedNote.detail}
             lifted={showControls}
             inert={overlaid}
