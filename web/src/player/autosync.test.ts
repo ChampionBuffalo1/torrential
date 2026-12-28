@@ -256,6 +256,26 @@ test("A hand shift over 0.2 s holds a nearby timing even after nearby was in use
   expect(syncer.snapshot().saved?.on.shift).toBe(5);
 });
 
+test("Undo after a hand shift on a nearby timing goes back to the viewer's own fix", () => {
+  const syncer = new Syncer("filmR", 0, "en", false);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  syncer.shiftBy(1.5, 100);
+  const again = new Syncer("filmR", 0, "en", false);
+  again.heard(answer(5, "synced"), 100, 100);
+  again.undo();
+  expect(again.snapshot().saved).toEqual(hand(1.5, { shift: 2, speed: 1 }));
+});
+
+test("A hand shift after switching off and on keeps the unsure mark", () => {
+  const syncer = new Syncer("filmS", 0, "en", false);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  syncer.setOn(false);
+  syncer.setOn(true);
+  syncer.shiftBy(0.5, 100);
+  const again = new Syncer("filmS", 0, "en", false);
+  expect(again.snapshot().sure).toBe(false);
+});
+
 test("A hand shift on a nearby timing reopens unsure with its shift", () => {
   const syncer = new Syncer("filmQ", 0, "en", false);
   syncer.heard(answer(2, "nearby"), 100, 100);

@@ -171,8 +171,12 @@ export class Syncer {
     });
   };
 
+  private handMoved(saved: HandShift | null): boolean {
+    return Math.abs(saved?.shift ?? 0) > 0.2;
+  }
+
   private holdByHand(state: SubtitleSyncState): boolean {
-    return !this.state.sure && state === "nearby" && Math.abs(this.state.saved?.shift ?? 0) > 0.2;
+    return !this.state.sure && state === "nearby" && this.handMoved(this.state.saved);
   }
 
   /** Follows the last answer as the viewer moves on. */
@@ -199,7 +203,8 @@ export class Syncer {
       jumped: this.jumping,
       state,
     });
-    if (note !== null && this.state.note === null && !(this.state.synced && !this.state.sure)) this.before = saved;
+    if (note !== null && this.state.note === null && !(this.state.synced && !this.state.sure && !this.handMoved(saved)))
+      this.before = saved;
     if ((this.state.sure || state === "synced") && !isIncognito()) saveHandShift(this.id, this.file, this.key!, next);
     this.set({
       saved: next,
@@ -215,7 +220,8 @@ export class Syncer {
     const on = saved?.on ?? OWN;
     const next = shift === 0 && sameTiming(on, OWN) ? null : { shift, on };
     if (Math.abs(saved?.shift ?? 0) <= 0.2 && Math.abs(shift) > 0.2) this.count("shift");
-    const stored = next !== null && this.state.synced && !this.state.sure ? { ...next, unsure: true as const } : next;
+    const stored =
+      next !== null && !this.state.sure && !sameTiming(on, OWN) ? { ...next, unsure: true as const } : next;
     saveHandShift(this.id, this.file, this.key, stored);
     this.set({ saved: next, byItself: false });
     return tenths(shiftedAt(next, at));
