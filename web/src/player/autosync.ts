@@ -208,11 +208,13 @@ export class Syncer {
       now: next,
       at,
       first: !this.state.synced,
-      jumped: this.jumping,
+      // A jump changes the lines without a word, but not when a fix by hand goes.
+      jumped: this.jumping && !this.handMoved(saved),
       state,
     });
-    if (note !== null && this.state.note === null && !(this.state.synced && !wasSure && !this.handMoved(saved)))
-      this.before = saved;
+    const own = !this.state.synced || wasSure || this.handMoved(saved);
+    const guessed = wasSure && !this.state.sure;
+    if ((note !== null || guessed) && this.state.note === null && own) this.before = saved;
     if ((this.state.sure || state === "synced") && !isIncognito()) saveHandShift(this.id, this.file, this.key!, next);
     this.set({
       saved: next,

@@ -347,3 +347,26 @@ test("Undo after guesses and a sure timing goes back to before Auto sync", () =>
   syncer.undo();
   expect(syncer.snapshot().saved).toBeNull();
 });
+
+test("Undo goes back to the sure timing a silent guess replaced", () => {
+  const syncer = new Syncer("filmG", 0, "en", false);
+  syncer.heard(answer(2), 100, 100);
+  const again = new Syncer("filmG", 0, "en", false);
+  again.jumped();
+  again.heard(answer(5, "nearby"), 100, 100);
+  expect(again.snapshot().note).toBeNull();
+  again.heard(answer(8), 100, 100);
+  again.undo();
+  expect(again.snapshot().saved).toEqual(hand(0, { shift: 2, speed: 1 }));
+});
+
+test("A sure timing that replaces a fix by hand after a jump says so, and Undo brings the fix back", () => {
+  const syncer = new Syncer("filmH", 0, "en", false);
+  syncer.heard(answer(2), 100, 100);
+  syncer.shiftBy(1.5, 100);
+  syncer.jumped();
+  syncer.heard(answer(6), 100, 100);
+  expect(syncer.snapshot().note?.detail).toBe("Now 6.0 s later");
+  syncer.undo();
+  expect(syncer.snapshot().saved).toEqual(hand(1.5, { shift: 2, speed: 1 }));
+});
