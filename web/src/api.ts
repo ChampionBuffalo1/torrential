@@ -176,6 +176,8 @@ import type {
   Storage,
   StreamedFile,
   SubtitleSync,
+  SubtitleSyncCorrected,
+  SubtitleSyncCorrection,
   SubtitleTrack,
   Swarm,
   TitleCard,
@@ -512,6 +514,17 @@ export function subtitleSync(
   if ("online" in source) params.set("online", source.online);
   else params.set("track", String(source.track));
   return request<SubtitleSync>(`/api/subtitles/sync?${params}`, { signal });
+}
+
+/** Counts a timing Auto sync found that the viewer did not keep. */
+export function subtitleSyncCorrected(how: SubtitleSyncCorrection): Promise<void> {
+  const init = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ how } satisfies SubtitleSyncCorrected),
+    keepalive: true,
+  };
+  return request<object>("/api/subtitles/sync/corrected", init).then(() => {});
 }
 
 /** Where a film's or an episode's recap, intro and credits are. */

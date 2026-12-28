@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { PlayInfo, SyncSource } from "../api";
-import type { SubtitlePart, SubtitleSync, SubtitleSyncState } from "../wire";
+import { subtitleSyncCorrected } from "../api";
+import type { SubtitlePart, SubtitleSync, SubtitleSyncCorrection, SubtitleSyncState } from "../wire";
 import { isIncognito } from "../lib/incognito";
 import {
   autoSyncUndone,
@@ -34,10 +35,8 @@ export interface AutoSync {
   state: SubtitleSyncState | null;
   /** A timing was found for this subtitle. */
   synced: boolean;
-  /** Seconds heard around the viewer. */
-  heard: number;
-  /** It has heard all it listens to here. */
-  complete: boolean;
+  /** The engine was sure of the timing in use. */
+  sure: boolean;
   /** The timing found, or the subtitle's own. */
   timing: Timing;
   /** Seconds added by hand, on top of `timing`. */
@@ -55,7 +54,8 @@ export interface AutoSync {
 
 /** What the player says when the lines moved by themselves. */
 export interface SyncNote {
-  /** More than "Subtitles synced", when there is more to say. */
+  title: string;
+  /** More to say, or null. */
   detail: string | null;
 }
 
@@ -66,13 +66,15 @@ export function syncNote(change: {
   at: number;
   first: boolean;
   jumped: boolean;
+  state: SubtitleSyncState;
 }): SyncNote | null {
-  const { before, now, at, first, jumped } = change;
-  if (first) return { detail: null };
+  const { before, now, at, first, jumped, state } = change;
+  const title = state === "nearby" ? "Subtitle timing adjusted" : "Subtitles synced";
+  if (first) return { title, detail: state === "nearby" ? "May still change" : null };
   if (jumped) return null;
   const total = shiftedAt(now, at);
   if (Math.abs(total - shiftedAt(before, at)) < 1) return null;
-  return { detail: tenths(total) === 0 ? "Now as written" : `Now ${offsetText(total)}` };
+  return { title, detail: tenths(total) === 0 ? "Now as written" : `Now ${offsetText(total)}` };
 }
 
 interface State {
@@ -80,10 +82,10 @@ interface State {
   /** The timing found and the shift by hand, as stored. */
   saved: HandShift | null;
   synced: boolean;
+  /** The engine was sure of the timing in use. */
+  sure: boolean;
   byItself: boolean;
   state: SubtitleSyncState | null;
-  heard: number;
-  complete: boolean;
   note: (SyncNote & { id: number }) | null;
 }
 
@@ -96,25 +98,27 @@ export class Syncer {
   /** True from a jump until the engine has answered for the new place. */
   private jumping = false;
   private notes = 0;
+  private counted = false;
 
   constructor(
     private readonly id: string,
     private readonly file: number,
     private readonly key: string | null,
     private readonly builtIn: boolean,
+    private readonly corrected: (how: SubtitleSyncCorrection) => void = () => {},
   ) {
-    const saved = key === null ? null : savedHandShift(id, file, key);
-    const byHand = saved !== null && sameTiming(saved.on, OWN);
+    const raw = key === null ? null : savedHandShift(id, file, key);
+    const byHand = raw !== null && sameTiming(raw.on, OWN);
     const on = key !== null && !builtIn && preferences().autoSync && !autoSyncUndone(id, file, key) && !byHand;
-    const synced = saved !== null && !byHand;
+    const synced = raw !== null && !byHand;
+    const saved = raw === null ? null : { shift: raw.shift, on: raw.on };
     this.state = {
       on,
       saved,
       synced,
+      sure: synced && !raw?.unsure,
       byItself: false,
       state: null,
-      heard: 0,
-      complete: false,
       note: null,
     };
   }
@@ -124,46 +128,78 @@ export class Syncer {
     this.listeners.forEach((listener) => listener());
   }
 
+  private count(how: SubtitleSyncCorrection): void {
+    if (!this.state.synced || this.counted) return;
+    this.counted = true;
+    this.corrected(how);
+  }
+
   setOn = (value: boolean): void => {
     if (this.key === null || this.builtIn) return;
     savePreferences({ autoSync: value });
     if (value) {
       saveAutoSyncUndone(this.id, this.file, this.key, false);
+      this.counted = false;
       this.parts = [];
-      this.set({ on: true, synced: false, state: null, heard: 0, complete: false, note: null });
+      this.set({ on: true, synced: false, sure: false, state: null, note: null });
     } else {
+      if (this.state.synced && !this.state.sure && this.state.saved !== null && !isIncognito())
+        saveHandShift(this.id, this.file, this.key, { ...this.state.saved, unsure: true });
       this.set({ on: false, note: null });
     }
   };
 
   /** Takes an answer about second `at`, with the playhead at `now`. */
-  heard = (answer: SubtitleSync, at: number, now: number, duration: number): void => {
+  heard = (answer: SubtitleSync, at: number, now: number): void => {
     if (!this.state.on) return;
     this.parts = answer.parts;
-    if (this.state.synced) this.move(now);
-    else if (answer.state === "synced") this.move(at);
+    const wasSure = this.state.sure;
+    if (answer.state === "nearby") this.state = { ...this.state, sure: false };
+    const before = this.state.saved;
+    const holdByHand = this.holdByHand(answer.state);
+    if (this.state.synced) {
+      if (!holdByHand) this.move(now, answer.state, wasSure);
+    } else if (answer.state === "synced") this.move(at, answer.state, wasSure);
+    else if (answer.state === "nearby" && !holdByHand) this.move(at, answer.state, wasSure);
+    if (
+      !wasSure &&
+      answer.state === "synced" &&
+      this.state.saved === before &&
+      this.state.saved !== null &&
+      !isIncognito()
+    ) {
+      saveHandShift(this.id, this.file, this.key!, this.state.saved);
+    }
     if (answer.state !== "listening") this.jumping = false;
-    const complete =
-      answer.heard_from <= Math.max(0, at - 300) + 30 && answer.heard_to >= Math.min(duration, at + 600) - 30;
     this.set({
       state: answer.state,
-      heard: answer.heard_to - answer.heard_from,
-      complete,
-      synced: this.state.synced || answer.state === "synced",
+      synced: this.state.synced || answer.state === "synced" || (answer.state === "nearby" && !holdByHand),
+      sure: this.state.sure || answer.state === "synced",
     });
   };
 
+  private handMoved(saved: HandShift | null): boolean {
+    return Math.abs(saved?.shift ?? 0) > 0.2;
+  }
+
+  private holdByHand(state: SubtitleSyncState): boolean {
+    return !this.state.sure && state === "nearby" && this.handMoved(this.state.saved);
+  }
+
   /** Follows the last answer as the viewer moves on. */
   passed = (at: number): void => {
-    if (this.state.on && this.state.synced) this.move(at);
+    if (!this.state.on || !this.state.synced) return;
+    const state = this.state.sure ? "synced" : "nearby";
+    if (!this.holdByHand(state)) this.move(at, state, this.state.sure);
   };
 
   jumped = (): void => {
     this.jumping = true;
+    if (this.state.on && this.state.state !== null && this.state.state !== "unreadable") this.set({ state: null });
   };
 
   /** Moves the timing for the speech at `at`. */
-  private move(at: number): void {
+  private move(at: number, state: SubtitleSyncState, wasSure: boolean): void {
     const saved = this.state.saved;
     const next = follow(saved, this.parts, at, this.state.synced);
     if (next === saved || next === null) return;
@@ -172,10 +208,14 @@ export class Syncer {
       now: next,
       at,
       first: !this.state.synced,
-      jumped: this.jumping,
+      // A jump changes the lines without a word, but not when a fix by hand goes.
+      jumped: this.jumping && !this.handMoved(saved),
+      state,
     });
-    if (note !== null && this.state.note === null) this.before = saved;
-    if (!isIncognito()) saveHandShift(this.id, this.file, this.key!, next);
+    const own = !this.state.synced || wasSure || this.handMoved(saved);
+    const guessed = wasSure && !this.state.sure;
+    if ((note !== null || guessed) && this.state.note === null && own) this.before = saved;
+    if ((this.state.sure || state === "synced") && !isIncognito()) saveHandShift(this.id, this.file, this.key!, next);
     this.set({
       saved: next,
       byItself: true,
@@ -189,16 +229,21 @@ export class Syncer {
     const shift = tenths((saved?.shift ?? 0) + seconds);
     const on = saved?.on ?? OWN;
     const next = shift === 0 && sameTiming(on, OWN) ? null : { shift, on };
-    saveHandShift(this.id, this.file, this.key, next);
-    this.set({ saved: next, byItself: false });
+    if (Math.abs(saved?.shift ?? 0) <= 0.2 && Math.abs(shift) > 0.2) this.count("shift");
+    const stored =
+      next !== null && !this.state.sure && !sameTiming(on, OWN) ? { ...next, unsure: true as const } : next;
+    saveHandShift(this.id, this.file, this.key, stored);
+    this.set({ saved: next, byItself: false, note: null });
     return tenths(shiftedAt(next, at));
   };
 
   reset = (): void => {
+    this.count("reset");
     this.leave(null);
   };
 
   undo = (): void => {
+    this.count("undo");
     this.leave(this.before);
   };
 
@@ -207,7 +252,7 @@ export class Syncer {
     saveHandShift(this.id, this.file, this.key, saved);
     saveAutoSyncUndone(this.id, this.file, this.key, true);
     this.parts = [];
-    this.set({ saved, on: false, synced: false, byItself: false, note: null });
+    this.set({ saved, on: false, synced: false, sure: false, byItself: false, note: null });
   }
 
   dismiss = (): void => {
@@ -230,7 +275,10 @@ export function useAutoSync(
 ): { sync: AutoSync; syncer: Syncer; note: (SyncNote & { id: number }) | null } {
   const key = chosen?.key ?? null;
   const builtIn = chosen?.source?.kind === "embedded";
-  const syncer = useMemo(() => new Syncer(id, file, key, builtIn), [id, file, key, builtIn]);
+  const syncer = useMemo(
+    () => new Syncer(id, file, key, builtIn, (how) => void subtitleSyncCorrected(how).catch(() => {})),
+    [id, file, key, builtIn],
+  );
   const now = useSyncExternalStore(syncer.subscribe, syncer.snapshot);
   const casting = useOnAirPlay(element);
 
@@ -259,8 +307,7 @@ export function useAutoSync(
       casting,
       state: now.state,
       synced: now.synced,
-      heard: now.heard,
-      complete: now.complete,
+      sure: now.sure,
       timing,
       hand,
       shifted,
@@ -305,8 +352,8 @@ export function Listening({
       element,
       { id: play.id, file: play.video.index, source, audio },
       {
-        synced: () => syncer.snapshot().synced,
-        heard: (answer, at) => syncer.heard(answer, at, element.currentTime, room.current.duration),
+        synced: () => syncer.snapshot().sure,
+        heard: (answer, at) => syncer.heard(answer, at, element.currentTime),
       },
       room.current,
     );

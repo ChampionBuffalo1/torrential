@@ -522,7 +522,7 @@ export type Segment = { start: number, end: number, };
 
 export type Segments = { recap: Segment | null, intro: Segment | null, credits: Segment | null, };
 
-export type SubtitleSyncState = "synced" | "listening" | "waiting" | "unsure" | "nomatch" | "unreadable";
+export type SubtitleSyncState = "synced" | "nearby" | "listening" | "waiting" | "unsure" | "nomatch" | "unreadable";
 
 export type SubtitlePart = { from: number, to: number, shift: number, speed: number, };
 
@@ -532,7 +532,8 @@ export type SubtitleSync = {
  */
 state: SubtitleSyncState,
 /**
- * Stretches around the viewer whose timing is sure, in order.
+ * Stretches around the viewer whose timing is sure, in order. When nearby, the closest comes once more at
+ * the end, stretched to the viewer's place.
  */
 parts: Array<SubtitlePart>,
 /**
@@ -544,6 +545,10 @@ heard_from: number, heard_to: number,
  * Asking again at once can tell more.
  */
 more: boolean, };
+
+export type SubtitleSyncCorrection = "undo" | "reset" | "shift";
+
+export type SubtitleSyncCorrected = { how: SubtitleSyncCorrection, };
 
 export type FilePieces = { pieces: string,
 /**

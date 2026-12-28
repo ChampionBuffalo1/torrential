@@ -1358,7 +1358,7 @@ pub(crate) fn classify_route(path: &str) -> HttpRouteClass {
                 rest if rest.starts_with("admin/") => HttpRouteClass::Admin,
                 rest if rest == "cast" || rest.starts_with("cast/") || rest == "tvs" => HttpRouteClass::CastApi,
                 rest if rest == "title" || rest.starts_with("title/") => HttpRouteClass::Title,
-                "subtitles/sync" => HttpRouteClass::SubtitleSync,
+                "subtitles/sync" | "subtitles/sync/corrected" => HttpRouteClass::SubtitleSync,
                 rest if rest == "subtitles" || rest.starts_with("subtitles/") => HttpRouteClass::Subtitles,
                 _ => HttpRouteClass::Api,
             }
@@ -1786,6 +1786,7 @@ mod tests {
         assert_eq!(classify_route("/api/home"), HttpRouteClass::Api);
         assert_eq!(classify_route("/api/titles/by"), HttpRouteClass::TitlesByPerson);
         assert_eq!(classify_route("/api/subtitles/sync"), HttpRouteClass::SubtitleSync);
+        assert_eq!(classify_route("/api/subtitles/sync/corrected"), HttpRouteClass::SubtitleSync);
         assert_eq!(classify_route("/api/subtitles/online"), HttpRouteClass::Subtitles);
     }
 

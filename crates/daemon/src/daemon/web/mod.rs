@@ -200,6 +200,7 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
             value(&*media::probe(ctx, id, file).await?)
         }
         (Method::Get, "subtitles/sync") => sync::find(ctx, request).await,
+        (Method::Post, "subtitles/sync/corrected") => sync::corrected(body(request)?),
         (Method::Get, "subtitles/online") => {
             let (id, file) = file_of(request)?;
             online::list(ctx, id, file).await

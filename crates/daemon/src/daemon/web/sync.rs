@@ -1,8 +1,8 @@
 //! `GET /api/subtitles/sync`: where the lines of a subtitle belong, by the speech in the video.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use torrential_core::metrics::SubtitleSyncState;
+use torrential_core::metrics::{SubtitleSyncCorrection, SubtitleSyncState};
 use torrential_core::{Error, ErrorCode};
 
 use super::super::ctx::Ctx;
@@ -36,6 +36,7 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let look = media::sync::look(ctx, id, file, audio, subtitle, at, synced).await?;
     let state = match look.state {
         SubtitleSyncState::Synced => State::Synced,
+        SubtitleSyncState::Nearby => State::Nearby,
         SubtitleSyncState::Listening => State::Listening,
         SubtitleSyncState::Waiting => State::Waiting,
         SubtitleSyncState::Unsure => State::Unsure,
@@ -56,7 +57,8 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
 pub(super) struct Sync {
     /// What is happening at the viewer's place. `parts` apply in every state.
     state: State,
-    /// Stretches around the viewer whose timing is sure, in order.
+    /// Stretches around the viewer whose timing is sure, in order. When nearby, the closest comes once more at
+    /// the end, stretched to the viewer's place.
     parts: Vec<Part>,
     /// The unbroken stretch heard around the viewer, in video seconds. Both are the viewer's place when nothing was
     /// heard there.
@@ -73,6 +75,8 @@ pub(super) struct Sync {
 pub(super) enum State {
     /// The timing at the viewer's place is sure.
     Synced,
+    /// Not sure at the viewer's place. The closest sure timing is given.
+    Nearby,
     /// Sound on disk is still to be heard.
     Listening,
     /// More of the video, or the subtitle file, has to arrive.
@@ -93,4 +97,32 @@ pub(super) struct Part {
     to: f64,
     shift: f64,
     speed: f64,
+}
+
+/// What `POST /api/subtitles/sync/corrected` takes.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SubtitleSyncCorrected"))]
+pub(super) struct Corrected {
+    how: Correction,
+}
+
+/// How a viewer changed a timing they were given.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SubtitleSyncCorrection"))]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Correction {
+    Undo,
+    Reset,
+    Shift,
+}
+
+/// `POST /api/subtitles/sync/corrected`: a viewer changed a timing Auto sync found.
+pub(super) fn corrected(request: Corrected) -> Result<Value, Error> {
+    let how = match request.how {
+        Correction::Undo => SubtitleSyncCorrection::Undo,
+        Correction::Reset => SubtitleSyncCorrection::Reset,
+        Correction::Shift => SubtitleSyncCorrection::Shift,
+    };
+    torrential_core::metrics::subtitle_sync_corrected(how);
+    Ok(serde_json::json!({}))
 }

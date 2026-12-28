@@ -22,11 +22,19 @@ const HEAR_FOR: Duration = Duration::from_secs(5);
 const REMEMBERED: usize = 8;
 /// Ten minutes of sound with no sure line: the subtitle may be for another video.
 const NO_MATCH_AFTER: usize = 20;
-/// The widest step: seconds before and after the viewer a first look hears.
-const WIDEST: f64 = 600.0;
-/// Seconds on each side of the viewer a first look hears, less before more.
-const STEPS: [(f64, SubtitleSyncReach); 3] =
-    [(120.0, SubtitleSyncReach::Near), (300.0, SubtitleSyncReach::Middle), (WIDEST, SubtitleSyncReach::Far)];
+/// How far from the viewer a sure timing may be and still be used there, in seconds. Looked for once this much was
+/// heard.
+const CLOSE: f64 = 600.0;
+/// The widest step: seconds after the viewer a first look hears. Behind, it never goes further than CLOSE.
+const WIDEST: f64 = 1200.0;
+/// Seconds after the viewer a first look hears at each step, less before more. Behind, it never goes further than
+/// CLOSE.
+const STEPS: [(f64, SubtitleSyncReach); 4] = [
+    (120.0, SubtitleSyncReach::Near),
+    (300.0, SubtitleSyncReach::Middle),
+    (CLOSE, SubtitleSyncReach::Far),
+    (WIDEST, SubtitleSyncReach::Widest),
+];
 /// Seconds behind and ahead of the viewer heard to follow a subtitle that was synced.
 const FOLLOW: (f64, f64) = (300.0, 600.0);
 
@@ -95,20 +103,26 @@ pub async fn look(
     let Some(lines) = lines(ctx, &track, id, index, &subtitle).await? else {
         return Ok(answer(SubtitleSyncState::Waiting, Vec::new(), at, at, false));
     };
-    let (behind, ahead) = if synced { FOLLOW } else { (WIDEST, WIDEST) };
+    let (behind, ahead) = if synced { FOLLOW } else { (CLOSE, WIDEST) };
     let pieces = sound.pieces_around(at, behind, ahead);
     let arrived = speech::arrived(ctx, id, index, &file, sound.start, sound.duration, &pieces).await;
     let speech = &track.speech;
     let listening = Listening { ctx, speech, program: &program, sound: sound.clone(), deadline };
-    let found = if synced {
+    let (found, nearby, behind, ahead) = if synced {
         listening.hear(&arrived).await;
-        time(speech, &lines, at, (behind, ahead), true).await
+        let mut found = time(speech, &lines, at, (behind, ahead), true).await;
+        let nearby = !found.sure_at(at) && all_heard(speech, &arrived) && close_by(&mut found, at);
+        (found, nearby, behind, ahead)
     } else {
-        listening.steps(&lines, at, &arrived).await
+        let Steps { found, nearby, behind, ahead } = listening.steps(&lines, at, &arrived).await;
+        (found, nearby, behind, ahead)
     };
-    let sure = found.sure_at(at);
+    let arrived = if synced { arrived } else { arrived.only(&sound.pieces_around(at, behind, ahead)) };
+    let sure = !nearby && found.sure_at(at);
     let more = (sure && !synced) || speech.next(&arrived).is_some() || speech.busy(&arrived);
-    let state = if sure {
+    let state = if nearby {
+        SubtitleSyncState::Nearby
+    } else if sure {
         SubtitleSyncState::Synced
     } else if speech.unreadable() {
         SubtitleSyncState::Unreadable
@@ -126,6 +140,14 @@ pub async fn look(
         Some((lo, hi)) => (lo.max(at - behind).max(sound.start), hi.min(at + ahead).min(sound.end())),
     };
     Ok(answer(state, found.parts, heard_from, heard_to, more))
+}
+
+/// What the steps of a first look found, and the reach of the step they stopped at.
+struct Steps {
+    found: Found,
+    nearby: bool,
+    behind: f64,
+    ahead: f64,
 }
 
 /// What one request listens with.
@@ -173,26 +195,58 @@ impl Listening<'_> {
     }
 
     /// Looks at more and more sound around the viewer, until the timing there is sure.
-    async fn steps(&self, lines: &Arc<Vec<Line>>, at: f64, arrived: &Arrived) -> Found {
+    async fn steps(&self, lines: &Arc<Vec<Line>>, at: f64, arrived: &Arrived) -> Steps {
         let mut found = Found::default();
+        let mut nearby = false;
+        let mut stopped = (CLOSE, WIDEST);
         let mut heard = 0;
         for (reach, step) in STEPS {
-            let near = arrived.only(&self.sound.pieces_around(at, reach, reach));
+            let sides = (reach.min(CLOSE), reach);
+            let near = arrived.only(&self.sound.pieces_around(at, sides.0, sides.1));
             self.hear(&near).await;
             let count = self.speech.heard(&near);
             // A step with no more sound than the one before would say the same.
             if count == heard {
-                continue;
+                // At CLOSE, look for a timing close by once, unless nothing was heard.
+                if reach < CLOSE || reach >= WIDEST || heard == 0 {
+                    continue;
+                }
+            } else {
+                heard = count;
+                found = time(self.speech, lines, at, sides, false).await;
+                if found.sure_at(at) {
+                    metrics::subtitle_sync_found(step);
+                    stopped = sides;
+                    break;
+                }
             }
-            heard = count;
-            found = time(self.speech, lines, at, (reach, reach), false).await;
-            if found.sure_at(at) {
-                metrics::subtitle_sync_found(step);
-                break;
+            if reach >= CLOSE && found.matches && all_heard(self.speech, &near) {
+                let mut timed = time(self.speech, lines, at, sides, true).await;
+                if close_by(&mut timed, at) {
+                    found.parts = timed.parts;
+                    nearby = true;
+                    stopped = sides;
+                    break;
+                }
             }
         }
-        found
+        Steps { found, nearby, behind: stopped.0, ahead: stopped.1 }
     }
+}
+
+/// Whether nothing in `near` is still unheard or being heard.
+fn all_heard(speech: &Speech, near: &Arrived) -> bool {
+    speech.next(near).is_none() && !speech.busy(near)
+}
+
+/// Uses the closest timing to `at`.
+fn close_by(found: &mut Found, at: f64) -> bool {
+    let Some(part) = found.closest(at, CLOSE) else {
+        return false;
+    };
+    // Last, so a part wins in its own range before the stretched one, which the player takes first.
+    found.parts.push(part);
+    true
 }
 
 async fn sound(
