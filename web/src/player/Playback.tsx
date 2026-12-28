@@ -628,7 +628,7 @@ function Stage({
           return go ? go() : feedback.note(action.direction === 1 ? ends[0] : ends[1]);
         }
         case "subtitles":
-          if (subtitles.toggle() === "none") {
+          if (subtitles.cycle() === "none") {
             feedback.note(
               subtitles.online.kind === "looking"
                 ? "Still looking for subtitles online"

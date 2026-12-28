@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type MediaInfo, type OnlineSubtitle, onlineSubtitles, type PlayInfo } from "../api";
-import { languageCode, languageInPath, languageLabel, languageName, preferredLanguages } from "../lib/language";
+import { languageCode, languageInPath, languageLabel, languageName } from "../lib/language";
 import { fileName } from "../lib/release";
 import { preferences, savePreferences } from "../lib/storage";
 
@@ -133,6 +133,20 @@ function bestIn(options: SubtitleOption[], languages: string[]): SubtitleOption 
   return null;
 }
 
+/**
+ * The next track in C's cycle: off, the local tracks in order, then the English online tracks,
+ * then off again.
+ */
+export function nextTrack(current: string | null, options: SubtitleOption[]): SubtitleOption | null | "none" {
+  const playable = options.filter(
+    (option) => option.source && (option.source.kind !== "online" || option.language === "en"),
+  );
+  if (!playable.length) return "none";
+  const index = current === null ? -1 : playable.findIndex((option) => option.key === current);
+  if (index < 0) return playable[0]!;
+  return playable[index + 1] ?? null;
+}
+
 export interface Subtitles {
   /** Tracks of the torrent: its subtitle files, then the video's own tracks. */
   local: SubtitleOption[];
@@ -142,11 +156,11 @@ export interface Subtitles {
   /** The person picks a track, or turns subtitles off with null. Remembers the language. */
   choose: (key: string | null) => void;
   /**
-   * Turns subtitles off, or on: the track last shown, else one in a preferred language from the
-   * torrent, else the best online one. Returns what is showing after, or `"none"` when there is
-   * nothing to turn on.
+   * Moves to the next subtitle in C's cycle: off, the local tracks, then the English online
+   * tracks, then off again. Returns what is showing after, or `"none"` when there is nothing to
+   * turn on.
    */
-  toggle: () => SubtitleOption | null | "none";
+  cycle: () => SubtitleOption | null | "none";
 }
 
 /**
@@ -169,23 +183,18 @@ export function useSubtitleTracks(play: PlayInfo, media: MediaInfo, synced: RefO
   const decided = useRef(false);
   /** The track the person last picked from the menu. */
   const picked = useRef<string | null>(null);
-  const last = useRef(key);
 
   useEffect(() => {
     if (!found) return;
     const showing = found.find((option) => option.key === key) ?? null;
     const turnOn = !decided.current && key === null && wanted.current ? bestIn(found, [wanted.current]) : null;
     const next = upgrade(showing, [picked.current, synced.current], found) ?? turnOn;
-    if (next) {
-      last.current = next.key;
-      setKey(next.key);
-    }
+    if (next) setKey(next.key);
   }, [found, key]);
 
   const show = useCallback(
     (next: string | null) => {
       decided.current = true;
-      if (next) last.current = next;
       setKey(next);
       const language = all.find((option) => option.key === next)?.language;
       if (next === null || language) {
@@ -204,20 +213,13 @@ export function useSubtitleTracks(play: PlayInfo, media: MediaInfo, synced: RefO
     [show],
   );
 
-  const toggle = useCallback((): SubtitleOption | null | "none" => {
-    if (key) {
-      show(null);
-      return null;
-    }
-    const languages = preferredLanguages(wanted.current);
-    const again = all.find((option) => option.key === last.current && option.source);
-    const pick =
-      again ?? bestIn(local, languages) ?? bestIn(found ?? [], languages) ?? local.find((option) => option.source);
-    if (!pick) return "none";
-    show(pick.key);
-    return pick;
-  }, [key, all, local, found, show]);
+  const cycle = useCallback((): SubtitleOption | null | "none" => {
+    const next = nextTrack(key, all);
+    if (next === "none") return "none";
+    show(next?.key ?? null);
+    return next;
+  }, [key, all, show]);
 
   const chosen = all.find((option) => option.key === key) ?? null;
-  return { local, online, chosen, choose, toggle };
+  return { local, online, chosen, choose, cycle };
 }
