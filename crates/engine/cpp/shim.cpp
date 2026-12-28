@@ -391,6 +391,8 @@ lt::session_params make_params(SessionSettings const& s) {
   // that way. Writing through the system's cache, as on macOS and Linux,
   // keeps both as fast as memory.
   p.set_int(lt::settings_pack::disk_io_write_mode, lt::settings_pack::enable_os_cache);
+  // While the disk hangs, at most this much waits in memory to be written; the default is 100 MiB.
+  p.set_int(lt::settings_pack::max_queued_disk_bytes, 16 * 1024 * 1024);
   p.set_int(lt::settings_pack::alert_queue_size, 10000);
   p.set_int(lt::settings_pack::alert_mask, lt::alert_category::status | lt::alert_category::error |
                                                lt::alert_category::storage | lt::alert_category::dht |
