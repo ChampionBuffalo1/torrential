@@ -36,6 +36,8 @@ const REACH: f64 = 60.0;
 const TRAIL: f64 = 30.0;
 /// Shortest part near the viewer that a first timing may rest on, in seconds. One lone line is too little.
 const LONE: f64 = 10.0;
+/// Shortest part that may time lines away from it, in seconds.
+const STEADY: f64 = 60.0;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Timing {
@@ -160,6 +162,30 @@ impl Found {
     /// Whether the lines at `at` are timed: by the part there, the next one, or one that just ended.
     pub fn sure_at(&self, at: f64) -> bool {
         self.parts.iter().any(|part| part.near(at))
+    }
+
+    /// The steady part closest to `at`, at most `within` seconds away, stretched to reach `at`.
+    pub fn closest(&self, at: f64, within: f64) -> Option<Part> {
+        let mut best: Option<(f64, Part)> = None;
+        for &part in &self.parts {
+            if part.to - part.from < STEADY {
+                continue;
+            }
+            let dist = if at < part.from {
+                part.from - at
+            } else if at > part.to {
+                at - part.to
+            } else {
+                0.0
+            };
+            if dist > within {
+                continue;
+            }
+            if best.is_none_or(|(d, _)| dist.total_cmp(&d).is_lt()) {
+                best = Some((dist, part));
+            }
+        }
+        best.map(|(_, part)| Part { from: part.from.min(at), to: part.to.max(at), ..part })
     }
 }
 
@@ -316,6 +342,26 @@ mod tests {
         assert!(!found.sure_at(700.0));
         assert!(look(&scores, 0, &lines, 350.0, false).sure_at(350.0));
         assert!(look(&scores, 0, &lines, 700.0, true).sure_at(700.0));
+    }
+
+    #[test]
+    fn the_closest_steady_part_reaches_the_viewer() {
+        let p = |from, to| Part { from, to, shift: 2.0, speed: 1.0 };
+        let found = |parts: Vec<Part>| Found { parts, matches: true };
+        let same = |got: Option<Part>, from: f64, to: f64| {
+            let got = got.unwrap();
+            assert_eq!((got.from, got.to, got.shift, got.speed), (from, to, 2.0, 1.0));
+        };
+        let mut found_one = found(vec![p(100.0, 200.0)]);
+        same(found_one.closest(50.0, 60.0), 50.0, 200.0);
+        same(found_one.closest(250.0, 60.0), 100.0, 250.0);
+        found_one.parts = vec![p(100.0, 200.0), p(300.0, 400.0)];
+        same(found_one.closest(260.0, 60.0), 260.0, 400.0);
+        same(found_one.closest(250.0, 60.0), 100.0, 250.0);
+        found_one.parts = vec![p(100.0, 159.0), p(170.0, 300.0)];
+        same(found_one.closest(120.0, 100.0), 120.0, 300.0);
+        found_one.parts = vec![p(100.0, 200.0)];
+        assert!(found_one.closest(261.0, 60.0).is_none());
     }
 
     #[test]
