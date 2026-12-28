@@ -141,7 +141,7 @@ export function Controls(props: Props) {
         {/* On a phone the menu hangs from the whole bar, as the buttons are too near the left edge for its width. */}
         <div className="flex items-center gap-1 max-sm:gap-0 sm:relative" data-menu-root>
           <ControlButton
-            label="Subtitles (C turns them on or off)"
+            label="Subtitles (C cycles through tracks)"
             aria-haspopup="menu"
             aria-expanded={menu === "subtitles"}
             onClick={() => props.onMenu("subtitles")}

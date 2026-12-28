@@ -58,7 +58,7 @@ export const shortcuts = (episodes: boolean): { title: string; keys: Key[] }[] =
       { keys: "↑  ↓", does: "Volume up or down" },
       { keys: "M", does: "Mute" },
       { keys: "A", does: "Next audio track" },
-      { keys: "C", does: "Subtitles on or off" },
+      { keys: "C", does: "Next subtitle track, or off" },
       { keys: "G  H", does: "Subtitles 0.1 s earlier or later" },
       { keys: "Shift G  H", does: "Subtitles 0.5 s earlier or later" },
     ],
