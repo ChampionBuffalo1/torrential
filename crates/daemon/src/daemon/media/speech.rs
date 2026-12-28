@@ -1,11 +1,12 @@
 //! Hears the speech in a video on disk, one piece of 30 s at a time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio::sync::watch;
 use torrential_core::TorrentId;
 use torrential_core::metrics::{self, SubtitleSyncAudioOutcome};
 use torrential_sync::{FRAME, FRAMES_PER_PIECE, PIECE};
@@ -20,15 +21,12 @@ const MIB: u64 = 1024 * 1024;
 const HEAR_WITHIN: Duration = Duration::from_secs(20);
 const BYTES_A_SECOND: f64 = 16_000.0 * 2.0;
 const FAILURES: u32 = 3;
-/// Seconds before the viewer that are heard, for the lines on screen after a seek.
-const BEFORE: f64 = 120.0;
-/// Seconds ahead of the viewer that are heard.
-pub const AHEAD: f64 = 600.0;
 
-/// The pieces worth hearing for a viewer at `at`: the one they are in, those ahead, then those behind, nearest first.
-pub fn pieces_around(at: f64, end: f64) -> Vec<u32> {
-    let lo = (at - BEFORE).max(0.0);
-    let hi = (at + AHEAD).min(end);
+/// The pieces from `behind` seconds before a viewer at `at` to `ahead` after: the one they are in, those ahead, then
+/// those behind, nearest first.
+pub fn pieces_around(at: f64, behind: f64, ahead: f64, end: f64) -> Vec<u32> {
+    let lo = (at - behind).max(0.0);
+    let hi = (at + ahead).min(end);
     let first = (lo / PIECE).floor() as u32;
     let after = (hi / PIECE).ceil() as u32;
     if after <= first {
@@ -50,6 +48,15 @@ pub struct Arrived {
     /// Bytes of the whole file.
     pub size: u64,
     pub complete: bool,
+}
+
+impl Arrived {
+    /// The same for only `pieces`, in their order.
+    pub fn only(&self, pieces: &[u32]) -> Self {
+        let there: HashMap<u32, bool> = self.pieces.iter().copied().collect();
+        let pieces = pieces.iter().filter_map(|piece| Some((*piece, *there.get(piece)?))).collect();
+        Self { pieces, ..*self }
+    }
 }
 
 /// Asks peers for nothing.
@@ -127,28 +134,57 @@ pub async fn arrived(
 
 /// What was heard of one audio track.
 #[derive(Default)]
-pub struct Speech(Mutex<HashMap<u32, Piece>>);
+pub struct Speech {
+    pieces: Mutex<Pieces>,
+    /// Changes when a piece is no longer being heard.
+    done: watch::Sender<()>,
+}
+
+#[derive(Default)]
+struct Pieces {
+    known: HashMap<u32, Piece>,
+    /// Those being heard now, so two viewers never hear the same one.
+    hearing: HashSet<u32>,
+}
+
+/// One piece to hear, which no one else hears until this is dropped.
+pub struct Claim {
+    speech: Arc<Speech>,
+    piece: u32,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.speech.pieces.lock().expect("no holder panics").hearing.remove(&self.piece);
+        self.speech.done.send_replace(());
+    }
+}
 
 enum Piece {
     /// Always `FRAMES_PER_PIECE` long.
     Heard(Vec<Option<u8>>),
-    /// ffmpeg could not read it. `bytes` of the file had arrived then. `whole` counts failures with all of the file there.
+    /// ffmpeg could not read it. `bytes` of the file had arrived then. `whole` counts failures with all of the file
+    /// there.
     Failed { bytes: u64, whole: u32 },
 }
 
-impl Speech {
-    /// The next of `pieces` to hear: on disk and not heard. One that failed comes last, and only when it may work now.
-    pub fn next(&self, arrived: &Arrived) -> Option<u32> {
-        let map = self.0.lock().expect("no holder panics");
-        if gave_up(&map) {
+impl Pieces {
+    fn has(&self, piece: u32) -> bool {
+        matches!(self.known.get(&piece), Some(Piece::Heard(_)))
+    }
+
+    /// The next of `pieces` to hear: on disk, not heard, and not being heard. One that failed comes last, and only when
+    /// it may work now.
+    fn next(&self, arrived: &Arrived) -> Option<u32> {
+        if gave_up(&self.known) {
             return None;
         }
         let mut retry = None;
         for &(piece, there) in &arrived.pieces {
-            if !there {
+            if !there || self.hearing.contains(&piece) {
                 continue;
             }
-            match map.get(&piece) {
+            match self.known.get(&piece) {
                 None => return Some(piece),
                 Some(Piece::Heard(_)) => {}
                 Some(Piece::Failed { bytes, whole }) => {
@@ -162,6 +198,38 @@ impl Speech {
         }
         retry
     }
+}
+
+impl Speech {
+    /// The next piece to hear, without claiming it.
+    pub fn next(&self, arrived: &Arrived) -> Option<u32> {
+        self.pieces.lock().expect("no holder panics").next(arrived)
+    }
+
+    /// Takes the next piece to hear.
+    pub fn claim(self: &Arc<Self>, arrived: &Arrived) -> Option<Claim> {
+        let mut pieces = self.pieces.lock().expect("no holder panics");
+        let piece = pieces.next(arrived)?;
+        pieces.hearing.insert(piece);
+        Some(Claim { speech: self.clone(), piece })
+    }
+
+    /// Whether one of `pieces` is being heard for someone.
+    pub fn busy(&self, arrived: &Arrived) -> bool {
+        let pieces = self.pieces.lock().expect("no holder panics");
+        arrived.pieces.iter().any(|(piece, _)| pieces.hearing.contains(piece))
+    }
+
+    /// Acts as if a piece had been heard, for tests.
+    #[cfg(test)]
+    pub fn keep(&self, piece: u32, scores: Vec<Option<u8>>) {
+        self.pieces.lock().expect("no holder panics").known.insert(piece, Piece::Heard(scores));
+    }
+
+    /// Sees each piece that is done being heard from now on.
+    pub fn done(&self) -> watch::Receiver<()> {
+        self.done.subscribe()
+    }
 
     /// The scores from second `from` up to `to`, with the frame the first one is for.
     pub fn scores(&self, from: f64, to: f64) -> (Vec<Option<u8>>, usize) {
@@ -171,13 +239,13 @@ impl Speech {
         if to <= lo || after <= first {
             return (Vec::new(), first as usize * FRAMES_PER_PIECE);
         }
-        let map = self.0.lock().expect("no holder panics");
-        let Some(last) = (first..after).rev().find(|p| matches!(map.get(p), Some(Piece::Heard(_)))) else {
+        let pieces = self.pieces.lock().expect("no holder panics");
+        let Some(last) = (first..after).rev().find(|&p| pieces.has(p)) else {
             return (Vec::new(), first as usize * FRAMES_PER_PIECE);
         };
         let mut out = Vec::with_capacity((last - first + 1) as usize * FRAMES_PER_PIECE);
         for piece in first..=last {
-            match map.get(&piece) {
+            match pieces.known.get(&piece) {
                 Some(Piece::Heard(scores)) => out.extend(scores.iter().copied()),
                 _ => out.extend(std::iter::repeat_n(None, FRAMES_PER_PIECE)),
             }
@@ -185,23 +253,48 @@ impl Speech {
         (out, first as usize * FRAMES_PER_PIECE)
     }
 
-    /// How many pieces were heard.
-    pub fn count(&self) -> usize {
-        self.0.lock().expect("no holder panics").values().filter(|piece| matches!(piece, Piece::Heard(_))).count()
+    /// How many of `arrived.pieces` were heard.
+    pub fn heard(&self, arrived: &Arrived) -> usize {
+        let pieces = self.pieces.lock().expect("no holder panics");
+        arrived.pieces.iter().filter(|(piece, _)| pieces.has(*piece)).count()
     }
 
-    /// Whether `piece` was heard.
-    pub fn has(&self, piece: u32) -> bool {
-        matches!(self.0.lock().expect("no holder panics").get(&piece), Some(Piece::Heard(_)))
+    /// Whether one of `arrived.pieces` is neither on disk nor heard.
+    pub fn waits(&self, arrived: &Arrived) -> bool {
+        let pieces = self.pieces.lock().expect("no holder panics");
+        arrived.pieces.iter().any(|(piece, there)| !there && !pieces.has(*piece))
+    }
+
+    /// The unbroken stretch of heard sound around second `at`, in whole pieces, or None when the piece there was not
+    /// heard.
+    pub fn stretch(&self, at: f64) -> Option<(f64, f64)> {
+        let piece = (at.max(0.0) / PIECE).floor() as u32;
+        let pieces = self.pieces.lock().expect("no holder panics");
+        let heard = |p: &u32| pieces.has(*p);
+        if !heard(&piece) {
+            return None;
+        }
+        let mut first = piece;
+        while first > 0 && heard(&(first - 1)) {
+            first -= 1;
+        }
+        let mut last = piece;
+        while heard(&(last + 1)) {
+            last += 1;
+        }
+        Some((first as f64 * PIECE, (last + 1) as f64 * PIECE))
     }
 
     /// No piece could be heard, though the whole file is there: 3 failures in all with the file complete.
     pub fn unreadable(&self) -> bool {
-        gave_up(&self.0.lock().expect("no holder panics"))
+        gave_up(&self.pieces.lock().expect("no holder panics").known)
     }
+}
 
-    /// Reads and hears one piece, and keeps the result.
-    pub async fn hear(&self, program: &Path, sound: &Sound, piece: u32, arrived: &Arrived) {
+impl Claim {
+    /// Reads and hears the piece, and keeps the result.
+    pub async fn hear(self, program: &Path, sound: &Sound, arrived: &Arrived) {
+        let piece = self.piece;
         let started = Instant::now();
         let name = sound.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let result = read(program, sound, piece, arrived).await;
@@ -211,16 +304,16 @@ impl Speech {
         };
         match result {
             Ok(heard) => {
-                self.0.lock().expect("no holder panics").insert(piece, Piece::Heard(heard));
+                self.speech.pieces.lock().expect("no holder panics").known.insert(piece, Piece::Heard(heard));
             }
             Err((_, why)) => {
                 log(&format!("speech: {name} piece {piece}: {why}"));
-                let mut map = self.0.lock().expect("no holder panics");
-                let whole = match map.get(&piece) {
+                let mut pieces = self.speech.pieces.lock().expect("no holder panics");
+                let whole = match pieces.known.get(&piece) {
                     Some(Piece::Failed { whole, .. }) => *whole + u32::from(arrived.complete),
                     _ => u32::from(arrived.complete),
                 };
-                map.insert(piece, Piece::Failed { bytes: arrived.bytes, whole });
+                pieces.known.insert(piece, Piece::Failed { bytes: arrived.bytes, whole });
             }
         }
         metrics::subtitle_sync_audio(outcome, started.elapsed().as_secs_f64());
@@ -296,11 +389,11 @@ mod tests {
     use super::*;
 
     fn heard(speech: &Speech, piece: u32, score: u8) {
-        speech.0.lock().expect("no holder panics").insert(piece, Piece::Heard(vec![Some(score); FRAMES_PER_PIECE]));
+        speech.keep(piece, vec![Some(score); FRAMES_PER_PIECE]);
     }
 
     fn failed(speech: &Speech, piece: u32, bytes: u64, whole: u32) {
-        speech.0.lock().expect("no holder panics").insert(piece, Piece::Failed { bytes, whole });
+        speech.pieces.lock().expect("no holder panics").known.insert(piece, Piece::Failed { bytes, whole });
     }
 
     fn arrived(pieces: &[(u32, bool)], bytes: u64, complete: bool) -> Arrived {
@@ -309,12 +402,9 @@ mod tests {
 
     #[test]
     fn pieces_around_follow_the_viewer() {
-        assert_eq!(pieces_around(0.0, 5400.0), (0..=19).collect::<Vec<_>>());
-        assert_eq!(
-            pieces_around(300.0, 5400.0),
-            vec![10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 9, 8, 7, 6]
-        );
-        assert_eq!(pieces_around(5390.0, 5400.0), vec![179, 178, 177, 176, 175]);
+        assert_eq!(pieces_around(0.0, 120.0, 120.0, 5400.0), [0, 1, 2, 3]);
+        assert_eq!(pieces_around(300.0, 120.0, 120.0, 5400.0), [10, 11, 12, 13, 9, 8, 7, 6]);
+        assert_eq!(pieces_around(5390.0, 120.0, 120.0, 5400.0), [179, 178, 177, 176, 175]);
     }
 
     #[test]
@@ -333,6 +423,33 @@ mod tests {
 
         let skipped = Speech::default();
         assert_eq!(skipped.next(&arrived(&[(10, false), (11, true)], 100, false)), Some(11));
+    }
+
+    #[test]
+    fn a_piece_is_heard_for_one_viewer_at_a_time() {
+        let speech = Arc::new(Speech::default());
+        let all = arrived(&[(10, true), (11, true)], 100, true);
+        let (first, second) = (speech.claim(&all).unwrap(), speech.claim(&all).unwrap());
+        assert_eq!((first.piece, second.piece), (10, 11));
+        assert!(speech.claim(&all).is_none());
+        drop(first);
+        assert!(speech.busy(&all));
+        assert_eq!(speech.next(&all), Some(10));
+        let again = speech.claim(&all).unwrap();
+        assert_eq!(again.piece, 10);
+    }
+
+    #[test]
+    fn stretch_finds_the_unbroken_heard_sound() {
+        let speech = Speech::default();
+        for piece in [1, 2, 3, 5] {
+            heard(&speech, piece, 1);
+        }
+        assert_eq!(speech.stretch(75.0), Some((30.0, 120.0)));
+        assert_eq!(speech.stretch(130.0), None);
+        assert_eq!(speech.stretch(150.0), Some((150.0, 180.0)));
+        heard(&speech, 0, 1);
+        assert_eq!(speech.stretch(0.0), Some((0.0, 120.0)));
     }
 
     #[test]
@@ -375,8 +492,5 @@ mod tests {
         assert!(scores[2 * FRAMES_PER_PIECE..].iter().all(|s| *s == Some(3)));
         assert!(speech.scores(120.0, 150.0).0.is_empty());
         assert!(speech.scores(0.0, 30.0).0.is_empty());
-        assert_eq!(speech.count(), 2);
-        assert!(speech.has(1));
-        assert!(!speech.has(2));
     }
 }

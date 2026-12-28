@@ -11,7 +11,7 @@ use super::super::media::{self, sync::Subtitle};
 use super::{file_of, number, value};
 
 /// `GET /api/subtitles/sync`: what is known of a subtitle at the viewer's place, hearing the
-/// sound on disk as needed.
+/// sound on disk as needed. `synced` says that the player has a timing that was found for this subtitle.
 pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let (id, file) = file_of(request)?;
     let at =
@@ -20,6 +20,7 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
         return Err(Error::new(ErrorCode::Usage, format!("at={at} is not a place in the video")));
     }
     let audio = number::<u32>(request, "audio")?;
+    let synced = request.param("synced").is_some();
     let online = request.param("online");
     let track = number::<u32>(request, "track")?;
     let subtitle = match (online, track) {
@@ -32,7 +33,7 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
             return Err(Error::new(ErrorCode::Usage, "give online or track, naming the subtitle"));
         }
     };
-    let look = media::sync::look(ctx, id, file, audio, subtitle, at).await?;
+    let look = media::sync::look(ctx, id, file, audio, subtitle, at, synced).await?;
     let state = match look.state {
         SubtitleSyncState::Synced => State::Synced,
         SubtitleSyncState::Listening => State::Listening,
@@ -46,7 +47,14 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
         .into_iter()
         .map(|part| Part { from: part.from, to: part.to, shift: part.shift, speed: part.speed })
         .collect();
-    value(Sync { state, parts, again: look.again })
+    value(Sync {
+        state,
+        parts,
+        heard_from: look.heard_from,
+        heard_to: look.heard_to,
+        more: look.more,
+        again: if look.more { 2 } else { 15 },
+    })
 }
 
 /// What `GET /api/subtitles/sync` answers.
@@ -55,8 +63,14 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
 pub(super) struct Sync {
     /// What is happening at the viewer's place. `parts` apply in every state.
     state: State,
-    /// Confirmed stretches, in order.
+    /// Stretches around the viewer whose timing is sure, in order.
     parts: Vec<Part>,
+    /// The unbroken stretch heard around the viewer, in video seconds. Both are the viewer's place when nothing was
+    /// heard there.
+    heard_from: f64,
+    heard_to: f64,
+    /// Asking again at once can tell more.
+    more: bool,
     /// Seconds until asking again is worth it.
     again: u32,
 }
@@ -66,7 +80,7 @@ pub(super) struct Sync {
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SubtitleSyncState"))]
 #[serde(rename_all = "lowercase")]
 pub(super) enum State {
-    /// The viewer is inside a confirmed part.
+    /// The timing at the viewer's place is sure.
     Synced,
     /// Sound on disk is still to be heard.
     Listening,

@@ -1820,6 +1820,136 @@ esac"#;
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn two_viewers_of_one_film_hear_each_piece_once() {
+    let h = Harness::new();
+    let film = torrent(83, "film", &[("Film (2024).mkv", 4 * super::MIB)]);
+    h.swarm.publish(film.clone());
+    let ffmpeg = r#"case "$*" in
+  *"-f s16le"*)
+    sleep 0.2
+    head -c 960000 /dev/zero;;
+esac"#;
+    let tools = StandIns::install(&h, &FILM.replace("5400.0", "60.0"), ffmpeg);
+    let id = film.info_hash.id().to_hex();
+    h.swarm.set_rate(100 * GIB);
+    post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    written(&h.play_folder(&film).join("film/Film (2024).mkv"), 4 * super::MIB);
+    h.until("done", |jobs| jobs[0].status.name() == "done").await;
+
+    let first = format!("/api/subtitles/sync?id={id}&file=0&at=0&online=fake-spa-1");
+    let second = format!("/api/subtitles/sync?id={id}&file=0&at=0&online=fake-eng-1");
+    let (a, b) = tokio::join!(get(&h, &first), get(&h, &second));
+    assert_eq!((a.0, b.0), (200, 200), "{a:?} {b:?}");
+    let _ = sync_once_heard(&h, &first).await;
+    let _ = sync_once_heard(&h, &second).await;
+    assert_eq!(sound_calls(&tools, "0.000"), 1, "{:#?}", tools.calls());
+    assert_eq!(sound_calls(&tools, "30.000"), 1, "{:#?}", tools.calls());
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn each_place_in_a_video_gets_its_own_timing() {
+    let h = Harness::new();
+    let film = torrent(84, "film", &[("Film (2024).mkv", 4 * super::MIB), ("Film.srt", 20_000)]);
+    h.swarm.publish(film.clone());
+    let tools = StandIns::install(&h, &FILM.replace("5400.0", "1800.0"), "exit 1");
+    let id = film.info_hash.id().to_hex();
+    h.swarm.set_rate(100 * GIB);
+    post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    written(&h.play_folder(&film).join("film/Film (2024).mkv"), 4 * super::MIB);
+    h.until("done", |jobs| jobs[0].status.name() == "done").await;
+
+    let mut state = 84u64;
+    let mut rand = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((state >> 33) as f64) / ((1u64 << 31) as f64)
+    };
+    let mut lines = Vec::new();
+    let mut t = 2.0;
+    while lines.len() < 300 && t < 1800.0 {
+        let len = 1.0 + rand() * 3.0;
+        if t + len > 1800.0 {
+            break;
+        }
+        lines.push((t, t + len));
+        t += len + 1.5 + rand() * 5.5;
+    }
+    let stamp = |s: f64| {
+        let ms = (s * 1000.0).round() as u64;
+        format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+    };
+    let srt: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, &(a, b))| format!("{}\n{} --> {}\nLine\n\n", i + 1, stamp(a), stamp(b)))
+        .collect();
+    std::fs::write(h.play_folder(&film).join("film/Film.srt"), srt).unwrap();
+
+    let spoken: Vec<(f64, f64)> = lines
+        .iter()
+        .map(|&(a, b)| {
+            let by = if a < 900.0 { 2.0 } else { 5.0 };
+            (a + by, b + by)
+        })
+        .collect();
+    for piece in 0..60 {
+        let start = f64::from(piece) * 30.0;
+        let mut scores = vec![Some(10u8); 1875];
+        for &(a, b) in &spoken {
+            if b <= start || a >= start + 30.0 {
+                continue;
+            }
+            let frame = |s: f64| (((s - start) / 0.016).round() as i64).clamp(0, 1875) as usize;
+            let (lo, hi) = (frame(a.max(start)), frame(b.min(start + 30.0)));
+            for score in &mut scores[lo..hi] {
+                *score = Some(240);
+            }
+        }
+        super::super::media::sync::keep_heard(&h.running.ctx, film.info_hash.id(), 0, 1, piece, scores);
+    }
+
+    let path = |at: &str, synced: bool| {
+        format!("/api/subtitles/sync?id={id}&file=0&at={at}&track=1{}", if synced { "&synced=1" } else { "" })
+    };
+    let holding = |answer: &Value, at: f64| {
+        answer["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["from"].as_f64().unwrap() <= at && at <= part["to"].as_f64().unwrap())
+            .unwrap_or_else(|| panic!("no part at {at}: {answer}"))
+            .clone()
+    };
+    let shift = |part: &Value| part["shift"].as_f64().unwrap();
+
+    let (status, answer) = get(&h, &path("400", false)).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["state"], "synced", "{answer}");
+    assert_eq!(answer["more"], true, "{answer}");
+    let here = holding(&answer, 400.0);
+    assert!((shift(&here) - 2.0).abs() < 0.15, "{here}");
+
+    let (status, answer) = get(&h, &path("400", true)).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["state"], "synced", "{answer}");
+    assert_eq!(answer["more"], false, "{answer}");
+    assert_eq!(answer["heard_from"].as_f64(), Some(100.0), "{answer}");
+    assert_eq!(answer["heard_to"].as_f64(), Some(1000.0), "{answer}");
+    assert!(answer["parts"].as_array().unwrap().iter().any(|part| (shift(part) - 5.0).abs() < 0.15), "{answer}");
+
+    let (status, answer) = get(&h, &path("1500", false)).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["state"], "synced", "{answer}");
+    let here = holding(&answer, 1500.0);
+    assert!((shift(&here) - 5.0).abs() < 0.15, "{here}");
+    assert!(!answer["parts"].as_array().unwrap().iter().any(|part| (shift(part) - 2.0).abs() < 0.15), "{answer}");
+    assert!(!tools.calls().iter().any(|call| call.contains("-f s16le")), "{:?}", tools.calls());
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_subtitle_file_still_downloading_waits_and_asks_peers_for_nothing() {
     let h = Harness::new();
     let sound = r#"case "$*" in
@@ -1853,7 +1983,17 @@ esac"#;
     for _ in 0..3 {
         let (status, answer) = get(&h, &path).await;
         assert_eq!(status, 200, "{answer}");
-        assert_eq!(answer, json!({ "state": "waiting", "parts": [], "again": 15 }));
+        assert_eq!(
+            answer,
+            json!({
+                "state": "waiting",
+                "parts": [],
+                "heard_from": 0.0,
+                "heard_to": 0.0,
+                "more": false,
+                "again": 15
+            })
+        );
     }
     let after = (h.swarm.wanted(torrent_id), h.swarm.ahead(torrent_id));
     assert_eq!(after, before, "the question asks peers for nothing");
