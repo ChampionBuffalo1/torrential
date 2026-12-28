@@ -10,6 +10,7 @@ mod speech;
 pub mod sync;
 pub mod thumbnail;
 pub mod tracks;
+mod written;
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;

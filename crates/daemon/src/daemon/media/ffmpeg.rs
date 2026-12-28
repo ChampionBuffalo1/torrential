@@ -102,6 +102,26 @@ pub fn speech(path: &Path, stream: u32, t: f64, length: f64) -> Vec<String> {
     args
 }
 
+/// WebVTT of the subtitle track `stream` of a file on disk, of the part that `part` on stdin names.
+/// Its times count from the second the part begins at, whatever keyframe ffmpeg started from.
+/// `sound` is an audio track of the file.
+pub fn written(stream: u32, sound: u32) -> Vec<String> {
+    let mut args = strings(&["-v", "error", "-threads", "1", "-copyts", "-f", "concat", "-safe", "0"]);
+    args.extend(strings(&["-protocol_whitelist", "file,pipe", "-i", "pipe:0"]));
+    args.extend(strings(&["-map", &format!("0:{stream}"), "-c:s", "webvtt"]));
+    args.extend(strings(&["-avoid_negative_ts", "disabled", "-f", "webvtt", "pipe:1"]));
+    // Sound has a packet right after the part. Lines alone would be read up to the next one, however
+    // far that is, and past what is on disk.
+    args.extend(strings(&["-map", &format!("0:{sound}"), "-c", "copy", "-f", "null", "-"]));
+    args
+}
+
+/// The list for ffmpeg's `concat` that names `path` from second `from` to `to` of its own clock.
+pub fn part(path: &Path, from: f64, to: f64) -> String {
+    let path = path.display().to_string().replace('\'', "'\\''");
+    format!("ffconcat version 1.0\nfile 'file:{path}'\ninpoint {from:.3}\noutpoint {to:.3}\n")
+}
+
 pub fn packets(path: &Path, stream: u32) -> Vec<String> {
     let input = format!("file:{}", path.display());
     let mut args = strings(&["-v", "error", "-select_streams", &stream.to_string()]);
@@ -439,6 +459,19 @@ mod tests {
             args,
             "-v error -nostdin -ss 1230.000 -i file:/downloads/Film (2024)/film.mkv -frames:v 1 -an -sn -dn \
              -vf scale=240:-2 -q:v 5 -f mjpeg pipe:1"
+        );
+    }
+
+    #[test]
+    fn lines_inside_a_video_are_read_from_a_part_of_the_file_on_disk() {
+        assert_eq!(
+            written(3, 1).join(" "),
+            "-v error -threads 1 -copyts -f concat -safe 0 -protocol_whitelist file,pipe -i pipe:0 -map 0:3 \
+             -c:s webvtt -avoid_negative_ts disabled -f webvtt pipe:1 -map 0:1 -c copy -f null -"
+        );
+        assert_eq!(
+            part(Path::new("/downloads/It's (2024)/film.mkv"), 130.0, 160.5),
+            "ffconcat version 1.0\nfile 'file:/downloads/It'\\''s (2024)/film.mkv'\ninpoint 130.000\noutpoint 160.500\n"
         );
     }
 

@@ -162,6 +162,7 @@ pub const PLAYER_PROBLEMS_TOTAL: &str = "torrential_player_problems_total";
 pub const CAST_OPERATIONS_TOTAL: &str = "torrential_cast_operations_total";
 pub const PREVIEW_REQUESTS_TOTAL: &str = "torrential_preview_requests_total";
 pub const SUBTITLE_SYNC_AUDIO_DURATION_SECONDS: &str = "torrential_subtitle_sync_audio_duration_seconds";
+pub const SUBTITLE_SYNC_LINES_DURATION_SECONDS: &str = "torrential_subtitle_sync_lines_duration_seconds";
 pub const SUBTITLE_SYNC_LOOKS_TOTAL: &str = "torrential_subtitle_sync_looks_total";
 pub const SUBTITLE_SYNC_FOUND_TOTAL: &str = "torrential_subtitle_sync_found_total";
 pub const SUBTITLE_SYNC_CORRECTED_TOTAL: &str = "torrential_subtitle_sync_corrected_total";
@@ -1268,6 +1269,13 @@ pub const METRICS: &[Metric] = &[
         name: SUBTITLE_SYNC_AUDIO_DURATION_SECONDS,
         kind: MetricKind::Histogram,
         help: "Time to read and hear one piece of audio that subtitles are compared with, in seconds.",
+        labels: &["outcome"],
+        buckets: HTTP_BUCKETS,
+    },
+    Metric {
+        name: SUBTITLE_SYNC_LINES_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time to read some minutes of the lines of a subtitle inside a video, in seconds.",
         labels: &["outcome"],
         buckets: HTTP_BUCKETS,
     },
@@ -4594,6 +4602,14 @@ pub fn preview_request(outcome: PreviewOutcome) {
 pub fn subtitle_sync_audio(outcome: SubtitleSyncAudioOutcome, secs: f64) {
     metrics::histogram!(
         SUBTITLE_SYNC_AUDIO_DURATION_SECONDS,
+        "outcome" => outcome.as_str()
+    )
+    .record(secs);
+}
+
+pub fn subtitle_sync_lines(outcome: SubtitleSyncAudioOutcome, secs: f64) {
+    metrics::histogram!(
+        SUBTITLE_SYNC_LINES_DURATION_SECONDS,
         "outcome" => outcome.as_str()
     )
     .record(secs);

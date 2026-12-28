@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import type { SubtitlePart, SubtitleSync, SubtitleSyncCorrection, SubtitleSyncState } from "../wire";
 import { OWN, saveAutoSyncUndone, saveHandShift, savePreferences, type HandShift } from "../lib/storage";
-import { Syncer, syncNote } from "./autosync";
+import { Syncer, syncNote, syncSource } from "./autosync";
 
 const kept = new Map<string, string>();
 Object.assign(globalThis, {
@@ -289,6 +289,44 @@ test("A hand shift on a nearby timing reopens unsure with its shift", () => {
   expect(again.snapshot().saved).toEqual(hand(0.1, { shift: 2, speed: 1 }));
 });
 
+test("A built-in subtitle that is 0.2 s off stays as written and in sync", () => {
+  const syncer = new Syncer("film", 0, "en", true);
+  syncer.heard(answer(0.2), 100, 100);
+  expect(syncer.snapshot().saved).toBeNull();
+  expect(syncer.snapshot().note).toBeNull();
+  expect(syncer.snapshot().synced).toBe(true);
+});
+
+test("A built-in subtitle 4 s off moves with a note, and Undo turns it off", () => {
+  const syncer = new Syncer("film", 0, "en", true);
+  syncer.heard(answer(4), 100, 100);
+  expect(syncer.snapshot().saved?.on.shift).toBe(4);
+  expect(syncer.snapshot().note).not.toBeNull();
+  syncer.undo();
+  expect(syncer.snapshot().saved).toBeNull();
+  expect(syncer.snapshot().on).toBe(false);
+});
+
+test("A built-in subtitle in sync as written moves later by 2 s with a note", () => {
+  const syncer = new Syncer("film", 0, "en", true);
+  syncer.heard(answer(0.2), 100, 100);
+  syncer.dismiss();
+  syncer.heard(answer(2), 100, 100);
+  expect(syncer.snapshot().saved?.on.shift).toBe(2);
+  expect(syncer.snapshot().note).toEqual({ title: "Subtitles synced", detail: null, id: 1 });
+});
+
+test("A picture subtitle is off and cannot be turned on", () => {
+  const syncer = new Syncer("film", 0, "en", false, undefined, true);
+  expect(syncer.snapshot().on).toBe(false);
+  syncer.setOn(true);
+  expect(syncer.snapshot().on).toBe(false);
+});
+
+test("An embedded source asks for its stream", () => {
+  expect(syncSource({ kind: "embedded", stream: 3 })).toEqual({ stream: 3 });
+});
+
 test("A guess after a sure timing is a guess and keeps the hand shift", () => {
   const syncer = new Syncer("filmA", 0, "en", false);
   syncer.heard(answer(2), 100, 100);
@@ -369,4 +407,18 @@ test("A sure timing that replaces a fix by hand after a jump says so, and Undo b
   expect(syncer.snapshot().note?.detail).toBe("Now 6.0 s later");
   syncer.undo();
   expect(syncer.snapshot().saved).toEqual(hand(1.5, { shift: 2, speed: 1 }));
+});
+
+test("A hand shift on a built-in subtitle that stays as written holds, until the speech is clearly elsewhere", () => {
+  const syncer = new Syncer("filmI", 0, "en", true);
+  syncer.heard(answer(0.4), 100, 100);
+  syncer.shiftBy(2, 100);
+  syncer.passed(101);
+  syncer.heard(answer(0.4), 101, 101);
+  expect(syncer.snapshot().saved).toEqual(hand(2));
+  expect(syncer.snapshot().note).toBeNull();
+  syncer.heard(answer(4), 102, 102);
+  expect(syncer.snapshot().saved).toEqual(hand(0, { shift: 4, speed: 1 }));
+  syncer.undo();
+  expect(syncer.snapshot().saved).toEqual(hand(2));
 });

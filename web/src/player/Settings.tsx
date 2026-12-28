@@ -42,7 +42,7 @@ function audioDetail(track: AudioTrack): string {
 
 /** What Auto sync is doing, for the switch's detail. */
 function autoSyncText(sync: AutoSync): string {
-  if (sync.builtIn) return "Not for subtitles inside the video file";
+  if (sync.pictures) return "Not for picture subtitles";
   if (!sync.on) return "Moves the lines to match the speech";
   if (sync.casting) return "Casting uses the subtitle's own timing";
   if (sync.state === "unreadable") return "Can't listen to this video";
@@ -196,7 +196,7 @@ export function Settings(props: Props) {
                 <MenuToggle
                   label="Auto sync"
                   checked={sync.on}
-                  disabled={sync.builtIn}
+                  disabled={sync.pictures}
                   detail={autoSyncText(sync)}
                   onToggle={() => sync.setOn(!sync.on)}
                 />

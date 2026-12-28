@@ -27,8 +27,8 @@ import type { SubtitleSource } from "./tracks";
 export interface AutoSync {
   /** It follows the speech for this subtitle. */
   on: boolean;
-  /** The subtitle is part of the video file. */
-  builtIn: boolean;
+  /** The subtitle is pictures, not text. */
+  pictures: boolean;
   /** The picture is on another screen. */
   casting: boolean;
   /** What the engine said last, null before its first answer. */
@@ -106,10 +106,11 @@ export class Syncer {
     private readonly key: string | null,
     private readonly builtIn: boolean,
     private readonly corrected: (how: SubtitleSyncCorrection) => void = () => {},
+    private readonly pictures = false,
   ) {
     const raw = key === null ? null : savedHandShift(id, file, key);
     const byHand = raw !== null && sameTiming(raw.on, OWN);
-    const on = key !== null && !builtIn && preferences().autoSync && !autoSyncUndone(id, file, key) && !byHand;
+    const on = key !== null && !pictures && preferences().autoSync && !autoSyncUndone(id, file, key) && !byHand;
     const synced = raw !== null && !byHand;
     const saved = raw === null ? null : { shift: raw.shift, on: raw.on };
     this.state = {
@@ -135,7 +136,7 @@ export class Syncer {
   }
 
   setOn = (value: boolean): void => {
-    if (this.key === null || this.builtIn) return;
+    if (this.key === null || this.pictures) return;
     savePreferences({ autoSync: value });
     if (value) {
       saveAutoSyncUndone(this.id, this.file, this.key, false);
@@ -201,13 +202,13 @@ export class Syncer {
   /** Moves the timing for the speech at `at`. */
   private move(at: number, state: SubtitleSyncState, wasSure: boolean): void {
     const saved = this.state.saved;
-    const next = follow(saved, this.parts, at, this.state.synced);
+    const next = follow(saved, this.parts, at, this.state.synced, this.builtIn);
     if (next === saved || next === null) return;
     const note = syncNote({
       before: saved,
       now: next,
       at,
-      first: !this.state.synced,
+      first: !this.state.synced || saved === null,
       // A jump changes the lines without a word, but not when a fix by hand goes.
       jumped: this.jumping && !this.handMoved(saved),
       state,
@@ -275,9 +276,10 @@ export function useAutoSync(
 ): { sync: AutoSync; syncer: Syncer; note: (SyncNote & { id: number }) | null } {
   const key = chosen?.key ?? null;
   const builtIn = chosen?.source?.kind === "embedded";
+  const pictures = chosen !== null && chosen.source === null;
   const syncer = useMemo(
-    () => new Syncer(id, file, key, builtIn, (how) => void subtitleSyncCorrected(how).catch(() => {})),
-    [id, file, key, builtIn],
+    () => new Syncer(id, file, key, builtIn, (how) => void subtitleSyncCorrected(how).catch(() => {}), pictures),
+    [id, file, key, builtIn, pictures],
   );
   const now = useSyncExternalStore(syncer.subscribe, syncer.snapshot);
   const casting = useOnAirPlay(element);
@@ -303,7 +305,7 @@ export function useAutoSync(
   const sync = useMemo<AutoSync>(
     () => ({
       on: now.on,
-      builtIn,
+      pictures,
       casting,
       state: now.state,
       synced: now.synced,
@@ -317,7 +319,7 @@ export function useAutoSync(
       reset: syncer.reset,
       shiftBy,
     }),
-    [now, builtIn, casting, timing, hand, shifted, syncer, shiftBy],
+    [now, pictures, casting, timing, hand, shifted, syncer, shiftBy],
   );
 
   return { sync, syncer, note: now.note };
@@ -380,6 +382,7 @@ export function Listening({
 }
 
 export function syncSource(source: SubtitleSource | null): SyncSource | null {
-  if (!source || source.kind === "embedded") return null;
+  if (!source) return null;
+  if (source.kind === "embedded") return { stream: source.stream };
   return source.kind === "file" ? { track: source.index } : { online: source.id };
 }

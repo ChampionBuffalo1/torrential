@@ -492,7 +492,7 @@ export function onlineSubtitles(id: string, file: number, signal?: AbortSignal):
   return request<OnlineSubtitles>(`/api/subtitles/online?id=${id}&file=${file}`, { signal });
 }
 
-export type SyncSource = { online: string } | { track: number };
+export type SyncSource = { online: string } | { track: number } | { stream: number };
 
 /**
  * Where the lines of a subtitle belong near second `at` of video `file`,
@@ -512,7 +512,8 @@ export function subtitleSync(
   if (audio !== null) params.set("audio", String(audio));
   if (synced) params.set("synced", "1");
   if ("online" in source) params.set("online", source.online);
-  else params.set("track", String(source.track));
+  else if ("track" in source) params.set("track", String(source.track));
+  else params.set("stream", String(source.stream));
   return request<SubtitleSync>(`/api/subtitles/sync?${params}`, { signal });
 }
 
