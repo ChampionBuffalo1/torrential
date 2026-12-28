@@ -436,8 +436,10 @@ impl Wanted {
     }
 
     /// The reading of `release` that is this title, or `None`. The name must be the same once
-    /// normalized, or one of the title's other names, or two of them side by side. A film's year may be 1 off the catalog's, since a release can name the year
-    /// after the premiere. A series' year must be the year it began. A country code after the
+    /// normalized and without its spaces, since `It's` is also written `It s`, or one of the
+    /// title's other names, or two of them side by side. Edition words may end it, as in
+    /// `Title Extended Cut 2004`. A film's year may be 1 off the catalog's, since a release can
+    /// name the year after the premiere. A series' year must be the year it began. A country code after the
     /// name must be one this title is from, or with no country known, no other title may share
     /// the name. A release without a year fits unless another title of the name is listed first,
     /// or for a series when it names this title's country. For an episode, the release holds the
@@ -458,10 +460,16 @@ impl Wanted {
             }
         };
         // A release may give two of the title's names, as `Mushishi | Mushi-Shi` does.
-        // A fansub's pack may end the name with `Batch`, which is tried without it only after
-        // the name as it stands, as Star Wars: The Bad Batch ends so itself.
-        let known =
-            |name: &str| names.iter().any(|a| a == name || names.iter().any(|b| a != b && format!("{a} {b}") == name));
+        // A fansub's pack may end the name with `Batch`, and any release with the words of an
+        // edition. Both are tried without them only after the name as it stands, as Star Wars:
+        // The Bad Batch ends so itself.
+        let unspaced = |name: &str| name.replace(' ', "");
+        let same = |name: &str| {
+            let name = unspaced(name);
+            let both = |a: &String| names.iter().any(|b| a != b && unspaced(&format!("{a}{b}")) == name);
+            names.iter().any(|a| unspaced(a) == name || both(a))
+        };
+        let known = |name: &str| std::iter::successors(Some(name), |name| without_edition(name)).any(same);
         let named = |name: &String| known(name) || name.strip_suffix(" batch").is_some_and(known);
         self::named(release).into_iter().find_map(|reading| {
             let country = match reading.country {
@@ -680,6 +688,21 @@ const EDITIONS: [&str; 22] = [
     "theatrical",
     "anniversary",
 ];
+
+/// Words of an edition that may stand between a release's title and its year.
+const ENDING_EDITIONS: [&str; 9] =
+    ["proper", "extended", "uncut", "unrated", "uncensored", "remastered", "restored", "theatrical", "imax"];
+
+/// A normalized `name` without the last edition it ends in, or `None` when it ends in none. `cut`,
+/// `edition`, and `version` count only after such a word, since titles end in them too.
+fn without_edition(name: &str) -> Option<&str> {
+    let (rest, last) = name.rsplit_once(' ')?;
+    let (rest, edition) = match last {
+        "cut" | "edition" | "version" => rest.rsplit_once(' ')?,
+        _ => (rest, last),
+    };
+    ENDING_EDITIONS.contains(&edition).then_some(rest)
+}
 
 /// Streaming services, as a name says where its video is from.
 const SERVICES: [&str; 10] = ["amzn", "netflix", "nf", "dsnp", "hulu", "atvp", "hmax", "max", "pcok", "pmtp"];
@@ -1464,6 +1487,37 @@ mod tests {
         assert_eq!(film.queries(), ["Your Name. 2016", "Your Name.", "Kimi no Na wa. 2016", "Kimi no Na wa."]);
         assert!(film.fit("[Group] Kimi no Na wa. (2016) [BD 1080p HEVC FLAC]").is_some());
         assert!(film.fit("[Group] Kimi no Na wa. (2019) [BD 1080p]").is_none());
+    }
+
+    #[test]
+    fn a_name_fits_however_it_is_spaced_and_with_the_edition_before_the_year() {
+        let film = film_named("Harbor's Edge", 2004, Namesakes::None);
+        let same = [
+            "Harbor s Edge (2004) 1080p BluRay",
+            "Harbors.Edge.EXTENDED.2004.1080p.BluRay.x264-GRP",
+            "Harbor s Edge Unrated Extended Edition 2004 1080p",
+            "Harbor's Edge - Theatrical Cut (2004) 1080p",
+        ];
+        assert_eq!(fits(&film, &same), expect(&same, &[Some("film"); 4]));
+        let others = [
+            "Harbor s Edge 2 2004 1080p",
+            "Harbor s Edge Two Extended 2004 1080p",
+            "Harbor 2004 1080p",
+            "Harbor s Edge Cut 2004 1080p",
+            "Harbor s Edge Extended 2009 1080p",
+        ];
+        assert_eq!(fits(&film, &others), expect(&others, &[None; 5]));
+        let first = film_named("Harbor", 2004, Namesakes::None);
+        assert_eq!(first.fit(same[0]), None);
+
+        let show = episode_of("Miller's Row", 2015, Namesakes::None, 2, 1);
+        let packs = ["Miller s Row S02 1080p WEB", "Miller s Row Uncut S02E01 720p", "Miller s Rowing S02 1080p"];
+        assert_eq!(fits(&show, &packs), expect(&packs, &[Some("s2"), Some("s2e1"), None]));
+
+        let uncut = film_named("Harbor Uncut", 2004, Namesakes::None);
+        assert!(uncut.fit("Harbor Uncut 2004 1080p").is_some());
+        assert!(uncut.fit("Harbor Uncut Remastered 2004 1080p").is_some());
+        assert_eq!(uncut.fit("Harbor 2004 1080p"), None);
     }
 
     #[test]
