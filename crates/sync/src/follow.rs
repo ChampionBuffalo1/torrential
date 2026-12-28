@@ -140,9 +140,12 @@ pub fn look(scores: &[Option<u8>], first: usize, lines: &[Line], at: f64, fits: 
     {
         timed[i] = early;
     }
-    let parts = parts_from(used, &timed);
-    if !fits && !parts.iter().any(|p| p.near(at) && p.to - p.from >= LONE) {
-        return Found { parts: Vec::new(), matches: true };
+    let mut parts = parts_from(used, &timed);
+    if !fits {
+        parts.retain(|p| !(p.near(at) && p.to - p.from < LONE));
+        if !parts.iter().any(|p| p.near(at)) {
+            return Found { parts: Vec::new(), matches: true };
+        }
     }
     Found { parts, matches: true }
 }
