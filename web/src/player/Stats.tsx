@@ -5,7 +5,7 @@ import { usePlayingJob } from "./Chrome";
 import { usePlayer } from "./context";
 import type { Plan } from "./plan";
 import type { AutoSync } from "./autosync";
-import { timingText } from "./Settings";
+import { offsetText } from "./syncing";
 import type { SubtitleOption } from "./tracks";
 import { bufferedAround } from "./video";
 
@@ -60,7 +60,7 @@ export function Stats({ media, how, play, subtitle, autoSync, audio, playId }: P
     ],
     [
       "Subtitles",
-      subtitle ? `${subtitle.label} · ${subtitle.source?.kind ?? "none"} · ${timingText(autoSync)}` : "Off",
+      subtitle ? `${subtitle.label} · ${subtitle.source?.kind ?? "none"} · ${offsetText(autoSync.shifted)}` : "Off",
     ],
   ];
   if (playId) rows.push(["Play", playId]);

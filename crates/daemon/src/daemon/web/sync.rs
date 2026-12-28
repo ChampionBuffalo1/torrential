@@ -47,14 +47,7 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
         .into_iter()
         .map(|part| Part { from: part.from, to: part.to, shift: part.shift, speed: part.speed })
         .collect();
-    value(Sync {
-        state,
-        parts,
-        heard_from: look.heard_from,
-        heard_to: look.heard_to,
-        more: look.more,
-        again: if look.more { 2 } else { 15 },
-    })
+    value(Sync { state, parts, heard_from: look.heard_from, heard_to: look.heard_to, more: look.more })
 }
 
 /// What `GET /api/subtitles/sync` answers.
@@ -71,8 +64,6 @@ pub(super) struct Sync {
     heard_to: f64,
     /// Asking again at once can tell more.
     more: bool,
-    /// Seconds until asking again is worth it.
-    again: u32,
 }
 
 /// What is happening at the viewer's place.

@@ -543,11 +543,7 @@ heard_from: number, heard_to: number,
 /**
  * Asking again at once can tell more.
  */
-more: boolean,
-/**
- * Seconds until asking again is worth it.
- */
-again: number, };
+more: boolean, };
 
 export type FilePieces = { pieces: string,
 /**

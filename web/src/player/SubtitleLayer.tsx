@@ -1,6 +1,6 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import type { SubtitleStyle } from "../lib/storage";
-import { type Timing, sameTiming, shownAt, written } from "./autosync";
+import { type SubtitleStyle, type Timing, sameTiming } from "../lib/storage";
+import { shownAt, written } from "./syncing";
 import { usePlayer } from "./context";
 import type { CueTrack } from "./cues";
 import { useFrame } from "./frame";
@@ -46,6 +46,8 @@ interface Props {
   timing: Timing;
   /** Seconds the viewer added by hand, on top of `timing`. */
   hand: number;
+  /** Auto sync made the last change, so it waits for a gap between lines. */
+  byItself: boolean;
   style: SubtitleStyle;
   /** The controls are showing, so the lines move up clear of them. */
   lifted: boolean;
@@ -115,28 +117,30 @@ function useNativeLines(element: HTMLVideoElement, track: CueTrack | null, timin
   }, [element, track, timing, hand]);
 }
 
-/** `timing` and `hand` as the lines on screen use them: a new timing waits for a gap between lines, 3 s at most. */
+/** `timing` and `hand` as the lines on screen use them: a change Auto sync made by itself waits for a gap between lines, 3 s at most. */
 function useCalmTiming(
   element: HTMLVideoElement,
   track: CueTrack | null,
   timing: Timing,
   hand: number,
+  byItself: boolean,
 ): { timing: Timing; hand: number } {
   const [used, setUsed] = useState({ timing, hand });
   const [seen, setSeen] = useState(track);
   const latest = useRef({ timing, hand });
   const wait = useRef<{ track: CueTrack; until: number } | null>(null);
   latest.current = { timing, hand };
+  const settled = hand === used.hand && sameTiming(timing, used.timing);
 
   if (track !== seen) {
     setSeen(track);
     setUsed({ timing, hand });
-  } else if ((!track || sameTiming(timing, used.timing)) && (hand !== used.hand || !sameTiming(timing, used.timing))) {
+  } else if (!settled && (!track || !byItself)) {
     setUsed({ timing, hand });
   }
 
   useEffect(() => {
-    if (!track || sameTiming(timing, used.timing)) {
+    if (!track || settled || !byItself) {
       wait.current = null;
       return;
     }
@@ -159,16 +163,16 @@ function useCalmTiming(
     const interval = setInterval(check, 100);
     check();
     return () => clearInterval(interval);
-  }, [element, track, timing, hand, used]);
+  }, [element, track, timing, hand, used, byItself]);
 
   return used;
 }
 
 /** The subtitle lines over the picture. Follows the playhead every frame and renders when the lines change. */
-export function SubtitleLayer({ track, timing, hand, style, lifted, sample }: Props) {
+export function SubtitleLayer({ track, timing, hand, byItself, style, lifted, sample }: Props) {
   const { element } = usePlayer();
   const [cues, setCues] = useState<Cue[]>([]);
-  const calm = useCalmTiming(element, track, timing, hand);
+  const calm = useCalmTiming(element, track, timing, hand, byItself);
   useNativeLines(element, track, calm.timing, calm.hand);
   const shown = cues.map((cue) => `${cue.start}:${cue.text}`).join("|");
 

@@ -1,0 +1,124 @@
+import type { HandShift, Timing } from "../lib/storage";
+import type { SubtitlePart } from "../wire";
+import type { Downloaded } from "./downloaded";
+
+export function written(video: number, timing: Timing, hand: number): number {
+  return (video - hand - timing.shift) / timing.speed;
+}
+
+/** When a line written at `line` shows, the reverse of `written`. */
+export function shownAt(line: number, timing: Timing, hand: number): number {
+  return line * timing.speed + timing.shift + hand;
+}
+
+/** Rounded to 0.1 s, as shifts by hand are kept and shown. */
+export const tenths = (seconds: number) => Math.round(seconds * 10) / 10;
+
+/** `0.3 s later`, `2.5 s earlier`, or `Original timing`. Rounded to one decimal first. */
+export function offsetText(seconds: number): string {
+  const rounded = tenths(seconds);
+  if (rounded === 0) return "Original timing";
+  return `${Math.abs(rounded).toFixed(1)} s ${rounded > 0 ? "later" : "earlier"}`;
+}
+
+const TOLERANCE = 1e-6;
+
+/**
+ * The hand shift that still counts now. After Auto sync has moved the lines, a shift the viewer made
+ * before would correct the same error twice. A shift of 0.2 s or less always counts because that is
+ * taste, not a correction.
+ */
+export function handShift(hand: HandShift | null, now: Timing, at: number): number {
+  if (!hand) return 0;
+  if (Math.abs(hand.shift) <= 0.2 + TOLERANCE) return hand.shift;
+  const line = written(at, now, 0);
+  const before = shownAt(line, hand.on, 0);
+  if (Math.abs(before - at) <= 0.3 + TOLERANCE) return hand.shift;
+  return 0;
+}
+
+/** Seconds the lines at `at` move by `timing`. */
+export function movedAt(timing: Timing, at: number): number {
+  return at - written(at, timing, 0);
+}
+
+/** The part that says how the lines at `at` are timed, or null. */
+export function partAt(parts: SubtitlePart[], at: number): Timing | null {
+  const part =
+    parts.find((part) => part.from <= at && at <= part.to) ??
+    parts.find((part) => part.from > at && part.from <= at + 60) ??
+    parts.findLast((part) => part.to < at && part.to >= at - 30);
+  return part ? { shift: part.shift, speed: part.speed } : null;
+}
+
+/** The timing after an answer or as the viewer moves on. Returns `saved` itself when nothing changes. */
+export function follow(saved: HandShift | null, parts: SubtitlePart[], at: number, synced: boolean): HandShift | null {
+  const now = partAt(parts, at);
+  if (now === null) return saved;
+  if (!synced || saved === null) {
+    // A small shift by hand is taste, not a correction.
+    const small = saved !== null && Math.abs(saved.shift) <= 0.2 + TOLERANCE ? saved.shift : 0;
+    return { shift: small, on: now };
+  }
+  // A drift of 0.3 s or less is not worth moving the lines.
+  if (Math.abs(movedAt(now, at) - movedAt(saved.on, at)) <= 0.3 + TOLERANCE) return saved;
+  return { shift: handShift(saved, now, at), on: now };
+}
+
+/** Seconds the lines at `at` move in all, by the timing found and by hand. */
+export function shiftedAt(saved: HandShift | null, at: number): number {
+  return saved === null ? 0 : movedAt(saved.on, at) + saved.shift;
+}
+
+/** What the engine was asked last, and what there was to hear. Times in video seconds. */
+export interface Asked {
+  at: number;
+  near: number;
+  ahead: number;
+  synced: boolean;
+  more: boolean;
+  heardTo: number;
+}
+
+/** The player now. */
+export interface Place {
+  at: number;
+  near: number;
+  ahead: number;
+  duration: number;
+  synced: boolean;
+  paused: boolean;
+}
+
+/** Whether asking the engine again can tell something new. */
+export function worthAsking(last: Asked | null, now: Place): boolean {
+  if (last === null) return true;
+  // Sound on disk is still unheard.
+  if (last.more) return true;
+  // Paused: nothing changes.
+  if (now.paused) return false;
+  // The first sure look was a narrow one.
+  if (!last.synced && now.synced) return true;
+  // Not sure yet: one more 30 s piece the engine can hear, or a minute further on.
+  if (!now.synced) return now.near - last.near >= 30 || Math.abs(now.at - last.at) >= 60;
+  // Synced: 2 minutes further on.
+  if (Math.abs(now.at - last.at) >= 120) return true;
+  // Sound runs out within 2 minutes, 30 s more arrived, not near the end.
+  return last.heardTo - now.at < 120 && now.ahead - last.ahead >= 30 && last.heardTo < now.duration - 30;
+}
+
+/** Seconds of the video on disk from `from` up to `to`. */
+export function onDisk(downloaded: Downloaded, duration: number, from: number, to: number): number {
+  if (duration <= 0 || downloaded.length === 0) return 0;
+  const start = Math.max(0, Math.min(duration, from));
+  const end = Math.max(0, Math.min(duration, to));
+  const run = duration / downloaded.length;
+  let seconds = 0;
+  for (let i = 0; i < downloaded.length; i++) {
+    const runStart = i * run;
+    const runEnd = runStart + run;
+    const overlap = Math.min(end, runEnd) - Math.max(start, runStart);
+    if (overlap > 0) seconds += overlap * (downloaded[i] ?? 0);
+  }
+  return seconds;
+}

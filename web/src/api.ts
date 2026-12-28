@@ -492,17 +492,23 @@ export function onlineSubtitles(id: string, file: number, signal?: AbortSignal):
 
 export type SyncSource = { online: string } | { track: number };
 
-/** Where the lines of a subtitle belong near second `at` of video `file`, by the speech in audio stream `audio`. */
+/**
+ * Where the lines of a subtitle belong near second `at` of video `file`,
+ * by the speech in audio stream `audio`. `synced` says that a timing
+ * was found for this subtitle before.
+ */
 export function subtitleSync(
   id: string,
   file: number,
   source: SyncSource,
   at: number,
   audio: number | null,
+  synced: boolean,
   signal?: AbortSignal,
 ): Promise<SubtitleSync> {
   const params = new URLSearchParams({ id, file: String(file), at: at.toFixed(1) });
   if (audio !== null) params.set("audio", String(audio));
+  if (synced) params.set("synced", "1");
   if ("online" in source) params.set("online", source.online);
   else params.set("track", String(source.track));
   return request<SubtitleSync>(`/api/subtitles/sync?${params}`, { signal });
