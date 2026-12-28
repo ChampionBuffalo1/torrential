@@ -98,8 +98,8 @@ esac
 mkdir -p dist
 asset=torrential-$target.tar.gz
 stage=$(mktemp -d)
-cp "$bin" LICENSE THIRD-PARTY-LICENSES "$stage/"
-tar -czf "dist/$asset" -C "$stage" torrential LICENSE THIRD-PARTY-LICENSES
+cp "$bin" LICENSE "$stage/"
+tar -czf "dist/$asset" -C "$stage" torrential LICENSE
 rm -rf "$stage"
 
 cd dist
