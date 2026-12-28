@@ -22,8 +22,7 @@ pub use torrent::{
     MissingPieces, Progress, ResumeData, SelectedPieces, TorrentSource, TorrentState, TorrentStatus, WrittenPieces,
 };
 
-/// Where libtorrent reads and writes `path`. On Linux, unless `LANG` ends in `.UTF-8`, libtorrent
-/// writes each character outside ASCII as `.`, so `Français.mkv` is `Fran.ais.mkv` on disk.
+/// Where libtorrent reads and writes `path`, keeping names outside ASCII as they are.
 pub fn on_disk(path: &Path) -> PathBuf {
     from_native(bridge::ffi::native_path(path.as_os_str().as_encoded_bytes()))
 }

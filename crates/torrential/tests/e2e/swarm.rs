@@ -774,12 +774,9 @@ fn a_player_reads_the_middle_of_a_file_long_before_the_download_finishes() {
     assert!(verified(&job) < fixture.total() / 2, "{} of {} bytes verified", verified(&job), fixture.total());
 }
 
-// libtorrent renames files only on Linux without a UTF-8 locale; Windows keeps names as they are.
 #[cfg(unix)]
 #[test]
-fn a_file_libtorrent_names_differently_on_disk_plays_and_shows_where_it_is() {
-    let kept = lt::on_disk(Path::new("ç")) == Path::new("ç");
-    assert!(kept, "the seeder needs a LANG ending in .UTF-8 to keep the torrent's names as they are");
+fn a_file_with_a_foreign_name_plays_and_shows_where_it_is() {
     let fixture = Fixture::new("Sintel - Français", &[("Sintel - Français.mkv", 300_000)], 29);
     let seeder = Seeder::start(&fixture, None);
     let mut home = Home::seeded_by(&[&seeder]);
@@ -796,12 +793,7 @@ fn a_file_libtorrent_names_differently_on_disk_plays_and_shows_where_it_is() {
     let (head, body) = get_range(&home, &url, "bytes=0-299999");
     assert!(head.starts_with("HTTP/1.1 206 Partial Content\r\n"), "{head}");
     assert!(body == fixture.files["Sintel - Français.mkv"], "{} of 300000 bytes match the source", body.len());
-    let written = if cfg!(target_os = "linux") {
-        "T.l.chargements/Sintel - Fran.ais/Sintel - Fran.ais.mkv"
-    } else {
-        "Téléchargements/Sintel - Français/Sintel - Français.mkv"
-    };
-    let written = home.dir.path().join(written);
+    let written = home.dir.path().join("Téléchargements/Sintel - Français/Sintel - Français.mkv");
     assert!(written.is_file(), "libtorrent wrote {}", written.display());
     assert_eq!(home.job(&fixture.id())["path"], written.display().to_string());
 }

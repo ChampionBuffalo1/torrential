@@ -41,7 +41,6 @@ COPY --from=build --chown=1000:1000 /out/data /data
 COPY --chmod=755 image/${TARGETARCH}/torrential /usr/local/bin/torrential
 COPY image/${TARGETARCH}/LICENSE /usr/share/doc/torrential/
 # Config in /data/config, downloads in /data/Downloads/torrential.
-# Without a UTF-8 LANG, libtorrent writes each character outside ASCII in a file name as a dot.
 ENV HOME=/data TORRENTIAL_HOME=/data TORRENTIAL_IMAGE=${IMAGE} LANG=C.UTF-8
 USER 1000:1000
 WORKDIR /data
