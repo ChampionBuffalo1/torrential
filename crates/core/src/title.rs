@@ -211,6 +211,9 @@ pub struct Named {
     /// The title's words, as `read` gives them.
     pub name: String,
     pub year: Option<u16>,
+    /// The year stands right after the name, not after the season, the episode or a tag, where it
+    /// may be the year an episode aired.
+    pub dated: bool,
     pub span: Span,
     /// The country whose code ends the name, as `US` ends `The.Office.US` or `The Office (US)`.
     /// `name` then leaves the code out.
@@ -266,6 +269,7 @@ pub fn named(release: &str) -> Vec<Named> {
         readings.extend(spans.iter().map(|&span| Named {
             name: name.clone(),
             year: reading.year,
+            dated: reading.dated,
             span,
             country,
             counted: across,
@@ -276,6 +280,7 @@ pub fn named(release: &str) -> Vec<Named> {
         readings.push(Named {
             name: with_year.join(" "),
             year: None,
+            dated: false,
             span: Span::Film,
             country: None,
             counted: None,
@@ -437,13 +442,14 @@ impl Wanted {
 
     /// The reading of `release` that is this title, or `None`. The name must be the same once
     /// normalized, where `It's` may also be written `It s`, or one of the title's other names, or
-    /// two of them side by side. Beside the title's exact year it may also end in edition words, as
-    /// in `Title Extended Cut 2004`, since beside another year it may be another title. A film's
+    /// two of them side by side. Right before the title's exact year it may also end in edition words,
+    /// as in `Title Extended Cut 2004`, since anywhere else it may be another title. A film's
     /// year may otherwise be 1 off the catalog's, since a release can name the year after the
     /// premiere. A series' year must be the year it began. A country code after the name must be
     /// one this title is from, or with no country known, no other title may share the name. A
-    /// release without a year fits unless another title of the name is listed first, or for a series when it names this title's country. For an episode, the release holds the
-    /// episode itself or a pack that covers it, or counts episodes from the series' first on and
+    /// release without a year fits unless another title of the name is listed first, or for a
+    /// series when it names this title's country. For an episode, the release holds the episode
+    /// itself or a pack that covers it, or counts episodes from the series' first on and
     /// reaches this one, as `[Group] One Piece - 1122` and a batch of `(01-28)` do. Such a release
     /// reads as the episode, or for a batch as its season, or as the whole series when the batch
     /// is longer than the season. For an episode of an anime, a fansub's pack under the bare name,
@@ -462,8 +468,8 @@ impl Wanted {
             }
         };
         // A release may give two of the title's names, as `Mushishi | Mushi-Shi` does.
-        // A fansub's pack may end the name with `Batch`, and a release of the title's year with
-        // the words of an edition. Both are tried without them only after the name as it stands,
+        // A fansub's pack may end the name with `Batch`, and a release may name an edition right
+        // before the title's year. Both are tried without them only after the name as it stands,
         // as Star Wars: The Bad Batch ends so itself.
         let same =
             |name: &str| names.iter().any(|a| a == name || names.iter().any(|b| a != b && format!("{a} {b}") == name));
@@ -486,7 +492,7 @@ impl Wanted {
                 (Some(_), None) => true,
                 (Some(named), Some(year)) => named.abs_diff(year) <= year_slack(self.episode.is_some()),
             };
-            let exact = reading.year.is_some() && reading.year == self.year;
+            let exact = reading.dated && reading.year == self.year;
             let span = span(&reading).filter(|_| country && year && named(&normalized(&reading.name), exact))?;
             Some(Named { span, ..reading })
         })
@@ -752,6 +758,8 @@ struct Reading {
     /// The title: the words before the year, the episode, or the first tag.
     words: Vec<String>,
     year: Option<u16>,
+    /// The year stands right after `words`.
+    dated: bool,
     /// The first and last season, the same for one season.
     season: Option<(u32, u32)>,
     /// The first and last episode, the same for one episode.
@@ -830,6 +838,7 @@ impl Reading {
         match dated {
             Some((at, year)) => {
                 reading.year = Some(year);
+                reading.dated = true;
                 reading.words = words(&tokens[..at]);
                 if at + 1 == end && reading.episode.is_none() && reading.season.is_none() && !reading.complete {
                     reading.with_year = Some(words(&tokens[..end]));
@@ -1282,6 +1291,7 @@ mod tests {
         let yearless = Named {
             name: "night of the living dead".into(),
             year: None,
+            dated: false,
             span: Span::Film,
             country: None,
             counted: None,
@@ -1509,8 +1519,9 @@ mod tests {
             "Harbor s Edge Cut 2004 1080p",
             "Harbor s Edge Extended 2005 1080p",
             "Harbor s Edge Extended 1080p",
+            "Harbor s Edge Extended 1080p 2004",
         ];
-        assert_eq!(fits(&film, &others), expect(&others, &[None; 6]));
+        assert_eq!(fits(&film, &others), expect(&others, &[None; 7]));
         assert!(film.fit("Harbor s Edge 2005 1080p").is_some());
         let first = film_named("Harbor", 2004, Namesakes::None);
         assert_eq!(first.fit(same[0]), None);
@@ -1520,9 +1531,11 @@ mod tests {
             "Miller s Row S02 1080p WEB",
             "Miller s Row Uncut 2015 S02E01 720p",
             "Millers.Row.Uncut.S02E01.720p",
+            "Millers.Row.Uncut.S02E01.2015.720p",
+            "Millers.Row.Uncut.S02.1080p.WEB.2015",
             "Miller s Rowing S02 1080p",
         ];
-        assert_eq!(fits(&show, &packs), expect(&packs, &[Some("s2"), Some("s2e1"), None, None]));
+        assert_eq!(fits(&show, &packs), expect(&packs, &[Some("s2"), Some("s2e1"), None, None, None, None]));
 
         let light = episode_of("Harbor Light", 2015, Namesakes::None, 1, 1);
         let spaced = ["Harborlight.2015.S01E01.1080p", "Harborlight.S01E01.1080p", "Harborlight.2009.S01E01.1080p"];
