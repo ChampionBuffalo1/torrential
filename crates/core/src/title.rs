@@ -436,9 +436,10 @@ impl Wanted {
     }
 
     /// The reading of `release` that is this title, or `None`. The name must be the same once
-    /// normalized and without its spaces, since `It's` is also written `It s`, or one of the
-    /// title's other names, or two of them side by side. Edition words may end it, as in
-    /// `Title Extended Cut 2004`. A film's year may be 1 off the catalog's, since a release can
+    /// normalized, where `It's` may also be written `It s`, or one of the title's other names, or
+    /// two of them side by side. Beside the title's year it may also be spaced in another way or
+    /// end in edition words, as in `Title Extended Cut 2004`. Without the year either may be
+    /// another title. A film's year may be 1 off the catalog's, since a release can
     /// name the year after the premiere. A series' year must be the year it began. A country code
     /// after the name must be one this title is from, or with no country known, no other title may share
     /// the name. A release without a year fits unless another title of the name is listed first,
@@ -449,8 +450,10 @@ impl Wanted {
     /// is longer than the season. For an episode of an anime, a fansub's pack under the bare name,
     /// as `[Group] Mushishi [BD 1080p]`, reads as the whole series.
     pub fn fit(&self, release: &str) -> Option<Named> {
-        let names: Vec<String> =
-            std::iter::once(&self.name).chain(&self.aliases).map(|name| normalized(name)).collect();
+        let names: Vec<String> = std::iter::once(&self.name)
+            .chain(&self.aliases)
+            .flat_map(|name| [normalized(name), normalized(&name.replace(['\'', '’', '`'], " "))])
+            .collect();
         let span = |reading: &Named| {
             let bare = self.anime && self.episode.is_some() && reading.pack && reading.span == Span::Film;
             match reading.counted {
@@ -460,17 +463,22 @@ impl Wanted {
             }
         };
         // A release may give two of the title's names, as `Mushishi | Mushi-Shi` does.
-        // A fansub's pack may end the name with `Batch`, and any release with the words of an
+        // A fansub's pack may end the name with `Batch`, and a dated release with the words of an
         // edition. Both are tried without them only after the name as it stands, as Star Wars:
         // The Bad Batch ends so itself.
+        let same =
+            |name: &str| names.iter().any(|a| a == name || names.iter().any(|b| a != b && format!("{a} {b}") == name));
         let unspaced = |name: &str| name.replace(' ', "");
-        let same = |name: &str| {
-            let name = unspaced(name);
-            let both = |a: &String| names.iter().any(|b| a != b && unspaced(&format!("{a}{b}")) == name);
-            names.iter().any(|a| unspaced(a) == name || both(a))
+        let respaced = |name: &str| names.iter().any(|a| unspaced(a) == unspaced(name));
+        let known = |name: &str, dated: bool| {
+            same(name)
+                || dated
+                    && std::iter::successors(Some(name), |name| without_edition(name))
+                        .any(|name| same(name) || respaced(name))
         };
-        let known = |name: &str| std::iter::successors(Some(name), |name| without_edition(name)).any(same);
-        let named = |name: &String| known(name) || name.strip_suffix(" batch").is_some_and(known);
+        let named = |name: &str, dated: bool| {
+            known(name, dated) || name.strip_suffix(" batch").is_some_and(|name| known(name, dated))
+        };
         self::named(release).into_iter().find_map(|reading| {
             let country = match reading.country {
                 None => true,
@@ -484,7 +492,8 @@ impl Wanted {
                 (Some(_), None) => true,
                 (Some(named), Some(year)) => named.abs_diff(year) <= year_slack(self.episode.is_some()),
             };
-            let span = span(&reading).filter(|_| country && year && named(&normalized(&reading.name)))?;
+            let dated = reading.year.is_some() && self.year.is_some();
+            let span = span(&reading).filter(|_| country && year && named(&normalized(&reading.name), dated))?;
             Some(Named { span, ..reading })
         })
     }
@@ -1511,8 +1520,17 @@ mod tests {
         assert_eq!(first.fit(same[0]), None);
 
         let show = episode_of("Miller's Row", 2015, Namesakes::None, 2, 1);
-        let packs = ["Miller s Row S02 1080p WEB", "Miller s Row Uncut S02E01 720p", "Miller s Rowing S02 1080p"];
-        assert_eq!(fits(&show, &packs), expect(&packs, &[Some("s2"), Some("s2e1"), None]));
+        let packs = [
+            "Miller s Row S02 1080p WEB",
+            "Miller s Row Uncut 2015 S02E01 720p",
+            "Millers.Row.Uncut.S02E01.720p",
+            "Miller s Rowing S02 1080p",
+        ];
+        assert_eq!(fits(&show, &packs), expect(&packs, &[Some("s2"), Some("s2e1"), None, None]));
+
+        let light = episode_of("Harbor Light", 2015, Namesakes::None, 1, 1);
+        let spaced = ["Harborlight.2015.S01E01.1080p", "Harborlight.S01E01.1080p", "Harborlight.2009.S01E01.1080p"];
+        assert_eq!(fits(&light, &spaced), expect(&spaced, &[Some("s1e1"), None, None]));
 
         let uncut = film_named("Harbor Uncut", 2004, Namesakes::None);
         assert!(uncut.fit("Harbor Uncut 2004 1080p").is_some());
