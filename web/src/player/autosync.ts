@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { PlayInfo, SyncSource } from "../api";
-import type { SubtitlePart, SubtitleSync, SubtitleSyncState } from "../wire";
+import { subtitleSyncCorrected } from "../api";
+import type { SubtitlePart, SubtitleSync, SubtitleSyncCorrection, SubtitleSyncState } from "../wire";
 import { isIncognito } from "../lib/incognito";
 import {
   autoSyncUndone,
@@ -93,12 +94,14 @@ export class Syncer {
   /** True from a jump until the engine has answered for the new place. */
   private jumping = false;
   private notes = 0;
+  private counted = false;
 
   constructor(
     private readonly id: string,
     private readonly file: number,
     private readonly key: string | null,
     private readonly builtIn: boolean,
+    private readonly corrected: (how: SubtitleSyncCorrection) => void = () => {},
   ) {
     const saved = key === null ? null : savedHandShift(id, file, key);
     const byHand = saved !== null && sameTiming(saved.on, OWN);
@@ -120,11 +123,18 @@ export class Syncer {
     this.listeners.forEach((listener) => listener());
   }
 
+  private count(how: SubtitleSyncCorrection): void {
+    if (!this.state.synced || this.counted) return;
+    this.counted = true;
+    this.corrected(how);
+  }
+
   setOn = (value: boolean): void => {
     if (this.key === null || this.builtIn) return;
     savePreferences({ autoSync: value });
     if (value) {
       saveAutoSyncUndone(this.id, this.file, this.key, false);
+      this.counted = false;
       this.parts = [];
       this.set({ on: true, synced: false, sure: false, state: null, note: null });
     } else {
@@ -183,16 +193,19 @@ export class Syncer {
     const shift = tenths((saved?.shift ?? 0) + seconds);
     const on = saved?.on ?? OWN;
     const next = shift === 0 && sameTiming(on, OWN) ? null : { shift, on };
+    if (Math.abs(shift) > 0.2) this.count("shift");
     saveHandShift(this.id, this.file, this.key, next);
     this.set({ saved: next, byItself: false });
     return tenths(shiftedAt(next, at));
   };
 
   reset = (): void => {
+    this.count("reset");
     this.leave(null);
   };
 
   undo = (): void => {
+    this.count("undo");
     this.leave(this.before);
   };
 
@@ -224,7 +237,10 @@ export function useAutoSync(
 ): { sync: AutoSync; syncer: Syncer; note: (SyncNote & { id: number }) | null } {
   const key = chosen?.key ?? null;
   const builtIn = chosen?.source?.kind === "embedded";
-  const syncer = useMemo(() => new Syncer(id, file, key, builtIn), [id, file, key, builtIn]);
+  const syncer = useMemo(
+    () => new Syncer(id, file, key, builtIn, (how) => void subtitleSyncCorrected(how).catch(() => {})),
+    [id, file, key, builtIn],
+  );
   const now = useSyncExternalStore(syncer.subscribe, syncer.snapshot);
   const casting = useOnAirPlay(element);
 

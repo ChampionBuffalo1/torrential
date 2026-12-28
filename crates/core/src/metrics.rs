@@ -164,6 +164,7 @@ pub const PREVIEW_REQUESTS_TOTAL: &str = "torrential_preview_requests_total";
 pub const SUBTITLE_SYNC_AUDIO_DURATION_SECONDS: &str = "torrential_subtitle_sync_audio_duration_seconds";
 pub const SUBTITLE_SYNC_LOOKS_TOTAL: &str = "torrential_subtitle_sync_looks_total";
 pub const SUBTITLE_SYNC_FOUND_TOTAL: &str = "torrential_subtitle_sync_found_total";
+pub const SUBTITLE_SYNC_CORRECTED_TOTAL: &str = "torrential_subtitle_sync_corrected_total";
 pub const FFMPEG_PROCESSES: &str = "torrential_ffmpeg_processes";
 
 const PLAY_BUCKETS: &[f64] = &[
@@ -1282,6 +1283,13 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "First timings found for a subtitle, by how much sound on each side of the viewer it took.",
         labels: &["reach"],
+        buckets: &[],
+    },
+    Metric {
+        name: SUBTITLE_SYNC_CORRECTED_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Timings found for a subtitle that a viewer then changed, by how.",
+        labels: &["how"],
         buckets: &[],
     },
     Metric {
@@ -4463,6 +4471,23 @@ impl SubtitleSyncReach {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleSyncCorrection {
+    Undo,
+    Reset,
+    Shift,
+}
+
+impl SubtitleSyncCorrection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Undo => "undo",
+            Self::Reset => "reset",
+            Self::Shift => "shift",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PreviewOutcome {
     Rendered,
     KeptFallback,
@@ -4580,6 +4605,10 @@ pub fn subtitle_sync_look(state: SubtitleSyncState) {
 
 pub fn subtitle_sync_found(reach: SubtitleSyncReach) {
     metrics::counter!(SUBTITLE_SYNC_FOUND_TOTAL, "reach" => reach.as_str()).increment(1);
+}
+
+pub fn subtitle_sync_corrected(how: SubtitleSyncCorrection) {
+    metrics::counter!(SUBTITLE_SYNC_CORRECTED_TOTAL, "how" => how.as_str()).increment(1);
 }
 
 pub fn ffmpeg_processes(count: usize) {

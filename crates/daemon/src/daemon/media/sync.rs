@@ -139,7 +139,7 @@ pub async fn look(
     Ok(answer(state, found.parts, heard_from, heard_to, more))
 }
 
-/// What one request listens with.
+/// What the steps of a first look found, and the reach of the step they stopped at.
 struct Steps {
     found: Found,
     nearby: bool,

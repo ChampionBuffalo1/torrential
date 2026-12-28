@@ -545,6 +545,10 @@ heard_from: number, heard_to: number,
  */
 more: boolean, };
 
+export type SubtitleSyncCorrection = "undo" | "reset" | "shift";
+
+export type SubtitleSyncCorrected = { how: SubtitleSyncCorrection, };
+
 export type FilePieces = { pieces: string,
 /**
  * Bytes of the file in pieces that passed their hash check.

@@ -3663,3 +3663,11 @@ async fn nothing_of_a_lower_resolution_takes_over_from_a_source_that_froze_unles
     let failed = play_on(&h, &On::Mac, json!({ "video": "tt0063350", "replace": froze })).await;
     assert_eq!(failed.last().unwrap()["play"]["id"], json!(other));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corrected_timing_is_counted() {
+    let h = Harness::new();
+    let (status, answer) = post(&h, "/api/subtitles/sync/corrected", json!({ "how": "undo" })).await;
+    assert_eq!((status, answer), (200, json!({})));
+    assert_eq!(post(&h, "/api/subtitles/sync/corrected", json!({ "how": "other" })).await.0, 400);
+}

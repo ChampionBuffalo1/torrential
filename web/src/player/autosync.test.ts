@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
-import type { SubtitlePart, SubtitleSync, SubtitleSyncState } from "../wire";
+import type { SubtitlePart, SubtitleSync, SubtitleSyncCorrection, SubtitleSyncState } from "../wire";
 import { OWN, saveAutoSyncUndone, saveHandShift, savePreferences, type HandShift } from "../lib/storage";
 import { Syncer, syncNote } from "./autosync";
 
@@ -185,4 +185,23 @@ test("A nearby timing moves the lines at once and stays open until one is sure",
   expect(second.snapshot().saved?.on.shift).toBe(2);
   second.heard(answer(5, "synced"), 100, 100);
   expect(second.snapshot().saved?.on.shift).toBe(5);
+});
+
+test("A timing the viewer does not keep is counted once", () => {
+  const calls: SubtitleSyncCorrection[] = [];
+  const syncer = new Syncer("film", 0, "en", false, (how) => calls.push(how));
+  syncer.shiftBy(1, 100);
+  expect(calls).toEqual([]);
+  syncer.heard(answer(2), 100, 100);
+  syncer.shiftBy(0.1, 100);
+  expect(calls).toEqual([]);
+  syncer.shiftBy(0.3, 100);
+  expect(calls).toEqual(["shift"]);
+  syncer.undo();
+  expect(calls).toEqual(["shift"]);
+
+  const second = new Syncer("film2", 0, "en", false, (how) => calls.push(how));
+  second.heard(answer(2), 100, 100);
+  second.undo();
+  expect(calls).toEqual(["shift", "undo"]);
 });
