@@ -1,4 +1,5 @@
-import Hls, { ErrorDetails, ErrorTypes, Events, type ErrorData, type HlsConfig, type LoaderConfig } from "hls.js";
+import type Hls from "hls.js";
+import type { ErrorData, HlsConfig, LoaderConfig } from "hls.js";
 import { type ApiError, errorOf, hlsUrl, mediaErrorCode, STREAM_ENDED_EARLY, STREAM_FAILED } from "../api";
 import type { HlsPlayer } from "./plan";
 import { type Failures, NO_FAILURES, onFatal, RELOADS } from "./reload";
@@ -21,6 +22,8 @@ export interface Source {
 }
 
 export type OnState = (state: SourceState) => void;
+
+type HlsLibrary = typeof import("hls.js");
 
 const MEDIA_ERRORS: Record<number, string> = {
   1: "Playback was stopped.",
@@ -278,11 +281,16 @@ export class HlsSource implements Source {
     const { id, file, video, player } = this.options;
     const url = hlsUrl(id, file, { play: this.play, t: at, audio: this.audio, video });
     this.onState({ kind: "streaming", play: this.play, opening: true, indexLate: this.indexLate });
+    // Loaded alongside the playlist, and only here, so a file the browser reads itself never fetches it.
+    const loading = player === "hlsjs" ? import("hls.js") : null;
+    loading?.catch(() => {});
+    let library: HlsLibrary | null;
     // The engine says why it cannot stream, as for a missing audio track. A player only reports a status.
     try {
       const response = await fetch(url, { signal });
       if (!response.ok) throw await errorOf(response);
       await response.text();
+      library = await loading;
     } catch (error) {
       if (signal.aborted) return;
       const failure = asApiError(error);
@@ -293,7 +301,7 @@ export class HlsSource implements Source {
     if (signal.aborted) return;
     this.indexLate = undefined;
     this.onState({ kind: "streaming", play: this.play });
-    if (player === "native") {
+    if (!library) {
       // The browser's own HLS can go to an AirPlay screen.
       this.element.disableRemotePlayback = false;
       this.element.addEventListener("error", () => this.onNativeError(), { signal });
@@ -301,8 +309,9 @@ export class HlsSource implements Source {
     } else {
       // An iPhone's managed Media Source only opens with remote playback ruled out.
       this.element.disableRemotePlayback = true;
+      const { default: Hls, Events } = library;
       const hls = (this.hls = new Hls(HLS_CONFIG));
-      hls.on(Events.ERROR, (_, data) => this.onError(data));
+      hls.on(Events.ERROR, (_, data) => this.onError(data, library));
       hls.on(Events.FRAG_BUFFERED, () => this.reachTarget());
       // A track picked before hls.js listed the tracks.
       hls.on(Events.AUDIO_TRACKS_UPDATED, () => this.pickAudio());
@@ -355,7 +364,7 @@ export class HlsSource implements Source {
     if (index !== -1 && index !== hls.audioTrack) hls.audioTrack = index;
   }
 
-  private onError(data: ErrorData): void {
+  private onError(data: ErrorData, { ErrorDetails, ErrorTypes }: HlsLibrary): void {
     if (this.failed) return;
     this.say(describe(data));
     if (!data.fatal) return;
