@@ -111,7 +111,7 @@ pub async fn look(
     let (found, nearby, behind, ahead) = if synced {
         listening.hear(&arrived).await;
         let mut found = time(speech, &lines, at, (behind, ahead), true).await;
-        let nearby = !found.sure_at(at) && close_by(&mut found, at, speech, &arrived);
+        let nearby = !found.sure_at(at) && all_heard(speech, &arrived) && close_by(&mut found, at);
         (found, nearby, behind, ahead)
     } else {
         let Steps { found, nearby, behind, ahead } = listening.steps(&lines, at, &arrived).await;
@@ -220,9 +220,9 @@ impl Listening<'_> {
                     break;
                 }
             }
-            if reach >= CLOSE && found.matches {
+            if reach >= CLOSE && found.matches && all_heard(self.speech, &near) {
                 let mut timed = time(self.speech, lines, at, sides, true).await;
-                if close_by(&mut timed, at, self.speech, &near) {
+                if close_by(&mut timed, at) {
                     found.parts = timed.parts;
                     nearby = true;
                     stopped = sides;
@@ -234,11 +234,13 @@ impl Listening<'_> {
     }
 }
 
-/// Uses the closest timing to `at` when nothing in `near` is still unheard or being heard.
-fn close_by(found: &mut Found, at: f64, speech: &Speech, near: &Arrived) -> bool {
-    if speech.next(near).is_some() || speech.busy(near) {
-        return false;
-    }
+/// Whether nothing in `near` is still unheard or being heard.
+fn all_heard(speech: &Speech, near: &Arrived) -> bool {
+    speech.next(near).is_none() && !speech.busy(near)
+}
+
+/// Uses the closest timing to `at`.
+fn close_by(found: &mut Found, at: f64) -> bool {
     let Some(part) = found.closest(at, CLOSE) else {
         return false;
     };
