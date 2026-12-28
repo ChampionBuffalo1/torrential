@@ -33,7 +33,7 @@ function make(options: { paused?: boolean; synced?: boolean } = {}) {
     currentTime: 100,
     paused: options.paused ?? false,
   }) as unknown as HTMLVideoElement;
-  let synced = options.synced ?? true;
+  const synced = options.synced ?? true;
   const heard: Array<{ answer: SubtitleSync; at: number }> = [];
   const listener: Listener = {
     synced: () => synced,
@@ -49,9 +49,6 @@ function make(options: { paused?: boolean; synced?: boolean } = {}) {
     heard,
     asking,
     room,
-    setSynced: (value: boolean) => {
-      synced = value;
-    },
   };
 }
 

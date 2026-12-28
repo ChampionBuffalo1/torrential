@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { PlayInfo, SyncSource } from "../api";
 import type { SubtitlePart, SubtitleSync, SubtitleSyncState } from "../wire";
 import {
@@ -294,7 +294,8 @@ export function Listening({
   room.current = { downloaded, duration };
   const asking = useRef<Asking | null>(null);
 
-  useEffect(() => {
+  // Layout effect so the old answer cannot arrive between a change and the cleanup.
+  useLayoutEffect(() => {
     const engine = new Asking(
       element,
       { id: play.id, file: play.video.index, source, audio },

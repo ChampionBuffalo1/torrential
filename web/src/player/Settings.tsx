@@ -6,7 +6,7 @@ import { languageCode, languageName, preferredLanguages } from "../lib/language"
 import { preferences, type SkipMode, type SubtitleBacking, type SubtitleStyle } from "../lib/storage";
 import { SPEEDS } from "./actions";
 import type { AutoSync } from "./autosync";
-import { offsetText, tenths } from "./syncing";
+import { offsetText } from "./syncing";
 import { Menu, MenuButton, MenuChoice, MenuLink, MenuNote, MenuRow, MenuSection, MenuToggle } from "./Menu";
 import type { SubtitleOption, Subtitles } from "./tracks";
 
@@ -202,11 +202,7 @@ export function Settings(props: Props) {
                   <MenuButton label="Show subtitles 0.1 s earlier (G)" onPress={() => sync.shiftBy(-0.1)}>
                     <MinusIcon className="size-4 fill-ink" />
                   </MenuButton>
-                  <MenuButton
-                    label="Reset to the original timing"
-                    dimmed={tenths(sync.shifted) === 0}
-                    onPress={sync.reset}
-                  >
+                  <MenuButton label="Reset to the original timing" dimmed={sync.shifted === 0} onPress={sync.reset}>
                     <ResetIcon />
                   </MenuButton>
                   <MenuButton label="Show subtitles 0.1 s later (H)" onPress={() => sync.shiftBy(0.1)}>
