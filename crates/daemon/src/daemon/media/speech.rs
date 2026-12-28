@@ -22,22 +22,6 @@ const HEAR_WITHIN: Duration = Duration::from_secs(20);
 const BYTES_A_SECOND: f64 = 16_000.0 * 2.0;
 const FAILURES: u32 = 3;
 
-/// The pieces from `behind` seconds before a viewer at `at` to `ahead` after: the one they are in, those ahead, then
-/// those behind, nearest first.
-pub fn pieces_around(at: f64, behind: f64, ahead: f64, end: f64) -> Vec<u32> {
-    let lo = (at - behind).max(0.0);
-    let hi = (at + ahead).min(end);
-    let first = (lo / PIECE).floor() as u32;
-    let after = (hi / PIECE).ceil() as u32;
-    if after <= first {
-        return Vec::new();
-    }
-    let viewer = (at.max(0.0) / PIECE).floor() as u32;
-    let mut ahead: Vec<u32> = (first..after).filter(|&p| p >= viewer).collect();
-    ahead.extend((first..after).filter(|&p| p < viewer).rev());
-    ahead
-}
-
 /// Which pieces of sound are on disk.
 #[derive(Clone)]
 pub struct Arrived {
@@ -340,7 +324,7 @@ async fn read(
 ) -> Result<Vec<Option<u8>>, (SubtitleSyncAudioOutcome, &'static str)> {
     let from = f64::from(piece) * PIECE;
     let begin = from.max(sound.start);
-    let end = (from + PIECE).min(sound.start + sound.duration);
+    let end = (from + PIECE).min(sound.end());
     if end <= begin {
         return Err((SubtitleSyncAudioOutcome::Failed, "nothing to read"));
     }
@@ -384,6 +368,29 @@ pub struct Sound {
     pub duration: f64,
 }
 
+impl Sound {
+    /// Where the sound ends, on the file's own clock.
+    pub fn end(&self) -> f64 {
+        self.start + self.duration
+    }
+
+    /// The pieces from `behind` seconds before a viewer at `at` to `ahead` after: the one they are in, those ahead, then
+    /// those behind, nearest first.
+    pub fn pieces_around(&self, at: f64, behind: f64, ahead: f64) -> Vec<u32> {
+        let lo = (at - behind).max(self.start);
+        let hi = (at + ahead).min(self.end());
+        let first = (lo / PIECE).floor() as u32;
+        let after = (hi / PIECE).ceil() as u32;
+        if after <= first {
+            return Vec::new();
+        }
+        let viewer = (at.max(0.0) / PIECE).floor() as u32;
+        let mut ahead: Vec<u32> = (first..after).filter(|&p| p >= viewer).collect();
+        ahead.extend((first..after).filter(|&p| p < viewer).rev());
+        ahead
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,9 +409,12 @@ mod tests {
 
     #[test]
     fn pieces_around_follow_the_viewer() {
-        assert_eq!(pieces_around(0.0, 120.0, 120.0, 5400.0), [0, 1, 2, 3]);
-        assert_eq!(pieces_around(300.0, 120.0, 120.0, 5400.0), [10, 11, 12, 13, 9, 8, 7, 6]);
-        assert_eq!(pieces_around(5390.0, 120.0, 120.0, 5400.0), [179, 178, 177, 176, 175]);
+        let sound = Sound { path: PathBuf::new(), stream: 0, start: 0.0, duration: 5400.0 };
+        assert_eq!(sound.pieces_around(0.0, 120.0, 120.0), [0, 1, 2, 3]);
+        assert_eq!(sound.pieces_around(300.0, 120.0, 120.0), [10, 11, 12, 13, 9, 8, 7, 6]);
+        assert_eq!(sound.pieces_around(5390.0, 120.0, 120.0), [179, 178, 177, 176, 175]);
+        let late = Sound { path: PathBuf::new(), stream: 0, start: 100.0, duration: 5400.0 };
+        assert_eq!(late.pieces_around(100.0, 600.0, 60.0), [3, 4, 5]);
     }
 
     #[test]

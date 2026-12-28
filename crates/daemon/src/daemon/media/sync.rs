@@ -95,9 +95,8 @@ pub async fn look(
     let Some(lines) = lines(ctx, &track, id, index, &subtitle).await? else {
         return Ok(answer(SubtitleSyncState::Waiting, Vec::new(), at, at, false));
     };
-    let end = sound.start + sound.duration;
     let (behind, ahead) = if synced { FOLLOW } else { (WIDEST, WIDEST) };
-    let pieces = speech::pieces_around(at, behind, ahead, end);
+    let pieces = sound.pieces_around(at, behind, ahead);
     let arrived = speech::arrived(ctx, id, index, &file, sound.start, sound.duration, &pieces).await;
     let speech = &track.speech;
     let listening = Listening { ctx, speech, program: &program, sound: sound.clone(), deadline };
@@ -124,7 +123,7 @@ pub async fn look(
     };
     let (heard_from, heard_to) = match speech.stretch(at) {
         None => (at, at),
-        Some((lo, hi)) => (lo.max(at - behind).max(sound.start), hi.min(at + ahead).min(end)),
+        Some((lo, hi)) => (lo.max(at - behind).max(sound.start), hi.min(at + ahead).min(sound.end())),
     };
     Ok(answer(state, found.parts, heard_from, heard_to, more))
 }
@@ -177,9 +176,8 @@ impl Listening<'_> {
     async fn steps(&self, lines: &Arc<Vec<Line>>, at: f64, arrived: &Arrived) -> Found {
         let mut found = Found::default();
         let mut heard = 0;
-        let end = self.sound.start + self.sound.duration;
         for (reach, step) in STEPS {
-            let near = arrived.only(&speech::pieces_around(at, reach, reach, end));
+            let near = arrived.only(&self.sound.pieces_around(at, reach, reach));
             self.hear(&near).await;
             let count = self.speech.heard(&near);
             // A step with no more sound than the one before would say the same.
