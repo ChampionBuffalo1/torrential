@@ -244,3 +244,24 @@ test("A shift already over 0.2 s when it opens is not counted again by one more 
   syncer.shiftBy(0.1, 100);
   expect(calls).toEqual([]);
 });
+
+test("A hand shift over 0.2 s holds a nearby timing even after nearby was in use", () => {
+  const syncer = new Syncer("filmP", 0, "en", false);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  syncer.shiftBy(1.5, 100);
+  syncer.heard(answer(3, "nearby"), 100, 100);
+  syncer.passed(100);
+  expect(syncer.snapshot().saved).toEqual(hand(1.5, { shift: 2, speed: 1 }));
+  syncer.heard(answer(5, "synced"), 100, 100);
+  expect(syncer.snapshot().saved?.on.shift).toBe(5);
+});
+
+test("A hand shift on a nearby timing reopens unsure with its shift", () => {
+  const syncer = new Syncer("filmQ", 0, "en", false);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  syncer.shiftBy(0.1, 100);
+  const again = new Syncer("filmQ", 0, "en", false);
+  expect(again.snapshot().synced).toBe(true);
+  expect(again.snapshot().sure).toBe(false);
+  expect(again.snapshot().saved).toEqual(hand(0.1, { shift: 2, speed: 1 }));
+});

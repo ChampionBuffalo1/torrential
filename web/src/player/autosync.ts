@@ -103,15 +103,16 @@ export class Syncer {
     private readonly builtIn: boolean,
     private readonly corrected: (how: SubtitleSyncCorrection) => void = () => {},
   ) {
-    const saved = key === null ? null : savedHandShift(id, file, key);
-    const byHand = saved !== null && sameTiming(saved.on, OWN);
+    const raw = key === null ? null : savedHandShift(id, file, key);
+    const byHand = raw !== null && sameTiming(raw.on, OWN);
     const on = key !== null && !builtIn && preferences().autoSync && !autoSyncUndone(id, file, key) && !byHand;
-    const synced = saved !== null && !byHand;
+    const synced = raw !== null && !byHand;
+    const saved = raw === null ? null : { shift: raw.shift, on: raw.on };
     this.state = {
       on,
       saved,
       synced,
-      sure: synced,
+      sure: synced && !raw?.unsure,
       byItself: false,
       state: null,
       note: null,
@@ -148,10 +149,10 @@ export class Syncer {
     this.parts = answer.parts;
     const wasSure = this.state.sure;
     const before = this.state.saved;
-    const hand = Math.abs(this.state.saved?.shift ?? 0) > 0.2;
-    const holdByHand = !this.state.synced && answer.state === "nearby" && hand;
-    if (this.state.synced) this.move(now, answer.state);
-    else if (answer.state === "synced") this.move(at, answer.state);
+    const holdByHand = this.holdByHand(answer.state);
+    if (this.state.synced) {
+      if (!holdByHand) this.move(now, answer.state);
+    } else if (answer.state === "synced") this.move(at, answer.state);
     else if (answer.state === "nearby" && !holdByHand) this.move(at, answer.state);
     if (
       !wasSure &&
@@ -170,9 +171,15 @@ export class Syncer {
     });
   };
 
+  private holdByHand(state: SubtitleSyncState): boolean {
+    return !this.state.sure && state === "nearby" && Math.abs(this.state.saved?.shift ?? 0) > 0.2;
+  }
+
   /** Follows the last answer as the viewer moves on. */
   passed = (at: number): void => {
-    if (this.state.on && this.state.synced) this.move(at, this.state.sure ? "synced" : "nearby");
+    if (!this.state.on || !this.state.synced) return;
+    const state = this.state.sure ? "synced" : "nearby";
+    if (!this.holdByHand(state)) this.move(at, state);
   };
 
   jumped = (): void => {
@@ -208,7 +215,8 @@ export class Syncer {
     const on = saved?.on ?? OWN;
     const next = shift === 0 && sameTiming(on, OWN) ? null : { shift, on };
     if (Math.abs(saved?.shift ?? 0) <= 0.2 && Math.abs(shift) > 0.2) this.count("shift");
-    saveHandShift(this.id, this.file, this.key, next);
+    const stored = next !== null && this.state.synced && !this.state.sure ? { ...next, unsure: true as const } : next;
+    saveHandShift(this.id, this.file, this.key, stored);
     this.set({ saved: next, byItself: false });
     return tenths(shiftedAt(next, at));
   };

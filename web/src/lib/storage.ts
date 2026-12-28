@@ -164,6 +164,8 @@ export function sameTiming(a: Timing, b: Timing): boolean {
 export interface HandShift {
   shift: number;
   on: Timing;
+  /** The engine was not sure of `on` when this was stored. */
+  unsure?: true;
 }
 
 function saveEntry<T>(storageKey: string, name: string, value: T | null): void {
