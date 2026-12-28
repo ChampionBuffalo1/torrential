@@ -711,10 +711,13 @@ fn without_edition(name: &str) -> Option<&str> {
 /// Whether `year` follows the normalized `title` in `release` with nothing between them, not even in
 /// brackets, and starts no date. Elsewhere it may be the year an episode aired.
 fn year_follows(release: &str, title: &str, year: u16) -> bool {
+    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
     let year = year.to_string();
+    let month = |word: &str| word.get(..3).is_some_and(|start| MONTHS.contains(&start.to_lowercase().as_str()));
     release.match_indices(&year).any(|(at, _)| {
-        let next = name::words(&release[at + year.len()..]).next();
-        let date = next.is_some_and(|word| digits(word, 1, 2).is_some());
+        let after = &release[at + year.len()..];
+        let date = after.starts_with(|c: char| c.is_ascii_digit())
+            || name::words(after).next().is_some_and(|word| digits(word, 1, 2).is_some() || month(word));
         !date && normalized(&release[..at]).ends_with(title)
     })
 }
@@ -1537,9 +1540,11 @@ mod tests {
             "Millers.Row.Uncut.S02E01.2015.720p",
             "Millers.Row.Uncut.S02E01.Extended.2015",
             "Millers.Row.Uncut.2015.05.06.S02E01.720p",
+            "Millers.Row.Uncut.2015.May.06.S02E01.720p",
+            "Millers.Row.Uncut.[20150506].S02E01.2015",
             "Miller s Rowing S02 1080p",
         ];
-        let spans = [Some("s2"), Some("s2e1"), None, None, None, None, None];
+        let spans = [Some("s2"), Some("s2e1"), None, None, None, None, None, None, None];
         assert_eq!(fits(&show, &packs), expect(&packs, &spans));
         let anime = Wanted { anime: true, ..show };
         assert_eq!(anime.fit("[G] Millers Row Uncut (Season 2, 2015)"), None);
