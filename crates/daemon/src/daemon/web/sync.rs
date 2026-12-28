@@ -36,6 +36,7 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let look = media::sync::look(ctx, id, file, audio, subtitle, at, synced).await?;
     let state = match look.state {
         SubtitleSyncState::Synced => State::Synced,
+        SubtitleSyncState::Nearby => State::Nearby,
         SubtitleSyncState::Listening => State::Listening,
         SubtitleSyncState::Waiting => State::Waiting,
         SubtitleSyncState::Unsure => State::Unsure,
@@ -73,6 +74,8 @@ pub(super) struct Sync {
 pub(super) enum State {
     /// The timing at the viewer's place is sure.
     Synced,
+    /// Not sure at the viewer's place. The closest sure timing is given.
+    Nearby,
     /// Sound on disk is still to be heard.
     Listening,
     /// More of the video, or the subtitle file, has to arrive.

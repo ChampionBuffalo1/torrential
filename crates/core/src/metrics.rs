@@ -4421,6 +4421,7 @@ impl SubtitleSyncAudioOutcome {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SubtitleSyncState {
     Synced,
+    Nearby,
     Listening,
     Waiting,
     Unsure,
@@ -4432,6 +4433,7 @@ impl SubtitleSyncState {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Synced => "synced",
+            Self::Nearby => "nearby",
             Self::Listening => "listening",
             Self::Waiting => "waiting",
             Self::Unsure => "unsure",
@@ -4446,6 +4448,7 @@ pub enum SubtitleSyncReach {
     Near,
     Middle,
     Far,
+    Widest,
 }
 
 impl SubtitleSyncReach {
@@ -4454,6 +4457,7 @@ impl SubtitleSyncReach {
             Self::Near => "2m",
             Self::Middle => "5m",
             Self::Far => "10m",
+            Self::Widest => "20m",
         }
     }
 }
