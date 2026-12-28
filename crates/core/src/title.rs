@@ -211,9 +211,6 @@ pub struct Named {
     /// The title's words, as `read` gives them.
     pub name: String,
     pub year: Option<u16>,
-    /// The year stands right after the name, not after the season, the episode or a tag, where it
-    /// may be the year an episode aired.
-    pub dated: bool,
     pub span: Span,
     /// The country whose code ends the name, as `US` ends `The.Office.US` or `The Office (US)`.
     /// `name` then leaves the code out.
@@ -269,7 +266,6 @@ pub fn named(release: &str) -> Vec<Named> {
         readings.extend(spans.iter().map(|&span| Named {
             name: name.clone(),
             year: reading.year,
-            dated: reading.dated,
             span,
             country,
             counted: across,
@@ -280,7 +276,6 @@ pub fn named(release: &str) -> Vec<Named> {
         readings.push(Named {
             name: with_year.join(" "),
             year: None,
-            dated: false,
             span: Span::Film,
             country: None,
             counted: None,
@@ -473,11 +468,12 @@ impl Wanted {
         // as Star Wars: The Bad Batch ends so itself.
         let same =
             |name: &str| names.iter().any(|a| a == name || names.iter().any(|b| a != b && format!("{a} {b}") == name));
-        let known = |name: &str, exact: bool| {
-            same(name) || exact && std::iter::successors(Some(name), |name| without_edition(name)).any(same)
+        let edition = |name: &str, year: Option<u16>| {
+            year.is_some_and(|year| self.year == Some(year) && year_follows(release, name, year))
+                && std::iter::successors(without_edition(name), |name| without_edition(name)).any(same)
         };
-        let named = |name: &str, exact: bool| {
-            known(name, exact) || name.strip_suffix(" batch").is_some_and(|name| known(name, exact))
+        let named = |name: &str, year: Option<u16>| {
+            same(name) || name.strip_suffix(" batch").is_some_and(same) || edition(name, year)
         };
         self::named(release).into_iter().find_map(|reading| {
             let country = match reading.country {
@@ -492,8 +488,7 @@ impl Wanted {
                 (Some(_), None) => true,
                 (Some(named), Some(year)) => named.abs_diff(year) <= year_slack(self.episode.is_some()),
             };
-            let exact = reading.dated && reading.year == self.year;
-            let span = span(&reading).filter(|_| country && year && named(&normalized(&reading.name), exact))?;
+            let span = span(&reading).filter(|_| country && year && named(&normalized(&reading.name), reading.year))?;
             Some(Named { span, ..reading })
         })
     }
@@ -713,6 +708,17 @@ fn without_edition(name: &str) -> Option<&str> {
     ENDING_EDITIONS.contains(&edition).then_some(rest)
 }
 
+/// Whether `year` follows the normalized `title` in `release` with nothing between them, not even in
+/// brackets, and starts no date. Elsewhere it may be the year an episode aired.
+fn year_follows(release: &str, title: &str, year: u16) -> bool {
+    let year = year.to_string();
+    release.match_indices(&year).any(|(at, _)| {
+        let next = name::words(&release[at + year.len()..]).next();
+        let date = next.is_some_and(|word| digits(word, 1, 2).is_some());
+        !date && normalized(&release[..at]).ends_with(title)
+    })
+}
+
 /// Streaming services, as a name says where its video is from.
 const SERVICES: [&str; 10] = ["amzn", "netflix", "nf", "dsnp", "hulu", "atvp", "hmax", "max", "pcok", "pmtp"];
 
@@ -758,8 +764,6 @@ struct Reading {
     /// The title: the words before the year, the episode, or the first tag.
     words: Vec<String>,
     year: Option<u16>,
-    /// The year stands right after `words`.
-    dated: bool,
     /// The first and last season, the same for one season.
     season: Option<(u32, u32)>,
     /// The first and last episode, the same for one episode.
@@ -838,7 +842,6 @@ impl Reading {
         match dated {
             Some((at, year)) => {
                 reading.year = Some(year);
-                reading.dated = true;
                 reading.words = words(&tokens[..at]);
                 if at + 1 == end && reading.episode.is_none() && reading.season.is_none() && !reading.complete {
                     reading.with_year = Some(words(&tokens[..end]));
@@ -1291,7 +1294,6 @@ mod tests {
         let yearless = Named {
             name: "night of the living dead".into(),
             year: None,
-            dated: false,
             span: Span::Film,
             country: None,
             counted: None,
@@ -1520,8 +1522,9 @@ mod tests {
             "Harbor s Edge Extended 2005 1080p",
             "Harbor s Edge Extended 1080p",
             "Harbor s Edge Extended 1080p 2004",
+            "Harbor s Edge Extended [1080p] 2004",
         ];
-        assert_eq!(fits(&film, &others), expect(&others, &[None; 7]));
+        assert_eq!(fits(&film, &others), expect(&others, &[None; 8]));
         assert!(film.fit("Harbor s Edge 2005 1080p").is_some());
         let first = film_named("Harbor", 2004, Namesakes::None);
         assert_eq!(first.fit(same[0]), None);
@@ -1532,10 +1535,14 @@ mod tests {
             "Miller s Row Uncut 2015 S02E01 720p",
             "Millers.Row.Uncut.S02E01.720p",
             "Millers.Row.Uncut.S02E01.2015.720p",
-            "Millers.Row.Uncut.S02.1080p.WEB.2015",
+            "Millers.Row.Uncut.S02E01.Extended.2015",
+            "Millers.Row.Uncut.2015.05.06.S02E01.720p",
             "Miller s Rowing S02 1080p",
         ];
-        assert_eq!(fits(&show, &packs), expect(&packs, &[Some("s2"), Some("s2e1"), None, None, None, None]));
+        let spans = [Some("s2"), Some("s2e1"), None, None, None, None, None];
+        assert_eq!(fits(&show, &packs), expect(&packs, &spans));
+        let anime = Wanted { anime: true, ..show };
+        assert_eq!(anime.fit("[G] Millers Row Uncut (Season 2, 2015)"), None);
 
         let light = episode_of("Harbor Light", 2015, Namesakes::None, 1, 1);
         let spaced = ["Harborlight.2015.S01E01.1080p", "Harborlight.S01E01.1080p", "Harborlight.2009.S01E01.1080p"];
