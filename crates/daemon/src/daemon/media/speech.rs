@@ -243,6 +243,12 @@ impl Speech {
         arrived.pieces.iter().filter(|(piece, _)| pieces.has(*piece)).count()
     }
 
+    /// The pieces of `arrived` that were heard.
+    pub fn heard_pieces(&self, arrived: &Arrived) -> Vec<u32> {
+        let pieces = self.pieces.lock().expect("no holder panics");
+        arrived.pieces.iter().filter(|(piece, _)| pieces.has(*piece)).map(|(piece, _)| *piece).collect()
+    }
+
     /// Whether one of `arrived.pieces` is neither on disk nor heard.
     pub fn waits(&self, arrived: &Arrived) -> bool {
         let pieces = self.pieces.lock().expect("no holder panics");

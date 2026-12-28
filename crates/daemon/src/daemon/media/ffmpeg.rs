@@ -102,6 +102,31 @@ pub fn speech(path: &Path, stream: u32, t: f64, length: f64) -> Vec<String> {
     args
 }
 
+/// WebVTT of the subtitle track `stream` of the file on disk from `t` seconds into the file
+/// for `length` seconds. The times are relative to the start of that window: add `t` and the
+/// file's start time back.
+pub fn written(path: &Path, stream: u32, t: f64, length: f64) -> Vec<String> {
+    let input = format!("file:{}", path.display());
+    let mut args = strings(&[
+        "-v",
+        "error",
+        "-nostdin",
+        "-threads",
+        "1",
+        "-ss",
+        &seconds(t),
+        "-t",
+        &seconds(length),
+        "-i",
+        &input,
+    ]);
+    args.extend(strings(&["-map", &format!("0:{stream}"), "-c:s", "webvtt"]));
+    // Subtitles ignore an input seek's end, so cut the window again after the input.
+    args.extend(strings(&["-ss", "0", "-t", &seconds(length), "-avoid_negative_ts", "disabled"]));
+    args.extend(strings(&["-f", "webvtt", "pipe:1"]));
+    args
+}
+
 pub fn packets(path: &Path, stream: u32) -> Vec<String> {
     let input = format!("file:{}", path.display());
     let mut args = strings(&["-v", "error", "-select_streams", &stream.to_string()]);
@@ -439,6 +464,16 @@ mod tests {
             args,
             "-v error -nostdin -ss 1230.000 -i file:/downloads/Film (2024)/film.mkv -frames:v 1 -an -sn -dn \
              -vf scale=240:-2 -q:v 5 -f mjpeg pipe:1"
+        );
+    }
+
+    #[test]
+    fn an_embedded_subtitle_is_read_from_the_file_on_disk_in_a_window() {
+        let args = written(Path::new("/downloads/Film (2024)/film.mkv"), 3, 30.0, 60.0).join(" ");
+        assert_eq!(
+            args,
+            "-v error -nostdin -threads 1 -ss 30.000 -t 60.000 -i file:/downloads/Film (2024)/film.mkv \
+             -map 0:3 -c:s webvtt -ss 0 -t 60.000 -avoid_negative_ts disabled -f webvtt pipe:1"
         );
     }
 

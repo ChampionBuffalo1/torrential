@@ -12,6 +12,7 @@ use super::{file_of, number, value};
 
 /// `GET /api/subtitles/sync`: what is known of a subtitle at the viewer's place, hearing the
 /// sound on disk as needed. `synced` says that the player has a timing that was found for this subtitle.
+/// The subtitle is named by `online`, `track` or `stream`.
 pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let (id, file) = file_of(request)?;
     let at =
@@ -23,14 +24,16 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let synced = request.param("synced").is_some();
     let online = request.param("online");
     let track = number::<u32>(request, "track")?;
-    let subtitle = match (online, track) {
-        (Some(online), None) => Subtitle::Online(online),
-        (None, Some(track)) => Subtitle::Track(track),
-        (Some(_), Some(_)) => {
-            return Err(Error::new(ErrorCode::Usage, "give either online or track, not both"));
+    let stream = number::<u32>(request, "stream")?;
+    let subtitle = match (online, track, stream) {
+        (Some(online), None, None) => Subtitle::Online(online),
+        (None, Some(track), None) => Subtitle::Track(track),
+        (None, None, Some(stream)) => Subtitle::Embedded(stream),
+        (None, None, None) => {
+            return Err(Error::new(ErrorCode::Usage, "give online, track or stream, naming the subtitle"));
         }
-        (None, None) => {
-            return Err(Error::new(ErrorCode::Usage, "give online or track, naming the subtitle"));
+        _ => {
+            return Err(Error::new(ErrorCode::Usage, "give only one of online, track and stream"));
         }
     };
     let look = media::sync::look(ctx, id, file, audio, subtitle, at, synced).await?;

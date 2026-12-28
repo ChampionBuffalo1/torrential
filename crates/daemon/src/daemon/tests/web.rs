@@ -2060,6 +2060,131 @@ esac"#;
     assert!(!tools.calls().iter().any(|call| call.contains("-f s16le")), "it hears no sound yet");
 }
 
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_embedded_subtitle_is_timed_from_the_sound_on_disk() {
+    let h = Harness::new();
+    let film = torrent(88, "film", &[("Film (2024).mkv", 4 * super::MIB)]);
+    h.swarm.publish(film.clone());
+    let length = 540.0;
+    let mut state = 88u64;
+    let mut rand = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((state >> 33) as f64) / ((1u64 << 31) as f64)
+    };
+    let mut lines = Vec::new();
+    let mut t = 2.0;
+    while lines.len() < 300 && t < length {
+        let len = 1.0 + rand() * 3.0;
+        if t + len > length {
+            break;
+        }
+        lines.push((t, t + len));
+        t += len + 1.5 + rand() * 5.5;
+    }
+    let listed: String = lines.iter().map(|&(a, b)| format!("{a:.6} {b:.6}\n")).collect();
+    let cues = h.dir.path().join("cues.txt");
+    std::fs::write(&cues, listed).unwrap();
+    let ffmpeg = format!(
+        r#"case "$*" in
+  *"-f s16le"*)
+    head -c 960000 /dev/zero;;
+  *"-f webvtt"*)
+    t=0
+    len=0
+    ss_seen=0
+    t_seen=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -ss)
+          if [ "$ss_seen" = 0 ]; then t="$2"; ss_seen=1; fi
+          shift 2;;
+        -t)
+          if [ "$t_seen" = 0 ]; then len="$2"; t_seen=1; fi
+          shift 2;;
+        *)
+          shift;;
+      esac
+    done
+    awk -v t="$t" -v len="$len" -v file="{}" '
+      function stamp(s, ms, h, m, sec) {{
+        ms = int(s * 1000 + 0.5)
+        h = int(ms / 3600000); ms = ms - h * 3600000
+        m = int(ms / 60000); ms = ms - m * 60000
+        sec = int(ms / 1000); ms = ms - sec * 1000
+        return sprintf("%02d:%02d:%02d.%03d", h, m, sec, ms)
+      }}
+      BEGIN {{
+        print "WEBVTT"
+        while ((getline l < file) > 0) {{
+          split(l, x, " ")
+          a = x[1] + 0
+          b = x[2] + 0
+          if (a < t - 0.0005 || a >= t + len - 0.0005) continue
+          r = a - t
+          printf "\n%s --> %s\nLine\n", stamp(r), stamp(b - t)
+        }}
+      }}';;
+esac"#,
+        cues.display()
+    );
+    let tools = StandIns::install(&h, &FILM.replace("5400.0", &format!("{length:.1}")), &ffmpeg);
+    let id = film.info_hash.id().to_hex();
+    h.swarm.set_rate(100 * GIB);
+    post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    written(&h.play_folder(&film).join("film/Film (2024).mkv"), 4 * super::MIB);
+    h.until("done", |jobs| jobs[0].status.name() == "done").await;
+
+    for piece in 0..(length / 30.0).ceil() as u32 {
+        let start = f64::from(piece) * 30.0;
+        let mut scores = vec![Some(10u8); 1875];
+        let frame = |s: f64| (((s - start) / 0.016).round() as i64).clamp(0, 1875) as usize;
+        for &(a, b) in &lines {
+            let (lo_s, hi_s) = (a + 2.0, b + 2.0);
+            if hi_s <= start || lo_s >= start + 30.0 {
+                continue;
+            }
+            let (lo, hi) = (frame(lo_s.max(start)), frame(hi_s.min(start + 30.0)));
+            for score in &mut scores[lo..hi] {
+                *score = Some(240);
+            }
+        }
+        super::super::media::sync::keep_heard(&h.running.ctx, film.info_hash.id(), 0, 1, piece, scores);
+    }
+
+    let path = format!("/api/subtitles/sync?id={id}&file=0&at=300&stream=3");
+    let answer = sync_once_heard(&h, &path).await;
+    assert_eq!(answer["state"], "synced", "{answer}");
+    let part = answer["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|part| part["from"].as_f64().unwrap() <= 300.0 && 300.0 <= part["to"].as_f64().unwrap())
+        .unwrap_or_else(|| panic!("no part at 300: {answer}"));
+    assert!((part["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{part}");
+
+    let calls = tools.calls();
+    let line_calls: Vec<&String> = calls.iter().filter(|call| call.contains("-f webvtt")).collect();
+    assert!(!line_calls.is_empty(), "{calls:#?}");
+    let on_disk = h.play_folder(&film).join("film/Film (2024).mkv").display().to_string();
+    for call in &line_calls {
+        assert!(call.contains(&format!("file:{on_disk}")), "{call}");
+        assert!(!call.contains("http://"), "{call}");
+    }
+
+    let before = tools.calls().len();
+    let (status, again) = get(&h, &path).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["state"], "synced", "{again}");
+    assert_eq!(tools.calls().len(), before, "the lines are kept, not read again");
+
+    let picture = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=300&stream=4")).await;
+    assert_eq!(error(&picture), (400, "usage", "stream 4 of Film (2024).mkv holds pictures, not text"), "{picture:?}");
+    let unknown = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=300&stream=9")).await;
+    assert_eq!(error(&unknown), (404, "not_found", "Film (2024).mkv has no subtitle track at stream 9"), "{unknown:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sync_question_needs_a_place_and_one_subtitle() {
     let h = Harness::new();
@@ -2071,11 +2196,18 @@ async fn a_sync_question_needs_a_place_and_one_subtitle() {
         path("&at=NaN&online=fake-spa-1"),
         path("&at=0"),
         path("&at=0&online=fake-spa-1&track=1"),
+        path("&at=0&stream=3&track=1"),
+        path("&at=0&online=fake-spa-1&stream=3"),
+        path("&at=0&online=fake-spa-1&track=1&stream=3"),
     ];
     for query in &asked {
         let (status, body) = get(&h, query).await;
         assert_eq!((status, body["error"]["code"].as_str()), (400, Some("usage")), "GET {query}");
     }
+    let missing = get(&h, &path("&at=0")).await;
+    assert_eq!(error(&missing).2, "give online, track or stream, naming the subtitle");
+    let both = get(&h, &path("&at=0&online=fake-spa-1&track=1")).await;
+    assert_eq!(error(&both).2, "give only one of online, track and stream");
 }
 
 #[tokio::test(flavor = "multi_thread")]
