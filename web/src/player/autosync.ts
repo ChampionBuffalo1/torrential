@@ -13,6 +13,7 @@ import {
   type Timing,
 } from "../lib/storage";
 import { follow, offsetText, sameTiming, shiftedAt, tenths } from "./syncing";
+import { isIncognito } from "../lib/incognito";
 import { Asking } from "./asking";
 import { usePlayingJob } from "./Chrome";
 import { usePlayer } from "./context";
@@ -91,7 +92,8 @@ export class Syncer {
   private readonly listeners = new Set<() => void>();
   private parts: SubtitlePart[] = [];
   private before: HandShift | null = null;
-  private jumpedAt = -Infinity;
+  /** True from a jump until the engine has answered for the new place. */
+  private jumping = false;
   private notes = 0;
 
   constructor(
@@ -133,11 +135,13 @@ export class Syncer {
     }
   };
 
-  /** Takes an answer about second `at`. */
-  heard = (answer: SubtitleSync, at: number, duration: number): void => {
+  /** Takes an answer about second `at`, with the playhead at `now`. */
+  heard = (answer: SubtitleSync, at: number, now: number, duration: number): void => {
     if (!this.state.on) return;
     this.parts = answer.parts;
-    if (answer.state === "synced" || this.state.synced) this.move(at);
+    if (this.state.synced) this.move(now);
+    else if (answer.state === "synced") this.move(at);
+    if (answer.state !== "listening") this.jumping = false;
     const complete =
       answer.heard_from <= Math.max(0, at - 300) + 30 && answer.heard_to >= Math.min(duration, at + 600) - 30;
     this.set({
@@ -154,7 +158,7 @@ export class Syncer {
   };
 
   jumped = (): void => {
-    this.jumpedAt = Date.now();
+    this.jumping = true;
   };
 
   /** Moves the timing for the speech at `at`. */
@@ -167,10 +171,10 @@ export class Syncer {
       now: next,
       at,
       first: !this.state.synced,
-      jumped: Date.now() - this.jumpedAt < 2000,
+      jumped: this.jumping,
     });
     if (note !== null && this.state.note === null) this.before = saved;
-    saveHandShift(this.id, this.file, this.key!, next);
+    if (!isIncognito()) saveHandShift(this.id, this.file, this.key!, next);
     this.set({
       saved: next,
       byItself: true,
@@ -301,7 +305,7 @@ export function Listening({
       { id: play.id, file: play.video.index, source, audio },
       {
         synced: () => syncer.snapshot().synced,
-        heard: (answer, at) => syncer.heard(answer, at, room.current.duration),
+        heard: (answer, at) => syncer.heard(answer, at, element.currentTime, room.current.duration),
       },
       room.current,
     );

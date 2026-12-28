@@ -80,6 +80,7 @@ export class Asking {
     const request = new AbortController();
     this.request = request;
     const { at, near, synced } = place;
+    const { downloaded, duration } = this.room;
     subtitleSync(
       this.subject.id,
       this.subject.file,
@@ -96,7 +97,7 @@ export class Asking {
         if (answer.state === "unreadable") this.over = true;
         this.listener.heard(answer, at);
         if (this.over) return;
-        const { downloaded, duration } = this.room;
+        // The engine looked at the disk when it was asked.
         this.last = {
           at,
           near,

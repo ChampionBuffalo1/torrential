@@ -806,7 +806,7 @@ function Stage({
           lifted={showControls}
           sample={menu.at(-1) === "style"}
         />
-        {autoSync.on && !autoSync.casting && listenTo && (
+        {started && autoSync.on && !autoSync.casting && listenTo && (
           <Listening syncer={syncer} play={play} source={listenTo} audio={heard} duration={duration || 0} />
         )}
         {starting && <IndexContext value={index}>{shown.cover}</IndexContext>}
