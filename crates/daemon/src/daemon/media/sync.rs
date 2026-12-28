@@ -14,7 +14,7 @@ use super::super::ctx::Ctx;
 use super::super::owner::{Command, StreamFile};
 use super::super::web::online;
 use super::speech::{self, Arrived, Sound, Speech};
-use super::written::Written;
+use super::written::{Reader, Written};
 use super::{Kept, name, probe, probed, spoken};
 
 /// The page waits for the answer, so listening takes no longer than this.
@@ -185,8 +185,9 @@ impl Source {
             Source::Written(written) => {
                 let pieces = listening.speech.heard_pieces(arrived);
                 let deadline = tokio::time::Instant::from_std(listening.deadline);
-                let read = written.read(listening.program, &listening.sound, &pieces, deadline).await;
-                read.then(|| Arc::new(written.lines()))
+                let turns = &listening.ctx.media.syncs.hearing;
+                let reader = Reader { program: listening.program, sound: &listening.sound, turns, deadline };
+                written.read(reader, &pieces).await.then(|| Arc::new(written.lines()))
             }
         }
     }

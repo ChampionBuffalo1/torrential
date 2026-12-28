@@ -103,11 +103,13 @@ pub fn speech(path: &Path, stream: u32, t: f64, length: f64) -> Vec<String> {
 }
 
 /// WebVTT of the subtitle track `stream` of a file on disk, of the part that `part` on stdin names.
-/// Its times count from the start of that part. `sound` is an audio track of the file.
+/// Its times count from the second the part begins at, whatever keyframe ffmpeg started from.
+/// `sound` is an audio track of the file.
 pub fn written(stream: u32, sound: u32) -> Vec<String> {
-    let mut args = strings(&["-v", "error", "-threads", "1", "-f", "concat", "-safe", "0"]);
+    let mut args = strings(&["-v", "error", "-threads", "1", "-copyts", "-f", "concat", "-safe", "0"]);
     args.extend(strings(&["-protocol_whitelist", "file,pipe", "-i", "pipe:0"]));
-    args.extend(strings(&["-map", &format!("0:{stream}"), "-c:s", "webvtt", "-f", "webvtt", "pipe:1"]));
+    args.extend(strings(&["-map", &format!("0:{stream}"), "-c:s", "webvtt"]));
+    args.extend(strings(&["-avoid_negative_ts", "disabled", "-f", "webvtt", "pipe:1"]));
     // Sound has a packet right after the part. Lines alone would be read up to the next one, however
     // far that is, and past what is on disk.
     args.extend(strings(&["-map", &format!("0:{sound}"), "-c", "copy", "-f", "null", "-"]));
@@ -464,8 +466,8 @@ mod tests {
     fn lines_inside_a_video_are_read_from_a_part_of_the_file_on_disk() {
         assert_eq!(
             written(3, 1).join(" "),
-            "-v error -threads 1 -f concat -safe 0 -protocol_whitelist file,pipe -i pipe:0 -map 0:3 -c:s webvtt \
-             -f webvtt pipe:1 -map 0:1 -c copy -f null -"
+            "-v error -threads 1 -copyts -f concat -safe 0 -protocol_whitelist file,pipe -i pipe:0 -map 0:3 \
+             -c:s webvtt -avoid_negative_ts disabled -f webvtt pipe:1 -map 0:1 -c copy -f null -"
         );
         assert_eq!(
             part(Path::new("/downloads/It's (2024)/film.mkv"), 130.0, 160.5),
