@@ -2,8 +2,6 @@ import type { HandShift, Timing } from "../lib/storage";
 import type { SubtitlePart } from "../wire";
 import type { Downloaded } from "./downloaded";
 
-export { OWN, type HandShift, type Timing } from "../lib/storage";
-
 export function written(video: number, timing: Timing, hand: number): number {
   return (video - hand - timing.shift) / timing.speed;
 }

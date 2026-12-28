@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { OWN } from "../lib/storage";
 import type { SubtitlePart } from "../wire";
-import { follow, handShift, onDisk, OWN, partAt, worthAsking, written, type Asked, type Place } from "./syncing";
+import { follow, handShift, onDisk, partAt, worthAsking, written, type Asked, type Place } from "./syncing";
 
 const a: SubtitlePart = { from: 100, to: 200, shift: 1, speed: 1 };
 const b: SubtitlePart = { from: 300, to: 400, shift: 2, speed: 1 };
