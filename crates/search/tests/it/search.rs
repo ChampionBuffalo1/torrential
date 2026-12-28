@@ -483,6 +483,24 @@ async fn returned_releases_resolve_by_id_prefix() {
 }
 
 #[tokio::test]
+async fn a_title_with_an_apostrophe_finds_releases_that_write_it_either_way() {
+    let row = |hash: &str, name: &str| {
+        format!(r#"{{"id":"7","name":"{name}","info_hash":"{}","seeders":"9","size":"9"}}"#, hash.repeat(20))
+    };
+    let (with, without) = (row("ab", "Mirra's Lantern 1080p"), row("cd", "Mirras.Lantern.720p"));
+    let spaced = ("/apibay/q.php?q=mirra%20s%20lantern&", vec![ok(format!("[{with}]").into())]);
+    let joined = ("/apibay/q.php?q=mirras%20lantern&", vec![ok(format!("[{without},{with}]").into())]);
+
+    // The second server fails the spaced spelling, which must not lose the other one's releases.
+    for routes in [vec![spaced, joined.clone()], vec![joined]] {
+        let server = Server::start(routes).await;
+        let search = Search::new(&server.config(&["apibay"]), ResultCache::new()).unwrap();
+        let result = search.search(&query("Mirra’s Lantern", &["apibay"])).await.unwrap();
+        assert_eq!(outcomes(&result), [("apibay".into(), SourceOutcome::Ok { results: 2 })]);
+    }
+}
+
+#[tokio::test]
 async fn a_plain_title_outranks_bigger_remasters() {
     let answer = fixture("archive.org/advancedsearch.php-night-of-the-living-dead-1968.json");
     let server = Server::start(vec![("/archive.org/advancedsearch.php", vec![ok(answer)])]).await;

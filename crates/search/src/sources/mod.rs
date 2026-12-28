@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 use torrential_core::title::Wanted;
@@ -247,6 +248,37 @@ impl Source {
             Adapter::Nyaa => nyaa::search(ctx, base, source).await,
             Adapter::Torznab(torznab) => torznab.search(ctx, base, source).await,
         }
+    }
+}
+
+/// What a source answered to several spellings of one text, without the rows an earlier spelling
+/// already found. It fails only when every spelling did, and is partial when some did.
+async fn any_spelling(
+    ctx: &Ctx<'_>,
+    asked: impl Iterator<Item = impl Future<Output = Result<Vec<Observation>, Failure>>>,
+) -> Result<Vec<Observation>, Failure> {
+    let (mut rows, mut failure, mut answered) = (Vec::<Observation>::new(), None, false);
+    for answer in join_all(asked).await {
+        match answer {
+            Ok(more) => {
+                answered = true;
+                let earlier = rows.len();
+                for row in more {
+                    if !rows[..earlier].iter().any(|kept| kept.identity == row.identity) {
+                        rows.push(row);
+                    }
+                }
+            }
+            Err(failed) => failure = Some(failed),
+        }
+    }
+    match failure {
+        Some(failed) if !answered => Err(failed),
+        Some(_) => {
+            ctx.mark_partial();
+            Ok(rows)
+        }
+        None => Ok(rows),
     }
 }
 

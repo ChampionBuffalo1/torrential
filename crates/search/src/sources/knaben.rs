@@ -6,15 +6,19 @@ use torrential_core::metrics::{self, SourceRowOutcome};
 use torrential_core::{Category, Flag};
 use url::Url;
 
-use super::{Ctx, Failure, at};
+use super::{Ctx, Failure, any_spelling, at};
 use crate::observation::{Identity, Observation, Peers, infohash, parse_magnet, percent, unescape_html, web_url};
 
 pub(super) async fn search(ctx: &Ctx<'_>, base: &Url, source: &str) -> Result<Vec<Observation>, Failure> {
-    let mut url = at(base, "v2/search");
     let xxx = if ctx.adult { "&xxx" } else { "" };
-    url.set_query(Some(&format!("q={}&o=seeders&s=100{xxx}", percent(ctx.terms.text()))));
-    let body = ctx.http.get(&url, 4 << 20, ctx.deadline).await?;
-    parse(&body, source).map_err(Failure::BadResponse)
+    let spellings = ctx.terms.spellings(["'", ""]);
+    let asked = spellings.iter().map(|text| async move {
+        let mut url = at(base, "v2/search");
+        url.set_query(Some(&format!("q={}&o=seeders&s=100{xxx}", percent(text))));
+        let body = ctx.http.get(&url, 4 << 20, ctx.deadline).await?;
+        parse(&body, source).map_err(Failure::BadResponse)
+    });
+    any_spelling(ctx, asked).await
 }
 
 #[derive(Deserialize)]
