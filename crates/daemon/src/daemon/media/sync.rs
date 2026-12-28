@@ -1,34 +1,34 @@
 //! Answers where the lines of a subtitle belong, by the speech in the video. Hears only what is
 //! on disk and never makes peers send anything.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
-use torrential_core::metrics::{self, SubtitleSyncState};
+use torrential_core::metrics::{self, SubtitleSyncReach, SubtitleSyncState};
 use torrential_core::{Error, TorrentId};
-use torrential_sync::{Follower, Line, Part};
+use torrential_sync::{Found, Line, Part};
 
 use super::super::ctx::Ctx;
 use super::super::owner::{Command, StreamFile};
 use super::super::web::online;
-use super::speech::{self, Sound, Speech};
-use super::timings::{self, Timings};
+use super::speech::{self, Arrived, Sound, Speech};
 use super::{Kept, probe, probed, spoken};
-use crate::log::persist;
 
 /// The page waits for the answer, so listening takes no longer than this.
 const HEAR_FOR: Duration = Duration::from_secs(5);
-const AGAIN_SOON: u32 = 2;
-const AGAIN_LATER: u32 = 15;
 /// The last few entries kept, so memory stays small.
 const REMEMBERED: usize = 8;
-/// Looking again costs a moment of processor time and gives the same answer from nearly the same place.
-const MOVED: f64 = 5.0;
 /// Ten minutes of sound with no sure line: the subtitle may be for another video.
 const NO_MATCH_AFTER: usize = 20;
-/// Seconds of sound behind the viewer that are looked at. More than the 11 minutes of lines the follower times.
-const LOOK_BEHIND: f64 = 780.0;
+/// The widest step: seconds before and after the viewer a first look hears.
+const WIDEST: f64 = 600.0;
+/// Seconds on each side of the viewer a first look hears, less before more.
+const STEPS: [(f64, SubtitleSyncReach); 3] =
+    [(120.0, SubtitleSyncReach::Near), (300.0, SubtitleSyncReach::Middle), (WIDEST, SubtitleSyncReach::Far)];
+/// Seconds behind and ahead of the viewer heard to follow a subtitle that was synced.
+const FOLLOW: (f64, f64) = (300.0, 600.0);
 
 /// The subtitle to time.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -42,71 +42,39 @@ pub enum Subtitle {
 pub struct Look {
     pub state: SubtitleSyncState,
     pub parts: Vec<Part>,
-    /// Seconds until asking again is worth it.
-    pub again: u32,
+    /// The unbroken stretch heard around the viewer, in video seconds. Both are the viewer's place when nothing was
+    /// heard there.
+    pub heard_from: f64,
+    pub heard_to: f64,
+    /// Asking again at once can tell more.
+    pub more: bool,
 }
 
 /// What the engine remembers of the videos it listens to.
 pub struct Syncs {
-    timings: Arc<Timings>,
     tracks: Mutex<Kept<(TorrentId, u32, u32), Arc<Track>>>,
-    /// One video is heard at a time, so listening never takes more than one core.
+    /// As many pieces are heard at a time as there are cores.
     hearing: Arc<Semaphore>,
 }
 
 impl Syncs {
-    pub fn new(timings: Timings) -> Self {
-        Self {
-            timings: Arc::new(timings),
-            tracks: Mutex::new(Kept::new(REMEMBERED)),
-            hearing: Arc::new(Semaphore::new(1)),
-        }
+    pub fn new() -> Self {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        Self { tracks: Mutex::new(Kept::new(REMEMBERED)), hearing: Arc::new(Semaphore::new(cores)) }
     }
 }
 
 struct Track {
-    speech: Speech,
-    subtitles: Mutex<Kept<Subtitle, Arc<Following>>>,
+    speech: Arc<Speech>,
+    subtitles: Mutex<Kept<Subtitle, Arc<Vec<Line>>>>,
 }
 
-struct Following {
-    lines: Vec<Line>,
-    key: timings::Key,
-    progress: Arc<tokio::sync::Mutex<Progress>>,
-}
-
-struct Progress {
-    follower: Follower,
-    /// Pieces heard and the viewer's place at the last look.
-    looked: Option<(usize, f64)>,
-}
-
-/// What the follower knows at a place in the video.
-struct Known {
-    confirmed: bool,
-    matches: bool,
-    parts: Vec<Part>,
-}
-
-impl Progress {
-    fn known(&self, at: f64) -> Known {
-        Known {
-            confirmed: self.follower.confirmed(at),
-            matches: self.follower.matches(),
-            parts: self.follower.parts().to_vec(),
-        }
-    }
-}
-
-fn answer(state: SubtitleSyncState, parts: Vec<Part>, again: u32) -> Look {
+fn answer(state: SubtitleSyncState, parts: Vec<Part>, heard_from: f64, heard_to: f64, more: bool) -> Look {
     metrics::subtitle_sync_look(state);
-    Look { state, parts, again }
+    Look { state, parts, heard_from, heard_to, more }
 }
 
-fn early(state: SubtitleSyncState) -> Look {
-    answer(state, Vec::new(), AGAIN_LATER)
-}
-
+/// Where the lines around `at` belong. `synced` says the page has a timing for this subtitle that was found before.
 pub async fn look(
     ctx: &Ctx,
     id: TorrentId,
@@ -114,31 +82,117 @@ pub async fn look(
     audio: Option<u32>,
     subtitle: Subtitle,
     at: f64,
+    synced: bool,
 ) -> Result<Look, Error> {
-    let started = Instant::now();
+    let deadline = Instant::now() + HEAR_FOR;
     let program = ctx.media.ffmpeg.now()?.ffmpeg;
     let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
     let sound = match sound(ctx, id, index, audio, &file).await {
-        Ok(sound) => sound,
-        Err(state) => return Ok(early(state)),
+        Ok(sound) => Arc::new(sound),
+        Err(state) => return Ok(answer(state, Vec::new(), at, at, false)),
     };
     let track = track_for(ctx, id, index, sound.stream);
-    let following = match following(ctx, &track, id, index, sound.stream, &subtitle).await? {
-        Some(following) => following,
-        None => return Ok(early(SubtitleSyncState::Waiting)),
+    let Some(lines) = lines(ctx, &track, id, index, &subtitle).await? else {
+        return Ok(answer(SubtitleSyncState::Waiting, Vec::new(), at, at, false));
     };
-
-    let pieces = speech::pieces_around(at, sound.start + sound.duration);
+    let (behind, ahead) = if synced { FOLLOW } else { (WIDEST, WIDEST) };
+    let pieces = sound.pieces_around(at, behind, ahead);
     let arrived = speech::arrived(ctx, id, index, &file, sound.start, sound.duration, &pieces).await;
-    let sound = Arc::new(sound);
-    let deadline = started + HEAR_FOR;
-    hear(ctx, &track, &program, sound, &arrived, deadline).await;
+    let speech = &track.speech;
+    let listening = Listening { ctx, speech, program: &program, sound: sound.clone(), deadline };
+    let found = if synced {
+        listening.hear(&arrived).await;
+        time(speech, &lines, at, (behind, ahead), true).await
+    } else {
+        listening.steps(&lines, at, &arrived).await
+    };
+    let sure = found.sure_at(at);
+    let more = (sure && !synced) || speech.next(&arrived).is_some() || speech.busy(&arrived);
+    let state = if sure {
+        SubtitleSyncState::Synced
+    } else if speech.unreadable() {
+        SubtitleSyncState::Unreadable
+    } else if more {
+        SubtitleSyncState::Listening
+    } else if !found.matches && speech.heard(&arrived) >= NO_MATCH_AFTER {
+        SubtitleSyncState::NoMatch
+    } else if speech.waits(&arrived) {
+        SubtitleSyncState::Waiting
+    } else {
+        SubtitleSyncState::Unsure
+    };
+    let (heard_from, heard_to) = match speech.stretch(at) {
+        None => (at, at),
+        Some((lo, hi)) => (lo.max(at - behind).max(sound.start), hi.min(at + ahead).min(sound.end())),
+    };
+    Ok(answer(state, found.parts, heard_from, heard_to, more))
+}
 
-    let known = follow(ctx, &track, &following, at).await;
-    let next = track.speech.next(&arrived);
-    let state = state(&track, &arrived, &known, next.is_some());
-    let again = if next.is_some() { AGAIN_SOON } else { AGAIN_LATER };
-    Ok(answer(state, known.parts, again))
+/// What one request listens with.
+struct Listening<'a> {
+    ctx: &'a Ctx,
+    speech: &'a Arc<Speech>,
+    program: &'a Path,
+    sound: Arc<Sound>,
+    deadline: Instant,
+}
+
+impl Listening<'_> {
+    /// Hears what is on disk of `arrived` and was not heard, until the deadline.
+    async fn hear(&self, arrived: &Arrived) {
+        let deadline = tokio::time::Instant::from_std(self.deadline);
+        let listen = async {
+            loop {
+                if tokio::time::Instant::now() >= deadline {
+                    return;
+                }
+                let mut done = self.speech.done();
+                if self.speech.next(arrived).is_none() {
+                    if !self.speech.busy(arrived) {
+                        return;
+                    }
+                    let _ = done.changed().await;
+                    continue;
+                }
+                let Ok(permit) = self.ctx.media.syncs.hearing.clone().acquire_owned().await else {
+                    return;
+                };
+                let Some(claim) = self.speech.claim(arrived) else {
+                    continue;
+                };
+                let (program, sound, arrived) = (self.program.to_path_buf(), self.sound.clone(), arrived.clone());
+                // A task, so what was started is kept when the page stops waiting.
+                let hearing = tokio::spawn(async move {
+                    let _permit = permit;
+                    claim.hear(&program, &sound, &arrived).await;
+                });
+                let _ = hearing.await;
+            }
+        };
+        let _ = tokio::time::timeout_at(deadline, listen).await;
+    }
+
+    /// Looks at more and more sound around the viewer, until the timing there is sure.
+    async fn steps(&self, lines: &Arc<Vec<Line>>, at: f64, arrived: &Arrived) -> Found {
+        let mut found = Found::default();
+        let mut heard = 0;
+        for (reach, step) in STEPS {
+            let near = arrived.only(&self.sound.pieces_around(at, reach, reach));
+            self.hear(&near).await;
+            let count = self.speech.heard(&near);
+            // A step with no more sound than the one before would say the same.
+            if count == heard {
+                continue;
+            }
+            heard = count;
+            found = time(self.speech, lines, at, (reach, reach), false).await;
+            if found.sure_at(at) {
+                metrics::subtitle_sync_found(step);
+                break;
+            }
+        }
+        found
+    }
 }
 
 async fn sound(
@@ -168,91 +222,27 @@ async fn sound(
     Ok(Sound { path: file.path.clone(), stream: track.stream, start: media.start, duration })
 }
 
-async fn hear(
-    ctx: &Ctx,
-    track: &Arc<Track>,
-    program: &std::path::Path,
-    sound: Arc<Sound>,
-    arrived: &speech::Arrived,
-    deadline: Instant,
-) {
-    while track.speech.next(arrived).is_some() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        let permit = match tokio::time::timeout(left, ctx.media.syncs.hearing.clone().acquire_owned()).await {
-            Ok(Ok(permit)) => permit,
-            _ => break,
-        };
-        let Some(piece) = track.speech.next(arrived) else {
-            break;
-        };
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        let hearing = {
-            let track = track.clone();
-            let program = program.to_path_buf();
-            let sound = sound.clone();
-            let arrived = arrived.clone();
-            tokio::spawn(async move {
-                let _permit = permit;
-                track.speech.hear(&program, &sound, piece, &arrived).await;
-            })
-        };
-        if tokio::time::timeout(left, hearing).await.is_err() {
-            break;
-        }
-    }
-}
-
-async fn follow(ctx: &Ctx, track: &Arc<Track>, following: &Arc<Following>, at: f64) -> Known {
-    let heard = track.speech.count();
-    let guard = following.progress.clone().lock_owned().await;
-    if heard == 0 || guard.looked.is_some_and(|(seen, seen_at)| seen == heard && (seen_at - at).abs() < MOVED) {
-        return guard.known(at);
-    }
-    let seen_track = track.clone();
-    let seen_following = following.clone();
-    let timings = ctx.media.syncs.timings.clone();
-    let looked = tokio::task::spawn_blocking(move || {
-        let mut guard = guard;
-        let (scores, first) = seen_track.speech.scores(at - LOOK_BEHIND, at + speech::AHEAD);
-        let before = guard.follower.parts().to_vec();
-        guard.follower.look(&scores, first, &seen_following.lines, at);
-        guard.looked = Some((heard, at));
-        let after = guard.follower.parts();
-        if after != before.as_slice() {
-            persist("save where a subtitle's lines belong", timings.save(&seen_following.key, after));
-        }
-        guard.known(at)
+/// Times the lines by what was heard from `behind` seconds before `at` to `ahead` after.
+async fn time(
+    speech: &Arc<Speech>,
+    lines: &Arc<Vec<Line>>,
+    at: f64,
+    (behind, ahead): (f64, f64),
+    synced: bool,
+) -> Found {
+    let (speech, lines) = (speech.clone(), lines.clone());
+    tokio::task::spawn_blocking(move || {
+        let (scores, first) = speech.scores(at - behind, at + ahead);
+        torrential_sync::look(&scores, first, &lines, at, synced)
     })
-    .await;
-    match looked {
-        Ok(answer) => answer,
-        Err(_) => {
-            let guard = following.progress.lock().await;
-            guard.known(at)
-        }
-    }
+    .await
+    .unwrap_or_default()
 }
 
-fn state(track: &Track, arrived: &speech::Arrived, known: &Known, next: bool) -> SubtitleSyncState {
-    if known.confirmed {
-        SubtitleSyncState::Synced
-    } else if track.speech.unreadable() {
-        SubtitleSyncState::Unreadable
-    } else if next {
-        SubtitleSyncState::Listening
-    } else if !known.matches && track.speech.count() >= NO_MATCH_AFTER {
-        SubtitleSyncState::NoMatch
-    } else if arrived.pieces.iter().any(|&(piece, there)| !there && !track.speech.has(piece)) {
-        SubtitleSyncState::Waiting
-    } else {
-        SubtitleSyncState::Unsure
-    }
+/// Acts as if a piece had been heard, for tests.
+#[cfg(test)]
+pub fn keep_heard(ctx: &Ctx, id: TorrentId, index: u32, stream: u32, piece: u32, scores: Vec<Option<u8>>) {
+    track_for(ctx, id, index, stream).speech.keep(piece, scores);
 }
 
 fn track_for(ctx: &Ctx, id: TorrentId, index: u32, stream: u32) -> Arc<Track> {
@@ -261,22 +251,21 @@ fn track_for(ctx: &Ctx, id: TorrentId, index: u32, stream: u32) -> Arc<Track> {
     if let Some(track) = tracks.get(&key) {
         return track;
     }
-    let track = Arc::new(Track { speech: Speech::default(), subtitles: Mutex::new(Kept::new(REMEMBERED)) });
+    let track = Arc::new(Track { speech: Arc::default(), subtitles: Mutex::new(Kept::new(REMEMBERED)) });
     tracks.put(key, track.clone());
     track
 }
 
-async fn following(
+async fn lines(
     ctx: &Ctx,
     track: &Track,
     id: TorrentId,
     index: u32,
-    stream: u32,
     subtitle: &Subtitle,
-) -> Result<Option<Arc<Following>>, Error> {
-    let kept = { track.subtitles.lock().expect("no holder panics").get(subtitle) };
-    if let Some(following) = kept {
-        return Ok(Some(following));
+) -> Result<Option<Arc<Vec<Line>>>, Error> {
+    let kept = track.subtitles.lock().expect("no holder panics").get(subtitle);
+    if let Some(lines) = kept {
+        return Ok(Some(lines));
     }
     let lines = match subtitle {
         Subtitle::Online(online_id) => online::lines(ctx, id, index, online_id).await?,
@@ -285,21 +274,7 @@ async fn following(
             None => return Ok(None),
         },
     };
-    let name = match subtitle {
-        Subtitle::Online(online_id) => format!("online:{online_id}"),
-        Subtitle::Track(n) => format!("track:{n}"),
-    };
-    let key = timings::Key { id, file: index, stream, subtitle: name };
-    let parts = ctx.media.syncs.timings.load(&key)?;
-    let made = Arc::new(Following {
-        lines,
-        key,
-        progress: Arc::new(tokio::sync::Mutex::new(Progress { follower: Follower::from_parts(parts), looked: None })),
-    });
-    let mut subtitles = track.subtitles.lock().expect("no holder panics");
-    if let Some(existing) = subtitles.get(subtitle) {
-        return Ok(Some(existing));
-    }
-    subtitles.put(subtitle.clone(), made.clone());
-    Ok(Some(made))
+    let lines = Arc::new(lines);
+    track.subtitles.lock().expect("no holder panics").put(subtitle.clone(), lines.clone());
+    Ok(Some(lines))
 }

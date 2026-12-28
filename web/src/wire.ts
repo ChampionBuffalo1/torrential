@@ -532,9 +532,18 @@ export type SubtitleSync = {
  */
 state: SubtitleSyncState,
 /**
- * Confirmed stretches, in order.
+ * Stretches around the viewer whose timing is sure, in order.
  */
 parts: Array<SubtitlePart>,
+/**
+ * The unbroken stretch heard around the viewer, in video seconds. Both are the viewer's place when nothing was
+ * heard there.
+ */
+heard_from: number, heard_to: number,
+/**
+ * Asking again at once can tell more.
+ */
+more: boolean,
 /**
  * Seconds until asking again is worth it.
  */

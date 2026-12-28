@@ -9,10 +9,7 @@ pub mod scan;
 mod speech;
 pub mod sync;
 pub mod thumbnail;
-mod timings;
 pub mod tracks;
-
-pub use timings::Timings;
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -126,7 +123,7 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(ffmpeg: Ffmpeg, scans: scan::Scans, timings: Timings) -> Self {
+    pub fn new(ffmpeg: Ffmpeg, scans: scan::Scans) -> Self {
         hls::forget(ffmpeg.state().join("hls"));
         Self {
             ffmpeg,
@@ -138,7 +135,7 @@ impl State {
             thumbnailing: tokio::sync::Semaphore::new(thumbnail::AT_ONCE),
             paces: Mutex::default(),
             hls: hls::Plays::new(),
-            syncs: sync::Syncs::new(timings),
+            syncs: sync::Syncs::new(),
         }
     }
 

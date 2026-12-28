@@ -163,6 +163,7 @@ pub const CAST_OPERATIONS_TOTAL: &str = "torrential_cast_operations_total";
 pub const PREVIEW_REQUESTS_TOTAL: &str = "torrential_preview_requests_total";
 pub const SUBTITLE_SYNC_AUDIO_DURATION_SECONDS: &str = "torrential_subtitle_sync_audio_duration_seconds";
 pub const SUBTITLE_SYNC_LOOKS_TOTAL: &str = "torrential_subtitle_sync_looks_total";
+pub const SUBTITLE_SYNC_FOUND_TOTAL: &str = "torrential_subtitle_sync_found_total";
 pub const FFMPEG_PROCESSES: &str = "torrential_ffmpeg_processes";
 
 const PLAY_BUCKETS: &[f64] = &[
@@ -1274,6 +1275,13 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "Answers about a subtitle's timing at the viewer's place, by state.",
         labels: &["state"],
+        buckets: &[],
+    },
+    Metric {
+        name: SUBTITLE_SYNC_FOUND_TOTAL,
+        kind: MetricKind::Counter,
+        help: "First timings found for a subtitle, by how much sound on each side of the viewer it took.",
+        labels: &["reach"],
         buckets: &[],
     },
     Metric {
@@ -4434,6 +4442,23 @@ impl SubtitleSyncState {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleSyncReach {
+    Near,
+    Middle,
+    Far,
+}
+
+impl SubtitleSyncReach {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Near => "2m",
+            Self::Middle => "5m",
+            Self::Far => "10m",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PreviewOutcome {
     Rendered,
     KeptFallback,
@@ -4547,6 +4572,10 @@ pub fn subtitle_sync_audio(outcome: SubtitleSyncAudioOutcome, secs: f64) {
 
 pub fn subtitle_sync_look(state: SubtitleSyncState) {
     metrics::counter!(SUBTITLE_SYNC_LOOKS_TOTAL, "state" => state.as_str()).increment(1);
+}
+
+pub fn subtitle_sync_found(reach: SubtitleSyncReach) {
+    metrics::counter!(SUBTITLE_SYNC_FOUND_TOTAL, "reach" => reach.as_str()).increment(1);
 }
 
 pub fn ffmpeg_processes(count: usize) {

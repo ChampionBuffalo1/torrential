@@ -4,7 +4,7 @@ mod follow;
 mod hear;
 mod timing;
 
-pub use follow::{Follower, Part};
+pub use follow::{Found, Part, look};
 pub use hear::hear;
 use timing::{Timed, time_lines};
 

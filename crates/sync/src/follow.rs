@@ -1,6 +1,6 @@
 use crate::{FRAME, Line, SPEEDS, Timed, time_lines};
 
-/// A stretch of the video, in video seconds, where a line written at `t` shows at `t * speed + shift`.
+/// A stretch of video where a line written at `t` shows at `t * speed + shift`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
     pub from: f64,
@@ -9,12 +9,13 @@ pub struct Part {
     pub speed: f64,
 }
 
-/// What is known so far about one subtitle on one sound track.
+/// What one look at the sound around the viewer found.
 #[derive(Default)]
-pub struct Follower {
-    parts: Vec<Part>,
-    fits: bool,
-    sure_ahead: bool,
+pub struct Found {
+    /// Stretches with a sure timing, in order.
+    pub parts: Vec<Part>,
+    /// Whether the subtitle belongs to the film: a line timed, or sure ahead.
+    pub matches: bool,
 }
 
 /// Confidence needed to place a line in a part.
@@ -31,8 +32,10 @@ const APART: f64 = 60.0;
 const BEHIND: f64 = 600.0;
 /// How far around the viewer lines are still considered, in seconds.
 const REACH: f64 = 60.0;
-/// How far behind the viewer the first fitting line may sit, in seconds.
+/// How far behind the viewer a line may sit and still say how the lines there are timed, in seconds.
 const TRAIL: f64 = 30.0;
+/// Shortest part near the viewer that a first timing may rest on, in seconds. One lone line is too little.
+const LONE: f64 = 10.0;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Timing {
@@ -68,15 +71,9 @@ fn extends(out: &mut [Part], part: &Part) -> bool {
     true
 }
 
-/// Builds the new parts from sure lines, carrying the timing forward between lines and from old parts.
-fn parts_from(lines: &[Line], timed: &[Timed], old: &[Part]) -> Vec<Part> {
-    let mut current = None;
-    if let Some((line, t)) = lines.iter().zip(timed).find(|(_, t)| t.sure >= SURE) {
-        let shown = shown_start(t, line.start);
-        if let Some(part) = old.iter().rev().find(|p| p.from <= shown + SAME) {
-            current = Some(Timing { speed: part.speed, shift: part.shift });
-        }
-    }
+/// Builds the parts from sure lines, carrying the timing forward between lines.
+fn parts_from(lines: &[Line], timed: &[Timed]) -> Vec<Part> {
+    let mut current: Option<Timing> = None;
     let mut out: Vec<Part> = Vec::new();
     for (line, t) in lines.iter().zip(timed) {
         if t.sure < SURE {
@@ -85,124 +82,84 @@ fn parts_from(lines: &[Line], timed: &[Timed], old: &[Part]) -> Vec<Part> {
         let own = timing_of(*t);
         let timing = match current {
             Some(c) if c.speed == own.speed && (c.shift - own.shift).abs() < SAME => c,
-            _ => {
-                current = Some(own);
-                own
-            }
+            _ => own,
         };
+        current = Some(timing);
         let from = line.start * timing.speed + timing.shift;
         let to = line.end * timing.speed + timing.shift;
         let part = Part { from, to, shift: timing.shift, speed: timing.speed };
         if extends(&mut out, &part) {
             continue;
         }
-        while let Some(last) = out.last_mut() {
-            if from < last.to {
-                if last.from >= from {
-                    out.pop();
-                } else {
-                    last.to = from;
-                    break;
-                }
-            } else {
+        while let Some(last) = out.last_mut()
+            && from < last.to
+        {
+            if last.from < from {
+                last.to = from;
                 break;
             }
+            out.pop();
         }
-        out.push(part);
+        if !extends(&mut out, &part) {
+            out.push(part);
+        }
     }
     out
 }
 
-/// Puts the new parts over the old ones, cutting old parts at the edges of the new stretch.
-fn merge(old: &[Part], new: Vec<Part>) -> Vec<Part> {
-    let mut all = Vec::new();
-    if new.is_empty() {
-        all.extend_from_slice(old);
-    } else {
-        let lo = new[0].from;
-        let hi = new[new.len() - 1].to;
-        for &part in old {
-            if part.to <= lo || part.from >= hi {
-                all.push(part);
-            } else {
-                if part.from < lo {
-                    all.push(Part { to: lo, ..part });
-                }
-                if part.to > hi {
-                    all.push(Part { from: hi, ..part });
-                }
+/// Times the lines near `at` video seconds from `scores`. `fits` means this subtitle was timed on this sound
+/// before, so no line near the viewer has to prove first that it belongs to the film.
+pub fn look(scores: &[Option<u8>], first: usize, lines: &[Line], at: f64, fits: bool) -> Found {
+    let Some((heard_from, heard_to)) = heard(scores, first) else {
+        return Found { parts: Vec::new(), matches: fits };
+    };
+    let lo = lines.partition_point(|l| l.start * SPEEDS[1] < (at - BEHIND).max(heard_from) - REACH);
+    let hi = lines.partition_point(|l| l.start * SPEEDS[2] < heard_to);
+    if lo >= hi {
+        return Found { parts: Vec::new(), matches: fits };
+    }
+    let used = &lines[lo..hi];
+    let mut early = None;
+    if !fits {
+        let first_times = time_lines(scores, first, used, FIRST_WEIGHT);
+        let found = first_times.iter().enumerate().find(|&(i, t)| {
+            t.sure >= SURE && {
+                let start = shown_start(t, used[i].start);
+                start >= at - TRAIL && start < at + REACH
             }
-        }
-        all.extend(new);
+        });
+        let Some((i, timed)) = found else {
+            let matches = first_times.iter().any(|t| t.sure >= SURE);
+            return Found { parts: Vec::new(), matches };
+        };
+        early = Some((i, *timed));
     }
-    all.sort_by(|a, b| a.from.partial_cmp(&b.from).unwrap_or(std::cmp::Ordering::Equal));
-    let mut out: Vec<Part> = Vec::with_capacity(all.len());
-    for part in all {
-        if extends(&mut out, &part) {
-            continue;
-        }
-        out.push(part);
+    let mut timed = time_lines(scores, first, used, WEIGHT);
+    if let Some((i, early)) = early
+        && timed[i].sure < SURE
+    {
+        timed[i] = early;
     }
-    out
+    let mut parts = parts_from(used, &timed);
+    if !fits {
+        parts.retain(|p| !(p.near(at) && p.to - p.from < LONE));
+        if !parts.iter().any(|p| p.near(at)) {
+            return Found { parts: Vec::new(), matches: true };
+        }
+    }
+    Found { parts, matches: true }
 }
 
-impl Follower {
-    /// Goes on from parts found earlier, as after a restart.
-    pub fn from_parts(parts: Vec<Part>) -> Self {
-        let fits = !parts.is_empty();
-        Self { parts, fits, sure_ahead: false }
+impl Part {
+    fn near(&self, at: f64) -> bool {
+        self.from <= at + REACH && self.to >= at - TRAIL
     }
+}
 
-    /// Updates the known parts from one look at `at` video seconds, using the sound heard in `scores`.
-    /// The first sure line in view decides once whether the subtitle belongs to the film.
-    pub fn look(&mut self, scores: &[Option<u8>], first: usize, lines: &[Line], at: f64) {
-        let Some((heard_from, heard_to)) = heard(scores, first) else {
-            return;
-        };
-        let lo = lines.partition_point(|l| l.start * SPEEDS[1] < (at - BEHIND).max(heard_from) - REACH);
-        let hi = lines.partition_point(|l| l.start * SPEEDS[2] < heard_to);
-        if lo >= hi {
-            return;
-        }
-        let used = &lines[lo..hi];
-        let mut fresh = None;
-        if !self.fits {
-            let first_times = time_lines(scores, first, used, FIRST_WEIGHT);
-            self.sure_ahead = first_times.iter().any(|t| t.sure >= SURE);
-            let found = first_times.iter().enumerate().find(|&(i, t)| {
-                t.sure >= SURE && {
-                    let start = shown_start(t, used[i].start);
-                    start >= at - TRAIL && start < at + REACH
-                }
-            });
-            let Some((i, timed)) = found else {
-                return;
-            };
-            self.fits = true;
-            fresh = Some((i, *timed));
-        }
-        let mut timed = time_lines(scores, first, used, WEIGHT);
-        if let Some((i, early)) = fresh
-            && timed[i].sure < SURE
-        {
-            timed[i] = early;
-        }
-        let new_parts = parts_from(used, &timed, &self.parts);
-        self.parts = merge(&self.parts, new_parts);
-    }
-
-    pub fn parts(&self) -> &[Part] {
-        &self.parts
-    }
-
-    /// Whether a line was ever timed, or is sure further on, where the viewer has not come yet.
-    pub fn matches(&self) -> bool {
-        self.fits || self.sure_ahead
-    }
-
-    /// Whether `at` is inside a confirmed part.
-    pub fn confirmed(&self, at: f64) -> bool {
-        self.parts.iter().any(|part| part.from <= at && at <= part.to)
+impl Found {
+    /// Whether the lines at `at` are timed: by the part there, the next one, or one that just ended.
+    pub fn sure_at(&self, at: f64) -> bool {
+        self.parts.iter().any(|part| part.near(at))
     }
 }
 
@@ -212,8 +169,8 @@ mod tests {
 
     const BACKGROUND: u8 = 10;
     const SPEECH: u8 = 240;
-    /// Sound known ahead of the viewer when following, in seconds.
-    const AHEAD: f64 = 600.0;
+    /// Sound known on each side of the viewer, in seconds.
+    const AROUND: f64 = 600.0;
 
     fn rand(state: &mut u64) -> f64 {
         *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -253,30 +210,24 @@ mod tests {
         paint_range(0.0, seconds, shown)
     }
 
-    fn follow_all(scores: &[Option<u8>], first: usize, lines: &[Line], until: f64) -> Follower {
-        let mut f = Follower::default();
-        let mut at = 0.0;
-        while at <= until {
-            let end_frame = (((at + AHEAD) / FRAME).round() as usize).saturating_sub(first).min(scores.len());
-            f.look(&scores[..end_frame], first, lines, at);
-            at += 60.0;
-        }
-        f
+    /// A first look at `at` with 10 minutes of sound on each side.
+    fn look_at(scores: &[Option<u8>], lines: &[Line], at: f64) -> Found {
+        let frame = |second: f64| ((second.max(0.0) / FRAME).round() as usize).min(scores.len());
+        let (from, to) = (frame(at - AROUND), frame(at + AROUND));
+        look(&scores[from..to], from, lines, at, false)
     }
 
-    fn part_at(f: &Follower, at: f64) -> Option<Part> {
-        f.parts().iter().copied().find(|p| p.from <= at && at <= p.to)
+    fn part_at(found: &Found, at: f64) -> Part {
+        found.parts.iter().copied().find(|p| p.from <= at && at <= p.to).unwrap()
     }
 
     #[test]
     fn follows_a_late_subtitle() {
         let lines = lines(900.0, 1);
         let shown: Vec<_> = lines.iter().map(|l| (l.start - 5.0, l.end - 5.0)).collect();
-        let scores = paint(900.0, &shown);
-        let f = follow_all(&scores, 0, &lines, 900.0);
-        assert!(f.fits);
-        assert!(f.confirmed(300.0));
-        let p = part_at(&f, 300.0).unwrap();
+        let found = look_at(&paint(900.0, &shown), &lines, 300.0);
+        assert!(found.matches && found.sure_at(300.0));
+        let p = part_at(&found, 300.0);
         assert!((p.shift + 5.0).abs() < SAME, "shift {}", p.shift);
         assert!((p.speed - 1.0).abs() < 1e-9);
     }
@@ -288,10 +239,8 @@ mod tests {
         let first_sec = 2880.0;
         let first = (first_sec / FRAME).round() as usize;
         let scores = paint_range(first_sec, 3600.0, &shown);
-        let mut f = Follower::default();
-        f.look(&scores, first, &lines, 3000.0);
-        assert!(f.fits);
-        let p = part_at(&f, 3000.0).unwrap();
+        let found = look(&scores, first, &lines, 3000.0, false);
+        let p = part_at(&found, 3000.0);
         assert!((p.speed - SPEEDS[1]).abs() < 1e-9, "speed {}", p.speed);
         for l in &lines {
             let speech = l.start * SPEEDS[1];
@@ -308,58 +257,36 @@ mod tests {
         let film = lines(900.0, 4);
         let shown: Vec<_> = film.iter().map(|l| (l.start, l.end)).collect();
         let scores = paint(900.0, &shown);
-        let f = follow_all(&scores, 0, &sub, 900.0);
-        assert!(f.parts().is_empty());
-        assert!(!f.fits);
-        assert!(!f.matches());
+        for at in (0..900).step_by(60) {
+            let found = look_at(&scores, &sub, f64::from(at));
+            assert!(found.parts.is_empty() && !found.matches, "at {at}");
+        }
     }
 
     #[test]
     fn knows_a_late_subtitle_is_sure_ahead() {
         let lines: Vec<_> = lines(900.0, 9).into_iter().filter(|l| l.start >= 230.0).collect();
         let shown: Vec<_> = lines.iter().map(|l| (l.start, l.end)).collect();
-        let scores = paint(660.0, &shown);
-        let mut f = Follower::default();
-        f.look(&scores, 0, &lines, 60.0);
-        assert!(f.parts().is_empty());
-        assert!(!f.fits);
-        assert!(f.matches());
-        let at = 200.0;
-        let end_frame = (((at + AHEAD) / FRAME).round() as usize).min(scores.len());
-        f.look(&scores[..end_frame], 0, &lines, at);
-        assert!(!f.parts().is_empty());
-    }
-
-    #[test]
-    fn follows_a_jump() {
-        let lines = lines(900.0, 5);
-        let shown: Vec<_> = lines
-            .iter()
-            .map(|l| if l.start < 400.0 { (l.start, l.end) } else { (l.start + 8.0, l.end + 8.0) })
-            .collect();
         let scores = paint(900.0, &shown);
-        let f = follow_all(&scores, 0, &lines, 900.0);
-        let p300 = part_at(&f, 300.0).unwrap();
-        let p600 = part_at(&f, 600.0).unwrap();
-        assert!(p300.shift.abs() < SAME, "shift {}", p300.shift);
-        assert!((p600.shift - 8.0).abs() < SAME, "shift {}", p600.shift);
-        for pair in f.parts().windows(2) {
-            assert!(pair[0].to <= pair[1].from, "{:?} overlaps {:?}", pair[0], pair[1]);
-        }
+        let early = look_at(&scores, &lines, 60.0);
+        assert!(early.parts.is_empty() && early.matches);
+        assert!(look_at(&scores, &lines, 200.0).sure_at(200.0));
     }
 
     #[test]
-    fn follows_a_small_jump() {
-        let lines = lines(1200.0, 6);
-        let shown: Vec<_> = lines
-            .iter()
-            .map(|l| if l.start < 600.0 { (l.start, l.end) } else { (l.start + 1.0, l.end + 1.0) })
-            .collect();
-        let scores = paint(1200.0, &shown);
-        let f = follow_all(&scores, 0, &lines, 1200.0);
-        let last = lines.last().unwrap();
-        let p = part_at(&f, last.start + 1.0).unwrap();
-        assert!((p.shift - 1.0).abs() < SAME, "shift {}", p.shift);
+    fn sees_a_jump_before_the_viewer_gets_there() {
+        for (by, seed) in [(8.0, 5), (1.0, 6)] {
+            let lines = lines(1200.0, seed);
+            let moved = |l: &Line| if l.start < 600.0 { 0.0 } else { by };
+            let shown: Vec<_> = lines.iter().map(|l| (l.start + moved(l), l.end + moved(l))).collect();
+            let found = look_at(&paint(1200.0, &shown), &lines, 400.0);
+            let (here, ahead) = (part_at(&found, 400.0), part_at(&found, 800.0));
+            assert!(here.shift.abs() < SAME, "shift {}", here.shift);
+            assert!((ahead.shift - by).abs() < SAME, "shift {}", ahead.shift);
+            for pair in found.parts.windows(2) {
+                assert!(pair[0].to <= pair[1].from, "{:?} overlaps {:?}", pair[0], pair[1]);
+            }
+        }
     }
 
     #[test]
@@ -372,44 +299,31 @@ mod tests {
         for v in &mut scores[lo..hi] {
             *v = None;
         }
-        let f = follow_all(&scores, 0, &lines, 900.0);
-        let before = part_at(&f, 300.0).unwrap();
-        let after = part_at(&f, 600.0).unwrap();
-        assert!((before.shift - 2.0).abs() < SAME, "shift {}", before.shift);
-        assert!((after.shift - 2.0).abs() < SAME, "shift {}", after.shift);
+        let found = look_at(&scores, &lines, 300.0);
+        for at in [300.0, 600.0] {
+            let p = part_at(&found, at);
+            assert!((p.shift - 2.0).abs() < SAME, "shift {} at {at}", p.shift);
+        }
     }
 
     #[test]
-    fn goes_on_from_parts_found_earlier() {
-        let lines = lines(900.0, 8);
-        let shown: Vec<_> = lines.iter().map(|l| (l.start - 5.0, l.end - 5.0)).collect();
+    fn one_lone_line_is_no_first_timing() {
+        let mut lines: Vec<_> = lines(900.0, 11).into_iter().filter(|l| l.start >= 300.0 && l.start < 410.0).collect();
+        lines.push(Line { start: 700.0, end: 702.0 });
+        let shown: Vec<_> = lines.iter().map(|l| (l.start, l.end)).collect();
         let scores = paint(900.0, &shown);
-        let original = follow_all(&scores, 0, &lines, 900.0);
-        let early = part_at(&original, 100.0).unwrap();
-        let mut restarted = Follower::from_parts(original.parts().to_vec());
-        assert!(restarted.fits);
-        let first_sec = 300.0;
-        let first = (first_sec / FRAME).round() as usize;
-        let late_scores = paint_range(first_sec, 900.0, &shown);
-        let at = 600.0;
-        let end_frame = (((at + AHEAD) / FRAME).round() as usize).saturating_sub(first).min(late_scores.len());
-        restarted.look(&late_scores[..end_frame], first, &lines, at);
-        assert_eq!(part_at(&restarted, 100.0), Some(early));
-        assert!(restarted.confirmed(600.0));
-        let late = part_at(&restarted, 600.0).unwrap();
-        assert!((late.shift + 5.0).abs() < SAME, "shift {}", late.shift);
+        let found = look(&scores, 0, &lines, 700.0, false);
+        assert!(!found.sure_at(700.0));
+        assert!(look(&scores, 0, &lines, 350.0, false).sure_at(350.0));
+        assert!(look(&scores, 0, &lines, 700.0, true).sure_at(700.0));
     }
 
     #[test]
-    fn carries_on_from_the_old_part_in_video_time() {
-        let lines = [Line { start: 970.0, end: 972.0 }, Line { start: 980.0, end: 982.0 }];
-        let timed = [Timed { sure: 1.0, speed: 1, shift: 1.05 }, Timed { sure: 1.0, speed: 1, shift: 1.05 }];
-        let old = [
-            Part { from: 900.0, to: 960.0, shift: 1.0, speed: SPEEDS[1] },
-            Part { from: 1000.0, to: 1012.0, shift: 1.1, speed: SPEEDS[1] },
-        ];
-        let got = parts_from(&lines, &timed, &old);
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].shift, 1.1);
+    fn a_part_counts_only_near_the_viewer() {
+        let found = Found { parts: vec![Part { from: 100.0, to: 200.0, shift: 1.0, speed: 1.0 }], matches: true };
+        assert!(!found.sure_at(39.9));
+        assert!(found.sure_at(40.0));
+        assert!(found.sure_at(230.0));
+        assert!(!found.sure_at(230.1));
     }
 }
