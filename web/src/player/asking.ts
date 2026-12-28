@@ -3,8 +3,9 @@ import type { SubtitleSync } from "../wire";
 import type { Downloaded } from "./downloaded";
 import { onDisk, tenths, worthAsking, type Asked, type Place } from "./syncing";
 
-/** Seconds on each side of the viewer the engine listens to until it is sure. */
-const WIDEST = 1200;
+/** Seconds behind and ahead of the viewer the engine listens to until it is sure. */
+const BEHIND = 600;
+const AHEAD = 1200;
 
 /** The subtitle and the sound to ask about. */
 export interface Subject {
@@ -70,7 +71,7 @@ export class Asking {
     const at = tenths(this.element.currentTime);
     const place: Place = {
       at,
-      near: onDisk(downloaded, duration, at - WIDEST, at + WIDEST),
+      near: onDisk(downloaded, duration, at - BEHIND, at + AHEAD),
       ahead: this.last ? onDisk(downloaded, duration, this.last.heardTo, this.last.heardTo + 600) : 0,
       duration,
       synced: this.listener.synced(),

@@ -128,6 +128,15 @@ test("A correction while the note still shows keeps Undo at the timing from befo
   expect(syncer.snapshot().saved).toEqual(hand(-1));
 });
 
+test("Undo after a corrected nearby timing goes back to before both", () => {
+  const syncer = new Syncer("film", 0, "en", false);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  syncer.dismiss();
+  syncer.heard(answer(5, "synced"), 100, 100);
+  syncer.undo();
+  expect(syncer.snapshot().saved).toBeNull();
+});
+
 test("Turning it on again keeps the old timing until an answer is sure", () => {
   saveHandShift("film", 0, "en", hand(0, { shift: 5, speed: 1 }));
   saveAutoSyncUndone("film", 0, "en", true);
@@ -204,4 +213,34 @@ test("A timing the viewer does not keep is counted once", () => {
   second.heard(answer(2), 100, 100);
   second.undo();
   expect(calls).toEqual(["shift", "undo"]);
+});
+
+test("A nearby timing is not remembered until a synced answer with the same shift", () => {
+  const syncer = new Syncer("filmN", 0, "en", false);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  expect(new Syncer("filmN", 0, "en", false).snapshot().saved).toBeNull();
+  syncer.heard(answer(2, "synced"), 100, 100);
+  const saved = new Syncer("filmN", 0, "en", false).snapshot().saved;
+  expect(saved).not.toBeNull();
+  expect(saved?.on.shift).toBe(2);
+});
+
+test("A hand shift over 0.2 s beats a nearby answer, and a synced answer replaces it", () => {
+  const syncer = new Syncer("filmH", 0, "en", false);
+  syncer.shiftBy(1, 100);
+  syncer.heard(answer(2, "nearby"), 100, 100);
+  expect(syncer.snapshot().saved).toEqual(hand(1));
+  expect(syncer.snapshot().synced).toBe(false);
+  syncer.heard(answer(2, "synced"), 100, 100);
+  expect(syncer.snapshot().synced).toBe(true);
+  expect(syncer.snapshot().saved?.on.shift).toBe(2);
+  expect(syncer.snapshot().saved?.shift).toBe(0);
+});
+
+test("A shift already over 0.2 s when it opens is not counted again by one more press", () => {
+  saveHandShift("filmO", 0, "en", { shift: 1, on: { shift: 2, speed: 1 } });
+  const calls: SubtitleSyncCorrection[] = [];
+  const syncer = new Syncer("filmO", 0, "en", false, (how) => calls.push(how));
+  syncer.shiftBy(0.1, 100);
+  expect(calls).toEqual([]);
 });

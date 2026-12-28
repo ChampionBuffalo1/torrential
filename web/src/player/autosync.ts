@@ -146,19 +146,33 @@ export class Syncer {
   heard = (answer: SubtitleSync, at: number, now: number): void => {
     if (!this.state.on) return;
     this.parts = answer.parts;
+    const wasSure = this.state.sure;
+    const before = this.state.saved;
+    const hand = Math.abs(this.state.saved?.shift ?? 0) > 0.2;
+    const holdByHand = !this.state.synced && answer.state === "nearby" && hand;
     if (this.state.synced) this.move(now, answer.state);
-    else if (answer.state === "synced" || answer.state === "nearby") this.move(at, answer.state);
+    else if (answer.state === "synced") this.move(at, answer.state);
+    else if (answer.state === "nearby" && !holdByHand) this.move(at, answer.state);
+    if (
+      !wasSure &&
+      answer.state === "synced" &&
+      this.state.saved === before &&
+      this.state.saved !== null &&
+      !isIncognito()
+    ) {
+      saveHandShift(this.id, this.file, this.key!, this.state.saved);
+    }
     if (answer.state !== "listening") this.jumping = false;
     this.set({
       state: answer.state,
-      synced: this.state.synced || answer.state === "synced" || answer.state === "nearby",
+      synced: this.state.synced || answer.state === "synced" || (answer.state === "nearby" && !holdByHand),
       sure: this.state.sure || answer.state === "synced",
     });
   };
 
   /** Follows the last answer as the viewer moves on. */
   passed = (at: number): void => {
-    if (this.state.on && this.state.synced) this.move(at, "synced");
+    if (this.state.on && this.state.synced) this.move(at, this.state.sure ? "synced" : "nearby");
   };
 
   jumped = (): void => {
@@ -178,8 +192,8 @@ export class Syncer {
       jumped: this.jumping,
       state,
     });
-    if (note !== null && this.state.note === null) this.before = saved;
-    if (!isIncognito()) saveHandShift(this.id, this.file, this.key!, next);
+    if (note !== null && this.state.note === null && !(this.state.synced && !this.state.sure)) this.before = saved;
+    if ((this.state.sure || state === "synced") && !isIncognito()) saveHandShift(this.id, this.file, this.key!, next);
     this.set({
       saved: next,
       byItself: true,
@@ -193,7 +207,7 @@ export class Syncer {
     const shift = tenths((saved?.shift ?? 0) + seconds);
     const on = saved?.on ?? OWN;
     const next = shift === 0 && sameTiming(on, OWN) ? null : { shift, on };
-    if (Math.abs(shift) > 0.2) this.count("shift");
+    if (Math.abs(saved?.shift ?? 0) <= 0.2 && Math.abs(shift) > 0.2) this.count("shift");
     saveHandShift(this.id, this.file, this.key, next);
     this.set({ saved: next, byItself: false });
     return tenths(shiftedAt(next, at));
