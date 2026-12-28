@@ -1,4 +1,4 @@
-import type { HandShift, Timing } from "../lib/storage";
+import { OWN, sameTiming, type HandShift, type Timing } from "../lib/storage";
 import type { SubtitlePart } from "../wire";
 import type { Downloaded } from "./downloaded";
 
@@ -63,8 +63,9 @@ export function follow(
 ): HandShift | null {
   const now = partAt(parts, at);
   if (now === null) return saved;
+  const asWritten = saved === null || (synced && sameTiming(saved.on, OWN));
+  if (keepWritten && asWritten && Math.abs(movedAt(now, at)) <= RIGHT + TOLERANCE) return saved;
   if (!synced || saved === null) {
-    if (saved === null && keepWritten && Math.abs(movedAt(now, at)) <= RIGHT + TOLERANCE) return saved;
     // A small shift by hand is taste, not a correction.
     const small = saved !== null && Math.abs(saved.shift) <= 0.2 + TOLERANCE ? saved.shift : 0;
     return { shift: small, on: now };

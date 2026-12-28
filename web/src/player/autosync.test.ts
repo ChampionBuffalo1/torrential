@@ -408,3 +408,17 @@ test("A sure timing that replaces a fix by hand after a jump says so, and Undo b
   syncer.undo();
   expect(syncer.snapshot().saved).toEqual(hand(1.5, { shift: 2, speed: 1 }));
 });
+
+test("A hand shift on a built-in subtitle that stays as written holds, until the speech is clearly elsewhere", () => {
+  const syncer = new Syncer("filmI", 0, "en", true);
+  syncer.heard(answer(0.4), 100, 100);
+  syncer.shiftBy(2, 100);
+  syncer.passed(101);
+  syncer.heard(answer(0.4), 101, 101);
+  expect(syncer.snapshot().saved).toEqual(hand(2));
+  expect(syncer.snapshot().note).toBeNull();
+  syncer.heard(answer(4), 102, 102);
+  expect(syncer.snapshot().saved).toEqual(hand(0, { shift: 4, speed: 1 }));
+  syncer.undo();
+  expect(syncer.snapshot().saved).toEqual(hand(2));
+});
