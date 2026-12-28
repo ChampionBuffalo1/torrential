@@ -385,9 +385,9 @@ impl Sound {
             return Vec::new();
         }
         let viewer = (at.max(0.0) / PIECE).floor() as u32;
-        let mut ahead: Vec<u32> = (first..after).filter(|&p| p >= viewer).collect();
-        ahead.extend((first..after).filter(|&p| p < viewer).rev());
-        ahead
+        let mut pieces: Vec<u32> = (first..after).filter(|&p| p >= viewer).collect();
+        pieces.extend((first..after).filter(|&p| p < viewer).rev());
+        pieces
     }
 }
 
