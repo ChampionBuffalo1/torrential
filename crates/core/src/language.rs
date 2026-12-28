@@ -344,14 +344,15 @@ fn subtitled(words: &[Word<'_>]) -> Vec<bool> {
 }
 
 /// Whether `pt` at `i` starts `PT-BR Dub`. Without `Dub` it may be what the subtitles are in, as in
-/// `[BD 1080p][PT-BR]` and `Legendado PT-BR`, and so it may when a bracket stands before `Dub`.
+/// `[BD 1080p][PT-BR]` and `Legendado PT-BR`, and so it may when a bracket or a bar
+/// stands before `Dub`.
 fn brazilian(words: &[Word<'_>], i: usize) -> bool {
     let at = |i: usize| words.get(i).map_or("", |word| word.text);
     let subtitles = |word: &str| is_subtitle(word) || word.starts_with("legenda");
     at(i) == "pt"
         && at(i + 1) == "br"
         && words.get(i + 2).is_some_and(|word| {
-            matches!(word.text, "dub" | "dubbed") && !word.before.contains(['(', ')', '[', ']', '{', '}'])
+            matches!(word.text, "dub" | "dubbed") && word.before.chars().all(|c| matches!(c, ' ' | '.' | '_' | '-'))
         })
         && !i.checked_sub(1).is_some_and(|before| subtitles(at(before)))
 }
@@ -441,6 +442,7 @@ mod tests {
             "Movie 2024 1080p Legendado PT-BR",
             "Movie 2024 1080p Subs PT-BR Audio 5.1",
             "Movie 2024 1080p [Subs: EN, PT-BR] [Dub: EN]",
+            "Movie 2024 1080p Subs EN PT-BR | Dub EN",
         ];
         for name in unsaid {
             assert_eq!(film(name), "", "{name}");
