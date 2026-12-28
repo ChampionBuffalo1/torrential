@@ -437,13 +437,12 @@ impl Wanted {
 
     /// The reading of `release` that is this title, or `None`. The name must be the same once
     /// normalized, where `It's` may also be written `It s`, or one of the title's other names, or
-    /// two of them side by side. Beside the title's year it may also be spaced in another way or
-    /// end in edition words, as in `Title Extended Cut 2004`. Without the year either may be
-    /// another title. A film's year may be 1 off the catalog's, since a release can
-    /// name the year after the premiere. A series' year must be the year it began. A country code
-    /// after the name must be one this title is from, or with no country known, no other title may share
-    /// the name. A release without a year fits unless another title of the name is listed first,
-    /// or for a series when it names this title's country. For an episode, the release holds the
+    /// two of them side by side. Beside the title's exact year it may also end in edition words, as
+    /// in `Title Extended Cut 2004`, since beside another year it may be another title. A film's
+    /// year may otherwise be 1 off the catalog's, since a release can name the year after the
+    /// premiere. A series' year must be the year it began. A country code after the name must be
+    /// one this title is from, or with no country known, no other title may share the name. A
+    /// release without a year fits unless another title of the name is listed first, or for a series when it names this title's country. For an episode, the release holds the
     /// episode itself or a pack that covers it, or counts episodes from the series' first on and
     /// reaches this one, as `[Group] One Piece - 1122` and a batch of `(01-28)` do. Such a release
     /// reads as the episode, or for a batch as its season, or as the whole series when the batch
@@ -463,21 +462,16 @@ impl Wanted {
             }
         };
         // A release may give two of the title's names, as `Mushishi | Mushi-Shi` does.
-        // A fansub's pack may end the name with `Batch`, and a dated release with the words of an
-        // edition. Both are tried without them only after the name as it stands, as Star Wars:
-        // The Bad Batch ends so itself.
+        // A fansub's pack may end the name with `Batch`, and a release of the title's year with
+        // the words of an edition. Both are tried without them only after the name as it stands,
+        // as Star Wars: The Bad Batch ends so itself.
         let same =
             |name: &str| names.iter().any(|a| a == name || names.iter().any(|b| a != b && format!("{a} {b}") == name));
-        let unspaced = |name: &str| name.replace(' ', "");
-        let respaced = |name: &str| names.iter().any(|a| unspaced(a) == unspaced(name));
-        let known = |name: &str, dated: bool| {
-            same(name)
-                || dated
-                    && std::iter::successors(Some(name), |name| without_edition(name))
-                        .any(|name| same(name) || respaced(name))
+        let known = |name: &str, exact: bool| {
+            same(name) || exact && std::iter::successors(Some(name), |name| without_edition(name)).any(same)
         };
-        let named = |name: &str, dated: bool| {
-            known(name, dated) || name.strip_suffix(" batch").is_some_and(|name| known(name, dated))
+        let named = |name: &str, exact: bool| {
+            known(name, exact) || name.strip_suffix(" batch").is_some_and(|name| known(name, exact))
         };
         self::named(release).into_iter().find_map(|reading| {
             let country = match reading.country {
@@ -492,8 +486,8 @@ impl Wanted {
                 (Some(_), None) => true,
                 (Some(named), Some(year)) => named.abs_diff(year) <= year_slack(self.episode.is_some()),
             };
-            let dated = reading.year.is_some() && self.year.is_some();
-            let span = span(&reading).filter(|_| country && year && named(&normalized(&reading.name), dated))?;
+            let exact = reading.year.is_some() && reading.year == self.year;
+            let span = span(&reading).filter(|_| country && year && named(&normalized(&reading.name), exact))?;
             Some(Named { span, ..reading })
         })
     }
@@ -1499,7 +1493,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_fits_however_it_is_spaced_and_with_the_edition_before_the_year() {
+    fn a_name_fits_without_its_apostrophe_and_with_an_edition_before_its_exact_year() {
         let film = film_named("Harbor's Edge", 2004, Namesakes::None);
         let same = [
             "Harbor s Edge (2004) 1080p BluRay",
@@ -1513,9 +1507,11 @@ mod tests {
             "Harbor s Edge Two Extended 2004 1080p",
             "Harbor 2004 1080p",
             "Harbor s Edge Cut 2004 1080p",
-            "Harbor s Edge Extended 2009 1080p",
+            "Harbor s Edge Extended 2005 1080p",
+            "Harbor s Edge Extended 1080p",
         ];
-        assert_eq!(fits(&film, &others), expect(&others, &[None; 5]));
+        assert_eq!(fits(&film, &others), expect(&others, &[None; 6]));
+        assert!(film.fit("Harbor s Edge 2005 1080p").is_some());
         let first = film_named("Harbor", 2004, Namesakes::None);
         assert_eq!(first.fit(same[0]), None);
 
@@ -1530,7 +1526,10 @@ mod tests {
 
         let light = episode_of("Harbor Light", 2015, Namesakes::None, 1, 1);
         let spaced = ["Harborlight.2015.S01E01.1080p", "Harborlight.S01E01.1080p", "Harborlight.2009.S01E01.1080p"];
-        assert_eq!(fits(&light, &spaced), expect(&spaced, &[Some("s1e1"), None, None]));
+        assert_eq!(fits(&light, &spaced), expect(&spaced, &[None; 3]));
+        let initials = film_named("O.A.R.", 2016, Namesakes::None);
+        let words = ["Oar.2016.1080p", "Oar.2017.1080p", "Oar.1080p", "O.A.R.2016.1080p"];
+        assert_eq!(fits(&initials, &words), expect(&words, &[None, None, None, Some("film")]));
 
         let uncut = film_named("Harbor Uncut", 2004, Namesakes::None);
         assert!(uncut.fit("Harbor Uncut 2004 1080p").is_some());
