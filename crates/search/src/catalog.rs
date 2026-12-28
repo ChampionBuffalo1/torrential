@@ -358,7 +358,8 @@ impl Catalog {
 
     /// The titles of `card`'s kind under its normalized name, `card` among them, in the order a
     /// search lists them, IMDb's first. Whoever plays `card` tells from this whether another title
-    /// shares its name and which one is listed first. Empty when turned off.
+    /// shares its name and which one is listed first. `card`'s own row has IMDb's year, or none when
+    /// IMDb does not list it. Empty when turned off.
     pub async fn namesakes(&self, card: &TitleCard) -> Result<Vec<TitleCard>, Error> {
         let started = Instant::now();
         if !self.online {
@@ -374,9 +375,14 @@ impl Catalog {
             return Err(failed("search IMDb or Cinemeta", e.clone()));
         }
         let name = normalized(&card.name);
-        let titles = self.remember(merged(suggested.unwrap_or_default(), listed.unwrap_or_default()));
-        let cards: Vec<TitleCard> =
+        let suggested = suggested.unwrap_or_default();
+        let on_imdb = suggested.iter().any(|listed| listed.card.id == card.id);
+        let titles = self.remember(merged(suggested, listed.unwrap_or_default()));
+        let mut cards: Vec<TitleCard> =
             titles.into_iter().filter(|other| other.kind == card.kind && normalized(&other.name) == name).collect();
+        if let Some(own) = cards.iter_mut().find(|other| other.id == card.id && !on_imdb) {
+            own.year = None;
+        }
         let outcome = if partial {
             TitleSearchOutcome::Partial
         } else if cards.is_empty() {

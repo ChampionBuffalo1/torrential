@@ -570,6 +570,8 @@ async fn a_title_searches_each_of_its_queries_and_reports_each_source_that_lists
     let wanted = Wanted {
         name: "Night of the Living Dead".into(),
         year: Some(1968),
+        second_year: None,
+        rival_years: Vec::new(),
         episode: None,
         namesakes: Namesakes::Leading,
         runtime: Some(Duration::from_secs(96 * 60)),

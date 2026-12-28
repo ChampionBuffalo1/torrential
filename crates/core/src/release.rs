@@ -468,6 +468,8 @@ mod tests {
         sources.query.wanted = Some(Wanted {
             name: "Night of the Living Dead".into(),
             year: Some(1968),
+            second_year: None,
+            rival_years: Vec::new(),
             episode: None,
             namesakes: crate::title::Namesakes::Leading,
             runtime: None,

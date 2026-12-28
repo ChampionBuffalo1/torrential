@@ -1142,6 +1142,8 @@ fn night(namesakes: Namesakes, year: u16) -> Wanted {
     Wanted {
         name: "Night of the Living Dead".into(),
         year: Some(year),
+        second_year: None,
+        rival_years: Vec::new(),
         episode: None,
         namesakes,
         runtime: Some(std::time::Duration::from_secs(96 * 60)),
@@ -1390,6 +1392,8 @@ fn friday() -> Wanted {
     Wanted {
         name: "His Girl Friday".into(),
         year: Some(1940),
+        second_year: None,
+        rival_years: Vec::new(),
         episode: None,
         namesakes: Namesakes::None,
         runtime: Some(std::time::Duration::from_secs(92 * 60)),
@@ -1452,6 +1456,8 @@ fn sintel() -> Wanted {
     Wanted {
         name: "Sintel".into(),
         year: Some(2010),
+        second_year: None,
+        rival_years: Vec::new(),
         episode: None,
         namesakes: Namesakes::None,
         runtime: Some(std::time::Duration::from_secs(15 * 60)),
@@ -1497,6 +1503,8 @@ fn a_trailer_is_not_the_film() {
     let boys = Wanted {
         name: "Trailer Park Boys".into(),
         year: Some(2001),
+        second_year: None,
+        rival_years: Vec::new(),
         episode: Some(torrential_core::catalog::Episode { season: 1, episode: 1 }),
         namesakes: Namesakes::None,
         runtime: Some(std::time::Duration::from_secs(25 * 60)),
@@ -1589,6 +1597,8 @@ fn an_episode_ranks_before_its_season_pack() {
     let wanted = Wanted {
         name: "Breaking Bad".into(),
         year: Some(2008),
+        second_year: None,
+        rival_years: Vec::new(),
         episode: Some(torrential_core::catalog::Episode { season: 3, episode: 5 }),
         namesakes: Namesakes::None,
         runtime: Some(std::time::Duration::from_secs(47 * 60)),
@@ -1851,6 +1861,8 @@ fn endgame() -> Wanted {
     Wanted {
         name: "Avengers: Endgame".into(),
         year: Some(2019),
+        second_year: None,
+        rival_years: Vec::new(),
         episode: None,
         namesakes: Namesakes::None,
         runtime: Some(std::time::Duration::from_secs(181 * 60)),

@@ -55,6 +55,10 @@ expression: value
         "wanted": {
           "name": "Night of the Living Dead",
           "year": 1968,
+          "second_year": 1968,
+          "rival_years": [
+            1990
+          ],
           "episode": null,
           "namesakes": "leading",
           "runtime_s": 5760,

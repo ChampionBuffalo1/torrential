@@ -247,7 +247,10 @@ impl Spoken {
                 continue;
             }
             // Without the title's words, any word before the year may be one of them.
-            let marked = (i > titled || !query_words.is_empty()).then(|| marked(word.text, i > titled)).flatten();
+            let marked = match i > titled && brazilian(&words, i) {
+                true => Language::from_locale("pt"),
+                false => (i > titled || !query_words.is_empty()).then(|| marked(word.text, i > titled)).flatten(),
+            };
             if let Some(language) = marked.filter(|language| !spoken.languages.contains(language)) {
                 spoken.languages.push(language);
             }
@@ -340,6 +343,20 @@ fn subtitled(words: &[Word<'_>]) -> Vec<bool> {
     subtitled
 }
 
+/// Whether `pt` at `i` starts `PT-BR Dub`. Without `Dub` it may be what the subtitles are in, as in
+/// `[BD 1080p][PT-BR]` and `Legendado PT-BR`, and so it may when a bracket or a bar
+/// stands before `Dub`.
+fn brazilian(words: &[Word<'_>], i: usize) -> bool {
+    let at = |i: usize| words.get(i).map_or("", |word| word.text);
+    let subtitles = |word: &str| is_subtitle(word) || word.starts_with("legenda");
+    at(i) == "pt"
+        && at(i + 1) == "br"
+        && words.get(i + 2).is_some_and(|word| {
+            matches!(word.text, "dub" | "dubbed") && word.before.chars().all(|c| matches!(c, ' ' | '.' | '_' | '-'))
+        })
+        && !i.checked_sub(1).is_some_and(|before| subtitles(at(before)))
+}
+
 /// Whether the word at `i` says the audio is in several languages: `MULTi`, `Dual Audio`, `Tri
 /// Audio` or `Multi Auds`, but not `Multi Subs`.
 fn several(words: &[Word<'_>], i: usize) -> bool {
@@ -410,6 +427,26 @@ mod tests {
         assert_eq!(film("[K] Movie [BD 1080p x264 AAC Sub(Chi,Jap,Eng,Fre,Ger,Kor)].mkv"), "");
         assert_eq!(film("Movie 2024 1080p Tamil ESub"), "ta");
         assert_eq!(film("Movie 2024 Hindi 1080p English Subs"), "hi");
+    }
+
+    #[test]
+    fn pt_br_is_portuguese_only_when_it_names_a_dub() {
+        let film = |name| says(name).0;
+        for name in ["Movie 2024 1080p [PT-BR Dub]", "Movie 2024 1080p PT-BR Dub", "Movie.S01.720p.pt.br.dubbed"] {
+            assert_eq!(film(name), "pt", "{name}");
+        }
+        let unsaid = [
+            "Movie 2024 1080p PT Dub",
+            "Movie PT-BR Dub 2024 1080p",
+            "Movie S01 [BD 1080p][PT-BR]",
+            "Movie 2024 1080p Legendado PT-BR",
+            "Movie 2024 1080p Subs PT-BR Audio 5.1",
+            "Movie 2024 1080p [Subs: EN, PT-BR] [Dub: EN]",
+            "Movie 2024 1080p Subs EN PT-BR | Dub EN",
+        ];
+        for name in unsaid {
+            assert_eq!(film(name), "", "{name}");
+        }
     }
 
     #[test]

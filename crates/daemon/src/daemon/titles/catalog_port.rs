@@ -483,6 +483,16 @@ mod tests {
         assert_eq!(read(&night, &both[..1], None), Ok((Some(1968), Namesakes::None, minutes(96), None)));
         assert_eq!(read(&night, &[], None), Ok((Some(1968), Namesakes::None, minutes(96), None)));
         assert_eq!(read(&remake, &both[1..], None), Ok((Some(1990), Namesakes::None, minutes(88), None)));
+        let years = |namesakes: &[TitleCard]| {
+            let wanted = Wanted::of(&night, namesakes, None).unwrap();
+            (wanted.year, wanted.second_year, wanted.rival_years)
+        };
+        let listed = TitleCard { year: Some(1966), ..night.card.clone() };
+        assert_eq!(years(&[remake.card.clone(), listed]), (Some(1968), Some(1966), vec![1990]));
+        let undated = TitleCard { year: None, ..night.card.clone() };
+        for rows in [vec![remake.card.clone()], vec![undated, remake.card.clone()]] {
+            assert_eq!(years(&rows), (Some(1968), None, vec![]), "without its second year a rival tells nothing");
+        }
         let episode = |season, episode| Some(Episode { season, episode });
         assert_eq!(read(&series, &[], episode(1, 2)), Ok((Some(2019), Namesakes::None, minutes(44), Some(3))));
         assert_eq!(read(&series, &[], episode(0, 1)), Ok((Some(2019), Namesakes::None, minutes(44), Some(1))));

@@ -780,7 +780,7 @@ fn archived(name: &str, item: &Item, videos: &[VideoFile], year: Option<u16>, wa
         return Some(format!("{} min, expected {}", minutes(length), minutes(runtime)));
     }
     match (year.or(item.year), wanted.year) {
-        (Some(year), Some(expected)) if year.abs_diff(expected) > 1 => {
+        (Some(year), Some(expected)) if year.abs_diff(expected) > 1 && !wanted.known_year(year) => {
             Some(format!("from {year}, expected {expected}"))
         }
         _ => None,
