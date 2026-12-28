@@ -25,9 +25,10 @@ const NO_MATCH_AFTER: usize = 20;
 /// How far from the viewer a sure timing may be and still be used there, in seconds. Looked for once this much was
 /// heard.
 const CLOSE: f64 = 600.0;
-/// The widest step: seconds before and after the viewer a first look hears.
+/// The widest step: seconds after the viewer a first look hears. Behind, it never goes further than CLOSE.
 const WIDEST: f64 = 1200.0;
-/// Seconds on each side of the viewer a first look hears, less before more.
+/// Seconds after the viewer a first look hears at each step, less before more. Behind, it never goes further than
+/// CLOSE.
 const STEPS: [(f64, SubtitleSyncReach); 4] = [
     (120.0, SubtitleSyncReach::Near),
     (300.0, SubtitleSyncReach::Middle),
@@ -102,17 +103,19 @@ pub async fn look(
     let Some(lines) = lines(ctx, &track, id, index, &subtitle).await? else {
         return Ok(answer(SubtitleSyncState::Waiting, Vec::new(), at, at, false));
     };
-    let (behind, ahead) = if synced { FOLLOW } else { (WIDEST, WIDEST) };
+    let (behind, ahead) = if synced { FOLLOW } else { (CLOSE, WIDEST) };
     let pieces = sound.pieces_around(at, behind, ahead);
     let arrived = speech::arrived(ctx, id, index, &file, sound.start, sound.duration, &pieces).await;
     let speech = &track.speech;
     let listening = Listening { ctx, speech, program: &program, sound: sound.clone(), deadline };
     let (found, nearby, behind, ahead) = if synced {
         listening.hear(&arrived).await;
-        (time(speech, &lines, at, (behind, ahead), true).await, false, behind, ahead)
+        let mut found = time(speech, &lines, at, (behind, ahead), true).await;
+        let nearby = !found.sure_at(at) && close_by(&mut found, at, speech, &arrived);
+        (found, nearby, behind, ahead)
     } else {
-        let Steps { found, nearby, reach } = listening.steps(&lines, at, &arrived).await;
-        (found, nearby, reach, reach)
+        let Steps { found, nearby, behind, ahead } = listening.steps(&lines, at, &arrived).await;
+        (found, nearby, behind, ahead)
     };
     let arrived = if synced { arrived } else { arrived.only(&sound.pieces_around(at, behind, ahead)) };
     let sure = !nearby && found.sure_at(at);
@@ -143,7 +146,8 @@ pub async fn look(
 struct Steps {
     found: Found,
     nearby: bool,
-    reach: f64,
+    behind: f64,
+    ahead: f64,
 }
 
 /// What one request listens with.
@@ -194,35 +198,52 @@ impl Listening<'_> {
     async fn steps(&self, lines: &Arc<Vec<Line>>, at: f64, arrived: &Arrived) -> Steps {
         let mut found = Found::default();
         let mut nearby = false;
-        let mut stopped = WIDEST;
+        let mut stopped = (CLOSE, WIDEST);
         let mut heard = 0;
         for (reach, step) in STEPS {
-            let near = arrived.only(&self.sound.pieces_around(at, reach, reach));
+            let sides = (reach.min(CLOSE), reach);
+            let near = arrived.only(&self.sound.pieces_around(at, sides.0, sides.1));
             self.hear(&near).await;
             let count = self.speech.heard(&near);
             // A step with no more sound than the one before would say the same.
             if count == heard {
-                continue;
-            }
-            heard = count;
-            found = time(self.speech, lines, at, (reach, reach), false).await;
-            if found.sure_at(at) {
-                metrics::subtitle_sync_found(step);
-                stopped = reach;
-                break;
+                // At CLOSE, look for a timing close by once, unless nothing was heard.
+                if reach < CLOSE || reach >= WIDEST || heard == 0 {
+                    continue;
+                }
+            } else {
+                heard = count;
+                found = time(self.speech, lines, at, sides, false).await;
+                if found.sure_at(at) {
+                    metrics::subtitle_sync_found(step);
+                    stopped = sides;
+                    break;
+                }
             }
             if reach >= CLOSE && found.matches {
-                let timed = time(self.speech, lines, at, (reach, reach), true).await;
-                if let Some(part) = timed.closest(at, CLOSE) {
-                    found.parts = vec![part];
+                let mut timed = time(self.speech, lines, at, sides, true).await;
+                if close_by(&mut timed, at, self.speech, &near) {
+                    found.parts = timed.parts;
                     nearby = true;
-                    stopped = reach;
+                    stopped = sides;
                     break;
                 }
             }
         }
-        Steps { found, nearby, reach: stopped }
+        Steps { found, nearby, behind: stopped.0, ahead: stopped.1 }
     }
+}
+
+/// Uses the closest timing to `at` when nothing in `near` is still unheard or being heard.
+fn close_by(found: &mut Found, at: f64, speech: &Speech, near: &Arrived) -> bool {
+    if speech.next(near).is_some() || speech.busy(near) {
+        return false;
+    }
+    let Some(part) = found.closest(at, CLOSE) else {
+        return false;
+    };
+    found.parts = vec![part];
+    true
 }
 
 async fn sound(

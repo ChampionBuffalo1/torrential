@@ -1847,11 +1847,11 @@ esac"#;
 }
 
 #[cfg(unix)]
-async fn film_with_lines(seed: u8, spoken: impl Fn(f64) -> Option<f64>) -> (Harness, String, StandIns) {
+async fn film_with_lines(seed: u8, length: f64, spoken: impl Fn(f64) -> Option<f64>) -> (Harness, String, StandIns) {
     let h = Harness::new();
     let film = torrent(seed, "film", &[("Film (2024).mkv", 4 * super::MIB), ("Film.srt", 20_000)]);
     h.swarm.publish(film.clone());
-    let tools = StandIns::install(&h, &FILM.replace("5400.0", "1800.0"), "exit 1");
+    let tools = StandIns::install(&h, &FILM.replace("5400.0", &format!("{length:.1}")), "exit 1");
     let id = film.info_hash.id().to_hex();
     h.swarm.set_rate(100 * GIB);
     post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
@@ -1865,9 +1865,9 @@ async fn film_with_lines(seed: u8, spoken: impl Fn(f64) -> Option<f64>) -> (Harn
     };
     let mut lines = Vec::new();
     let mut t = 2.0;
-    while lines.len() < 300 && t < 1800.0 {
+    while lines.len() < 300 && t < length {
         let len = 1.0 + rand() * 3.0;
-        if t + len > 1800.0 {
+        if t + len > length {
             break;
         }
         lines.push((t, t + len));
@@ -1885,7 +1885,7 @@ async fn film_with_lines(seed: u8, spoken: impl Fn(f64) -> Option<f64>) -> (Harn
     std::fs::write(h.play_folder(&film).join("film/Film.srt"), srt).unwrap();
 
     let spoken: Vec<(f64, f64)> = lines.iter().filter_map(|&(a, b)| spoken(a).map(|by| (a + by, b + by))).collect();
-    for piece in 0..60 {
+    for piece in 0..(length / 30.0).ceil() as u32 {
         let start = f64::from(piece) * 30.0;
         let mut scores = vec![Some(10u8); 1875];
         for &(a, b) in &spoken {
@@ -1907,7 +1907,7 @@ async fn film_with_lines(seed: u8, spoken: impl Fn(f64) -> Option<f64>) -> (Harn
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn each_place_in_a_video_gets_its_own_timing() {
-    let (h, id, tools) = film_with_lines(84, |a| Some(if a < 900.0 { 2.0 } else { 5.0 })).await;
+    let (h, id, tools) = film_with_lines(84, 1800.0, |a| Some(if a < 900.0 { 2.0 } else { 5.0 })).await;
 
     let path = |at: &str, synced: bool| {
         format!("/api/subtitles/sync?id={id}&file=0&at={at}&track=1{}", if synced { "&synced=1" } else { "" })
@@ -1951,7 +1951,7 @@ async fn each_place_in_a_video_gets_its_own_timing() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_timing_from_close_by_is_used_until_the_place_itself_is_sure() {
-    let (h, id, _tools) = film_with_lines(85, |a| (a >= 300.0).then_some(2.0)).await;
+    let (h, id, _tools) = film_with_lines(85, 1800.0, |a| (a >= 300.0).then_some(2.0)).await;
 
     let (status, answer) = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=0&track=1")).await;
     assert_eq!(status, 200, "{answer}");
@@ -1962,9 +1962,47 @@ async fn a_timing_from_close_by_is_used_until_the_place_itself_is_sure() {
     assert!(parts[0]["from"].as_f64().unwrap() <= 0.0, "{answer}");
     assert!((parts[0]["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{answer}");
 
+    let (status, answer) = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=0&track=1&synced=1")).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["state"], "nearby", "{answer}");
+    let parts = answer["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1, "{answer}");
+    assert!(parts[0]["from"].as_f64().unwrap() <= 0.0, "{answer}");
+    assert!((parts[0]["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{answer}");
+
     let (status, answer) = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=400&track=1")).await;
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["state"], "synced", "{answer}");
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_short_video_uses_a_timing_from_close_by_too() {
+    let (h, id, _tools) = film_with_lines(86, 540.0, |a| (a >= 300.0).then_some(2.0)).await;
+
+    let (status, answer) = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=0&track=1")).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["state"], "nearby", "{answer}");
+    let parts = answer["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1, "{answer}");
+    assert!(parts[0]["from"].as_f64().unwrap() <= 0.0, "{answer}");
+    assert!((parts[0]["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{answer}");
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subtitle_of_another_video_gets_no_timing_from_close_by() {
+    let (h, id, _tools) = film_with_lines(87, 1800.0, |a| Some(2.0 + ((a * 7.31) % 5.35))).await;
+
+    for at in [0, 300, 600, 900, 1200] {
+        let (status, answer) = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at={at}&track=1")).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_ne!(answer["state"], "nearby", "{answer}");
+        assert_ne!(answer["state"], "synced", "{answer}");
+        assert_eq!(answer["parts"].as_array().unwrap().len(), 0, "{answer}");
+    }
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
