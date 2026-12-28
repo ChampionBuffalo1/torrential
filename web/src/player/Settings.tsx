@@ -5,7 +5,8 @@ import { clock } from "../lib/format";
 import { languageCode, languageName, preferredLanguages } from "../lib/language";
 import { preferences, type SkipMode, type SubtitleBacking, type SubtitleStyle } from "../lib/storage";
 import { SPEEDS } from "./actions";
-import { tenths, type AutoSync } from "./autosync";
+import type { AutoSync } from "./autosync";
+import { offsetText, tenths } from "./syncing";
 import { Menu, MenuButton, MenuChoice, MenuLink, MenuNote, MenuRow, MenuSection, MenuToggle } from "./Menu";
 import type { SubtitleOption, Subtitles } from "./tracks";
 
@@ -40,51 +41,35 @@ function audioDetail(track: AudioTrack): string {
   return [title, track.codec.toUpperCase(), layout].filter(Boolean).join(" · ");
 }
 
-/** `0.3 s later`, `2.5 s earlier`, or `Original timing`. Rounded to one decimal first. */
-export function offsetText(seconds: number): string {
-  const rounded = tenths(seconds);
-  if (rounded === 0) return "Original timing";
-  return `${Math.abs(rounded).toFixed(1)} s ${rounded > 0 ? "later" : "earlier"}`;
-}
-
-/** `+0.3 s`, `−2.2 s`, or `0.0 s`. Rounded to one decimal. */
-export function signed(seconds: number): string {
-  const rounded = tenths(seconds);
-  const sign = rounded > 0 ? "+" : rounded < 0 ? "\u2212" : "";
-  return `${sign}${Math.abs(rounded).toFixed(1)} s`;
-}
-
-/** How the subtitles' timing differs from the file's, for the timing row. */
-export function timingText(sync: AutoSync): string {
-  const moved = tenths(sync.moved);
-  const hand = tenths(sync.hand);
-  if (moved === 0 && hand === 0) return "Original timing";
-  if (moved === 0 && !sync.on) return offsetText(sync.hand);
-  const parts: string[] = [];
-  if (moved !== 0) parts.push(`Auto sync ${signed(sync.moved)}`);
-  if (hand !== 0) parts.push(`By hand ${signed(sync.hand)}`);
-  return parts.join(" · ");
-}
-
 /** What Auto sync is doing, for the switch's detail. */
 function autoSyncText(sync: AutoSync): string {
-  let detail: string;
-  if (sync.builtIn) detail = "Not for subtitles inside the video file";
-  else if (sync.undone) detail = "Turned off for this subtitle";
-  else if (!sync.on) detail = "Moves the lines to match the speech";
-  else if (sync.casting) detail = "Casting uses the subtitle's own timing";
-  else if (sync.state === "synced") detail = "In sync";
-  else if (sync.state === null) detail = "Listening";
-  else if (sync.state === "listening") detail = sync.known ? "Checking this part" : "Listening";
-  else if (sync.state === "waiting") detail = sync.known ? "Checking this part" : "Waiting for more of the video";
-  else if (sync.state === "unsure") detail = sync.known ? "Checking this part" : "Waiting for more speech";
-  else if (sync.state === "nomatch") detail = "This subtitle may not match. Try another";
-  else detail = "Can't listen to this video";
-  if (sync.on && !sync.casting && sync.changedAt !== null) {
-    detail += ` · last moved at ${clock(sync.changedAt)}`;
-  }
-  return detail;
+  if (sync.builtIn) return "Not for subtitles inside the video file";
+  if (!sync.on) return "Moves the lines to match the speech";
+  if (sync.casting) return "Casting uses the subtitle's own timing";
+  if (sync.state === "unreadable") return "Can't listen to this video";
+  if (sync.synced && sync.complete) return "In sync. Keeps following as you watch";
+  if (sync.synced) return "First fix made. Still checking, it may improve";
+  if (sync.state === "nomatch") return "This subtitle may not match. Try another";
+  if (sync.state === "waiting") return `Heard ${clock(sync.heard)} so far. Usually needs 4 to 10 min`;
+  if (sync.state === "unsure") return "Not sure yet. Keeps checking as you watch";
+  return "Listening around here";
 }
+
+const ResetIcon = () => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={1.5}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className="size-4"
+  >
+    <path d="M2.75 8A5.25 5.25 0 1 0 4.3 4.27L2.75 5.75" />
+    <path d="M2.75 2.75v3h3" />
+  </svg>
+);
 
 const Online = ({ exact }: { exact: boolean }) => (
   <span
@@ -213,20 +198,22 @@ export function Settings(props: Props) {
                   detail={autoSyncText(sync)}
                   onToggle={() => sync.setOn(!sync.on)}
                 />
-                <MenuRow label={timingText(sync)}>
+                <MenuRow label={offsetText(sync.shifted)}>
                   <MenuButton label="Show subtitles 0.1 s earlier (G)" onPress={() => sync.shiftBy(-0.1)}>
                     <MinusIcon className="size-4 fill-ink" />
+                  </MenuButton>
+                  <MenuButton
+                    label="Reset to the original timing"
+                    dimmed={tenths(sync.shifted) === 0}
+                    onPress={sync.reset}
+                  >
+                    <ResetIcon />
                   </MenuButton>
                   <MenuButton label="Show subtitles 0.1 s later (H)" onPress={() => sync.shiftBy(0.1)}>
                     <PlusIcon className="size-4 fill-ink" />
                   </MenuButton>
-                  {sync.hand !== 0 && (
-                    <MenuButton label="Remove the shift made by hand" onPress={sync.resetHand}>
-                      Reset
-                    </MenuButton>
-                  )}
                 </MenuRow>
-                {sync.on && sync.state === "nomatch" && !sync.known && versions.length > 1 && (
+                {sync.on && !sync.synced && sync.state === "nomatch" && versions.length > 1 && (
                   <MenuLink label="Try another subtitle" onOpen={() => onOpen("versions")} />
                 )}
               </>

@@ -63,10 +63,11 @@ import { FeedbackStore } from "./feedback";
 import { FilesPanel } from "./FilesPanel";
 import { type Command, command } from "./keys";
 import type { SearchState } from "../search/useSearch";
-import { useAutoSync } from "./autosync";
+import { Listening, syncSource, useAutoSync } from "./autosync";
 import { plan, startingAudio } from "./plan";
 import { SeekBar } from "./SeekBar";
-import { audioLabel, offsetText, Settings, type SettingsPage, signed } from "./Settings";
+import { audioLabel, Settings, type SettingsPage } from "./Settings";
+import { offsetText } from "./syncing";
 import { Shortcuts } from "./Shortcuts";
 import { fitting, type Part, useSegments, useSkipping } from "./skip";
 import { SourcesPanel } from "./SourcesPanel";
@@ -467,12 +468,9 @@ function Stage({
   const [track, setTrack] = useState<CueTrack | null>(null);
   const chosenKey = chosen?.key ?? null;
   const chosenSource = chosen?.source ?? null;
-  const {
-    sync: autoSync,
-    note: syncedNote,
-    dismiss: dismissSynced,
-  } = useAutoSync(element, id, file.index, chosen, heard);
-  synced.current = autoSync.on && autoSync.known ? chosenKey : null;
+  const listenTo = syncSource(chosenSource);
+  const { sync: autoSync, syncer, note: syncedNote } = useAutoSync(element, id, file.index, chosen);
+  synced.current = autoSync.on && autoSync.synced ? chosenKey : null;
   useEffect(() => {
     if (!chosenSource) return setTrack(null);
     const made = new CueTrack(element, id, file.index, chosenSource);
@@ -488,8 +486,7 @@ function Stage({
         return 0;
       }
       const next = autoSync.shiftBy(seconds);
-      const byHand = next === 0 ? "Subtitles: original timing" : `Subtitles ${offsetText(next)}`;
-      feedback.note(autoSync.on ? `By hand ${signed(next)}` : byHand);
+      feedback.note(next === 0 ? "Subtitles: original timing" : `Subtitles ${offsetText(next)}`);
       return next;
     },
     [chosenKey, feedback, autoSync],
@@ -497,9 +494,8 @@ function Stage({
   const settingsSync = useMemo(() => ({ ...autoSync, shiftBy: shiftSubtitles }), [autoSync, shiftSubtitles]);
   const undoSync = useCallback(() => {
     autoSync.undo();
-    dismissSynced();
     feedback.note("Auto sync is off for this subtitle");
-  }, [autoSync, dismissSynced, feedback]);
+  }, [autoSync, feedback]);
   const [style, setStyle] = useState<SubtitleStyle>(() => preferences().subtitleStyle);
   const restyle = useCallback((change: Partial<SubtitleStyle>) => {
     setStyle((before) => {
@@ -530,7 +526,7 @@ function Stage({
     if (!hint) return;
     const timer = setTimeout(() => setHint(null), HINT_MS);
     return () => clearTimeout(timer);
-  }, [hint, autoSync.hand]);
+  }, [hint, autoSync.shifted]);
 
   const [skipMode, setSkipMode] = useState<SkipMode>(() => preferences().skip);
   const segments = useSegments(shown.kind === "torrent" ? null : shown.video, started);
@@ -805,10 +801,14 @@ function Stage({
           track={track}
           timing={autoSync.timing}
           hand={autoSync.hand}
+          byItself={autoSync.byItself}
           style={style}
           lifted={showControls}
           sample={menu.at(-1) === "style"}
         />
+        {autoSync.on && !autoSync.casting && listenTo && (
+          <Listening syncer={syncer} play={play} source={listenTo} audio={heard} duration={duration || 0} />
+        )}
         {starting && <IndexContext value={index}>{shown.cover}</IndexContext>}
         {!stuck && <Buffering play={play} quiet={shown.replacing} />}
         {!stuck && switchingAudio && switchingTo && <SwitchingAudio label={audioLabel(switchingTo)} />}
@@ -921,7 +921,7 @@ function Stage({
           >
             <div className="flex flex-col">
               <p className="font-medium tabular-nums">
-                {autoSync.hand === 0 ? "Out of sync?" : `Subtitles ${offsetText(autoSync.hand)}`}
+                {autoSync.shifted === 0 ? "Out of sync?" : `Subtitles ${offsetText(autoSync.shifted)}`}
               </p>
               <p className="text-xs text-ink/65">Shift them with G and H, or here.</p>
             </div>
@@ -1049,7 +1049,7 @@ function Stage({
             lifted={showControls}
             inert={overlaid}
             onUndo={undoSync}
-            onDone={dismissSynced}
+            onDone={syncer.dismiss}
           />
         )}
         {skipShown &&

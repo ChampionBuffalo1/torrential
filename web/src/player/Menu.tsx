@@ -205,11 +205,14 @@ export function MenuButton({
   onPress,
   children,
   pressed,
+  dimmed,
 }: {
   label: string;
   onPress: () => void;
   children: ReactNode;
   pressed?: boolean;
+  /** Looks and acts disabled but keeps the focus, for keyboards and remotes. */
+  dimmed?: boolean;
 }) {
   return (
     <button
@@ -218,8 +221,9 @@ export function MenuButton({
       aria-label={label}
       title={label}
       aria-pressed={pressed}
-      onClick={onPress}
-      className="flex h-7 min-w-7 items-center justify-center rounded-md px-2 text-sm font-medium text-ink inset-ring inset-ring-white/10 hover:bg-white/10 focus-visible:bg-white/15 focus-visible:outline-none aria-pressed:bg-white/15 aria-pressed:inset-ring-white/25 pointer-coarse:h-11 pointer-coarse:min-w-11 tv:focus:bg-white/30"
+      aria-disabled={dimmed || undefined}
+      onClick={dimmed ? undefined : onPress}
+      className="flex h-7 min-w-7 items-center justify-center rounded-md px-2 text-sm font-medium text-ink inset-ring inset-ring-white/10 hover:bg-white/10 focus-visible:bg-white/15 focus-visible:outline-none aria-pressed:bg-white/15 aria-pressed:inset-ring-white/25 aria-disabled:opacity-50 aria-disabled:hover:bg-transparent pointer-coarse:h-11 pointer-coarse:min-w-11 tv:focus:bg-white/30"
     >
       {children}
     </button>
