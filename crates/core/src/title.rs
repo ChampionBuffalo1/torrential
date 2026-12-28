@@ -383,7 +383,8 @@ pub struct Wanted {
     /// lookup of its namesakes did not list the title with a year.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_year: Option<u16>,
-    /// The years of the other titles of its name, as far as the lookup lists them.
+    /// The years of the other titles of its name, as far as the lookup lists them. Empty without a
+    /// `second_year`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rival_years: Vec<u16>,
     /// `None` for a film.
@@ -422,10 +423,10 @@ impl Wanted {
         let card = &details.card;
         let season_episodes = season_episodes(details, episode)?;
         let shared = namesakes.iter().any(|other| other.id != card.id);
-        let own = namesakes.iter().find(|other| other.id == card.id);
-        // Without the title's own row its releases may carry a year not known here, so a rival's
-        // year tells nothing.
-        let mut rival_years: Vec<u16> = match own {
+        let second_year = namesakes.iter().find(|other| other.id == card.id).and_then(|own| own.year);
+        // Without IMDb's year its releases may carry a year not known here, which a rival may
+        // share, so the rivals tell nothing.
+        let mut rival_years: Vec<u16> = match second_year {
             Some(_) => namesakes.iter().filter(|other| other.id != card.id).filter_map(|other| other.year).collect(),
             None => Vec::new(),
         };
@@ -439,7 +440,7 @@ impl Wanted {
         Ok(Wanted {
             name: card.name.clone(),
             year: card.year,
-            second_year: own.and_then(|own| own.year),
+            second_year,
             rival_years,
             episode,
             namesakes,
@@ -460,7 +461,7 @@ impl Wanted {
 
     /// Whether a release that names `year` may be this title: a year a catalog has for it, or for
     /// a film 1 off, since a release can name the year after the premiere, unless another title of
-    /// the name has that year. With no year known, any but another title's.
+    /// the name has that year. With no year known, any.
     fn year_fits(&self, year: u16) -> bool {
         let near = match self.year.or(self.second_year) {
             Some(own) => own.abs_diff(year) <= year_slack(self.episode.is_some()),
@@ -1552,8 +1553,8 @@ mod tests {
         assert_eq!(years(&film), [2014, 2016, 2017]);
         assert_eq!(years(&Wanted { rival_years: Vec::new(), ..film.clone() }), [2014, 2015, 2016, 2017]);
         assert_eq!(years(&Wanted { year: None, ..film.clone() }), [2013, 2014]);
-        let unknown = Wanted { year: None, second_year: None, ..film.clone() };
-        assert_eq!(years(&unknown), [2012, 2013, 2014, 2016, 2017, 2018, 2019, 2021]);
+        let unknown = Wanted { year: None, second_year: None, rival_years: Vec::new(), ..film.clone() };
+        assert_eq!(years(&unknown).len(), 10);
 
         let cuts = ["Harbor Light Extended 2014 1080p", "Harbor Light Extended 2017 1080p"];
         assert_eq!(fits(&film, &cuts), expect(&cuts, &[Some("film"), None]));

@@ -312,6 +312,14 @@ async fn with_imdb_down_a_search_answers_in_cinemetas_order() {
     let found = server.catalog(true, None).search("night of the living dead").await.unwrap();
     assert_eq!(listed(&found[..11]), CINEMETAS_NIGHTS);
     assert_eq!(found.len(), 20);
+
+    let own_year = async |server: &Server| {
+        let film = found.iter().find(|card| card.id == id("tt0063350")).unwrap();
+        let namesakes = server.catalog(true, None).namesakes(film).await.unwrap();
+        namesakes.into_iter().find(|card| card.id == film.id).unwrap().year
+    };
+    assert_eq!(own_year(&Server::recorded().await).await, Some(1968));
+    assert_eq!(own_year(&server).await, None, "Cinemeta's year is not IMDb's");
 }
 
 #[tokio::test]
