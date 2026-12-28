@@ -124,7 +124,7 @@ pub async fn look(
     }
     let track = track_for(ctx, id, index, sound.stream);
     let source = match subtitle {
-        Subtitle::Embedded(stream) => Source::Written { written: written_for(&track, stream), stream },
+        Subtitle::Embedded(stream) => Source::Written(written_for(&track, stream)),
         _ => match lines(ctx, &track, id, index, &subtitle).await? {
             Some(lines) => Source::Whole(lines),
             None => return Ok(answer(SubtitleSyncState::Waiting, Vec::new(), at, at, false)),
@@ -135,19 +135,19 @@ pub async fn look(
     let arrived = speech::arrived(ctx, id, index, &file, sound.start, sound.duration, &pieces).await;
     let speech = &track.speech;
     let listening = Listening { ctx, speech, program: &program, sound: sound.clone(), deadline };
-    let (found, nearby, behind, ahead) = if synced {
+    let Steps { found, nearby, unread, behind, ahead } = if synced {
         listening.hear(&arrived).await;
-        let lines = source.for_step(&listening, speech, &arrived).await;
-        let mut found = time(speech, &lines, at, (behind, ahead), true).await;
-        let nearby = !found.sure_at(at) && close_by(&mut found, at, speech, &arrived);
-        (found, nearby, behind, ahead)
+        let lines = source.near(&listening, &arrived).await;
+        let unread = lines.is_none();
+        let mut found = time(speech, &lines.unwrap_or_default(), at, (behind, ahead), true).await;
+        let nearby = !unread && !found.sure_at(at) && all_heard(speech, &arrived) && close_by(&mut found, at);
+        Steps { found, nearby, unread, behind, ahead }
     } else {
-        let Steps { found, nearby, behind, ahead } = listening.steps(&source, at, &arrived).await;
-        (found, nearby, behind, ahead)
+        listening.steps(&source, at, &arrived).await
     };
     let arrived = if synced { arrived } else { arrived.only(&sound.pieces_around(at, behind, ahead)) };
     let sure = !nearby && found.sure_at(at);
-    let more = (sure && !synced) || speech.next(&arrived).is_some() || speech.busy(&arrived);
+    let more = (sure && !synced) || unread || speech.next(&arrived).is_some() || speech.busy(&arrived);
     let state = if nearby {
         SubtitleSyncState::Nearby
     } else if sure {
@@ -173,20 +173,20 @@ pub async fn look(
 /// Where the lines of a subtitle come from.
 enum Source {
     Whole(Arc<Vec<Line>>),
-    Written { written: Arc<Written>, stream: u32 },
+    Written(Arc<Written>),
 }
 
 impl Source {
-    /// The lines for a step: the whole subtitle, or the pieces of an embedded track that were heard.
-    async fn for_step(&self, listening: &Listening<'_>, speech: &Speech, arrived: &Arrived) -> Arc<Vec<Line>> {
+    /// The lines to time against the sound heard of `arrived`, or `None` when they were not read by
+    /// the deadline. Lines inside the video are only read where sound was heard, which is on disk.
+    async fn near(&self, listening: &Listening<'_>, arrived: &Arrived) -> Option<Arc<Vec<Line>>> {
         match self {
-            Source::Whole(lines) => lines.clone(),
-            Source::Written { written, stream } => {
-                let pieces = speech.heard_pieces(arrived);
-                let read = written.read(listening.program, &listening.sound, *stream, &pieces);
+            Source::Whole(lines) => Some(lines.clone()),
+            Source::Written(written) => {
+                let pieces = listening.speech.heard_pieces(arrived);
                 let deadline = tokio::time::Instant::from_std(listening.deadline);
-                let _ = tokio::time::timeout_at(deadline, read).await;
-                Arc::new(written.lines())
+                let read = written.read(listening.program, &listening.sound, &pieces, deadline).await;
+                read.then(|| Arc::new(written.lines()))
             }
         }
     }
@@ -196,6 +196,8 @@ impl Source {
 struct Steps {
     found: Found,
     nearby: bool,
+    /// The lines were not read in time, so another question can tell more.
+    unread: bool,
     behind: f64,
     ahead: f64,
 }
@@ -250,20 +252,26 @@ impl Listening<'_> {
         let mut nearby = false;
         let mut stopped = (CLOSE, WIDEST);
         let mut heard = 0;
+        let mut unread = false;
         for (reach, step) in STEPS {
             let sides = (reach.min(CLOSE), reach);
             let near = arrived.only(&self.sound.pieces_around(at, sides.0, sides.1));
             self.hear(&near).await;
             let count = self.speech.heard(&near);
             // A step with no more sound than the one before would say the same.
-            if count == heard {
+            let same = count == heard;
+            if same {
                 // At CLOSE, look for a timing close by once, unless nothing was heard.
                 if reach < CLOSE || reach >= WIDEST || heard == 0 {
                     continue;
                 }
-            } else {
+            }
+            let Some(lines) = source.near(self, &near).await else {
+                unread = true;
+                break;
+            };
+            if !same {
                 heard = count;
-                let lines = source.for_step(self, self.speech, &near).await;
                 found = time(self.speech, &lines, at, sides, false).await;
                 if found.sure_at(at) {
                     metrics::subtitle_sync_found(step);
@@ -271,10 +279,9 @@ impl Listening<'_> {
                     break;
                 }
             }
-            if reach >= CLOSE && found.matches {
-                let lines = source.for_step(self, self.speech, &near).await;
+            if reach >= CLOSE && found.matches && all_heard(self.speech, &near) {
                 let mut timed = time(self.speech, &lines, at, sides, true).await;
-                if close_by(&mut timed, at, self.speech, &near) {
+                if close_by(&mut timed, at) {
                     found.parts = timed.parts;
                     nearby = true;
                     stopped = sides;
@@ -282,15 +289,17 @@ impl Listening<'_> {
                 }
             }
         }
-        Steps { found, nearby, behind: stopped.0, ahead: stopped.1 }
+        Steps { found, nearby, unread, behind: stopped.0, ahead: stopped.1 }
     }
 }
 
-/// Uses the closest timing to `at` when nothing in `near` is still unheard or being heard.
-fn close_by(found: &mut Found, at: f64, speech: &Speech, near: &Arrived) -> bool {
-    if speech.next(near).is_some() || speech.busy(near) {
-        return false;
-    }
+/// Whether nothing in `near` is still unheard or being heard.
+fn all_heard(speech: &Speech, near: &Arrived) -> bool {
+    speech.next(near).is_none() && !speech.busy(near)
+}
+
+/// Uses the closest timing to `at`.
+fn close_by(found: &mut Found, at: f64) -> bool {
     let Some(part) = found.closest(at, CLOSE) else {
         return false;
     };
@@ -369,7 +378,7 @@ fn written_for(track: &Track, stream: u32) -> Arc<Written> {
     if let Some(written) = kept.get(&stream) {
         return written;
     }
-    let written = Arc::new(Written::default());
+    let written = Arc::new(Written::new(stream));
     kept.put(stream, written.clone());
     written
 }

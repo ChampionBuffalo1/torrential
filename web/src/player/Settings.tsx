@@ -49,6 +49,7 @@ function autoSyncText(sync: AutoSync): string {
   if (sync.state === null) return sync.synced ? "Using the timing found earlier" : "Getting ready to listen";
   if (sync.state === "nomatch") return "This subtitle may not match. Try another";
   if (sync.synced && sync.state === "synced") return "In sync. Keeps following as you watch";
+  if (sync.synced && sync.state === "nearby" && Math.abs(sync.hand) > 0.2) return "Keeping your timing. Still checking";
   if (sync.synced && sync.state === "nearby") return "Using a timing from close by. Keeps checking";
   if (sync.synced) return "Using the last timing found. Keeps checking";
   if (sync.state === "waiting") return "Waiting for more to download";

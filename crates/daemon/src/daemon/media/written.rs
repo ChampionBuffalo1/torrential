@@ -1,11 +1,13 @@
-//! Reads text subtitle tracks embedded in a video, a run of pieces at a time.
+//! The lines of a text subtitle inside a video, read from what is on disk.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tokio::io::AsyncWriteExt;
+use tokio::time::Instant;
 use torrential_sync::{Line, PIECE};
 
 use super::ffmpeg;
@@ -13,48 +15,51 @@ use super::speech::Sound;
 use crate::log::log;
 
 const READ_WITHIN: Duration = Duration::from_secs(20);
-const RUN_PIECES: usize = 10;
+/// Two minutes, so a slow disk gets through one in time.
+const RUN_PIECES: usize = 4;
 
-/// The lines of one embedded text subtitle track, by piece.
-#[derive(Default)]
+/// The lines of one text track inside a video, by the piece they start in.
 pub struct Written {
+    stream: u32,
     pieces: Mutex<BTreeMap<u32, Vec<Line>>>,
+    /// Held while reading, so nothing is read twice.
+    reading: tokio::sync::Mutex<()>,
 }
 
 impl Written {
-    /// Reads the pieces not known yet, grouping neighbours into runs of at most ten.
-    pub async fn read(&self, program: &Path, sound: &Sound, stream: u32, pieces: &[u32]) {
-        let unknown: Vec<u32> = {
-            let known = self.pieces.lock().expect("no holder panics");
-            pieces.iter().copied().filter(|piece| !known.contains_key(piece)).collect()
-        };
-        for run in runs(&unknown) {
-            let first = f64::from(run[0]) * PIECE;
-            let last = f64::from(*run.last().expect("a run is not empty") + 1) * PIECE;
-            let begin = first.max(sound.start);
-            let end = last.min(sound.end());
-            let result = if end <= begin {
-                Err("nothing to read")
-            } else {
-                read_run(program, sound, stream, begin - sound.start, end - begin).await
-            };
-            match result {
-                Ok(vtt) => {
-                    let lines: Vec<Line> = crate::playback::subtitle::spoken(&vtt)
-                        .into_iter()
-                        .map(|line| Line { start: line.start + begin, end: line.end + begin })
-                        .collect();
-                    let mut known = self.pieces.lock().expect("no holder panics");
-                    for (piece, lines) in by_piece(&lines, &run) {
-                        known.insert(piece, lines);
-                    }
-                }
-                Err(why) => {
-                    let name = sound.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    log(&format!("written: {name} stream {stream} pieces {}-{}: {why}", run[0], *run.last().unwrap()));
-                }
-            }
+    pub fn new(stream: u32) -> Written {
+        Written { stream, pieces: Mutex::default(), reading: tokio::sync::Mutex::default() }
+    }
+
+    /// Reads the lines of `pieces` that are not known. Returns whether all are by `deadline`.
+    pub async fn read(self: &Arc<Self>, program: &Path, sound: &Arc<Sound>, pieces: &[u32], deadline: Instant) -> bool {
+        if self.unknown(pieces).is_empty() {
+            return true;
         }
+        let (written, program, sound, pieces) = (self.clone(), program.to_path_buf(), sound.clone(), pieces.to_vec());
+        // A task, so what was started is kept when the page stops waiting.
+        let reading = tokio::spawn(async move { written.fill(&program, &sound, &pieces).await });
+        matches!(tokio::time::timeout_at(deadline, reading).await, Ok(Ok(())))
+    }
+
+    async fn fill(&self, program: &Path, sound: &Sound, pieces: &[u32]) {
+        let _reading = self.reading.lock().await;
+        for run in runs(&self.unknown(pieces)) {
+            let begin = (f64::from(run[0]) * PIECE).max(sound.start);
+            let end = (f64::from(run[run.len() - 1] + 1) * PIECE).min(sound.end());
+            let lines = read(program, sound, self.stream, begin, end).await.unwrap_or_else(|why| {
+                let name = sound.path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+                log(&format!("subtitle: {name} stream {} from {begin:.0} s: {why}", self.stream));
+                Vec::new()
+            });
+            // A part that cannot be read stays empty, so it is not tried again and again.
+            self.pieces.lock().expect("no holder panics").extend(by_piece(&lines, &run));
+        }
+    }
+
+    fn unknown(&self, pieces: &[u32]) -> Vec<u32> {
+        let known = self.pieces.lock().expect("no holder panics");
+        pieces.iter().copied().filter(|piece| !known.contains_key(piece)).collect()
     }
 
     /// All known lines, in order of start.
@@ -66,22 +71,38 @@ impl Written {
     }
 }
 
-async fn read_run(program: &Path, sound: &Sound, stream: u32, t: f64, length: f64) -> Result<String, &'static str> {
+/// The lines of `stream` from second `begin` to `end` of the file's own clock.
+async fn read(program: &Path, sound: &Sound, stream: u32, begin: f64, end: f64) -> Result<Vec<Line>, &'static str> {
+    if end <= begin {
+        return Ok(Vec::new());
+    }
     let mut command = tokio::process::Command::new(program);
-    command.args(ffmpeg::written(&sound.path, stream, t, length)).stdin(Stdio::null()).kill_on_drop(true);
+    command
+        .args(ffmpeg::written(stream, sound.stream))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     crate::process::lowest_priority(&mut command);
-    let output = match tokio::time::timeout(READ_WITHIN, command.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(_)) => return Err("ffmpeg cannot run"),
-        Err(_) => return Err("ffmpeg took too long"),
+    let run = async {
+        let mut child = command.spawn().map_err(|_| "ffmpeg cannot run")?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        // One that stopped early says so by its status.
+        let _ = stdin.write_all(ffmpeg::part(&sound.path, begin, end).as_bytes()).await;
+        drop(stdin);
+        child.wait_with_output().await.map_err(|_| "ffmpeg cannot run")
     };
-    if !output.status.success() || !output.stderr.is_empty() {
+    let output = tokio::time::timeout(READ_WITHIN, run).await.map_err(|_| "ffmpeg took too long")??;
+    // What it says on stderr is no failure: it complains about parts that are not on disk yet.
+    if !output.status.success() {
         return Err("ffmpeg could not read the subtitles there");
     }
-    String::from_utf8(output.stdout).map_err(|_| "ffmpeg wrote text that is not UTF-8")
+    let vtt = String::from_utf8_lossy(&output.stdout);
+    let lines = crate::playback::subtitle::spoken(&vtt).into_iter();
+    Ok(lines.map(|line| Line { start: line.start + begin, end: line.end + begin }).collect())
 }
 
-/// Groups sorted neighbours into runs of at most ten consecutive pieces.
+/// Groups sorted neighbours into runs of at most `RUN_PIECES` consecutive ones.
 fn runs(pieces: &[u32]) -> Vec<Vec<u32>> {
     let mut sorted: Vec<u32> = pieces.to_vec();
     sorted.sort_unstable();
@@ -118,12 +139,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn neighbours_join_into_runs_of_at_most_ten() {
+    fn neighbours_join_into_runs_of_at_most_four() {
         assert_eq!(runs(&[5]), vec![vec![5]]);
         assert_eq!(runs(&[5, 6, 7]), vec![vec![5, 6, 7]]);
         assert_eq!(runs(&[7, 5, 6, 6, 9]), vec![vec![5, 6, 7], vec![9]]);
-        let long: Vec<u32> = (0..23).collect();
-        assert_eq!(runs(&long), vec![(0..10).collect(), (10..20).collect(), vec![20, 21, 22]]);
+        let long: Vec<u32> = (0..10).collect();
+        assert_eq!(runs(&long), vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7], vec![8, 9]]);
         let split: Vec<u32> = [0, 1, 2, 4, 5].to_vec();
         assert_eq!(runs(&split), vec![vec![0, 1, 2], vec![4, 5]]);
     }

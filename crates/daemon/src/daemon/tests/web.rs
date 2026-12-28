@@ -2091,23 +2091,11 @@ async fn an_embedded_subtitle_is_timed_from_the_sound_on_disk() {
   *"-f s16le"*)
     head -c 960000 /dev/zero;;
   *"-f webvtt"*)
-    t=0
-    len=0
-    ss_seen=0
-    t_seen=0
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        -ss)
-          if [ "$ss_seen" = 0 ]; then t="$2"; ss_seen=1; fi
-          shift 2;;
-        -t)
-          if [ "$t_seen" = 0 ]; then len="$2"; t_seen=1; fi
-          shift 2;;
-        *)
-          shift;;
-      esac
-    done
-    awk -v t="$t" -v len="$len" -v file="{}" '
+    list=$(cat)
+    echo "$list" >> "$(dirname "$0")/parts"
+    t=$(echo "$list" | sed -n 's/^inpoint //p')
+    to=$(echo "$list" | sed -n 's/^outpoint //p')
+    awk -v t="$t" -v to="$to" -v file="{}" '
       function stamp(s, ms, h, m, sec) {{
         ms = int(s * 1000 + 0.5)
         h = int(ms / 3600000); ms = ms - h * 3600000
@@ -2121,7 +2109,7 @@ async fn an_embedded_subtitle_is_timed_from_the_sound_on_disk() {
           split(l, x, " ")
           a = x[1] + 0
           b = x[2] + 0
-          if (a < t - 0.0005 || a >= t + len - 0.0005) continue
+          if (a < t - 0.0005 || a >= to - 0.0005) continue
           r = a - t
           printf "\n%s --> %s\nLine\n", stamp(r), stamp(b - t)
         }}
@@ -2164,14 +2152,10 @@ esac"#,
         .unwrap_or_else(|| panic!("no part at 300: {answer}"));
     assert!((part["shift"].as_f64().unwrap() - 2.0).abs() < 0.15, "{part}");
 
-    let calls = tools.calls();
-    let line_calls: Vec<&String> = calls.iter().filter(|call| call.contains("-f webvtt")).collect();
-    assert!(!line_calls.is_empty(), "{calls:#?}");
     let on_disk = h.play_folder(&film).join("film/Film (2024).mkv").display().to_string();
-    for call in &line_calls {
-        assert!(call.contains(&format!("file:{on_disk}")), "{call}");
-        assert!(!call.contains("http://"), "{call}");
-    }
+    let parts = std::fs::read_to_string(tools.dir.join("parts")).unwrap();
+    let files: Vec<&str> = parts.lines().filter(|line| line.starts_with("file ")).collect();
+    assert!(!files.is_empty() && files.iter().all(|file| *file == format!("file 'file:{on_disk}'")), "{parts}");
 
     let before = tools.calls().len();
     let (status, again) = get(&h, &path).await;

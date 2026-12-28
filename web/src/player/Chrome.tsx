@@ -610,6 +610,7 @@ export function SkippedNote({ what, lifted, inert, enter, onUndo, onDone }: Skip
 }
 
 interface SyncedNoteProps {
+  title: string;
   detail: string | null;
   /** The controls are showing, so it sits above them. */
   lifted: boolean;
@@ -619,13 +620,13 @@ interface SyncedNoteProps {
 }
 
 /** Says a subtitle was synced, with a way back, for a few seconds, without taking the focus. */
-export function SyncedNote({ detail, lifted, inert, onUndo, onDone }: SyncedNoteProps) {
+export function SyncedNote({ title, detail, lifted, inert, onUndo, onDone }: SyncedNoteProps) {
   return (
     <Note
       lifted={lifted}
       inert={inert}
       icon={<CheckIcon className="size-4 shrink-0 fill-action" />}
-      title="Subtitles synced"
+      title={title}
       detail={detail}
       onUndo={onUndo}
       onDone={onDone}
