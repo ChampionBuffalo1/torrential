@@ -1,10 +1,12 @@
 import { MinusIcon, PlusIcon } from "@heroicons/react/16/solid";
 import type { CSSProperties } from "react";
 import type { AudioTrack } from "../api";
+import { clock } from "../lib/format";
 import { languageCode, languageName, preferredLanguages } from "../lib/language";
 import { preferences, type SkipMode, type SubtitleBacking, type SubtitleStyle } from "../lib/storage";
 import { SPEEDS } from "./actions";
-import { Menu, MenuButton, MenuChoice, MenuLink, MenuNote, MenuRow, MenuSection } from "./Menu";
+import { tenths, type AutoSync } from "./autosync";
+import { Menu, MenuButton, MenuChoice, MenuLink, MenuNote, MenuRow, MenuSection, MenuToggle } from "./Menu";
 import type { SubtitleOption, Subtitles } from "./tracks";
 
 /** The pages of the settings popover. `subtitles` also opens straight from its own button. */
@@ -38,10 +40,50 @@ function audioDetail(track: AudioTrack): string {
   return [title, track.codec.toUpperCase(), layout].filter(Boolean).join(" · ");
 }
 
-/** `0.3 s later`, `2.5 s earlier`, or `In sync`. */
+/** `0.3 s later`, `2.5 s earlier`, or `Original timing`. Rounded to one decimal first. */
 export function offsetText(seconds: number): string {
-  if (seconds === 0) return "In sync";
-  return `${Math.abs(seconds).toFixed(1)} s ${seconds > 0 ? "later" : "earlier"}`;
+  const rounded = tenths(seconds);
+  if (rounded === 0) return "Original timing";
+  return `${Math.abs(rounded).toFixed(1)} s ${rounded > 0 ? "later" : "earlier"}`;
+}
+
+/** `+0.3 s`, `−2.2 s`, or `0.0 s`. Rounded to one decimal. */
+export function signed(seconds: number): string {
+  const rounded = tenths(seconds);
+  const sign = rounded > 0 ? "+" : rounded < 0 ? "\u2212" : "";
+  return `${sign}${Math.abs(rounded).toFixed(1)} s`;
+}
+
+/** How the subtitles' timing differs from the file's, for the timing row. */
+export function timingText(sync: AutoSync): string {
+  const moved = tenths(sync.moved);
+  const hand = tenths(sync.hand);
+  if (moved === 0 && hand === 0) return "Original timing";
+  if (moved === 0 && !sync.on) return offsetText(sync.hand);
+  const parts: string[] = [];
+  if (moved !== 0) parts.push(`Auto sync ${signed(sync.moved)}`);
+  if (hand !== 0) parts.push(`By hand ${signed(sync.hand)}`);
+  return parts.join(" · ");
+}
+
+/** What Auto sync is doing, for the switch's detail. */
+function autoSyncText(sync: AutoSync): string {
+  let detail: string;
+  if (sync.builtIn) detail = "Not for subtitles inside the video file";
+  else if (sync.undone) detail = "Turned off for this subtitle";
+  else if (!sync.on) detail = "Moves the lines to match the speech";
+  else if (sync.casting) detail = "Casting uses the subtitle's own timing";
+  else if (sync.state === "synced") detail = "In sync";
+  else if (sync.state === null) detail = "Listening";
+  else if (sync.state === "listening") detail = sync.known ? "Checking this part" : "Listening";
+  else if (sync.state === "waiting") detail = sync.known ? "Checking this part" : "Waiting for more of the video";
+  else if (sync.state === "unsure") detail = sync.known ? "Checking this part" : "Waiting for more speech";
+  else if (sync.state === "nomatch") detail = "This subtitle may not match. Try another";
+  else detail = "Can't listen to this video";
+  if (sync.on && !sync.casting && sync.changedAt !== null) {
+    detail += ` · last moved at ${clock(sync.changedAt)}`;
+  }
+  return detail;
 }
 
 const Online = ({ exact }: { exact: boolean }) => (
@@ -60,10 +102,7 @@ interface Props {
   onBack: () => void;
   onClose: () => void;
   subtitles: Subtitles;
-  /** Seconds the subtitles show later than written. */
-  offset: number;
-  onShift: (seconds: number) => void;
-  onResetOffset: () => void;
+  autoSync: AutoSync;
   style: SubtitleStyle;
   onStyle: (change: Partial<SubtitleStyle>) => void;
   audioTracks: AudioTrack[];
@@ -95,6 +134,7 @@ export function Settings(props: Props) {
   const near = languages.filter((tag) => wanted.includes(languageCode(tag) ?? "") || chosen?.tag === tag);
   const versions = chosen?.source?.kind === "online" ? found.filter((option) => option.tag === chosen.tag) : [];
   const select = (option: SubtitleOption | null) => subtitles.choose(option?.key ?? null);
+  const sync = props.autoSync;
 
   const track = (option: SubtitleOption) => (
     <MenuChoice
@@ -165,19 +205,31 @@ export function Settings(props: Props) {
           </MenuSection>
           <MenuSection title="Timing and look">
             {chosen ? (
-              <MenuRow label={offsetText(props.offset)}>
-                <MenuButton label="Show subtitles 0.1 s earlier (G)" onPress={() => props.onShift(-0.1)}>
-                  <MinusIcon className="size-4 fill-ink" />
-                </MenuButton>
-                <MenuButton label="Show subtitles 0.1 s later (H)" onPress={() => props.onShift(0.1)}>
-                  <PlusIcon className="size-4 fill-ink" />
-                </MenuButton>
-                {props.offset !== 0 && (
-                  <MenuButton label="Put subtitles back in sync" onPress={props.onResetOffset}>
-                    Reset
+              <>
+                <MenuToggle
+                  label="Auto sync"
+                  checked={sync.on}
+                  disabled={sync.builtIn}
+                  detail={autoSyncText(sync)}
+                  onToggle={() => sync.setOn(!sync.on)}
+                />
+                <MenuRow label={timingText(sync)}>
+                  <MenuButton label="Show subtitles 0.1 s earlier (G)" onPress={() => sync.shiftBy(-0.1)}>
+                    <MinusIcon className="size-4 fill-ink" />
                   </MenuButton>
+                  <MenuButton label="Show subtitles 0.1 s later (H)" onPress={() => sync.shiftBy(0.1)}>
+                    <PlusIcon className="size-4 fill-ink" />
+                  </MenuButton>
+                  {sync.hand !== 0 && (
+                    <MenuButton label="Remove the shift made by hand" onPress={sync.resetHand}>
+                      Reset
+                    </MenuButton>
+                  )}
+                </MenuRow>
+                {sync.on && sync.state === "nomatch" && !sync.known && versions.length > 1 && (
+                  <MenuLink label="Try another subtitle" onOpen={() => onOpen("versions")} />
                 )}
-              </MenuRow>
+              </>
             ) : (
               <MenuNote>Turn a subtitle on to shift its timing.</MenuNote>
             )}
@@ -197,7 +249,9 @@ export function Settings(props: Props) {
       return (
         <Menu page={page} title={`${chosen?.label ?? "Online"} versions`} onBack={onBack} onClose={onClose}>
           {versions.map(track)}
-          <MenuNote>A version made for another release can run early or late. Shift its timing with G and H.</MenuNote>
+          <MenuNote>
+            A version made for another release can run early or late. Auto sync can move it, or shift it with G and H.
+          </MenuNote>
         </Menu>
       );
 

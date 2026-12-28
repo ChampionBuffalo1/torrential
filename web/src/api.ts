@@ -175,6 +175,7 @@ import type {
   SourceReport,
   Storage,
   StreamedFile,
+  SubtitleSync,
   SubtitleTrack,
   Swarm,
   TitleCard,
@@ -270,6 +271,7 @@ export type {
   SourceReport,
   Storage,
   StreamedFile,
+  SubtitleSync,
   SubtitleTrack,
   Swarm,
   TitleCard,
@@ -486,6 +488,24 @@ export function subtitleUrl(id: string, file: number, embedded?: { stream: numbe
 
 export function onlineSubtitles(id: string, file: number, signal?: AbortSignal): Promise<OnlineSubtitles> {
   return request<OnlineSubtitles>(`/api/subtitles/online?id=${id}&file=${file}`, { signal });
+}
+
+export type SyncSource = { online: string } | { track: number };
+
+/** Where the lines of a subtitle belong near second `at` of video `file`, by the speech in audio stream `audio`. */
+export function subtitleSync(
+  id: string,
+  file: number,
+  source: SyncSource,
+  at: number,
+  audio: number | null,
+  signal?: AbortSignal,
+): Promise<SubtitleSync> {
+  const params = new URLSearchParams({ id, file: String(file), at: at.toFixed(1) });
+  if (audio !== null) params.set("audio", String(audio));
+  if ("online" in source) params.set("online", source.online);
+  else params.set("track", String(source.track));
+  return request<SubtitleSync>(`/api/subtitles/sync?${params}`, { signal });
 }
 
 /** Where a film's or an episode's recap, intro and credits are. */

@@ -42,11 +42,14 @@ export interface Preferences {
   /** The time readout counts down to the end instead of showing the length. */
   showRemaining: boolean;
   skip: SkipMode;
+  /** Move subtitle lines onto the speech. */
+  autoSync: boolean;
 }
 
 const POSITIONS = "torrential:positions";
 const PREFERENCES = "torrential:preferences";
 const OFFSETS = "torrential:subtitle-offsets";
+const UNDONE = "torrential:auto-sync-undone";
 /** What `forgetHistory` sends. */
 export const HISTORY_FORGOTTEN = "torrential:history-forgotten";
 const KEPT = 200;
@@ -59,6 +62,7 @@ const DEFAULTS: Preferences = {
   subtitleStyle: SUBTITLE_STYLE,
   showRemaining: false,
   skip: "auto",
+  autoSync: false,
 };
 
 function read<T>(key: string, fallback: T): T {
@@ -98,7 +102,7 @@ export function keepHistoryFor(id: string): void {
 
 /** Forgets the history this browser keeps for the person signed in. */
 export function forgetHistory(): void {
-  [POSITIONS, OFFSETS].map(mine).forEach(remove);
+  [POSITIONS, OFFSETS, UNDONE].map(mine).forEach(remove);
   dispatchEvent(new Event(HISTORY_FORGOTTEN));
 }
 
@@ -143,19 +147,41 @@ export function savePreferences(change: Partial<Preferences>): void {
   write(PREFERENCES, { ...preferences(), ...change });
 }
 
-/**
- * How many seconds later than written a subtitle track shows, for one video file. Negative is
- * earlier. `track` is the track's key in the subtitle menu.
- */
-export function subtitleOffset(id: string, file: number, track: string): number {
-  return read<Record<string, number>>(mine(OFFSETS), {})[`${id}:${file}:${track}`] ?? 0;
+/** How a subtitle's written times map to the video: a line written at `t` shows at `t * speed + shift`. */
+export interface Timing {
+  shift: number;
+  speed: number;
+}
+/** The subtitle's own timing. */
+export const OWN: Timing = { shift: 0, speed: 1 };
+/** Seconds the viewer added by hand, and the timing they added them on. */
+export interface HandShift {
+  shift: number;
+  on: Timing;
 }
 
-export function saveSubtitleOffset(id: string, file: number, track: string, seconds: number): void {
-  const all = read<Record<string, number>>(mine(OFFSETS), {});
-  const name = `${id}:${file}:${track}`;
+function saveEntry<T>(storageKey: string, name: string, value: T | null): void {
+  const all = read<Record<string, T>>(mine(storageKey), {});
   // Insertion order is age order, so re-adding keeps the newest KEPT.
   delete all[name];
-  if (seconds !== 0) all[name] = seconds;
-  write(mine(OFFSETS), Object.fromEntries(Object.entries(all).slice(-KEPT)));
+  if (value !== null) all[name] = value;
+  write(mine(storageKey), Object.fromEntries(Object.entries(all).slice(-KEPT)));
+}
+
+export function savedHandShift(id: string, file: number, track: string): HandShift | null {
+  const entry = read<Record<string, HandShift | number>>(mine(OFFSETS), {})[`${id}:${file}:${track}`];
+  if (entry === undefined) return null;
+  return typeof entry === "number" ? { shift: entry, on: OWN } : entry;
+}
+
+export function saveHandShift(id: string, file: number, track: string, hand: HandShift | null): void {
+  saveEntry(OFFSETS, `${id}:${file}:${track}`, hand && hand.shift !== 0 ? hand : null);
+}
+
+export function autoSyncUndone(id: string, file: number, track: string): boolean {
+  return read<Record<string, true>>(mine(UNDONE), {})[`${id}:${file}:${track}`] === true;
+}
+
+export function saveAutoSyncUndone(id: string, file: number, track: string, undone: boolean): void {
+  saveEntry(UNDONE, `${id}:${file}:${track}`, undone ? true : null);
 }

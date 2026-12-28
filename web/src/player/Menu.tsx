@@ -149,6 +149,42 @@ export function MenuChoice({ checked, disabled, detail, mark, onSelect, children
   );
 }
 
+interface ToggleProps {
+  checked: boolean;
+  label: string;
+  detail?: string | null;
+  disabled?: boolean;
+  onToggle: () => void;
+}
+
+/** A row with a switch that turns something on or off. */
+export function MenuToggle({ checked, label, detail, disabled, onToggle }: ToggleProps) {
+  return (
+    <button
+      type="button"
+      role="menuitemcheckbox"
+      aria-checked={checked}
+      data-item=""
+      disabled={disabled}
+      onClick={onToggle}
+      className={`${ROW} items-start`}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block">{label}</span>
+        {detail && <span className="block text-xs text-pencil">{detail}</span>}
+      </span>
+      <span
+        aria-hidden="true"
+        className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full ${checked ? "bg-action" : "bg-white/20"} ${disabled ? "opacity-50" : ""}`}
+      >
+        <span
+          className={`ml-0.5 size-4 rounded-full transition-transform motion-reduce:transition-none ${checked ? "translate-x-4 bg-paper" : "bg-ink"}`}
+        />
+      </span>
+    </button>
+  );
+}
+
 export function MenuSection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div role="group" aria-label={title} className="mt-1 border-t border-white/8 pt-1">

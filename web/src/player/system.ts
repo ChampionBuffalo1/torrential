@@ -72,6 +72,7 @@ export function useWakeLock(video: VideoStore): void {
 /** Safari's own names for AirPlay. */
 interface AirPlayElement extends HTMLVideoElement {
   webkitShowPlaybackTargetPicker?: () => void;
+  readonly webkitCurrentPlaybackTargetIsWireless?: boolean;
 }
 
 /**
@@ -92,4 +93,21 @@ export function useAirPlay(element: HTMLVideoElement, enabled: boolean): (() => 
   }, [element, enabled]);
   const picker = (element as AirPlayElement).webkitShowPlaybackTargetPicker;
   return enabled && available && picker ? () => picker.call(element) : null;
+}
+
+/** Whether the picture plays on an AirPlay screen instead of here. */
+export function useOnAirPlay(element: HTMLVideoElement): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const screen = element as AirPlayElement;
+    if (screen.webkitCurrentPlaybackTargetIsWireless === undefined) {
+      setOn(false);
+      return;
+    }
+    const update = () => setOn(screen.webkitCurrentPlaybackTargetIsWireless === true);
+    update();
+    element.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", update);
+    return () => element.removeEventListener("webkitcurrentplaybacktargetiswirelesschanged", update);
+  }, [element]);
+  return on;
 }
