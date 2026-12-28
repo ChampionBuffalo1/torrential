@@ -154,6 +154,9 @@ export interface Timing {
 }
 /** The subtitle's own timing. */
 export const OWN: Timing = { shift: 0, speed: 1 };
+export function sameTiming(a: Timing, b: Timing): boolean {
+  return a.shift === b.shift && a.speed === b.speed;
+}
 /**
  * The timing Auto sync found for a subtitle (`on`, its own when it found none)
  * and the seconds the viewer added by hand (`shift`).
@@ -178,7 +181,7 @@ export function savedHandShift(id: string, file: number, track: string): HandShi
 }
 
 export function saveHandShift(id: string, file: number, track: string, hand: HandShift | null): void {
-  const keep = hand !== null && (hand.shift !== 0 || hand.on.shift !== OWN.shift || hand.on.speed !== OWN.speed);
+  const keep = hand !== null && (hand.shift !== 0 || !sameTiming(hand.on, OWN));
   saveEntry(OFFSETS, `${id}:${file}:${track}`, keep ? hand : null);
 }
 

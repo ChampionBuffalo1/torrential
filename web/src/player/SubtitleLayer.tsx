@@ -1,6 +1,6 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import type { SubtitleStyle } from "../lib/storage";
-import { type Timing, sameTiming, shownAt, written } from "./syncing";
+import { type SubtitleStyle, type Timing, sameTiming } from "../lib/storage";
+import { shownAt, written } from "./syncing";
 import { usePlayer } from "./context";
 import type { CueTrack } from "./cues";
 import { useFrame } from "./frame";

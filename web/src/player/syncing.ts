@@ -23,10 +23,6 @@ export function offsetText(seconds: number): string {
   return `${Math.abs(rounded).toFixed(1)} s ${rounded > 0 ? "later" : "earlier"}`;
 }
 
-export function sameTiming(a: Timing, b: Timing): boolean {
-  return a.shift === b.shift && a.speed === b.speed;
-}
-
 const TOLERANCE = 1e-6;
 
 /**

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { PlayInfo, SyncSource } from "../api";
 import type { SubtitlePart, SubtitleSync, SubtitleSyncState } from "../wire";
+import { isIncognito } from "../lib/incognito";
 import {
   autoSyncUndone,
   OWN,
@@ -8,12 +9,12 @@ import {
   saveAutoSyncUndone,
   saveHandShift,
   savePreferences,
+  sameTiming,
   savedHandShift,
   type HandShift,
   type Timing,
 } from "../lib/storage";
-import { follow, offsetText, sameTiming, shiftedAt, tenths } from "./syncing";
-import { isIncognito } from "../lib/incognito";
+import { follow, offsetText, shiftedAt, tenths } from "./syncing";
 import { Asking } from "./asking";
 import { usePlayingJob } from "./Chrome";
 import { usePlayer } from "./context";
