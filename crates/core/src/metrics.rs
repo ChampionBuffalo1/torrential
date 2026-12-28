@@ -161,6 +161,8 @@ pub const SUBTITLE_CONVERSION_DURATION_SECONDS: &str = "torrential_subtitle_conv
 pub const PLAYER_PROBLEMS_TOTAL: &str = "torrential_player_problems_total";
 pub const CAST_OPERATIONS_TOTAL: &str = "torrential_cast_operations_total";
 pub const PREVIEW_REQUESTS_TOTAL: &str = "torrential_preview_requests_total";
+pub const SUBTITLE_SYNC_AUDIO_DURATION_SECONDS: &str = "torrential_subtitle_sync_audio_duration_seconds";
+pub const SUBTITLE_SYNC_LOOKS_TOTAL: &str = "torrential_subtitle_sync_looks_total";
 pub const FFMPEG_PROCESSES: &str = "torrential_ffmpeg_processes";
 
 const PLAY_BUCKETS: &[f64] = &[
@@ -1261,6 +1263,20 @@ pub const METRICS: &[Metric] = &[
         buckets: &[],
     },
     Metric {
+        name: SUBTITLE_SYNC_AUDIO_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time to read and hear one piece of audio that subtitles are compared with, in seconds.",
+        labels: &["outcome"],
+        buckets: HTTP_BUCKETS,
+    },
+    Metric {
+        name: SUBTITLE_SYNC_LOOKS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Answers about a subtitle's timing at the viewer's place, by state.",
+        labels: &["state"],
+        buckets: &[],
+    },
+    Metric {
         name: FFMPEG_PROCESSES,
         kind: MetricKind::Gauge,
         help: "Live ffmpeg and ffprobe children.",
@@ -2348,6 +2364,7 @@ pub enum HttpRouteClass {
     Title,
     Search,
     Play,
+    SubtitleSync,
     Subtitles,
     Ffmpeg,
     Explore,
@@ -2386,6 +2403,7 @@ impl HttpRouteClass {
             Self::Title => "title",
             Self::Search => "search",
             Self::Play => "play",
+            Self::SubtitleSync => "subtitle_sync",
             Self::Subtitles => "subtitles",
             Self::Ffmpeg => "ffmpeg",
             Self::Explore => "explore",
@@ -4376,6 +4394,46 @@ impl CastOutcome {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleSyncAudioOutcome {
+    Ok,
+    Failed,
+    Timeout,
+}
+
+impl SubtitleSyncAudioOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleSyncState {
+    Synced,
+    Listening,
+    Waiting,
+    Unsure,
+    NoMatch,
+    Unreadable,
+}
+
+impl SubtitleSyncState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Synced => "synced",
+            Self::Listening => "listening",
+            Self::Waiting => "waiting",
+            Self::Unsure => "unsure",
+            Self::NoMatch => "nomatch",
+            Self::Unreadable => "unreadable",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PreviewOutcome {
     Rendered,
     KeptFallback,
@@ -4477,6 +4535,18 @@ pub fn cast_operation(operation: CastOperation, outcome: CastOutcome) {
 
 pub fn preview_request(outcome: PreviewOutcome) {
     metrics::counter!(PREVIEW_REQUESTS_TOTAL, "outcome" => outcome.as_str()).increment(1);
+}
+
+pub fn subtitle_sync_audio(outcome: SubtitleSyncAudioOutcome, secs: f64) {
+    metrics::histogram!(
+        SUBTITLE_SYNC_AUDIO_DURATION_SECONDS,
+        "outcome" => outcome.as_str()
+    )
+    .record(secs);
+}
+
+pub fn subtitle_sync_look(state: SubtitleSyncState) {
+    metrics::counter!(SUBTITLE_SYNC_LOOKS_TOTAL, "state" => state.as_str()).increment(1);
 }
 
 pub fn ffmpeg_processes(count: usize) {

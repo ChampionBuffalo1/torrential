@@ -522,6 +522,24 @@ export type Segment = { start: number, end: number, };
 
 export type Segments = { recap: Segment | null, intro: Segment | null, credits: Segment | null, };
 
+export type SubtitleSyncState = "synced" | "listening" | "waiting" | "unsure" | "nomatch" | "unreadable";
+
+export type SubtitlePart = { from: number, to: number, shift: number, speed: number, };
+
+export type SubtitleSync = {
+/**
+ * What is happening at the viewer's place. `parts` apply in every state.
+ */
+state: SubtitleSyncState,
+/**
+ * Confirmed stretches, in order.
+ */
+parts: Array<SubtitlePart>,
+/**
+ * Seconds until asking again is worth it.
+ */
+again: number, };
+
 export type FilePieces = { pieces: string,
 /**
  * Bytes of the file in pieces that passed their hash check.

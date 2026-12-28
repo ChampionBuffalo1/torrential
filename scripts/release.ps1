@@ -17,7 +17,7 @@ if ($imports -match '(?i)vcruntime|msvcp') {
 New-Item -ItemType Directory -Force -Path dist | Out-Null
 $stage = Join-Path ([IO.Path]::GetTempPath()) "torrential-release-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $stage | Out-Null
-Copy-Item $bin, LICENSE $stage
+Copy-Item $bin, LICENSE, THIRD-PARTY-LICENSES $stage
 Remove-Item -Force "dist\$asset" -ErrorAction SilentlyContinue
 Compress-Archive -Path "$stage\*" -DestinationPath "dist\$asset"
 Remove-Item -Recurse -Force $stage

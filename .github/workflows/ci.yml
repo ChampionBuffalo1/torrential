@@ -18,8 +18,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - run: git submodule update --init --depth 1 vendor/earshot
       - run: rustup component add rustfmt
-      - run: cargo fmt --all --check
+      - run: cargo fmt --check
 
   web:
     runs-on: ubuntu-24.04

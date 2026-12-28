@@ -276,6 +276,16 @@ CREATE TABLE source_failures (
 ) STRICT;
 "#,
     "ALTER TABLE jobs ADD COLUMN seeding TEXT CHECK (seeding IN ('on', 'paused'));",
+    r#"
+CREATE TABLE subtitle_timings (
+    job TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    file INTEGER NOT NULL,
+    stream INTEGER NOT NULL,
+    subtitle TEXT NOT NULL,
+    parts BLOB NOT NULL,
+    PRIMARY KEY (job, file, stream, subtitle)
+) STRICT;
+"#,
 ];
 
 /// How long a statement waits for another connection's lock before it fails.

@@ -9,6 +9,7 @@ license.workspace = true
 torrential-core = { path = "../core" }
 torrential-engine = { path = "../engine" }
 torrential-search = { path = "../search" }
+torrential-sync = { path = "../sync" }
 argon2 = "0.6"
 clap = { version = "4.6", features = ["derive"] }
 dirs = "7"

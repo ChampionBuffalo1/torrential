@@ -1,0 +1,10 @@
+[package]
+name = "torrential-sync"
+description = "Moves subtitle lines onto the speech in a video"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# A submodule. If Cargo can't find it, run `git submodule update --init`.
+earshot = { path = "../../vendor/earshot" }
