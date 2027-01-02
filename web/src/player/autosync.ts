@@ -39,6 +39,11 @@ export interface AutoSync {
   synced: boolean;
   /** The engine was sure of the timing in use. */
   sure: boolean;
+  /** Seconds heard around the viewer, and how many there were to hear. */
+  heard: number;
+  near: number;
+  /** The last question got no answer: it is asked again, or not. */
+  trouble: "again" | "over" | null;
   /** The timing found, or the subtitle's own. */
   timing: Timing;
   /** Seconds added by hand, on top of `timing`. */
@@ -88,6 +93,9 @@ interface State {
   sure: boolean;
   byItself: boolean;
   state: SubtitleSyncState | null;
+  heard: number;
+  near: number;
+  trouble: AutoSync["trouble"];
   note: (SyncNote & { id: number }) | null;
 }
 
@@ -123,6 +131,9 @@ export class Syncer {
       sure: synced && !raw?.unsure,
       byItself: false,
       state: null,
+      heard: 0,
+      near: 0,
+      trouble: null,
       note: null,
     };
   }
@@ -145,7 +156,7 @@ export class Syncer {
       saveAutoSyncUndone(this.id, this.file, this.key, false);
       this.counted = false;
       this.parts = [];
-      this.set({ on: true, synced: false, sure: false, state: null, note: null });
+      this.set({ on: true, synced: false, sure: false, state: null, trouble: null, note: null });
     } else {
       if (this.state.synced && !this.state.sure && this.state.saved !== null && !isIncognito())
         saveHandShift(this.id, this.file, this.key, { ...this.state.saved, unsure: true });
@@ -154,7 +165,7 @@ export class Syncer {
   };
 
   /** Takes an answer about second `at`, with the playhead at `now`. */
-  heard = (answer: SubtitleSync, at: number, now: number): void => {
+  heard = (answer: SubtitleSync, at: number, now: number, near = 0): void => {
     if (!this.state.on) return;
     this.parts = answer.parts;
     const wasSure = this.state.sure;
@@ -177,9 +188,16 @@ export class Syncer {
     if (answer.state !== "listening") this.jumping = false;
     this.set({
       state: answer.state,
+      heard: answer.heard_to - answer.heard_from,
+      near,
+      trouble: null,
       synced: this.state.synced || answer.state === "synced" || (answer.state === "nearby" && !holdByHand),
       sure: this.state.sure || answer.state === "synced",
     });
+  };
+
+  failed = (again: boolean): void => {
+    this.set({ trouble: again ? "again" : "over" });
   };
 
   private handMoved(saved: HandShift | null): boolean {
@@ -316,6 +334,9 @@ export function useAutoSync(
       state: now.state,
       synced: now.synced,
       sure: now.sure,
+      heard: now.heard,
+      near: now.near,
+      trouble: now.trouble,
       timing,
       hand,
       shifted,
@@ -361,7 +382,8 @@ export function Listening({
       { id: play.id, file: play.video.index, source, audio },
       {
         synced: () => syncer.snapshot().sure,
-        heard: (answer, at) => syncer.heard(answer, at, element.currentTime),
+        heard: (answer, at, near) => syncer.heard(answer, at, element.currentTime, near),
+        failed: syncer.failed,
       },
       room.current,
     );

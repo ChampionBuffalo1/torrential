@@ -47,15 +47,24 @@ function autoSyncText(sync: AutoSync): string {
   if (!sync.on) return "Moves the lines to match the speech";
   if (sync.casting) return "Casting uses the subtitle's own timing";
   if (sync.state === "unreadable") return "Can't listen to this video";
+  if (sync.trouble === "over") return "Can't check this subtitle. Try another";
+  if (sync.trouble === "again") return "The check failed. It will try again by itself";
   if (sync.state === null) return sync.synced ? "Using the timing found earlier" : "Getting ready to listen";
   if (sync.state === "nomatch") return "This subtitle may not match. Try another";
   if (sync.synced && sync.state === "synced") return "In sync. Keeps following as you watch";
   if (sync.synced && sync.state === "nearby" && Math.abs(sync.hand) > 0.2) return "Keeping your timing. Still checking";
   if (sync.synced && sync.state === "nearby") return "Using a timing from close by. Keeps checking";
   if (sync.synced) return "Using the last timing found. Keeps checking";
-  if (sync.state === "waiting") return "Waiting for more to download";
-  if (sync.state === "unsure" || sync.state === "nearby") return "Not sure yet. Keeps checking as you watch";
-  return "Listening to the speech";
+  if (sync.state === "nearby") return "Keeping your timing. Still checking";
+  const heard = Math.floor(sync.heard / 60);
+  if (sync.state === "waiting")
+    return heard > 0 ? `Listened to ${heard} min. Goes on as more downloads` : "Starts once more has downloaded";
+  if (sync.state === "unsure")
+    return heard > 0
+      ? `No match in ${heard} min of sound around here. Try another, or adjust it below`
+      : "No match around here. Try another, or adjust it below";
+  const near = Math.round(sync.near / 60);
+  return heard > 0 && heard < near ? `Listening ahead: ${heard} of ${near} min` : "Listening to the speech ahead";
 }
 
 const ResetIcon = () => (
@@ -215,9 +224,9 @@ export function Settings(props: Props) {
                     <PlusIcon className="size-4 fill-ink" />
                   </MenuButton>
                 </MenuRow>
-                {sync.on && sync.state === "nomatch" && versions.length > 1 && (
-                  <MenuLink label="Try another subtitle" onOpen={() => onOpen("versions")} />
-                )}
+                {sync.on &&
+                  (sync.state === "nomatch" || (sync.state === "unsure" && !sync.synced)) &&
+                  versions.length > 1 && <MenuLink label="Try another subtitle" onOpen={() => onOpen("versions")} />}
               </>
             ) : (
               <MenuNote>Turn a subtitle on to shift its timing.</MenuNote>

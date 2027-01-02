@@ -19,8 +19,10 @@ export interface Subject {
 export interface Listener {
   /** A timing was found for this subtitle. */
   synced(): boolean;
-  /** The engine's answer for second `at`. Called before `synced` is read again. */
-  heard(answer: SubtitleSync, at: number): void;
+  /** The engine's answer for second `at`, with `near` seconds of sound on disk to hear. Called before `synced` is read again. */
+  heard(answer: SubtitleSync, at: number, near: number): void;
+  /** The engine could not answer. `again` says it is asked once more later. */
+  failed(again: boolean): void;
 }
 
 /** Asks the engine about a subtitle whenever asking can tell something new, from when it is made until `stop`. */
@@ -99,7 +101,7 @@ export class Asking {
         this.request = null;
         this.failures = 0;
         if (answer.state === "unreadable") this.over = true;
-        this.listener.heard(answer, at);
+        this.listener.heard(answer, at, near);
         if (this.over) return;
         // The engine looked at the disk when it was asked.
         this.last = {
@@ -117,8 +119,10 @@ export class Asking {
         this.request = null;
         if (error instanceof EngineError && error.error.code === "not_found") {
           this.over = true;
+          this.listener.failed(false);
           return;
         }
+        this.listener.failed(true);
         this.wait(Math.min(15_000 * 2 ** this.failures, 120_000));
         this.failures += 1;
       },

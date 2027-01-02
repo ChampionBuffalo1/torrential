@@ -87,6 +87,8 @@ test("a subtitle has too few lines only in a long video and when it is not short
   expect(few(1, 5400)).toBe(1);
   expect(few(49, 5400)).toBe(49);
   expect(few(50, 5400)).toBeUndefined();
+  expect(few(12, 1320)).toBe(12);
+  expect(few(26, 1320)).toBeUndefined();
   expect(few(null, 5400)).toBeUndefined();
   expect(few(1, 120)).toBeUndefined();
   expect(few(1, null)).toBeUndefined();

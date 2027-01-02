@@ -31,9 +31,10 @@ export interface SubtitleOption {
   partial?: boolean;
 }
 
-/** Fewer lines than this is no dialogue, in a video of at least `LONG` seconds. */
-const ENOUGH = 50;
+/** Shorter videos, in seconds, may have any number of lines. */
 const LONG = 600;
+/** Fewer lines than this is no dialogue in a video of `duration` seconds. Short videos can have little talk. */
+const enough = (duration: number) => Math.min(50, duration / 100);
 const SHORT_ON_PURPOSE = /(^|[^a-z])(forced|signs)([^a-z]|$)/i;
 
 /** `Only 1 line`, `Only 4 lines` or `No lines`. */
@@ -47,7 +48,7 @@ export function counted(
   lines: number | null | undefined,
   duration: number | null,
 ): SubtitleOption {
-  if (lines == null || lines >= ENOUGH || duration === null || duration < LONG) return option;
+  if (lines == null || duration === null || duration < LONG || lines >= enough(duration)) return option;
   if (!option.source || option.partial) return option;
   return { ...option, few: lines, detail: [fewText(lines), option.detail].filter(Boolean).join(" · ") };
 }
