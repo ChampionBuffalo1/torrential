@@ -468,6 +468,14 @@ test("A shift by hand stays on top of a drift", () => {
   syncer.shiftBy(0.5, 5);
   syncer.passed(12);
   expect(syncer.snapshot().saved).toEqual(hand(0.5, { shift: -8, speed: 1 }));
+
+  // Also when the drift found first left the lines where they were.
+  const steady = new Syncer("filmK2", 0, "en", false);
+  steady.heard(answer(-7), 5, 5);
+  steady.heard(sliding([0, 10, -7.1], [10, 20, -7.5]), 5, 5);
+  steady.shiftBy(0.5, 5);
+  steady.passed(12);
+  expect(steady.snapshot().saved).toEqual(hand(0.5, { shift: -7.5, speed: 1 }));
 });
 
 test("Turned on again over a drift, the old timing goes as soon as the playhead is where the drift is known", () => {
@@ -516,4 +524,12 @@ test("Turned on again, a sure timing a little ahead is used once the playhead is
   expect(syncer.snapshot().saved?.on.shift).toBe(-8);
   syncer.passed(171);
   expect(syncer.snapshot().saved?.on.shift).toBe(-3);
+});
+
+test("The first sure answer counts between the parts of a drift, so it is not asked for without end", () => {
+  const syncer = new Syncer("filmQ2", 0, "en", false);
+  syncer.heard({ ...sliding([40, 60, -7], [240, 280, -9]), state: "unsure" }, 100, 100);
+  expect(syncer.snapshot().sure).toBe(false);
+  syncer.heard({ ...answer(-8), drifts: null }, 100, 100);
+  expect(syncer.snapshot().sure).toBe(true);
 });

@@ -190,7 +190,10 @@ export class Syncer {
     if (!this.state.on) return;
     this.failures = 0;
     const heard = { state: answer.state, heard: answer.heard_to - answer.heard_from, near, trouble: null };
-    if (answer.drifts === null && this.partsDrift && this.parts[0]!.from <= now && now <= this.parts.at(-1)!.to) {
+    const between = this.partsDrift && this.parts[0]!.from <= now && now <= this.parts.at(-1)!.to;
+    // The first sure answer always counts, or the engine would be asked for it again at once.
+    const firstSure = answer.state === "synced" && !this.state.sure;
+    if (answer.drifts === null && between && !firstSure) {
       // It can't tell from here, and the last drift found still says where the lines belong.
       if (answer.state !== "listening") this.jumping = false;
       this.set(heard);
@@ -292,7 +295,7 @@ export class Syncer {
   shiftBy = (seconds: number, at: number): number => {
     if (this.key === null) return 0;
     // Away from where the drift is known, the shift corrects the drift itself, so the next timing found replaces it.
-    if (!this.partsDrift || partAt(this.parts, at, true) === null) this.onDrift = false;
+    this.onDrift = this.partsDrift && partAt(this.parts, at, true) !== null;
     const saved = this.state.saved;
     const shift = tenths((saved?.shift ?? 0) + seconds);
     const on = saved?.on ?? OWN;
