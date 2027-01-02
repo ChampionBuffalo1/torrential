@@ -1873,18 +1873,9 @@ esac"#;
     assert_eq!(sound_calls(&tools, "30.000"), 1, "{:#?}", tools.calls());
 }
 
+/// Lines at random places in a film of `length` seconds, when they start and end.
 #[cfg(unix)]
-async fn film_with_lines(seed: u8, length: f64, spoken: impl Fn(f64) -> Option<f64>) -> (Harness, String, StandIns) {
-    let h = Harness::new();
-    let film = torrent(seed, "film", &[("Film (2024).mkv", 4 * super::MIB), ("Film.srt", 20_000)]);
-    h.swarm.publish(film.clone());
-    let tools = StandIns::install(&h, &FILM.replace("5400.0", &format!("{length:.1}")), "exit 1");
-    let id = film.info_hash.id().to_hex();
-    h.swarm.set_rate(100 * GIB);
-    post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
-    written(&h.play_folder(&film).join("film/Film (2024).mkv"), 4 * super::MIB);
-    h.until("done", |jobs| jobs[0].status.name() == "done").await;
-
+fn written_lines(seed: u8, length: f64) -> Vec<(f64, f64)> {
     let mut state = u64::from(seed);
     let mut rand = || {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -1900,15 +1891,32 @@ async fn film_with_lines(seed: u8, length: f64, spoken: impl Fn(f64) -> Option<f
         lines.push((t, t + len));
         t += len + 1.5 + rand() * 5.5;
     }
+    lines
+}
+
+#[cfg(unix)]
+fn subrip(lines: &[(f64, f64)]) -> String {
     let stamp = |s: f64| {
         let ms = (s * 1000.0).round() as u64;
         format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
     };
-    let srt: String = lines
-        .iter()
-        .enumerate()
-        .map(|(i, &(a, b))| format!("{}\n{} --> {}\nLine\n\n", i + 1, stamp(a), stamp(b)))
-        .collect();
+    lines.iter().enumerate().map(|(i, &(a, b))| format!("{}\n{} --> {}\nLine\n\n", i + 1, stamp(a), stamp(b))).collect()
+}
+
+#[cfg(unix)]
+async fn film_with_lines(seed: u8, length: f64, spoken: impl Fn(f64) -> Option<f64>) -> (Harness, String, StandIns) {
+    let h = Harness::new();
+    let film = torrent(seed, "film", &[("Film (2024).mkv", 4 * super::MIB), ("Film.srt", 20_000)]);
+    h.swarm.publish(film.clone());
+    let tools = StandIns::install(&h, &FILM.replace("5400.0", &format!("{length:.1}")), "exit 1");
+    let id = film.info_hash.id().to_hex();
+    h.swarm.set_rate(100 * GIB);
+    post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
+    written(&h.play_folder(&film).join("film/Film (2024).mkv"), 4 * super::MIB);
+    h.until("done", |jobs| jobs[0].status.name() == "done").await;
+
+    let lines = written_lines(seed, length);
+    let srt = subrip(&lines);
     std::fs::write(h.play_folder(&film).join("film/Film.srt"), srt).unwrap();
 
     let spoken: Vec<(f64, f64)> = lines.iter().filter_map(|&(a, b)| spoken(a).map(|by| (a + by, b + by))).collect();
@@ -1972,6 +1980,34 @@ async fn each_place_in_a_video_gets_its_own_timing() {
     assert!((shift(&here) - 5.0).abs() < 0.15, "{here}");
     assert!(!answer["parts"].as_array().unwrap().iter().any(|part| (shift(part) - 2.0).abs() < 0.15), "{answer}");
     assert!(!tools.calls().iter().any(|call| call.contains("-f s16le")), "{:?}", tools.calls());
+}
+
+// Its ffmpeg and ffprobe stand-ins are shell scripts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subtitle_that_keeps_drifting_is_followed_and_a_steady_one_is_found() {
+    let moved = |a: f64| a * -0.033;
+    let (h, id, _tools) = film_with_lines(89, 1500.0, move |a| Some(moved(a))).await;
+    let lines = written_lines(89, 1500.0);
+    let spoken: Vec<_> = lines.iter().map(|&(a, b)| (a + moved(a), b + moved(a))).collect();
+
+    let (status, answer) = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=600&track=1&synced=1")).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!((&answer["state"], &answer["drifts"]), (&json!("synced"), &json!(true)), "{answer}");
+    for (&(a, _), &(at, _)) in lines.iter().zip(&spoken).filter(|(_, (at, _))| (500.0..900.0).contains(at)) {
+        let holds = |part: &&Value| part["from"].as_f64().unwrap() <= at && at <= part["to"].as_f64().unwrap();
+        let part = answer["parts"].as_array().unwrap().iter().find(holds).unwrap_or_else(|| panic!("none at {at}"));
+        assert!((a + part["shift"].as_f64().unwrap() - at).abs() <= 0.5, "the line at {at}: {part}");
+    }
+
+    h.subtitles.serve("fake-spa-1", None);
+    h.subtitles.serve("fake-eng-1", Some(subrip(&lines)));
+    h.subtitles.serve("fake-eng-2", Some(subrip(&spoken)));
+    let path = |among: &str| format!("/api/subtitles/sync/better?id={id}&file=0&at=600&among={among}");
+    let (status, answer) = get(&h, &path("fake-spa-1,fake-eng-1,fake-eng-2")).await;
+    assert_eq!((status, &answer["subtitle"]), (200, &json!("fake-eng-2")), "{answer}");
+    let (status, answer) = get(&h, &path("fake-eng-1")).await;
+    assert_eq!((status, &answer["subtitle"]), (200, &json!(null)), "{answer}");
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
@@ -2078,7 +2114,8 @@ esac"#;
                 "parts": [],
                 "heard_from": 0.0,
                 "heard_to": 0.0,
-                "more": false
+                "more": false,
+                "drifts": null
             })
         );
     }

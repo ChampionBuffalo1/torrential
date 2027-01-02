@@ -1,8 +1,9 @@
 //! Subtitles from online sources, for videos whose torrent carries none.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use torrential_core::Error;
+use torrential_core::{Error, ErrorCode};
 use torrential_search::subtitles::{Found, Online, Subtitle, Video};
 
 use super::BoxFuture;
@@ -38,6 +39,8 @@ struct FakeState {
     silent: bool,
     asked: Vec<Video>,
     fetched: Vec<String>,
+    /// What to send for some IDs in place of the usual lines. `None` fails.
+    served: HashMap<String, Option<String>>,
 }
 
 impl Fake {
@@ -45,6 +48,12 @@ impl Fake {
     #[cfg(test)]
     pub fn silence(&self, silent: bool) {
         self.0.lock().unwrap().silent = silent;
+    }
+
+    /// Makes the subtitle `id` this SubRip text, or its download fail.
+    #[cfg(test)]
+    pub fn serve(&self, id: &str, text: Option<String>) {
+        self.0.lock().unwrap().served.insert(id.into(), text);
     }
 
     /// The videos searched for, in order.
@@ -89,8 +98,14 @@ impl SubtitlePort for Fake {
     }
 
     fn fetch<'a>(&'a self, subtitle: &'a Subtitle) -> BoxFuture<'a, Result<Vec<u8>, Error>> {
-        self.0.lock().unwrap().fetched.push(subtitle.id.clone());
+        let mut state = self.0.lock().unwrap();
+        state.fetched.push(subtitle.id.clone());
+        let served = state.served.get(&subtitle.id).cloned();
         Box::pin(async move {
+            if let Some(text) = served {
+                let text = text.ok_or_else(|| Error::new(ErrorCode::FetchFailed, "the fake subtitle is down"))?;
+                return Ok(text.into_bytes());
+            }
             let says = if subtitle.language == "spa" { "Subtítulo de prueba a los" } else { "Test subtitle at" };
             let clock = |seconds: u32| format!("00:{:02}:{:02}", seconds / 60, seconds % 60);
             let cues = (0..FAKE_RUNTIME / FAKE_EVERY).map(|n| {
