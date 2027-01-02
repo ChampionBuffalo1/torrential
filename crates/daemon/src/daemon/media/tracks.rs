@@ -82,6 +82,8 @@ pub struct Subtitle {
     pub forced: bool,
     /// False for picture subtitles, which cannot become WebVTT.
     pub text: bool,
+    /// How many lines it has, when the file says. Matroska says at its end.
+    pub lines: Option<u32>,
 }
 
 /// Subtitles stored as pictures.
@@ -150,6 +152,11 @@ struct Tags {
     language: Option<String>,
     #[serde(alias = "TITLE")]
     title: Option<String>,
+    #[serde(rename = "NUMBER_OF_FRAMES")]
+    frames: Option<String>,
+    /// As older mkvmerge versions name it.
+    #[serde(rename = "NUMBER_OF_FRAMES-eng")]
+    frames_eng: Option<String>,
 }
 
 impl Media {
@@ -200,6 +207,7 @@ impl Media {
                 default: s.disposition.default == 1,
                 forced: s.disposition.forced == 1,
                 text: !PICTURE_SUBTITLES.contains(&s.codec_name.as_str()),
+                lines: s.tags.frames.as_ref().or(s.tags.frames_eng.as_ref()).and_then(|n| n.parse().ok()),
             })
             .collect();
         let container = container(&probe.format.format_name, name, video.as_ref(), &audio);
@@ -395,7 +403,7 @@ mod tests {
         {"index":2,"codec_name":"aac","codec_type":"audio","mime_codec_string":"mp4a.40.2","channels":2,
          "disposition":{"default":0,"forced":0,"attached_pic":0},"tags":{"LANGUAGE":"fra","title":" "}},
         {"index":3,"codec_name":"subrip","codec_type":"subtitle",
-         "disposition":{"default":0,"forced":1,"attached_pic":0},"tags":{"language":"eng","title":"Forced"}},
+         "disposition":{"default":0,"forced":1,"attached_pic":0},"tags":{"language":"eng","title":"Forced","NUMBER_OF_FRAMES-eng":"12"}},
         {"index":4,"codec_name":"hdmv_pgs_subtitle","codec_type":"subtitle",
          "disposition":{"default":0,"forced":0,"attached_pic":0},"tags":{"language":"und"}},
         {"index":5,"codec_name":"mjpeg","codec_type":"video","width":600,"height":900,
@@ -459,7 +467,8 @@ mod tests {
               "title": "Forced",
               "default": false,
               "forced": true,
-              "text": true
+              "text": true,
+              "lines": 12
             },
             {
               "stream": 4,
@@ -468,7 +477,8 @@ mod tests {
               "title": null,
               "default": false,
               "forced": false,
-              "text": false
+              "text": false,
+              "lines": null
             }
           ],
           "direct": null,

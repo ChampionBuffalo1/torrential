@@ -197,7 +197,11 @@ async fn respond(ctx: &Ctx, request: &Request, route: &str, asker: &Asker) -> Re
         (Method::Get, "version") => value(VersionReply { version: &ctx.version, notice: ctx.news.line() }),
         (Method::Get, "media") => {
             let (id, file) = file_of(request)?;
-            value(&*media::probe(ctx, id, file).await?)
+            let media = match request.param("ends") {
+                Some(_) => media::probe_ends(ctx, id, file).await?,
+                None => media::probe(ctx, id, file).await?,
+            };
+            value(&*media)
         }
         (Method::Get, "subtitles/sync") => sync::find(ctx, request).await,
         (Method::Post, "subtitles/sync/corrected") => sync::corrected(body(request)?),

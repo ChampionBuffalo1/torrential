@@ -7,7 +7,7 @@ import { SPEEDS } from "./actions";
 import type { AutoSync } from "./autosync";
 import { offsetText } from "./syncing";
 import { Menu, MenuButton, MenuChoice, MenuLink, MenuNote, MenuRow, MenuSection, MenuToggle } from "./Menu";
-import type { SubtitleOption, Subtitles } from "./tracks";
+import { fewText, type SubtitleOption, type Subtitles } from "./tracks";
 
 /** The pages of the settings popover. `subtitles` also opens straight from its own button. */
 export type SettingsPage = "main" | "subtitles" | "languages" | "versions" | "style" | "audio" | "speed" | "skip";
@@ -43,6 +43,7 @@ function audioDetail(track: AudioTrack): string {
 /** What Auto sync is doing, for the switch's detail. */
 function autoSyncText(sync: AutoSync): string {
   if (sync.pictures) return "Not for picture subtitles";
+  if (sync.few !== null) return `Nothing to sync. This subtitle has ${fewText(sync.few)}`;
   if (!sync.on) return "Moves the lines to match the speech";
   if (sync.casting) return "Casting uses the subtitle's own timing";
   if (sync.state === "unreadable") return "Can't listen to this video";
@@ -196,7 +197,7 @@ export function Settings(props: Props) {
                 <MenuToggle
                   label="Auto sync"
                   checked={sync.on}
-                  disabled={sync.pictures}
+                  disabled={sync.pictures || sync.few !== null}
                   detail={autoSyncText(sync)}
                   onToggle={() => sync.setOn(!sync.on)}
                 />

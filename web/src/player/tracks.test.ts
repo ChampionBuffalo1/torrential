@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { nextTrack, type SubtitleOption, upgrade } from "./tracks";
+import { byItself, fewLines, nextTrack, type SubtitleOption, upgrade } from "./tracks";
 
 /** An online subtitle the engine listed for Sintel's sintel-2048-surround.mp4. */
 const online = (id: string, tag: string, exact: boolean): SubtitleOption => ({
@@ -50,4 +50,39 @@ test("C cycles through local tracks and English online tracks, then back to off"
   expect(nextTrack("online:3871796", options)).toBeNull();
   expect(keyOf(nextTrack(null, options))).toBe("file:1");
   expect(nextTrack(null, [picture])).toBe("none");
+});
+
+test("a track in the video with one advert gives way to an online one, and C skips it", () => {
+  const advert: SubtitleOption = {
+    ...byHash[0]!,
+    key: "embedded:2",
+    language: "en",
+    source: { kind: "embedded", stream: 2 },
+    few: 1,
+  };
+  const whole: SubtitleOption = { ...advert, key: "embedded:3", few: undefined };
+  const found: SubtitleOption = { ...byHash[0]!, language: "en" };
+
+  expect(byItself(advert, [advert], "en")).toBeNull();
+  expect(byItself(advert, [advert, found], "en")).toBe(found);
+  expect(byItself(whole, [whole, found], "en")).toBe(whole);
+  expect(nextTrack(null, [advert, found])).toBe(found);
+});
+
+test("only a track that is not forced, in a long video, has too few lines", () => {
+  const track = {
+    stream: 2,
+    codec: "subrip",
+    language: "eng",
+    title: null,
+    default: true,
+    forced: false,
+    text: true,
+    lines: 1,
+  };
+  expect(fewLines(track, 5400)).toBe(1);
+  expect(fewLines({ ...track, lines: 900 }, 5400)).toBeUndefined();
+  expect(fewLines({ ...track, lines: null }, 5400)).toBeUndefined();
+  expect(fewLines({ ...track, forced: true }, 5400)).toBeUndefined();
+  expect(fewLines(track, 120)).toBeUndefined();
 });

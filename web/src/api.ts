@@ -7,7 +7,7 @@
 //
 //   POST /api/search      { q, category?, limit?, fresh? }   NDJSON stream of SearchMessage
 //   POST /api/play        { ref, file?, unlisted?, incognito? }  PlayInfo
-//   GET  /api/media?id=&file=                           MediaInfo
+//   GET  /api/media?id=&file=&ends=                     MediaInfo
 //   GET  /api/stream/{id}/{file}/{video}/{play}/index.m3u8?t=&audio=  HLS playlist, see hlsUrl
 //   GET  /api/stream/{id}/{file}/{audio}-{video}/{play}/init.mp4 | {n}.m4s  its segments
 //   POST /api/player/report  { play, message }          204, a line in the engine's log, 20 a minute per play, see reportPlayer
@@ -450,6 +450,11 @@ export function play(ref: string, file?: number, signal?: AbortSignal): Promise<
 
 export function media(id: string, file: number, signal?: AbortSignal): Promise<MediaInfo> {
   return request<MediaInfo>(`/api/media?id=${id}&file=${file}`, { signal });
+}
+
+/** `media`, with what the end of the file adds once that is on disk. */
+export function mediaWithEnds(id: string, file: number, signal?: AbortSignal): Promise<MediaInfo> {
+  return request<MediaInfo>(`/api/media?id=${id}&file=${file}&ends=1`, { signal });
 }
 
 /** Has the engine fetch ffmpeg, saying how far the download is. The fetch carries on when this stops. */

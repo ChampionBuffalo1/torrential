@@ -743,6 +743,7 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
         json!([5400.0, "matroska", "hvc1.2.4.L120.B0", "eac3", "ready"])
     );
     assert_eq!(get(&h, &format!("/api/media?id={id}&file=0")).await.1, media);
+    assert_eq!(get(&h, &format!("/api/media?id={id}&file=0&ends=1")).await.1, media);
     assert_eq!(
         tools.calls(),
         [format!("ffprobe -seekable 0 -v error -print_format json -show_format -show_streams -show_chapters {url}")],
@@ -2067,7 +2068,7 @@ async fn an_embedded_subtitle_is_timed_from_the_sound_on_disk() {
     let h = Harness::new();
     let film = torrent(88, "film", &[("Film (2024).mkv", 4 * super::MIB)]);
     h.swarm.publish(film.clone());
-    let length = 540.0;
+    let length = 630.0;
     let mut state = 88u64;
     let mut rand = || {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -2090,6 +2091,9 @@ async fn an_embedded_subtitle_is_timed_from_the_sound_on_disk() {
         r#"case "$*" in
   *"-f s16le"*)
     head -c 960000 /dev/zero;;
+  *"-map 0:5 "*"-f webvtt"*)
+    cat > /dev/null
+    echo "WEBVTT";;
   *"-f webvtt"*)
     list=$(cat)
     echo "$list" >> "$(dirname "$0")/parts"
@@ -2117,7 +2121,9 @@ async fn an_embedded_subtitle_is_timed_from_the_sound_on_disk() {
 esac"#,
         cues.display()
     );
-    let tools = StandIns::install(&h, &FILM.replace("5400.0", &format!("{length:.1}")), &ffmpeg);
+    let empty = r#"{"index":5,"codec_name":"subrip","codec_type":"subtitle"},{"index":4,"#;
+    let probed = FILM.replace("5400.0", &format!("{length:.1}")).replace(r#"{"index":4,"#, empty);
+    let tools = StandIns::install(&h, &probed, &ffmpeg);
     let id = film.info_hash.id().to_hex();
     h.swarm.set_rate(100 * GIB);
     post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
@@ -2162,6 +2168,9 @@ esac"#,
     assert_eq!(status, 200, "{again}");
     assert_eq!(again["state"], "synced", "{again}");
     assert_eq!(tools.calls().len(), before, "the lines are kept, not read again");
+
+    let empty = sync_once_heard(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=300&stream=5")).await;
+    assert_eq!(empty["state"], "nomatch", "a track without lines cannot be timed: {empty}");
 
     let picture = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=300&stream=4")).await;
     assert_eq!(error(&picture), (400, "usage", "stream 4 of Film (2024).mkv holds pictures, not text"), "{picture:?}");
