@@ -8,14 +8,18 @@ use torrential_core::{Error, ErrorCode};
 use super::super::ctx::Ctx;
 use super::super::http::Request;
 use super::super::media::{self, sync::Subtitle};
-use super::{file_of, number, required, value};
+use super::{file_of, number, value};
 
 /// `GET /api/subtitles/sync`: what is known of a subtitle at the viewer's place, hearing the
 /// sound on disk as needed. `synced` says that the player has a timing that was found for this subtitle.
 /// The subtitle is named by `online`, `track` or `stream`.
 pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     let (id, file) = file_of(request)?;
-    let at = place(request)?;
+    let at =
+        number::<f64>(request, "at")?.ok_or_else(|| Error::new(ErrorCode::Usage, "the request has no at parameter"))?;
+    if !at.is_finite() || at < 0.0 {
+        return Err(Error::new(ErrorCode::Usage, format!("at={at} is not a place in the video")));
+    }
     let audio = number::<u32>(request, "audio")?;
     let synced = request.param("synced").is_some();
     let online = request.param("online");
@@ -57,33 +61,6 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
     })
 }
 
-fn place(request: &Request) -> Result<f64, Error> {
-    let at =
-        number::<f64>(request, "at")?.ok_or_else(|| Error::new(ErrorCode::Usage, "the request has no at parameter"))?;
-    if !at.is_finite() || at < 0.0 {
-        return Err(Error::new(ErrorCode::Usage, format!("at={at} is not a place in the video")));
-    }
-    Ok(at)
-}
-
-/// `GET /api/subtitles/sync/better`: the first of the online subtitles `among`, their IDs with commas between them,
-/// that fits the speech heard around the viewer with one steady timing.
-pub(super) async fn better(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
-    let (id, file) = file_of(request)?;
-    let at = place(request)?;
-    let audio = number::<u32>(request, "audio")?;
-    let among: Vec<String> = required(request, "among")?.split(',').map(str::to_owned).collect();
-    value(Better { subtitle: media::sync::better(ctx, id, file, audio, &among, at).await? })
-}
-
-/// What `GET /api/subtitles/sync/better` answers.
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "BetterSubtitle"))]
-pub(super) struct Better {
-    /// Its ID, or null when none of them is known to fit.
-    subtitle: Option<String>,
-}
-
 /// What `GET /api/subtitles/sync` answers.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "SubtitleSync"))]
@@ -99,8 +76,8 @@ pub(super) struct Sync {
     heard_to: f64,
     /// Asking again at once can tell more.
     more: bool,
-    /// Whether the timing keeps changing, so that `parts` hold only inside their own range. Null when too little was
-    /// heard to tell.
+    /// Whether the timing keeps changing, so that `parts` hold only inside their own range. Null when the sound does
+    /// not tell.
     drifts: Option<bool>,
 }
 

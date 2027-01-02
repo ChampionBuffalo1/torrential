@@ -54,12 +54,23 @@ const BETTER: f64 = 5.0;
 /// How well a drift must explain the sound to show that the subtitle belongs to the film. Subtitles of other films
 /// reached 48.7 in 419 looks.
 const BELONGS: f64 = 50.0;
+/// The same for a subtitle timed on this sound before. Steady ones reached 23.6 where little is said.
+const FITS: f64 = 25.0;
 /// Confidence needed to time a line of a drift.
 const DRIFT_SURE: f32 = 0.5;
 /// More lines than this around the viewer are no dialogue, and take too much memory to time as a drift.
-const MOST: usize = 1500;
+const MOST: usize = 800;
 /// How far apart the shifts of one part of a drift may be, in seconds.
 const STAIR: f64 = 0.2;
+
+/// What the sound says of a shift that may keep changing.
+#[derive(Debug)]
+pub enum Drift {
+    /// One steady timing explains the lines.
+    Steady,
+    /// It keeps changing. The parts hold only inside their own range.
+    Drifts(Vec<Part>),
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Timing {
@@ -174,41 +185,30 @@ pub fn look(scores: &[Option<u8>], first: usize, lines: &[Line], at: f64, fits: 
     Found { parts, matches: true }
 }
 
-/// The timing around `at` when the shift keeps changing, which the steady timing in `found` cannot say.
-/// `None` when the steady timing explains the lines. `fits` is as for `look`.
-pub fn drift(
-    scores: &[Option<u8>],
-    first: usize,
-    lines: &[Line],
-    at: f64,
-    fits: bool,
-    found: &Found,
-) -> Option<Vec<Part>> {
+/// Whether the shift around `at` keeps changing, which the steady timing in `found` cannot say. `None` when the sound
+/// does not tell. `fits` is as for `look`.
+pub fn drift(scores: &[Option<u8>], first: usize, lines: &[Line], at: f64, fits: bool, found: &Found) -> Option<Drift> {
     let (heard_from, heard_to) = heard(scores, first)?;
     let (from, to) = ((at - DRIFT_REACH.0).max(heard_from), (at + DRIFT_REACH.1).min(heard_to));
     let used = &lines[lines.partition_point(|l| l.start < from - REACH)..];
     let used = &used[..used.partition_point(|l| l.start < to + REACH)];
-    if used.is_empty() || used.len() > MOST || found.explains(used, (from, to)) {
+    if found.explains(used, (from, to)) {
+        return Some(Drift::Steady);
+    }
+    if used.is_empty() || used.len() > MOST {
         return None;
     }
     let (timed, fit) = time_drifting(scores, first, used, WEIGHT);
     let better = fit - steady_fit(scores, first, used, WEIGHT);
-    if better < BETTER || !(fits || found.sure_at(at) || fit >= BELONGS) {
+    if better < BETTER {
+        return found.sure_at(at).then_some(Drift::Steady);
+    }
+    if fit < if fits { FITS } else { BELONGS } {
         return None;
     }
     let sure = used.iter().zip(timed).filter(|(_, t)| t.sure >= DRIFT_SURE);
     let parts = stairs(&sure.map(|(&line, t)| (line, f64::from(t.shift))).collect::<Vec<_>>());
-    (!parts.is_empty()).then_some(parts)
-}
-
-/// Whether a steady timing explains nearly all the lines around `at`, for choosing among subtitles.
-pub fn steady(scores: &[Option<u8>], first: usize, lines: &[Line], at: f64) -> bool {
-    let near = |l: &&Line| (at - 2.0 * DRIFT_REACH.1..at + 2.0 * DRIFT_REACH.1).contains(&l.start);
-    if lines.iter().filter(near).count() > 2 * MOST {
-        return false;
-    }
-    let found = look(scores, first, lines, at, false);
-    found.sure_at(at) && heard(scores, first).is_some_and(|heard| found.explains(lines, heard))
+    (!parts.is_empty()).then_some(Drift::Drifts(parts))
 }
 
 /// One part for each run of lines with nearly the same shift, up to the next run when it is close.
@@ -490,23 +490,12 @@ mod tests {
         let scores = paint(900.0, &shown);
         for fits in [true, false] {
             let found = look(&scores, 0, &lines, 300.0, fits);
-            let parts = drift(&scores, 0, &lines, 300.0, fits, &found).unwrap();
+            let Some(Drift::Drifts(parts)) = drift(&scores, 0, &lines, 300.0, fits, &found) else { panic!() };
             for (line, &(at, _)) in lines.iter().zip(&shown).filter(|(_, (at, _))| (200.0..600.0).contains(at)) {
                 let part = parts.iter().find(|p| p.from <= at && at <= p.to).unwrap();
                 assert!((line.start + part.shift - at).abs() <= 0.5, "line at {at} moved by {}", part.shift);
             }
         }
-    }
-
-    #[test]
-    fn only_a_subtitle_that_fits_throughout_is_steady() {
-        let own = lines(900.0, 15);
-        let moved = |by: fn(&Line) -> f64| -> Vec<(f64, f64)> {
-            own.iter().map(|l| (l.start + by(l), l.end + by(l))).collect()
-        };
-        assert!(steady(&paint(900.0, &moved(|_| -5.0)), 0, &own, 300.0));
-        assert!(!steady(&paint(900.0, &moved(|l| -2.0 - l.start * 0.033)), 0, &own, 300.0));
-        assert!(!steady(&paint(900.0, &moved(|_| 0.0)), 0, &lines(900.0, 16), 300.0));
     }
 
     #[test]
@@ -519,7 +508,7 @@ mod tests {
             [(paint(900.0, &shown), &own), (paint(900.0, &jumped), &own), (paint(900.0, &shown), &lines(900.0, 14))]
         {
             let found = look(&scores, 0, sub, 300.0, false);
-            assert!(drift(&scores, 0, sub, 300.0, false, &found).is_none());
+            assert!(!matches!(drift(&scores, 0, sub, 300.0, false, &found), Some(Drift::Drifts(_))));
         }
     }
 }

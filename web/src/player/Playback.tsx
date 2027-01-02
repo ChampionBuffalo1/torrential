@@ -27,15 +27,7 @@ import { useFeatures } from "../lib/account";
 import { clock } from "../lib/format";
 import { languageCode } from "../lib/language";
 import { sourceName } from "../lib/release";
-import {
-  preferences,
-  saveAutoSyncUndone,
-  saveHandShift,
-  savePreferences,
-  savedHandShift,
-  type SkipMode,
-  type SubtitleStyle,
-} from "../lib/storage";
+import { preferences, savePreferences, savedHandShift, type SkipMode, type SubtitleStyle } from "../lib/storage";
 import { isIncognito } from "../lib/incognito";
 import { isTv } from "../lib/tv";
 import { videoOf } from "../lib/video";
@@ -57,7 +49,6 @@ import {
   Problem,
   SkipButton,
   SkippedNote,
-  OfferNote,
   SyncedNote,
   SwitchingAudio,
   TopBar,
@@ -73,7 +64,6 @@ import { FilesPanel } from "./FilesPanel";
 import { type Command, command } from "./keys";
 import type { SearchState } from "../search/useSearch";
 import { Listening, syncSource, useAutoSync } from "./autosync";
-import { useOffer } from "./offer";
 import { plan, startingAudio } from "./plan";
 import { SeekBar } from "./SeekBar";
 import { audioLabel, Settings, type SettingsPage } from "./Settings";
@@ -86,7 +76,7 @@ import { Unsaved } from "./saving";
 import { Stats } from "./Stats";
 import { SubtitleLayer } from "./SubtitleLayer";
 import { useAirPlay, useMediaSession, useWakeLock } from "./system";
-import { type SubtitleOption, useSubtitleTracks } from "./tracks";
+import { useSubtitleTracks } from "./tracks";
 import { type Show, useUpNext } from "./upNext";
 import { useVideo, VideoStore } from "./video";
 
@@ -98,7 +88,6 @@ const DOUBLE_MS = 220;
 /** Scroll-wheel distance for one 5% step of volume. */
 const WHEEL_STEP = 60;
 const HINT_MS = 12000;
-const NO_OPTIONS: SubtitleOption[] = [];
 /** A stream that has not opened in this long waits for the keyframe index of its file. */
 const OPENS_WITHIN_MS = 3000;
 const NO_PARTS: Part[] = [];
@@ -480,7 +469,7 @@ function Stage({
   const chosenKey = chosen?.key ?? null;
   const chosenSource = chosen?.source ?? null;
   const listenTo = syncSource(chosenSource);
-  const { sync: autoSync, syncer, note: syncedNote, driftedAt } = useAutoSync(element, id, file.index, chosen);
+  const { sync: autoSync, syncer, note: syncedNote } = useAutoSync(element, id, file.index, chosen);
   synced.current = autoSync.on && autoSync.sure ? chosenKey : null;
   useEffect(() => {
     if (!chosenSource) return setTrack(null);
@@ -507,25 +496,6 @@ function Stage({
     autoSync.undo();
     feedback.note("Auto sync is off for this subtitle");
   }, [autoSync, feedback]);
-  const better = useOffer(
-    id,
-    file.index,
-    heard,
-    chosen,
-    subtitles.online.kind === "found" ? subtitles.online.options : NO_OPTIONS,
-    autoSync.on && !autoSync.casting ? driftedAt : null,
-  );
-  /** The offer the person let pass. It stays in the menu. */
-  const [passedOn, setPassedOn] = useState<string | null>(null);
-  const betterKey = better?.key ?? null;
-  const passOn = useCallback(() => setPassedOn(betterKey), [betterKey]);
-  const takeBetter = useCallback(() => {
-    if (betterKey === null) return;
-    // Starts afresh, so Auto sync is on for it whatever happened to it before.
-    saveAutoSyncUndone(id, file.index, betterKey, false);
-    saveHandShift(id, file.index, betterKey, null);
-    subtitles.choose(betterKey);
-  }, [id, file.index, betterKey, subtitles.choose]);
   const [style, setStyle] = useState<SubtitleStyle>(() => preferences().subtitleStyle);
   const restyle = useCallback((change: Partial<SubtitleStyle>) => {
     setStyle((before) => {
@@ -1044,7 +1014,6 @@ function Stage({
                   onClose={closeMenu}
                   subtitles={subtitles}
                   autoSync={settingsSync}
-                  onBetter={better && takeBetter}
                   style={style}
                   onStyle={restyle}
                   audioTracks={media.audio}
@@ -1081,9 +1050,6 @@ function Stage({
             onUndo={undoSync}
             onDone={syncer.dismiss}
           />
-        )}
-        {better && better.key !== passedOn && !syncedNote && !offered && !skipShown && !stuck && menu.length === 0 && (
-          <OfferNote lifted={showControls} inert={overlaid} onSwitch={takeBetter} onDone={passOn} />
         )}
         {skipShown &&
           (skipping.skipped ? (

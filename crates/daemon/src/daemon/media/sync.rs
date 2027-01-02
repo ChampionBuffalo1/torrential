@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
-use torrential_core::metrics::{self, SubtitleSyncBetter, SubtitleSyncReach, SubtitleSyncState, SubtitleSyncStep};
+use torrential_core::metrics::{self, SubtitleSyncDrift, SubtitleSyncReach, SubtitleSyncState, SubtitleSyncStep};
 use torrential_core::{Error, ErrorCode, TorrentId};
-use torrential_sync::{DRIFT_REACH, Found, Line, Part};
+use torrential_sync::{DRIFT_REACH, Drift, Found, Line, Part};
 
 use super::super::ctx::Ctx;
 use super::super::owner::{Command, StreamFile};
@@ -40,11 +40,6 @@ const STEPS: [(f64, SubtitleSyncReach); 4] = [
 ];
 /// Seconds behind and ahead of the viewer heard to follow a subtitle that was synced.
 const FOLLOW: (f64, f64) = (300.0, 600.0);
-/// How many other subtitles are compared with the speech to find one that fits.
-const CANDIDATES: usize = 6;
-/// The time one of them may take to download, and all of them together.
-const FETCH_FOR: Duration = Duration::from_secs(3);
-const BETTER_FOR: Duration = Duration::from_secs(12);
 
 /// The subtitle to time.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -66,8 +61,8 @@ pub struct Look {
     pub heard_to: f64,
     /// Asking again at once can tell more.
     pub more: bool,
-    /// Whether the timing keeps changing, so that `parts` hold only inside their own range. `None` when too little was
-    /// heard to tell.
+    /// Whether the timing keeps changing, so that `parts` hold only inside their own range. `None` when the sound does
+    /// not tell.
     pub drifts: Option<bool>,
 }
 
@@ -162,21 +157,25 @@ pub async fn look(
     let lines = lines.filter(|_| all_heard(speech, &arrived) && enough_for_drift(speech, &sound, at));
     let drift = match &lines {
         // Told from what the place itself says, never from a timing close by.
-        Some(lines) => Some(drift(speech, lines, at, synced, &found).await),
+        Some(lines) => drift(ctx, speech, lines, at, synced, &found).await,
         None => None,
     };
-    let drifts = drift.as_ref().map(Option::is_some);
-    let (sure, nearby) = match (drift.flatten(), nearby) {
-        (Some(parts), _) => {
-            metrics::subtitle_sync_drifts();
+    metrics::subtitle_sync_drift(match &drift {
+        Some(Drift::Drifts(_)) => SubtitleSyncDrift::Drifts,
+        Some(Drift::Steady) => SubtitleSyncDrift::Steady,
+        None => SubtitleSyncDrift::Unknown,
+    });
+    let drifts = drift.as_ref().map(|drift| matches!(drift, Drift::Drifts(_)));
+    let (sure, nearby) = match (drift, nearby) {
+        (Some(Drift::Drifts(parts)), _) => {
             found = Found { parts, matches: true };
             (found.parts.iter().any(|part| part.from <= at && at <= part.to), false)
         }
-        (None, Some(parts)) => {
+        (_, Some(parts)) => {
             found.parts = parts;
             (false, true)
         }
-        (None, None) => (found.sure_at(at), false),
+        (_, None) => (found.sure_at(at), false),
     };
     let more = (sure && !synced) || unread || speech.next(&arrived).is_some() || speech.busy(&arrived);
     let state = if nearby {
@@ -199,53 +198,6 @@ pub async fn look(
         Some((lo, hi)) => (lo.max(at - behind).max(sound.start), hi.min(at + ahead).min(sound.end())),
     };
     Ok(Look { drifts, ..answer(state, found.parts, heard_from, heard_to, more) })
-}
-
-/// The first of `among`, online subtitles, whose lines fit the speech heard around `at` with one steady timing. Hears
-/// nothing itself.
-pub async fn better(
-    ctx: &Ctx,
-    id: TorrentId,
-    index: u32,
-    audio: Option<u32>,
-    among: &[String],
-    at: f64,
-) -> Result<Option<String>, Error> {
-    let file = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await?;
-    let Ok(sound) = sound(ctx, id, index, audio, &file).await else {
-        metrics::subtitle_sync_better(SubtitleSyncBetter::None);
-        return Ok(None);
-    };
-    let track = track_for(ctx, id, index, sound.stream);
-    let (scores, first) = track.speech.scores(at - DRIFT_REACH.0, at + DRIFT_REACH.1);
-    let scores = Arc::new(scores);
-    let search = async {
-        for wanted in among.iter().take(CANDIDATES) {
-            let subtitle = Subtitle::Online(wanted.clone());
-            let fetch = tokio::time::timeout(FETCH_FOR, lines(ctx, &track, id, index, &subtitle));
-            let Ok(Ok(Some(lines))) = fetch.await else {
-                continue;
-            };
-            let permit = ctx.media.syncs.hearing.clone().acquire_owned().await.ok()?;
-            let scores = scores.clone();
-            let fits = tokio::task::spawn_blocking(move || {
-                // Held to the end, also when the page stops waiting.
-                let _permit = permit;
-                timed(SubtitleSyncStep::Better, || torrential_sync::steady(&scores, first, &lines, at))
-            });
-            if fits.await.unwrap_or(false) {
-                return Some(wanted.clone());
-            }
-        }
-        None
-    };
-    let found = tokio::time::timeout(BETTER_FOR, search).await;
-    metrics::subtitle_sync_better(match &found {
-        Ok(Some(_)) => SubtitleSyncBetter::Found,
-        Ok(None) => SubtitleSyncBetter::None,
-        Err(_) => SubtitleSyncBetter::Timeout,
-    });
-    Ok(found.ok().flatten())
 }
 
 /// Where the lines of a subtitle come from.
@@ -437,10 +389,20 @@ async fn time(
     .unwrap_or_default()
 }
 
-/// The parts of a timing that keeps changing around `at`, or `None` when the steady timing `found` explains the lines.
-async fn drift(speech: &Arc<Speech>, lines: &Arc<Vec<Line>>, at: f64, fits: bool, found: &Found) -> Option<Vec<Part>> {
+/// Whether the timing keeps changing around `at`, where `found` is the steady one.
+async fn drift(
+    ctx: &Ctx,
+    speech: &Arc<Speech>,
+    lines: &Arc<Vec<Line>>,
+    at: f64,
+    fits: bool,
+    found: &Found,
+) -> Option<Drift> {
+    let permit = ctx.media.syncs.hearing.clone().acquire_owned().await.ok()?;
     let (speech, lines, found) = (speech.clone(), lines.clone(), found.clone());
     tokio::task::spawn_blocking(move || {
+        // Held to the end, also when the page stops waiting.
+        let _permit = permit;
         let (scores, first) = speech.scores(at - DRIFT_REACH.0, at + DRIFT_REACH.1);
         timed(SubtitleSyncStep::Drift, || torrential_sync::drift(&scores, first, &lines, at, fits, &found))
     })

@@ -183,7 +183,7 @@ export function goBack(
 }
 
 /** Whether it can show the video's dialogue. */
-export const usable = (option: SubtitleOption) => option.source !== null && option.few === undefined;
+const usable = (option: SubtitleOption) => option.source !== null && option.few === undefined;
 
 function bestIn(options: SubtitleOption[], language: string): SubtitleOption | null {
   return options.find((option) => usable(option) && option.language === language) ?? null;

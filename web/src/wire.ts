@@ -550,16 +550,10 @@ heard_from: number, heard_to: number,
  */
 more: boolean,
 /**
- * Whether the timing keeps changing, so that `parts` hold only inside their own range. Null when too little was
- * heard to tell.
+ * Whether the timing keeps changing, so that `parts` hold only inside their own range. Null when the sound does
+ * not tell.
  */
 drifts: boolean | null, };
-
-export type BetterSubtitle = {
-/**
- * Its ID, or null when none of them is known to fit.
- */
-subtitle: string | null, };
 
 export type SubtitleSyncCorrection = "undo" | "reset" | "shift";
 

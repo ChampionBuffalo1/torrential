@@ -1895,15 +1895,6 @@ fn written_lines(seed: u8, length: f64) -> Vec<(f64, f64)> {
 }
 
 #[cfg(unix)]
-fn subrip(lines: &[(f64, f64)]) -> String {
-    let stamp = |s: f64| {
-        let ms = (s * 1000.0).round() as u64;
-        format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
-    };
-    lines.iter().enumerate().map(|(i, &(a, b))| format!("{}\n{} --> {}\nLine\n\n", i + 1, stamp(a), stamp(b))).collect()
-}
-
-#[cfg(unix)]
 async fn film_with_lines(seed: u8, length: f64, spoken: impl Fn(f64) -> Option<f64>) -> (Harness, String, StandIns) {
     let h = Harness::new();
     let film = torrent(seed, "film", &[("Film (2024).mkv", 4 * super::MIB), ("Film.srt", 20_000)]);
@@ -1916,7 +1907,15 @@ async fn film_with_lines(seed: u8, length: f64, spoken: impl Fn(f64) -> Option<f
     h.until("done", |jobs| jobs[0].status.name() == "done").await;
 
     let lines = written_lines(seed, length);
-    let srt = subrip(&lines);
+    let stamp = |s: f64| {
+        let ms = (s * 1000.0).round() as u64;
+        format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+    };
+    let srt: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, &(a, b))| format!("{}\n{} --> {}\nLine\n\n", i + 1, stamp(a), stamp(b)))
+        .collect();
     std::fs::write(h.play_folder(&film).join("film/Film.srt"), srt).unwrap();
 
     let spoken: Vec<(f64, f64)> = lines.iter().filter_map(|&(a, b)| spoken(a).map(|by| (a + by, b + by))).collect();
@@ -1985,7 +1984,7 @@ async fn each_place_in_a_video_gets_its_own_timing() {
 // Its ffmpeg and ffprobe stand-ins are shell scripts.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_subtitle_that_keeps_drifting_is_followed_and_a_steady_one_is_found() {
+async fn a_subtitle_that_keeps_drifting_is_followed() {
     let moved = |a: f64| a * -0.033;
     let (h, id, _tools) = film_with_lines(89, 1500.0, move |a| Some(moved(a))).await;
     let lines = written_lines(89, 1500.0);
@@ -1999,15 +1998,6 @@ async fn a_subtitle_that_keeps_drifting_is_followed_and_a_steady_one_is_found() 
         let part = answer["parts"].as_array().unwrap().iter().find(holds).unwrap_or_else(|| panic!("none at {at}"));
         assert!((a + part["shift"].as_f64().unwrap() - at).abs() <= 0.5, "the line at {at}: {part}");
     }
-
-    h.outside.subtitles.serve("fake-spa-1", None);
-    h.outside.subtitles.serve("fake-eng-1", Some(subrip(&lines)));
-    h.outside.subtitles.serve("fake-eng-2", Some(subrip(&spoken)));
-    let path = |among: &str| format!("/api/subtitles/sync/better?id={id}&file=0&at=600&among={among}");
-    let (status, answer) = get(&h, &path("fake-spa-1,fake-eng-1,fake-eng-2")).await;
-    assert_eq!((status, &answer["subtitle"]), (200, &json!("fake-eng-2")), "{answer}");
-    let (status, answer) = get(&h, &path("fake-eng-1")).await;
-    assert_eq!((status, &answer["subtitle"]), (200, &json!(null)), "{answer}");
 }
 
 // Its ffmpeg and ffprobe stand-ins are shell scripts.

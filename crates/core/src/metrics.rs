@@ -168,7 +168,6 @@ pub const SUBTITLE_SYNC_FOUND_TOTAL: &str = "torrential_subtitle_sync_found_tota
 pub const SUBTITLE_SYNC_CORRECTED_TOTAL: &str = "torrential_subtitle_sync_corrected_total";
 pub const SUBTITLE_SYNC_TIMING_DURATION_SECONDS: &str = "torrential_subtitle_sync_timing_duration_seconds";
 pub const SUBTITLE_SYNC_DRIFTS_TOTAL: &str = "torrential_subtitle_sync_drifts_total";
-pub const SUBTITLE_SYNC_BETTER_TOTAL: &str = "torrential_subtitle_sync_better_total";
 pub const FFMPEG_PROCESSES: &str = "torrential_ffmpeg_processes";
 
 const PLAY_BUCKETS: &[f64] = &[
@@ -1313,15 +1312,8 @@ pub const METRICS: &[Metric] = &[
     Metric {
         name: SUBTITLE_SYNC_DRIFTS_TOTAL,
         kind: MetricKind::Counter,
-        help: "Answers about a subtitle whose timing keeps changing.",
-        labels: &[],
-        buckets: &[],
-    },
-    Metric {
-        name: SUBTITLE_SYNC_BETTER_TOTAL,
-        kind: MetricKind::Counter,
-        help: "Searches for another version of a subtitle that fits the speech, by outcome.",
-        labels: &["outcome"],
+        help: "Answers about a subtitle's timing, by whether it keeps changing.",
+        labels: &["verdict"],
         buckets: &[],
     },
     Metric {
@@ -2413,7 +2405,6 @@ pub enum HttpRouteClass {
     Search,
     Play,
     SubtitleSync,
-    SubtitleSyncBetter,
     Subtitles,
     Ffmpeg,
     Explore,
@@ -2453,7 +2444,6 @@ impl HttpRouteClass {
             Self::Search => "search",
             Self::Play => "play",
             Self::SubtitleSync => "subtitle_sync",
-            Self::SubtitleSyncBetter => "subtitle_sync_better",
             Self::Subtitles => "subtitles",
             Self::Ffmpeg => "ffmpeg",
             Self::Explore => "explore",
@@ -4526,7 +4516,6 @@ impl SubtitleSyncCorrection {
 pub enum SubtitleSyncStep {
     Steady,
     Drift,
-    Better,
 }
 
 impl SubtitleSyncStep {
@@ -4534,24 +4523,23 @@ impl SubtitleSyncStep {
         match self {
             Self::Steady => "steady",
             Self::Drift => "drift",
-            Self::Better => "better",
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SubtitleSyncBetter {
-    Found,
-    None,
-    Timeout,
+pub enum SubtitleSyncDrift {
+    Drifts,
+    Steady,
+    Unknown,
 }
 
-impl SubtitleSyncBetter {
+impl SubtitleSyncDrift {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Found => "found",
-            Self::None => "none",
-            Self::Timeout => "timeout",
+            Self::Drifts => "drifts",
+            Self::Steady => "steady",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -4692,12 +4680,8 @@ pub fn subtitle_sync_timing(step: SubtitleSyncStep, secs: f64) {
     metrics::histogram!(SUBTITLE_SYNC_TIMING_DURATION_SECONDS, "step" => step.as_str()).record(secs);
 }
 
-pub fn subtitle_sync_drifts() {
-    metrics::counter!(SUBTITLE_SYNC_DRIFTS_TOTAL).increment(1);
-}
-
-pub fn subtitle_sync_better(outcome: SubtitleSyncBetter) {
-    metrics::counter!(SUBTITLE_SYNC_BETTER_TOTAL, "outcome" => outcome.as_str()).increment(1);
+pub fn subtitle_sync_drift(verdict: SubtitleSyncDrift) {
+    metrics::counter!(SUBTITLE_SYNC_DRIFTS_TOTAL, "verdict" => verdict.as_str()).increment(1);
 }
 
 pub fn ffmpeg_processes(count: usize) {

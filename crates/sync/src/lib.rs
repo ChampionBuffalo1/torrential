@@ -4,7 +4,7 @@ mod follow;
 mod hear;
 mod timing;
 
-pub use follow::{DRIFT_REACH, Found, Part, drift, look, steady};
+pub use follow::{DRIFT_REACH, Drift, Found, Part, drift, look};
 pub use hear::hear;
 use timing::{Timed, steady_fit, time_drifting, time_lines};
 

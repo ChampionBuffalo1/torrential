@@ -19,8 +19,8 @@ use super::segments::{Segment, Segments};
 use super::sessions::{EndSession, Ended, Network, OpenSession, OpenSessions};
 use super::storage::{Share, Storage};
 use super::sync::{
-    Better as BetterSubtitle, Corrected as SubtitleSyncCorrected, Correction as SubtitleSyncCorrection,
-    Part as SubtitlePart, State as SubtitleSyncState, Sync as SubtitleSync,
+    Corrected as SubtitleSyncCorrected, Correction as SubtitleSyncCorrection, Part as SubtitlePart,
+    State as SubtitleSyncState, Sync as SubtitleSync,
 };
 use super::titles::{Beat, Forget, Found, Measured, Play, PlayingLine, Position, Saved};
 use super::users::{AddPerson, People, Person, Reach, RemovePerson, Rename, ResetPassword, SetRole, SignOut};
@@ -59,7 +59,6 @@ fn declarations(cfg: &Config) -> Vec<String> {
         SubtitleSyncState::decl(cfg),
         SubtitlePart::decl(cfg),
         SubtitleSync::decl(cfg),
-        BetterSubtitle::decl(cfg),
         SubtitleSyncCorrection::decl(cfg),
         SubtitleSyncCorrected::decl(cfg),
         Pieces::decl(cfg),

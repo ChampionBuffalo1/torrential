@@ -115,15 +115,6 @@ export function MenuLink({ label, value, onOpen }: LinkProps) {
   );
 }
 
-/** A row that does one thing. */
-export function MenuItem({ label, onPress }: { label: string; onPress: () => void }) {
-  return (
-    <button type="button" role="menuitem" data-item="" onClick={onPress} className={ROW}>
-      <span className="flex-1">{label}</span>
-    </button>
-  );
-}
-
 interface ChoiceProps {
   checked: boolean;
   disabled?: boolean;

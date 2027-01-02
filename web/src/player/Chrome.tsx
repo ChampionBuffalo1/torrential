@@ -517,14 +517,12 @@ interface NoteProps {
   undoRef?: Ref<HTMLButtonElement>;
   /** Shown in the button and announced as its key. */
   undoKey?: string;
-  /** What the button says. */
-  action?: string;
-  onAct: () => void;
+  onUndo: () => void;
   onDone: () => void;
 }
 
 /** The card behind the skip and sync notes. */
-function Note({ lifted, inert, icon, title, detail, undoRef, undoKey, action = "Undo", onAct, onDone }: NoteProps) {
+function Note({ lifted, inert, icon, title, detail, undoRef, undoKey, onUndo, onDone }: NoteProps) {
   useEffect(() => {
     const timer = setTimeout(onDone, UNDO_MS);
     return () => clearTimeout(timer);
@@ -546,10 +544,10 @@ function Note({ lifted, inert, icon, title, detail, undoRef, undoKey, action = "
           ref={undoRef}
           type="button"
           aria-keyshortcuts={undoKey}
-          onClick={onAct}
+          onClick={onUndo}
           className="inline-flex h-8 items-center gap-2 rounded-lg pr-2 pl-3 text-sm font-medium text-ink inset-ring inset-ring-white/10 hover:bg-white/10 pointer-coarse:h-11"
         >
-          {action}
+          Undo
           {undoKey && <KeyChip>{undoKey}</KeyChip>}
         </button>
       </div>
@@ -605,7 +603,7 @@ export function SkippedNote({ what, lifted, inert, enter, onUndo, onDone }: Skip
       title={`Skipped ${what}`}
       undoRef={undo}
       undoKey="Enter"
-      onAct={onUndo}
+      onUndo={onUndo}
       onDone={onDone}
     />
   );
@@ -630,30 +628,7 @@ export function SyncedNote({ title, detail, lifted, inert, onUndo, onDone }: Syn
       icon={<CheckIcon className="size-4 shrink-0 fill-action" />}
       title={title}
       detail={detail}
-      onAct={onUndo}
-      onDone={onDone}
-    />
-  );
-}
-
-interface OfferNoteProps {
-  lifted: boolean;
-  inert: boolean;
-  onSwitch: () => void;
-  onDone: () => void;
-}
-
-/** Offers another subtitle when the one showing drifts, for a few seconds, without taking the focus. */
-export function OfferNote({ lifted, inert, onSwitch, onDone }: OfferNoteProps) {
-  return (
-    <Note
-      lifted={lifted}
-      inert={inert}
-      icon={null}
-      title="This subtitle drifts"
-      detail="Another version fits the speech better"
-      action="Switch"
-      onAct={onSwitch}
+      onUndo={onUndo}
       onDone={onDone}
     />
   );
