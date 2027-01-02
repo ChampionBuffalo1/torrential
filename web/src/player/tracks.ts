@@ -1,6 +1,5 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type MediaInfo, mediaWithEnds, type OnlineSubtitle, onlineSubtitles, type PlayInfo } from "../api";
-import type { SubtitleTrack } from "../wire";
 import { languageCode, languageInPath, languageLabel, languageName } from "../lib/language";
 import { fileName } from "../lib/release";
 import { preferences, savePreferences } from "../lib/storage";
@@ -30,15 +29,26 @@ export interface SubtitleOption {
   few?: number;
 }
 
-/** `only 1 line`, `only 4 lines` or `no lines`. */
+/** Fewer lines than this is no dialogue, in a video of at least `LONG` seconds. */
+const ENOUGH = 50;
+const LONG = 600;
+/** Tracks that say they only translate signs or a few foreign lines. */
+const SHORT_ON_PURPOSE = /forced|signs/i;
+
+/** `Only 1 line`, `Only 4 lines` or `No lines`. */
 export function fewText(lines: number): string {
-  return lines === 0 ? "no lines" : `only ${lines} ${lines === 1 ? "line" : "lines"}`;
+  return lines === 0 ? "No lines" : `Only ${lines} ${lines === 1 ? "line" : "lines"}`;
 }
 
-/** The track's number of lines when it is too few for a video of `duration` seconds. Forced tracks are short on purpose. */
-export function fewLines(track: SubtitleTrack, duration: number | null): number | undefined {
-  if (track.forced || track.lines === null || duration === null || duration < 600) return undefined;
-  return track.lines < 10 ? track.lines : undefined;
+/** `option`, marked when its number of `lines` is known and too few for a video of `duration` seconds. */
+export function counted(
+  option: SubtitleOption,
+  lines: number | null | undefined,
+  duration: number | null,
+): SubtitleOption {
+  if (lines == null || lines >= ENOUGH || duration === null || duration < LONG) return option;
+  if (!option.source || SHORT_ON_PURPOSE.test(option.detail ?? "")) return option;
+  return { ...option, few: lines, detail: [fewText(lines), option.detail].filter(Boolean).join(" · ") };
 }
 
 function localOptions(play: PlayInfo, media: MediaInfo): SubtitleOption[] {
@@ -57,11 +67,10 @@ function localOptions(play: PlayInfo, media: MediaInfo): SubtitleOption[] {
   const embedded = media.subtitles.map((track): SubtitleOption => {
     const language = languageCode(track.language);
     const named = track.title && track.title !== (language && languageName(language)) ? track.title : null;
-    const few = track.text ? fewLines(track, media.duration) : undefined;
     const notes = track.text
-      ? ["In the video file", few === undefined ? null : fewText(few), named, track.forced ? "forced" : null]
+      ? ["In the video file", named, track.forced ? "forced" : null]
       : ["Picture subtitles, not shown here"];
-    return {
+    const option: SubtitleOption = {
       key: `embedded:${track.stream}`,
       label: language ? languageName(language) : (track.title ?? `Track ${track.stream}`),
       detail: notes.filter(Boolean).join(" · "),
@@ -69,8 +78,8 @@ function localOptions(play: PlayInfo, media: MediaInfo): SubtitleOption[] {
       tag: track.language,
       exact: true,
       source: track.text ? { kind: "embedded", stream: track.stream } : null,
-      few,
     };
+    return counted(option, track.lines, media.duration);
   });
   return [...files, ...embedded];
 }
@@ -131,18 +140,18 @@ function useOnlineLookup(id: string, file: number): { lookup: OnlineLookup; ends
 }
 
 /** `media`, read again once both ends of the file are here if the number of lines of a track is not known. */
-function useCounted(play: PlayInfo, media: MediaInfo, ends: boolean): MediaInfo {
-  const [counted, setCounted] = useState<MediaInfo | null>(null);
+function useWithEnds(play: PlayInfo, media: MediaInfo, ends: boolean): MediaInfo {
+  const [whole, setWhole] = useState<MediaInfo | null>(null);
   const unknown = media.subtitles.some((track) => track.text && track.lines === null);
   useEffect(() => {
     if (!ends || !unknown) return;
     const stop = new AbortController();
     mediaWithEnds(play.id, play.video.index, stop.signal)
-      .then(setCounted)
+      .then(setWhole)
       .catch(() => {});
     return () => stop.abort();
   }, [play.id, play.video.index, ends, unknown]);
-  return counted ?? media;
+  return whole ?? media;
 }
 
 /**
@@ -155,7 +164,7 @@ export function upgrade(
   found: SubtitleOption[],
 ): SubtitleOption | null {
   if (!showing || showing.exact || kept.includes(showing.key)) return null;
-  return found.find((option) => option.exact && option.tag === showing.tag) ?? null;
+  return found.find((option) => option.exact && usable(option) && option.tag === showing.tag) ?? null;
 }
 
 /** Whether it can show the video's dialogue. */
@@ -183,7 +192,10 @@ export function byItself(
  */
 export function nextTrack(current: string | null, options: SubtitleOption[]): SubtitleOption | null | "none" {
   const playable = options.filter(
-    (option) => usable(option) && (option.source!.kind !== "online" || option.language === "en"),
+    (option) =>
+      (usable(option) && (option.source!.kind !== "online" || option.language === "en")) ||
+      // So C moves on from here and not from the start.
+      (option.few !== undefined && option.key === current),
   );
   if (!playable.length) return "none";
   const index = current === null ? -1 : playable.findIndex((option) => option.key === current);
@@ -205,21 +217,35 @@ export interface Subtitles {
    * turn on.
    */
   cycle: () => SubtitleOption | null | "none";
+  /** Takes the number of lines of a track once it has loaded whole. */
+  count: (key: string, lines: number) => void;
 }
 
 /**
  * The subtitle tracks of one video and which one shows. The online lookup runs beside playback
  * and never holds it up. When the person has subtitles on in a language the torrent lacks, the
  * best online track in that language turns on by itself once it is found, and gives way to one
- * timed for this exact file when the engine finds that later. A track inside the video with too few
- * lines counts as lacking.
+ * timed for this exact file when the engine finds that later. A track with too few lines counts as
+ * lacking.
  */
 export function useSubtitleTracks(play: PlayInfo, media: MediaInfo, synced: RefObject<string | null>): Subtitles {
   const { lookup: online, ends } = useOnlineLookup(play.id, play.video.index);
-  const counted = useCounted(play, media, ends);
-  const local = useMemo(() => localOptions(play, counted), [play, counted]);
-  const found = online.kind === "found" ? online.options : null;
-  const all = useMemo(() => [...local, ...(found ?? [])], [local, found]);
+  const whole = useWithEnds(play, media, ends);
+  const local = useMemo(() => localOptions(play, whole), [play, whole]);
+  const [counts, setCounts] = useState<ReadonlyMap<string, number>>(new Map());
+  const count = useCallback(
+    (key: string, lines: number) =>
+      setCounts((before) => (before.get(key) === lines ? before : new Map(before).set(key, lines))),
+    [],
+  );
+  const marked = useMemo(() => {
+    const mark = (option: SubtitleOption) => counted(option, counts.get(option.key), media.duration);
+    const lookup: OnlineLookup =
+      online.kind === "found" ? { kind: "found", options: online.options.map(mark) } : online;
+    return { local: local.map(mark), online: lookup };
+  }, [local, online, counts, media.duration]);
+  const found = marked.online.kind === "found" ? marked.online.options : null;
+  const all = useMemo(() => [...marked.local, ...(found ?? [])], [marked, found]);
 
   const wanted = useRef(preferences().subtitles);
   const [key, setKey] = useState<string | null>(
@@ -266,5 +292,5 @@ export function useSubtitleTracks(play: PlayInfo, media: MediaInfo, synced: RefO
   }, [key, all, show]);
 
   const chosen = all.find((option) => option.key === key) ?? null;
-  return { local, online, chosen, choose, cycle };
+  return { ...marked, chosen, choose, cycle, count };
 }

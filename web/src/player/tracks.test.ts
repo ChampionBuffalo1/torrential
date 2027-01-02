@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { byItself, fewLines, nextTrack, type SubtitleOption, upgrade } from "./tracks";
+import { byItself, counted, nextTrack, type SubtitleOption, upgrade } from "./tracks";
 
 /** An online subtitle the engine listed for Sintel's sintel-2048-surround.mp4. */
 const online = (id: string, tag: string, exact: boolean): SubtitleOption => ({
@@ -69,20 +69,26 @@ test("a track in the video with one advert gives way to an online one, and C ski
   expect(nextTrack(null, [advert, found])).toBe(found);
 });
 
-test("only a track that is not forced, in a long video, has too few lines", () => {
-  const track = {
-    stream: 2,
-    codec: "subrip",
-    language: "eng",
-    title: null,
-    default: true,
-    forced: false,
-    text: true,
-    lines: 1,
-  };
-  expect(fewLines(track, 5400)).toBe(1);
-  expect(fewLines({ ...track, lines: 900 }, 5400)).toBeUndefined();
-  expect(fewLines({ ...track, lines: null }, 5400)).toBeUndefined();
-  expect(fewLines({ ...track, forced: true }, 5400)).toBeUndefined();
-  expect(fewLines(track, 120)).toBeUndefined();
+test("an exact match with too few lines never takes the place of a whole one", () => {
+  const exact: SubtitleOption = { ...byHash[1]!, few: 1 };
+  expect(upgrade(byName, [], [exact, byName])).toBeNull();
+});
+
+test("C moves on from a track that turned out to have too few lines", () => {
+  const english = (id: string): SubtitleOption => ({ ...online(id, "eng", false), language: "en" });
+  const options = [english("1"), { ...english("2"), few: 1 }, english("3")];
+  expect(nextTrack("online:2", options)).toBe(options[2]!);
+});
+
+test("a subtitle has too few lines only in a long video and when it is not short on purpose", () => {
+  const few = (lines: number | null, duration: number | null, detail: string | null = null) =>
+    counted({ ...byName, detail }, lines, duration).few;
+  expect(few(1, 5400)).toBe(1);
+  expect(few(49, 5400)).toBe(49);
+  expect(few(50, 5400)).toBeUndefined();
+  expect(few(null, 5400)).toBeUndefined();
+  expect(few(1, 120)).toBeUndefined();
+  expect(few(1, null)).toBeUndefined();
+  expect(few(12, 5400, "In the video file · forced")).toBeUndefined();
+  expect(few(12, 5400, "Film.en.forced.srt")).toBeUndefined();
 });

@@ -43,7 +43,7 @@ function audioDetail(track: AudioTrack): string {
 /** What Auto sync is doing, for the switch's detail. */
 function autoSyncText(sync: AutoSync): string {
   if (sync.pictures) return "Not for picture subtitles";
-  if (sync.few !== null) return `Nothing to sync. This subtitle has ${fewText(sync.few)}`;
+  if (sync.few !== null) return `Too short to sync. ${fewText(sync.few)}`;
   if (!sync.on) return "Moves the lines to match the speech";
   if (sync.casting) return "Casting uses the subtitle's own timing";
   if (sync.state === "unreadable") return "Can't listen to this video";

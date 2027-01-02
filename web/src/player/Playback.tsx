@@ -473,7 +473,7 @@ function Stage({
   synced.current = autoSync.on && autoSync.sure ? chosenKey : null;
   useEffect(() => {
     if (!chosenSource) return setTrack(null);
-    const made = new CueTrack(element, id, file.index, chosenSource);
+    const made = new CueTrack(element, id, file.index, chosenSource, (lines) => subtitles.count(chosenKey!, lines));
     setTrack(made);
     return () => made.destroy();
     // The key stands for the source, which is a new object on every render.
