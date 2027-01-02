@@ -75,12 +75,13 @@ export function syncNote(change: {
   at: number;
   first: boolean;
   jumped: boolean;
-  /** The timing is sure and was seen not to drift. */
-  settled: boolean;
+  state: SubtitleSyncState;
+  drifts: boolean | null;
 }): SyncNote | null {
-  const { before, now, at, first, jumped, settled } = change;
-  const title = settled ? "Subtitles synced" : "Subtitle timing adjusted";
-  if (first) return { title, detail: settled ? null : "May still change" };
+  const { before, now, at, first, jumped, state, drifts } = change;
+  const guess = state === "nearby" || drifts === true;
+  const title = !guess && drifts === false ? "Subtitles synced" : "Subtitle timing adjusted";
+  if (first) return { title, detail: guess ? "May still change" : null };
   if (jumped) return null;
   const total = shiftedAt(now, at);
   if (Math.abs(total - shiftedAt(before, at)) < 1) return null;
@@ -239,8 +240,9 @@ export class Syncer {
   /** Follows the last answer as the viewer moves on. */
   passed = (at: number): void => {
     if (!this.state.on) return;
-    if (this.partsDrift && !(this.state.synced && this.state.sure)) {
-      // The last answer was not sure of the place it was asked about, but it is of this one.
+    const { synced, sure } = this.state;
+    if (sure ? !synced : this.partsDrift) {
+      // The last answer did not say where the lines belong at its own place, but it does here.
       if (partAt(this.parts, at, true) === null) return;
       this.move(at, "synced", false);
       this.set({ synced: true, sure: true });
@@ -273,7 +275,8 @@ export class Syncer {
       // A jump changes the lines without a word, but not when a fix by hand goes.
       // Nor does each step along a drift say anything.
       jumped: going || (this.jumping && !this.handMoved(saved)),
-      settled: state !== "nearby" && this.state.drifts === false,
+      state,
+      drifts: this.state.drifts,
     });
     const own = !this.state.synced || wasSure || this.handMoved(saved);
     const guessed = wasSure && !this.state.sure;
@@ -288,6 +291,8 @@ export class Syncer {
 
   shiftBy = (seconds: number, at: number): number => {
     if (this.key === null) return 0;
+    // Away from where the drift is known, the shift corrects the drift itself, so the next timing found replaces it.
+    if (!this.partsDrift || partAt(this.parts, at, true) === null) this.onDrift = false;
     const saved = this.state.saved;
     const shift = tenths((saved?.shift ?? 0) + seconds);
     const on = saved?.on ?? OWN;

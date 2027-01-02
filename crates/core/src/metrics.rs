@@ -1312,7 +1312,7 @@ pub const METRICS: &[Metric] = &[
     Metric {
         name: SUBTITLE_SYNC_DRIFTS_TOTAL,
         kind: MetricKind::Counter,
-        help: "Answers about a subtitle's timing, by whether it keeps changing.",
+        help: "Checks of whether a subtitle's timing keeps changing, once enough was heard, by verdict.",
         labels: &["verdict"],
         buckets: &[],
     },

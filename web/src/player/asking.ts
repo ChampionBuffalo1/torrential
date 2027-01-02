@@ -82,7 +82,7 @@ export class Asking {
       duration,
       synced: this.listener.synced(),
       paused: this.element.paused,
-      tells: onDisk(downloaded, duration, at, at + TELLS) >= Math.min(duration - at, TELLS) - 1,
+      tells: duration > 0 && onDisk(downloaded, duration, at, at + TELLS) >= Math.min(duration - at, TELLS) - 1,
     };
     if (worthAsking(this.last, place)) this.ask(place);
   }

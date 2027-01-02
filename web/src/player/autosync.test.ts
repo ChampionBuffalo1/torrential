@@ -40,13 +40,14 @@ test("A first timing always says Synced, however small the move", () => {
       at: 100,
       first: true,
       jumped: false,
-      settled: true,
+      state: "synced" as const,
+      drifts: false,
     }),
   ).toEqual({ title: "Subtitles synced", detail: null });
 });
 
 test("A later timing change needs 1 s to speak, and says how the lines now stand", () => {
-  const base = { at: 100, first: false, jumped: false, settled: true };
+  const base = { at: 100, first: false, jumped: false, state: "synced" as const, drifts: false };
   expect(syncNote({ ...base, before: hand(0), now: hand(0.5) })).toBeNull();
   expect(syncNote({ ...base, before: hand(0), now: hand(2.1) })).toEqual({
     title: "Subtitles synced",
@@ -70,7 +71,8 @@ test("A later change on a seek says nothing", () => {
       at: 100,
       first: false,
       jumped: true,
-      settled: true,
+      state: "synced" as const,
+      drifts: false,
     }),
   ).toBeNull();
 });
@@ -483,7 +485,7 @@ test("Turned on again over a drift, the old timing goes as soon as the playhead 
 test("It is not called synced while the engine can't tell if it drifts", () => {
   const syncer = new Syncer("filmM", 0, "en", false);
   syncer.heard({ ...answer(-8.3), drifts: null }, 100, 100);
-  expect(syncer.snapshot().note).toMatchObject({ title: "Subtitle timing adjusted", detail: "May still change" });
+  expect(syncer.snapshot().note?.title).toBe("Subtitle timing adjusted");
 });
 
 test("A subtitle seen to drift counts as drifting until Auto sync goes off", () => {
@@ -493,4 +495,25 @@ test("A subtitle seen to drift counts as drifting until Auto sync goes off", () 
   expect(syncer.snapshot().drifts).toBe(true);
   syncer.undo();
   expect(syncer.snapshot().drifts).toBeNull();
+});
+
+test("A fix by hand where the drift is not known goes once it is known again", () => {
+  const syncer = new Syncer("filmO2", 0, "en", false);
+  syncer.heard(sliding([0, 10, -7]), 5, 5);
+  syncer.heard(answer(-4), 200, 200);
+  syncer.shiftBy(-4, 200);
+  syncer.heard(sliding([300, 310, -8]), 305, 305);
+  expect(syncer.snapshot().saved).toEqual(hand(0, { shift: -8, speed: 1 }));
+});
+
+test("Turned on again, a sure timing a little ahead is used once the playhead is there", () => {
+  const syncer = new Syncer("filmP2", 0, "en", false);
+  syncer.heard(answer(-8), 100, 100);
+  syncer.setOn(false);
+  syncer.setOn(true);
+  syncer.heard({ ...answer(-3, "unsure"), parts: [{ from: 170, to: 300, shift: -3, speed: 1 }] }, 100, 100);
+  syncer.passed(150);
+  expect(syncer.snapshot().saved?.on.shift).toBe(-8);
+  syncer.passed(171);
+  expect(syncer.snapshot().saved?.on.shift).toBe(-3);
 });

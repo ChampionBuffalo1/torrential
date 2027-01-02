@@ -54,7 +54,7 @@ const BETTER: f64 = 5.0;
 /// How well a drift must explain the sound to show that the subtitle belongs to the film. Subtitles of other films
 /// reached 48.7 in 419 looks.
 const BELONGS: f64 = 50.0;
-/// The same for a subtitle timed on this sound before. Steady ones reached 23.6 where little is said.
+/// The same for a subtitle timed on this sound before. Steady ones seldom reach it, where little is said.
 const FITS: f64 = 25.0;
 /// Confidence needed to time a line of a drift.
 const DRIFT_SURE: f32 = 0.5;
@@ -200,10 +200,10 @@ pub fn drift(scores: &[Option<u8>], first: usize, lines: &[Line], at: f64, fits:
     }
     let (timed, fit) = time_drifting(scores, first, used, WEIGHT);
     let better = fit - steady_fit(scores, first, used, WEIGHT);
-    if better < BETTER {
-        return found.sure_at(at).then_some(Drift::Steady);
+    if better < 0.0 && found.sure_at(at) {
+        return Some(Drift::Steady);
     }
-    if fit < if fits { FITS } else { BELONGS } {
+    if better < BETTER || fit < if fits { FITS } else { BELONGS } {
         return None;
     }
     let sure = used.iter().zip(timed).filter(|(_, t)| t.sure >= DRIFT_SURE);

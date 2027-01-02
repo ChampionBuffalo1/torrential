@@ -39,7 +39,7 @@ const STEPS: [(f64, SubtitleSyncReach); 4] = [
     (WIDEST, SubtitleSyncReach::Widest),
 ];
 /// Seconds behind and ahead of the viewer heard to follow a subtitle that was synced.
-const FOLLOW: (f64, f64) = (300.0, 600.0);
+const FOLLOW: (f64, f64) = DRIFT_REACH;
 
 /// The subtitle to time.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -160,11 +160,6 @@ pub async fn look(
         Some(lines) => drift(ctx, speech, lines, at, synced, &found).await,
         None => None,
     };
-    metrics::subtitle_sync_drift(match &drift {
-        Some(Drift::Drifts(_)) => SubtitleSyncDrift::Drifts,
-        Some(Drift::Steady) => SubtitleSyncDrift::Steady,
-        None => SubtitleSyncDrift::Unknown,
-    });
     let drifts = drift.as_ref().map(|drift| matches!(drift, Drift::Drifts(_)));
     let (sure, nearby) = match (drift, nearby) {
         (Some(Drift::Drifts(parts)), _) => {
@@ -400,7 +395,7 @@ async fn drift(
 ) -> Option<Drift> {
     let permit = ctx.media.syncs.hearing.clone().acquire_owned().await.ok()?;
     let (speech, lines, found) = (speech.clone(), lines.clone(), found.clone());
-    tokio::task::spawn_blocking(move || {
+    let drift = tokio::task::spawn_blocking(move || {
         // Held to the end, also when the page stops waiting.
         let _permit = permit;
         let (scores, first) = speech.scores(at - DRIFT_REACH.0, at + DRIFT_REACH.1);
@@ -408,7 +403,13 @@ async fn drift(
     })
     .await
     .ok()
-    .flatten()
+    .flatten();
+    metrics::subtitle_sync_drift(match &drift {
+        Some(Drift::Drifts(_)) => SubtitleSyncDrift::Drifts,
+        Some(Drift::Steady) => SubtitleSyncDrift::Steady,
+        None => SubtitleSyncDrift::Unknown,
+    });
+    drift
 }
 
 fn timed<T>(step: SubtitleSyncStep, work: impl FnOnce() -> T) -> T {
