@@ -4,9 +4,9 @@ mod follow;
 mod hear;
 mod timing;
 
-pub use follow::{Found, Part, look};
+pub use follow::{DRIFT_REACH, Found, Part, drift, look, steady};
 pub use hear::hear;
-use timing::{Timed, time_lines};
+use timing::{Timed, steady_fit, time_drifting, time_lines};
 
 /// Seconds of sound behind one speech score.
 pub const FRAME: f64 = 0.016;
