@@ -53,6 +53,20 @@ export function partAt(parts: SubtitlePart[], at: number): Timing | null {
   return part ? { shift: part.shift, speed: part.speed } : null;
 }
 
+/** The timing at `at` for a subtitle that drifts, whose parts hold only inside their own range. */
+export function partWithin(parts: SubtitlePart[], at: number): Timing | null {
+  const part = parts.find((part) => part.from <= at && at <= part.to);
+  return part ? { shift: part.shift, speed: part.speed } : null;
+}
+
+/** How to follow a subtitle that drifts. */
+export interface Drift {
+  /** The parts hold only inside their own range. */
+  within: boolean;
+  /** The timing in use already follows the drift, so a shift by hand stays on top of it. */
+  going: boolean;
+}
+
 /** The timing after an answer or as the viewer moves on. Returns `saved` itself when nothing changes. */
 export function follow(
   saved: HandShift | null,
@@ -60,19 +74,21 @@ export function follow(
   at: number,
   synced: boolean,
   keepWritten = false,
+  drift: Drift | null = null,
 ): HandShift | null {
-  const now = partAt(parts, at);
+  const now = drift?.within ? partWithin(parts, at) : partAt(parts, at);
   if (now === null) return saved;
   const asWritten = saved === null || (synced && sameTiming(saved.on, OWN));
-  if (keepWritten && asWritten && Math.abs(movedAt(now, at)) <= RIGHT + TOLERANCE) return saved;
+  if (keepWritten && !drift && asWritten && Math.abs(movedAt(now, at)) <= RIGHT + TOLERANCE) return saved;
   if (!synced || saved === null) {
     // A small shift by hand is taste, not a correction.
     const small = saved !== null && Math.abs(saved.shift) <= 0.2 + TOLERANCE ? saved.shift : 0;
     return { shift: small, on: now };
   }
-  // A drift of 0.3 s or less is not worth moving the lines.
-  if (Math.abs(movedAt(now, at) - movedAt(saved.on, at)) <= 0.3 + TOLERANCE) return saved;
-  return { shift: handShift(saved, now, at), on: now };
+  // Less than this is not worth moving the lines.
+  const least = drift ? 0.15 : 0.3;
+  if (Math.abs(movedAt(now, at) - movedAt(saved.on, at)) <= least + TOLERANCE) return saved;
+  return { shift: drift?.going ? saved.shift : handShift(saved, now, at), on: now };
 }
 
 /** Seconds the lines at `at` move in all, by the timing found and by hand. */

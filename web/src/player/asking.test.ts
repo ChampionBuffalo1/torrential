@@ -17,6 +17,7 @@ function json(extra: Record<string, unknown> = {}): Response {
       heard_from: 0,
       heard_to: 700,
       more: false,
+      drifts: false,
       ...extra,
     }),
   );
@@ -28,17 +29,20 @@ async function tick(ms: number): Promise<void> {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
-function make(options: { paused?: boolean; synced?: boolean } = {}) {
+function make(options: { paused?: boolean; synced?: boolean; fits?: boolean } = {}) {
   const element = Object.assign(new EventTarget(), {
     currentTime: 100,
     paused: options.paused ?? false,
   }) as unknown as HTMLVideoElement;
   const synced = options.synced ?? true;
+  let fits = options.fits ?? false;
   const heard: Array<{ answer: SubtitleSync; at: number }> = [];
   const failures: boolean[] = [];
   const listener: Listener = {
     synced: () => synced,
+    fits: () => fits,
     heard: (reply, at) => {
+      fits = false;
       heard.push({ answer: reply, at });
     },
     failed: (again) => void failures.push(again),
@@ -209,4 +213,13 @@ test("neither unreadable nor a 404 not_found is asked about again", async () => 
   expect(urls.length).toBe(1);
   expect(second.failures).toEqual([false]);
   second.asking.stop();
+});
+
+test("a subtitle that fitted before is asked about as such once, then as new", async () => {
+  answer = () => json({ state: "unsure" });
+  const { asking } = make({ synced: false, fits: true });
+  await tick(0);
+  await tick(600_000);
+  expect(urls.map((url) => url.includes("synced=1"))).toEqual([true, false]);
+  asking.stop();
 });

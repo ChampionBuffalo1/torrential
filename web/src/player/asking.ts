@@ -19,6 +19,8 @@ export interface Subject {
 export interface Listener {
   /** A timing was found for this subtitle. */
   synced(): boolean;
+  /** The subtitle is known to fit, though its timing is looked for again. */
+  fits(): boolean;
   /** The engine's answer for second `at`, with `near` seconds of sound on disk to hear. Called before `synced` is read again. */
   heard(answer: SubtitleSync, at: number, near: number): void;
   /** The engine could not answer. `again` says it is asked once more later. */
@@ -87,7 +89,9 @@ export class Asking {
   private ask(place: Place): void {
     const request = new AbortController();
     this.request = request;
-    const { at, near, full, synced } = place;
+    const { at, near, full } = place;
+    const again = !place.synced && this.listener.fits();
+    const synced = place.synced || again;
     const { downloaded, duration } = this.room;
     subtitleSync(
       this.subject.id,
@@ -105,6 +109,12 @@ export class Asking {
         if (answer.state === "unreadable") this.over = true;
         this.listener.heard(answer, at, near);
         if (this.over) return;
+        // It was not where it was before, so look as if for the first time.
+        if (again && !answer.more && !this.listener.fits() && !this.listener.synced()) {
+          this.last = null;
+          this.check();
+          return;
+        }
         // The engine looked at the disk when it was asked.
         this.last = {
           at,

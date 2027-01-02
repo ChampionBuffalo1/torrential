@@ -90,6 +90,7 @@ import type {
   AttemptEvent,
   AudioTrack,
   Beat,
+  BetterSubtitle,
   Branding,
   Cast,
   CastAction,
@@ -520,6 +521,20 @@ export function subtitleSync(
   else if ("track" in source) params.set("track", String(source.track));
   else params.set("stream", String(source.stream));
   return request<SubtitleSync>(`/api/subtitles/sync?${params}`, { signal });
+}
+
+/** The first of the online subtitles `among` that fits the speech around second `at` with one steady timing, or null. */
+export async function betterSubtitle(
+  id: string,
+  file: number,
+  among: string[],
+  at: number,
+  audio: number | null,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const params = new URLSearchParams({ id, file: String(file), at: at.toFixed(1), among: among.join(",") });
+  if (audio !== null) params.set("audio", String(audio));
+  return (await request<BetterSubtitle>(`/api/subtitles/sync/better?${params}`, { signal })).subtitle;
 }
 
 /** Counts a timing Auto sync found that the viewer did not keep. */
