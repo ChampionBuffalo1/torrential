@@ -42,8 +42,8 @@ export interface AutoSync {
   /** Seconds heard around the viewer, and how many there were to hear. */
   heard: number;
   near: number;
-  /** The last question got no answer: it is asked again, or not. */
-  trouble: "again" | "over" | null;
+  /** The last question got no answer: it is asked again, failed several times in a row, or is not asked again. */
+  trouble: "again" | "often" | "over" | null;
   /** The timing found, or the subtitle's own. */
   timing: Timing;
   /** Seconds added by hand, on top of `timing`. */
@@ -109,6 +109,7 @@ export class Syncer {
   private jumping = false;
   private notes = 0;
   private counted = false;
+  private failures = 0;
 
   constructor(
     private readonly id: string,
@@ -167,6 +168,7 @@ export class Syncer {
   /** Takes an answer about second `at`, with the playhead at `now`. */
   heard = (answer: SubtitleSync, at: number, now: number, near = 0): void => {
     if (!this.state.on) return;
+    this.failures = 0;
     this.parts = answer.parts;
     const wasSure = this.state.sure;
     if (answer.state === "nearby") this.state = { ...this.state, sure: false };
@@ -197,7 +199,8 @@ export class Syncer {
   };
 
   failed = (again: boolean): void => {
-    this.set({ trouble: again ? "again" : "over" });
+    this.failures += 1;
+    this.set({ trouble: !again ? "over" : this.failures < 3 ? "again" : "often" });
   };
 
   private handMoved(saved: HandShift | null): boolean {

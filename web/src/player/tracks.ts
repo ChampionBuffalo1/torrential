@@ -172,6 +172,16 @@ export function upgrade(
   return found.find((option) => option.exact && usable(option) && option.tag === showing.tag) ?? null;
 }
 
+/** The track to go back to when the one `upgrade` put in its place turned out to have too few lines, or null. */
+export function goBack(
+  showing: SubtitleOption | null,
+  exchange: { from: string | null; to: string } | null,
+  options: SubtitleOption[],
+): SubtitleOption | null {
+  if (showing?.few === undefined || exchange?.to !== showing.key) return null;
+  return options.find((option) => option.key === exchange.from && usable(option)) ?? null;
+}
+
 /** Whether it can show the video's dialogue. */
 const usable = (option: SubtitleOption) => option.source !== null && option.few === undefined;
 
@@ -266,11 +276,11 @@ export function useSubtitleTracks(play: PlayInfo, media: MediaInfo, synced: RefO
   useEffect(() => {
     const showing = all.find((option) => option.key === key) ?? null;
     const better = upgrade(showing, [picked.current, synced.current], found ?? []);
-    const before = showing?.few !== undefined && upgraded.current?.to === key ? upgraded.current.from : null;
+    const before = goBack(showing, upgraded.current, all);
     if (better) {
       upgraded.current = { from: key, to: better.key };
       setKey(better.key);
-    } else if (all.some((option) => option.key === before && usable(option))) setKey(before);
+    } else if (before) setKey(before.key);
     else if (!decided.current && wanted.current) setKey(byItself(showing, all, wanted.current)?.key ?? null);
   }, [all, found, key]);
 

@@ -47,24 +47,25 @@ function autoSyncText(sync: AutoSync): string {
   if (!sync.on) return "Moves the lines to match the speech";
   if (sync.casting) return "Casting uses the subtitle's own timing";
   if (sync.state === "unreadable") return "Can't listen to this video";
-  if (sync.trouble === "over") return "Can't check this subtitle. Try another";
-  if (sync.trouble === "again") return "The check failed. It will try again by itself";
+  if (sync.synced && sync.trouble === "over") return "Using the last timing found";
+  if (!sync.synced && sync.trouble === "over") return "Can't check this subtitle. Try another";
+  if (!sync.synced && sync.trouble === "often") return "The check keeps failing. Try another subtitle";
+  if (!sync.synced && sync.trouble === "again") return "The check failed. It will try again by itself";
   if (sync.state === null) return sync.synced ? "Using the timing found earlier" : "Getting ready to listen";
   if (sync.state === "nomatch") return "This subtitle may not match. Try another";
   if (sync.synced && sync.state === "synced") return "In sync. Keeps following as you watch";
   if (sync.synced && sync.state === "nearby" && Math.abs(sync.hand) > 0.2) return "Keeping your timing. Still checking";
   if (sync.synced && sync.state === "nearby") return "Using a timing from close by. Keeps checking";
   if (sync.synced) return "Using the last timing found. Keeps checking";
-  if (sync.state === "nearby") return "Keeping your timing. Still checking";
+  if (sync.state === "nearby" || (sync.state === "unsure" && Math.abs(sync.hand) > 0.2))
+    return "Keeping your timing. Still checking";
   const heard = Math.floor(sync.heard / 60);
   if (sync.state === "waiting")
     return heard > 0 ? `Listened to ${heard} min. Goes on as more downloads` : "Starts once more has downloaded";
   if (sync.state === "unsure")
-    return heard > 0
-      ? `No match in ${heard} min of sound around here. Try another, or adjust it below`
-      : "No match around here. Try another, or adjust it below";
-  const near = Math.round(sync.near / 60);
-  return heard > 0 && heard < near ? `Listening ahead: ${heard} of ${near} min` : "Listening to the speech ahead";
+    return `Can't time it from ${heard > 0 ? `the ${heard} min heard` : "the speech"} here. If it looks off, try another or adjust it below`;
+  const near = Math.floor(sync.near / 60);
+  return heard > 0 && heard < near ? `Listening to the speech: ${heard} of ${near} min` : "Listening to the speech";
 }
 
 const ResetIcon = () => (

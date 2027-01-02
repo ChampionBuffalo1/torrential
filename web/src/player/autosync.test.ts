@@ -422,3 +422,17 @@ test("A hand shift on a built-in subtitle that stays as written holds, until the
   syncer.undo();
   expect(syncer.snapshot().saved).toEqual(hand(2));
 });
+
+test("An answer clears a failed check, and only failures in a row count as often", () => {
+  const syncer = new Syncer("filmF", 0, "en", false);
+  syncer.failed(true);
+  syncer.failed(true);
+  expect(syncer.snapshot().trouble).toBe("again");
+  syncer.heard(answer(2), 100, 100);
+  expect(syncer.snapshot().trouble).toBeNull();
+  syncer.failed(true);
+  syncer.failed(true);
+  expect(syncer.snapshot().trouble).toBe("again");
+  syncer.failed(true);
+  expect(syncer.snapshot().trouble).toBe("often");
+});

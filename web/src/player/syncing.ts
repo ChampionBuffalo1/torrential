@@ -84,6 +84,8 @@ export function shiftedAt(saved: HandShift | null, at: number): number {
 export interface Asked {
   at: number;
   near: number;
+  /** All the sound the engine listens to here was on disk. */
+  full: boolean;
   ahead: number;
   synced: boolean;
   more: boolean;
@@ -94,6 +96,7 @@ export interface Asked {
 export interface Place {
   at: number;
   near: number;
+  full: boolean;
   ahead: number;
   duration: number;
   synced: boolean;
@@ -105,12 +108,14 @@ export function worthAsking(last: Asked | null, now: Place): boolean {
   if (last === null) return true;
   // Sound on disk is still unheard.
   if (last.more) return true;
-  // Paused: nothing changes.
+  // Not sure yet: one more 30 s piece the engine can hear, or the last one. They arrive while paused too.
+  if (!now.synced && (now.near - last.near >= 30 || (now.full && !last.full))) return true;
+  // Paused: nothing else changes.
   if (now.paused) return false;
   // The first sure look was a narrow one.
   if (!last.synced && now.synced) return true;
-  // Not sure yet: one more 30 s piece the engine can hear, or a minute further on.
-  if (!now.synced) return now.near - last.near >= 30 || Math.abs(now.at - last.at) >= 60;
+  // Not sure yet: a minute further on.
+  if (!now.synced) return Math.abs(now.at - last.at) >= 60;
   // Synced: 2 minutes further on.
   if (Math.abs(now.at - last.at) >= 120) return true;
   // Sound runs out within 2 minutes, 30 s more arrived, not near the end.

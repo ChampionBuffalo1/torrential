@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { byItself, counted, nextTrack, type SubtitleOption, upgrade } from "./tracks";
+import { byItself, counted, goBack, nextTrack, type SubtitleOption, upgrade } from "./tracks";
 
 /** An online subtitle the engine listed for Sintel's sintel-2048-surround.mp4. */
 const online = (id: string, tag: string, exact: boolean): SubtitleOption => ({
@@ -93,4 +93,13 @@ test("a subtitle has too few lines only in a long video and when it is not short
   expect(few(1, 120)).toBeUndefined();
   expect(few(1, null)).toBeUndefined();
   expect(few(12, 5400, true)).toBeUndefined();
+});
+
+test("an exact match with too few lines gives way to the track it replaced", () => {
+  const exchange = { from: byName.key, to: byHash[1]!.key };
+  const advert: SubtitleOption = { ...byHash[1]!, few: 1 };
+  expect(goBack(advert, exchange, [advert, byName])).toBe(byName);
+  expect(goBack(byHash[1]!, exchange, byHash)).toBeNull();
+  expect(goBack(advert, null, [advert, byName])).toBeNull();
+  expect(goBack(advert, exchange, [advert, { ...byName, few: 2 }])).toBeNull();
 });

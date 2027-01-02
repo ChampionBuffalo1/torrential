@@ -71,9 +71,11 @@ export class Asking {
     if (this.over || document.hidden || this.request !== null || this.timer !== null) return;
     const { downloaded, duration } = this.room;
     const at = tenths(this.element.currentTime);
+    const near = onDisk(downloaded, duration, at - BEHIND, at + AHEAD);
     const place: Place = {
       at,
-      near: onDisk(downloaded, duration, at - BEHIND, at + AHEAD),
+      near,
+      full: near > 0 && near >= Math.min(duration, at + AHEAD) - Math.max(0, at - BEHIND) - 1,
       ahead: this.last ? onDisk(downloaded, duration, this.last.heardTo, this.last.heardTo + 600) : 0,
       duration,
       synced: this.listener.synced(),
@@ -85,7 +87,7 @@ export class Asking {
   private ask(place: Place): void {
     const request = new AbortController();
     this.request = request;
-    const { at, near, synced } = place;
+    const { at, near, full, synced } = place;
     const { downloaded, duration } = this.room;
     subtitleSync(
       this.subject.id,
@@ -107,6 +109,7 @@ export class Asking {
         this.last = {
           at,
           near,
+          full,
           synced,
           more: answer.more,
           heardTo: answer.heard_to,
