@@ -532,4 +532,11 @@ test("The first sure answer counts between the parts of a drift, so it is not as
   expect(syncer.snapshot().sure).toBe(false);
   syncer.heard({ ...answer(-8), drifts: null }, 100, 100);
   expect(syncer.snapshot().sure).toBe(true);
+
+  // Also once turned on again, when the old timing was sure.
+  syncer.setOn(false);
+  syncer.setOn(true);
+  syncer.heard({ ...sliding([40, 60, -7], [240, 280, -9]), state: "unsure" }, 100, 100);
+  syncer.heard({ ...answer(-5), drifts: null }, 100, 100);
+  expect(syncer.snapshot().saved?.on.shift).toBe(-5);
 });

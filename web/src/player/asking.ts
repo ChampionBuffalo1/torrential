@@ -8,6 +8,8 @@ const BEHIND = 600;
 const AHEAD = 1200;
 /** Seconds ahead of the viewer on disk from which the engine, which hears 30 s at a time, can tell a drift. */
 const TELLS = 330;
+/** The engine hears a piece once this share of the video after it is on disk too. */
+const MARGIN = 0.02;
 
 /** The subtitle and the sound to ask about. */
 export interface Subject {
@@ -74,6 +76,7 @@ export class Asking {
     const { downloaded, duration } = this.room;
     const at = tenths(this.element.currentTime);
     const near = onDisk(downloaded, duration, at - BEHIND, at + AHEAD);
+    const tells = TELLS + MARGIN * duration;
     const place: Place = {
       at,
       near,
@@ -82,7 +85,7 @@ export class Asking {
       duration,
       synced: this.listener.synced(),
       paused: this.element.paused,
-      tells: duration > 0 && onDisk(downloaded, duration, at, at + TELLS) >= Math.min(duration - at, TELLS) - 1,
+      tells: duration > 0 && onDisk(downloaded, duration, at, at + tells) >= Math.min(duration - at, tells) - 1,
     };
     if (worthAsking(this.last, place)) this.ask(place);
   }

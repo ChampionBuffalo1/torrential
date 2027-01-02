@@ -192,7 +192,7 @@ export class Syncer {
     const heard = { state: answer.state, heard: answer.heard_to - answer.heard_from, near, trouble: null };
     const between = this.partsDrift && this.parts[0]!.from <= now && now <= this.parts.at(-1)!.to;
     // The first sure answer always counts, or the engine would be asked for it again at once.
-    const firstSure = answer.state === "synced" && !this.state.sure;
+    const firstSure = answer.state === "synced" && !(this.state.sure && this.state.synced);
     if (answer.drifts === null && between && !firstSure) {
       // It can't tell from here, and the last drift found still says where the lines belong.
       if (answer.state !== "listening") this.jumping = false;

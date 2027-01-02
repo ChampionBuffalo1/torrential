@@ -219,8 +219,8 @@ test("once enough has downloaded to tell a drift, it asks again, once and also w
   const { asking, room } = make({ paused: true, downloaded: runs(5) });
   await tick(0);
   for (const [count, asked] of [
-    [7, 1],
-    [8, 2],
+    [8, 1],
+    [9, 2],
     [64, 2],
   ] as const) {
     asking.arrived({ ...room, downloaded: runs(count) });
