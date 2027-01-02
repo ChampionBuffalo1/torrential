@@ -78,6 +78,7 @@ test("C moves on from a track that turned out to have too few lines", () => {
   const english = (id: string): SubtitleOption => ({ ...online(id, "eng", false), language: "en" });
   const options = [english("1"), { ...english("2"), few: 1 }, english("3")];
   expect(nextTrack("online:2", options)).toBe(options[2]!);
+  expect(nextTrack("online:2", [options[1]!])).toBeNull();
 });
 
 test("a subtitle has too few lines only in a long video and when it is not short on purpose", () => {

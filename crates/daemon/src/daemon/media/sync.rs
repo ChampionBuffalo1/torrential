@@ -105,7 +105,8 @@ pub async fn look(
         Ok(sound) => Arc::new(sound),
         Err(state) => return Ok(answer(state, Vec::new(), at, at, false)),
     };
-    let mut forced = false;
+    // Whether few lines read so far say nothing about the subtitle.
+    let mut trusted = false;
     if let Subtitle::Embedded(stream) = subtitle {
         let media = probed(ctx, id, index).ok_or_else(|| Error::internal("the video's tracks were not read yet"))?;
         match media.subtitles.iter().find(|track| track.stream == stream) {
@@ -122,7 +123,8 @@ pub async fn look(
                 )
                 .with_hint("picture subtitles cannot be shown in the web player yet"));
             }
-            Some(track) => forced = track.forced,
+            // The player itself tells a known count that is too low.
+            Some(track) => trusted = track.forced || track.lines.is_some(),
         }
     }
     let track = track_for(ctx, id, index, sound.stream);
@@ -159,7 +161,7 @@ pub async fn look(
         SubtitleSyncState::Unreadable
     } else if more {
         SubtitleSyncState::Listening
-    } else if !found.matches && speech.heard(&arrived) >= NO_MATCH_AFTER && !forced && !source.belongs() {
+    } else if !found.matches && speech.heard(&arrived) >= NO_MATCH_AFTER && !trusted && !source.belongs() {
         SubtitleSyncState::NoMatch
     } else if speech.waits(&arrived) {
         SubtitleSyncState::Waiting
