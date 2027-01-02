@@ -49,11 +49,15 @@ function autoSyncText(sync: AutoSync): string {
   if (sync.state === "unreadable") return "Can't listen to this video";
   if (sync.synced && sync.trouble === "over") return "Using the last timing found";
   if (!sync.synced && sync.trouble === "over") return "Can't check this subtitle. Try another";
+  if (sync.drifts) return "This subtitle drifts, so some lines may be off";
   if (!sync.synced && sync.trouble === "often") return "The check keeps failing. Try another subtitle";
   if (!sync.synced && sync.trouble === "again") return "The check failed. It will try again by itself";
   if (sync.state === null) return sync.synced ? "Using the timing found earlier" : "Getting ready to listen";
   if (sync.state === "nomatch") return "This subtitle may not match. Try another";
-  if (sync.synced && sync.state === "synced") return "In sync. Keeps following as you watch";
+  if (sync.synced && sync.state === "synced")
+    return sync.drifts === null
+      ? "Using the timing found so far. Still checking"
+      : "In sync. Keeps following as you watch";
   if (sync.synced && sync.state === "nearby" && Math.abs(sync.hand) > 0.2) return "Keeping your timing. Still checking";
   if (sync.synced && sync.state === "nearby") return "Using a timing from close by. Keeps checking";
   if (sync.synced) return "Using the last timing found. Keeps checking";
@@ -66,6 +70,14 @@ function autoSyncText(sync: AutoSync): string {
     return `Can't time it from ${heard > 0 ? `the ${heard} min heard` : "the speech"} here. If it looks off, try another or adjust it below`;
   const near = Math.floor(sync.near / 60);
   return heard > 0 && heard < near ? `Listening to the speech: ${heard} of ${near} min` : "Listening to the speech";
+}
+
+/** How far the lines are moved, and whether that is still being checked. */
+function shiftedText(sync: AutoSync): string {
+  const text = offsetText(sync.shifted);
+  const looking = sync.state === null || sync.state === "listening" || sync.state === "waiting";
+  const checking = sync.on && !sync.synced && looking && !sync.casting && sync.trouble !== "over";
+  return checking && sync.shifted !== 0 ? `Checking, now ${text}` : text;
 }
 
 const ResetIcon = () => (
@@ -214,7 +226,7 @@ export function Settings(props: Props) {
                   detail={autoSyncText(sync)}
                   onToggle={() => sync.setOn(!sync.on)}
                 />
-                <MenuRow label={offsetText(sync.shifted)}>
+                <MenuRow label={shiftedText(sync)}>
                   <MenuButton label="Show subtitles 0.1 s earlier (G)" onPress={() => sync.shiftBy(-0.1)}>
                     <MinusIcon className="size-4 fill-ink" />
                   </MenuButton>
@@ -226,7 +238,7 @@ export function Settings(props: Props) {
                   </MenuButton>
                 </MenuRow>
                 {sync.on &&
-                  (sync.state === "nomatch" || (sync.state === "unsure" && !sync.synced)) &&
+                  (sync.drifts || sync.state === "nomatch" || (sync.state === "unsure" && !sync.synced)) &&
                   versions.length > 1 && <MenuLink label="Try another subtitle" onOpen={() => onOpen("versions")} />}
               </>
             ) : (

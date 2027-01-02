@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
-use torrential_core::metrics::{self, SubtitleSyncReach, SubtitleSyncState};
+use torrential_core::metrics::{self, SubtitleSyncDrift, SubtitleSyncReach, SubtitleSyncState, SubtitleSyncStep};
 use torrential_core::{Error, ErrorCode, TorrentId};
-use torrential_sync::{Found, Line, Part};
+use torrential_sync::{DRIFT_REACH, Drift, Found, Line, Part};
 
 use super::super::ctx::Ctx;
 use super::super::owner::{Command, StreamFile};
@@ -39,7 +39,7 @@ const STEPS: [(f64, SubtitleSyncReach); 4] = [
     (WIDEST, SubtitleSyncReach::Widest),
 ];
 /// Seconds behind and ahead of the viewer heard to follow a subtitle that was synced.
-const FOLLOW: (f64, f64) = (300.0, 600.0);
+const FOLLOW: (f64, f64) = DRIFT_REACH;
 
 /// The subtitle to time.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -61,6 +61,9 @@ pub struct Look {
     pub heard_to: f64,
     /// Asking again at once can tell more.
     pub more: bool,
+    /// Whether the timing keeps changing, so that `parts` hold only inside their own range. `None` when the sound does
+    /// not tell.
+    pub drifts: Option<bool>,
 }
 
 /// What the engine remembers of the videos it listens to.
@@ -85,7 +88,7 @@ struct Track {
 
 fn answer(state: SubtitleSyncState, parts: Vec<Part>, heard_from: f64, heard_to: f64, more: bool) -> Look {
     metrics::subtitle_sync_look(state);
-    Look { state, parts, heard_from, heard_to, more }
+    Look { state, parts, heard_from, heard_to, more, drifts: None }
 }
 
 /// Where the lines around `at` belong. `synced` says the page has a timing for this subtitle that was found before.
@@ -139,18 +142,36 @@ pub async fn look(
     let arrived = speech::arrived(ctx, id, index, &file, sound.start, sound.duration, &pieces).await;
     let speech = &track.speech;
     let listening = Listening { ctx, speech, program: &program, sound: sound.clone(), deadline };
-    let Steps { found, nearby, unread, behind, ahead } = if synced {
+    let Steps { mut found, nearby, lines, behind, ahead } = if synced {
         listening.hear(&arrived).await;
         let lines = source.near(&listening, &arrived).await;
-        let unread = lines.is_none();
-        let mut found = time(speech, &lines.unwrap_or_default(), at, (behind, ahead), true).await;
-        let nearby = !unread && !found.sure_at(at) && all_heard(speech, &arrived) && close_by(&mut found, at);
-        Steps { found, nearby, unread, behind, ahead }
+        let found = time(speech, &lines.clone().unwrap_or_default(), at, (behind, ahead), true).await;
+        let alone = lines.is_some() && !found.sure_at(at) && all_heard(speech, &arrived);
+        let nearby = if alone { close_by(&found, at) } else { None };
+        Steps { found, nearby, lines, behind, ahead }
     } else {
         listening.steps(&source, at, &arrived).await
     };
     let arrived = if synced { arrived } else { arrived.only(&sound.pieces_around(at, behind, ahead)) };
-    let sure = !nearby && found.sure_at(at);
+    let unread = lines.is_none();
+    let lines = lines.filter(|_| all_heard(speech, &arrived) && enough_for_drift(speech, &sound, at));
+    let drift = match &lines {
+        // Told from what the place itself says, never from a timing close by.
+        Some(lines) => drift(ctx, speech, lines, at, synced, &found).await,
+        None => None,
+    };
+    let drifts = drift.as_ref().map(|drift| matches!(drift, Drift::Drifts(_)));
+    let (sure, nearby) = match (drift, nearby) {
+        (Some(Drift::Drifts(parts)), _) => {
+            found = Found { parts, matches: true };
+            (found.parts.iter().any(|part| part.from <= at && at <= part.to), false)
+        }
+        (_, Some(parts)) => {
+            found.parts = parts;
+            (false, true)
+        }
+        (_, None) => (found.sure_at(at), false),
+    };
     let more = (sure && !synced) || unread || speech.next(&arrived).is_some() || speech.busy(&arrived);
     let state = if nearby {
         SubtitleSyncState::Nearby
@@ -171,7 +192,7 @@ pub async fn look(
         None => (at, at),
         Some((lo, hi)) => (lo.max(at - behind).max(sound.start), hi.min(at + ahead).min(sound.end())),
     };
-    Ok(answer(state, found.parts, heard_from, heard_to, more))
+    Ok(Look { drifts, ..answer(state, found.parts, heard_from, heard_to, more) })
 }
 
 /// Where the lines of a subtitle come from.
@@ -205,9 +226,10 @@ impl Source {
 /// What the steps of a first look found, and the reach of the step they stopped at.
 struct Steps {
     found: Found,
-    nearby: bool,
-    /// The lines were not read in time, so another question can tell more.
-    unread: bool,
+    /// The parts with the closest timing stretched to the viewer, when the place itself is not sure.
+    nearby: Option<Vec<Part>>,
+    /// `None` when they were not read in time, so another question can tell more.
+    lines: Option<Arc<Vec<Line>>>,
     behind: f64,
     ahead: f64,
 }
@@ -259,10 +281,10 @@ impl Listening<'_> {
     /// Looks at more and more sound around the viewer, until the timing there is sure.
     async fn steps(&self, source: &Source, at: f64, arrived: &Arrived) -> Steps {
         let mut found = Found::default();
-        let mut nearby = false;
+        let mut nearby = None;
         let mut stopped = (CLOSE, WIDEST);
         let mut heard = 0;
-        let mut unread = false;
+        let mut read = Some(Arc::default());
         for (reach, step) in STEPS {
             let sides = (reach.min(CLOSE), reach);
             let near = arrived.only(&self.sound.pieces_around(at, sides.0, sides.1));
@@ -276,13 +298,13 @@ impl Listening<'_> {
                     continue;
                 }
             }
-            let Some(lines) = source.near(self, &near).await else {
-                unread = true;
+            read = source.near(self, &near).await;
+            let Some(lines) = &read else {
                 break;
             };
             if !same {
                 heard = count;
-                found = time(self.speech, &lines, at, sides, false).await;
+                found = time(self.speech, lines, at, sides, false).await;
                 if found.sure_at(at) {
                     metrics::subtitle_sync_found(step);
                     stopped = sides;
@@ -290,16 +312,14 @@ impl Listening<'_> {
                 }
             }
             if reach >= CLOSE && found.matches && all_heard(self.speech, &near) {
-                let mut timed = time(self.speech, &lines, at, sides, true).await;
-                if close_by(&mut timed, at) {
-                    found.parts = timed.parts;
-                    nearby = true;
+                nearby = close_by(&time(self.speech, lines, at, sides, true).await, at);
+                if nearby.is_some() {
                     stopped = sides;
                     break;
                 }
             }
         }
-        Steps { found, nearby, unread, behind: stopped.0, ahead: stopped.1 }
+        Steps { found, nearby, lines: read, behind: stopped.0, ahead: stopped.1 }
     }
 }
 
@@ -308,14 +328,16 @@ fn all_heard(speech: &Speech, near: &Arrived) -> bool {
     speech.next(near).is_none() && !speech.busy(near)
 }
 
-/// Uses the closest timing to `at`.
-fn close_by(found: &mut Found, at: f64) -> bool {
-    let Some(part) = found.closest(at, CLOSE) else {
-        return false;
-    };
+/// Whether enough was heard after `at` to tell a drift from a steady timing.
+fn enough_for_drift(speech: &Speech, sound: &Sound, at: f64) -> bool {
+    speech.stretch(at).is_some_and(|(_, to)| to >= (at + DRIFT_REACH.1 / 2.0).min(sound.end()))
+}
+
+/// The parts of `found` and the closest timing to `at`, stretched to it.
+fn close_by(found: &Found, at: f64) -> Option<Vec<Part>> {
+    let part = found.closest(at, CLOSE)?;
     // Last, so a part wins in its own range before the stretched one, which the player takes first.
-    found.parts.push(part);
-    true
+    Some(found.parts.iter().copied().chain([part]).collect())
 }
 
 async fn sound(
@@ -356,10 +378,45 @@ async fn time(
     let (speech, lines) = (speech.clone(), lines.clone());
     tokio::task::spawn_blocking(move || {
         let (scores, first) = speech.scores(at - behind, at + ahead);
-        torrential_sync::look(&scores, first, &lines, at, synced)
+        timed(SubtitleSyncStep::Steady, || torrential_sync::look(&scores, first, &lines, at, synced))
     })
     .await
     .unwrap_or_default()
+}
+
+/// Whether the timing keeps changing around `at`, where `found` is the steady one.
+async fn drift(
+    ctx: &Ctx,
+    speech: &Arc<Speech>,
+    lines: &Arc<Vec<Line>>,
+    at: f64,
+    fits: bool,
+    found: &Found,
+) -> Option<Drift> {
+    let permit = ctx.media.syncs.hearing.clone().acquire_owned().await.ok()?;
+    let (speech, lines, found) = (speech.clone(), lines.clone(), found.clone());
+    let drift = tokio::task::spawn_blocking(move || {
+        // Held to the end, also when the page stops waiting.
+        let _permit = permit;
+        let (scores, first) = speech.scores(at - DRIFT_REACH.0, at + DRIFT_REACH.1);
+        timed(SubtitleSyncStep::Drift, || torrential_sync::drift(&scores, first, &lines, at, fits, &found))
+    })
+    .await
+    .ok()
+    .flatten();
+    metrics::subtitle_sync_drift(match &drift {
+        Some(Drift::Drifts(_)) => SubtitleSyncDrift::Drifts,
+        Some(Drift::Steady) => SubtitleSyncDrift::Steady,
+        None => SubtitleSyncDrift::Unknown,
+    });
+    drift
+}
+
+fn timed<T>(step: SubtitleSyncStep, work: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let done = work();
+    metrics::subtitle_sync_timing(step, started.elapsed().as_secs_f64());
+    done
 }
 
 /// Acts as if a piece had been heard, for tests.

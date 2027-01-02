@@ -51,7 +51,14 @@ pub(super) async fn find(ctx: &Ctx, request: &Request) -> Result<Value, Error> {
         .into_iter()
         .map(|part| Part { from: part.from, to: part.to, shift: part.shift, speed: part.speed })
         .collect();
-    value(Sync { state, parts, heard_from: look.heard_from, heard_to: look.heard_to, more: look.more })
+    value(Sync {
+        state,
+        parts,
+        heard_from: look.heard_from,
+        heard_to: look.heard_to,
+        more: look.more,
+        drifts: look.drifts,
+    })
 }
 
 /// What `GET /api/subtitles/sync` answers.
@@ -69,6 +76,9 @@ pub(super) struct Sync {
     heard_to: f64,
     /// Asking again at once can tell more.
     more: bool,
+    /// Whether the timing keeps changing, so that `parts` hold only inside their own range. Null when the sound does
+    /// not tell.
+    drifts: Option<bool>,
 }
 
 /// What is happening at the viewer's place.

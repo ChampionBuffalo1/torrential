@@ -44,13 +44,22 @@ export function movedAt(timing: Timing, at: number): number {
   return at - written(at, timing, 0);
 }
 
-/** The part that says how the lines at `at` are timed, or null. */
-export function partAt(parts: SubtitlePart[], at: number): Timing | null {
+/** The part that says how the lines at `at` are timed, or null. With `within`, one counts only inside its range. */
+export function partAt(parts: SubtitlePart[], at: number, within = false): Timing | null {
+  const near = (part: SubtitlePart | undefined) => (within ? undefined : part);
   const part =
     parts.find((part) => part.from <= at && at <= part.to) ??
-    parts.find((part) => part.from > at && part.from <= at + 60) ??
-    parts.findLast((part) => part.to < at && part.to >= at - 30);
+    near(parts.find((part) => part.from > at && part.from <= at + 60)) ??
+    near(parts.findLast((part) => part.to < at && part.to >= at - 30));
   return part ? { shift: part.shift, speed: part.speed } : null;
+}
+
+/** How to follow a subtitle that drifts. */
+export interface Drift {
+  /** The parts hold only inside their own range. */
+  within: boolean;
+  /** The timing in use already follows the drift, so a shift by hand stays on top of it. */
+  going: boolean;
 }
 
 /** The timing after an answer or as the viewer moves on. Returns `saved` itself when nothing changes. */
@@ -60,19 +69,21 @@ export function follow(
   at: number,
   synced: boolean,
   keepWritten = false,
+  drift: Drift | null = null,
 ): HandShift | null {
-  const now = partAt(parts, at);
+  const now = partAt(parts, at, drift?.within);
   if (now === null) return saved;
   const asWritten = saved === null || (synced && sameTiming(saved.on, OWN));
-  if (keepWritten && asWritten && Math.abs(movedAt(now, at)) <= RIGHT + TOLERANCE) return saved;
+  if (keepWritten && !drift && asWritten && Math.abs(movedAt(now, at)) <= RIGHT + TOLERANCE) return saved;
   if (!synced || saved === null) {
     // A small shift by hand is taste, not a correction.
     const small = saved !== null && Math.abs(saved.shift) <= 0.2 + TOLERANCE ? saved.shift : 0;
     return { shift: small, on: now };
   }
-  // A drift of 0.3 s or less is not worth moving the lines.
-  if (Math.abs(movedAt(now, at) - movedAt(saved.on, at)) <= 0.3 + TOLERANCE) return saved;
-  return { shift: handShift(saved, now, at), on: now };
+  // Less than this is not worth moving the lines.
+  const least = drift ? 0.15 : 0.3;
+  if (Math.abs(movedAt(now, at) - movedAt(saved.on, at)) <= least + TOLERANCE) return saved;
+  return { shift: drift?.going ? saved.shift : handShift(saved, now, at), on: now };
 }
 
 /** Seconds the lines at `at` move in all, by the timing found and by hand. */
@@ -90,6 +101,10 @@ export interface Asked {
   synced: boolean;
   more: boolean;
   heardTo: number;
+  /** Enough sound ahead was on disk to tell whether the subtitle drifts. */
+  tells: boolean;
+  /** The engine could tell whether it drifts. */
+  told: boolean;
 }
 
 /** The player now. */
@@ -101,6 +116,7 @@ export interface Place {
   duration: number;
   synced: boolean;
   paused: boolean;
+  tells: boolean;
 }
 
 /** Whether asking the engine again can tell something new. */
@@ -110,6 +126,8 @@ export function worthAsking(last: Asked | null, now: Place): boolean {
   if (last.more) return true;
   // Not sure yet: one more 30 s piece the engine can hear, or the last one. They arrive while paused too.
   if (!now.synced && (now.near - last.near >= 30 || (now.full && !last.full))) return true;
+  // Enough sound has arrived to tell whether the subtitle drifts.
+  if (!last.told && !last.tells && now.tells) return true;
   // Paused: nothing else changes.
   if (now.paused) return false;
   // The first sure look was a narrow one.

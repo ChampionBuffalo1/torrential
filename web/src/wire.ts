@@ -548,7 +548,12 @@ heard_from: number, heard_to: number,
 /**
  * Asking again at once can tell more.
  */
-more: boolean, };
+more: boolean,
+/**
+ * Whether the timing keeps changing, so that `parts` hold only inside their own range. Null when the sound does
+ * not tell.
+ */
+drifts: boolean | null, };
 
 export type SubtitleSyncCorrection = "undo" | "reset" | "shift";
 

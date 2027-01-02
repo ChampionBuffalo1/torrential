@@ -6,6 +6,10 @@ import { onDisk, tenths, worthAsking, type Asked, type Place } from "./syncing";
 /** Seconds behind and ahead of the viewer the engine listens to until it is sure. */
 const BEHIND = 600;
 const AHEAD = 1200;
+/** Seconds ahead of the viewer on disk from which the engine, which hears 30 s at a time, can tell a drift. */
+const TELLS = 330;
+/** The engine hears a piece once this share of the video after it is on disk too. */
+const MARGIN = 0.02;
 
 /** The subtitle and the sound to ask about. */
 export interface Subject {
@@ -72,6 +76,7 @@ export class Asking {
     const { downloaded, duration } = this.room;
     const at = tenths(this.element.currentTime);
     const near = onDisk(downloaded, duration, at - BEHIND, at + AHEAD);
+    const tells = TELLS + MARGIN * duration;
     const place: Place = {
       at,
       near,
@@ -80,6 +85,7 @@ export class Asking {
       duration,
       synced: this.listener.synced(),
       paused: this.element.paused,
+      tells: duration > 0 && onDisk(downloaded, duration, at, at + tells) >= Math.min(duration - at, tells) - 1,
     };
     if (worthAsking(this.last, place)) this.ask(place);
   }
@@ -87,7 +93,7 @@ export class Asking {
   private ask(place: Place): void {
     const request = new AbortController();
     this.request = request;
-    const { at, near, full, synced } = place;
+    const { at, near, full, synced, tells } = place;
     const { downloaded, duration } = this.room;
     subtitleSync(
       this.subject.id,
@@ -112,6 +118,8 @@ export class Asking {
           full,
           synced,
           more: answer.more,
+          tells,
+          told: answer.drifts !== null,
           heardTo: answer.heard_to,
           ahead: onDisk(downloaded, duration, answer.heard_to, answer.heard_to + 600),
         };

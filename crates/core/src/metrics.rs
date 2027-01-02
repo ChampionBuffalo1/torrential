@@ -166,6 +166,8 @@ pub const SUBTITLE_SYNC_LINES_DURATION_SECONDS: &str = "torrential_subtitle_sync
 pub const SUBTITLE_SYNC_LOOKS_TOTAL: &str = "torrential_subtitle_sync_looks_total";
 pub const SUBTITLE_SYNC_FOUND_TOTAL: &str = "torrential_subtitle_sync_found_total";
 pub const SUBTITLE_SYNC_CORRECTED_TOTAL: &str = "torrential_subtitle_sync_corrected_total";
+pub const SUBTITLE_SYNC_TIMING_DURATION_SECONDS: &str = "torrential_subtitle_sync_timing_duration_seconds";
+pub const SUBTITLE_SYNC_DRIFTS_TOTAL: &str = "torrential_subtitle_sync_drifts_total";
 pub const FFMPEG_PROCESSES: &str = "torrential_ffmpeg_processes";
 
 const PLAY_BUCKETS: &[f64] = &[
@@ -1298,6 +1300,20 @@ pub const METRICS: &[Metric] = &[
         kind: MetricKind::Counter,
         help: "Timings found for a subtitle that a viewer then changed, by how.",
         labels: &["how"],
+        buckets: &[],
+    },
+    Metric {
+        name: SUBTITLE_SYNC_TIMING_DURATION_SECONDS,
+        kind: MetricKind::Histogram,
+        help: "Time to compare the lines of one subtitle with the speech heard, by what was looked for, in seconds.",
+        labels: &["step"],
+        buckets: HTTP_BUCKETS,
+    },
+    Metric {
+        name: SUBTITLE_SYNC_DRIFTS_TOTAL,
+        kind: MetricKind::Counter,
+        help: "Checks of whether a subtitle's timing keeps changing, once enough was heard, by verdict.",
+        labels: &["verdict"],
         buckets: &[],
     },
     Metric {
@@ -4495,6 +4511,39 @@ impl SubtitleSyncCorrection {
     }
 }
 
+/// What the lines of a subtitle are compared with the speech for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleSyncStep {
+    Steady,
+    Drift,
+}
+
+impl SubtitleSyncStep {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Steady => "steady",
+            Self::Drift => "drift",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SubtitleSyncDrift {
+    Drifts,
+    Steady,
+    Unknown,
+}
+
+impl SubtitleSyncDrift {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Drifts => "drifts",
+            Self::Steady => "steady",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PreviewOutcome {
     Rendered,
@@ -4625,6 +4674,14 @@ pub fn subtitle_sync_found(reach: SubtitleSyncReach) {
 
 pub fn subtitle_sync_corrected(how: SubtitleSyncCorrection) {
     metrics::counter!(SUBTITLE_SYNC_CORRECTED_TOTAL, "how" => how.as_str()).increment(1);
+}
+
+pub fn subtitle_sync_timing(step: SubtitleSyncStep, secs: f64) {
+    metrics::histogram!(SUBTITLE_SYNC_TIMING_DURATION_SECONDS, "step" => step.as_str()).record(secs);
+}
+
+pub fn subtitle_sync_drift(verdict: SubtitleSyncDrift) {
+    metrics::counter!(SUBTITLE_SYNC_DRIFTS_TOTAL, "verdict" => verdict.as_str()).increment(1);
 }
 
 pub fn ffmpeg_processes(count: usize) {

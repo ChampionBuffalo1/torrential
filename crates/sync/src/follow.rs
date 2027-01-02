@@ -1,4 +1,4 @@
-use crate::{FRAME, Line, SPEEDS, Timed, time_lines};
+use crate::{FRAME, Line, SPEEDS, Timed, steady_fit, time_drifting, time_lines};
 
 /// A stretch of video where a line written at `t` shows at `t * speed + shift`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -10,7 +10,7 @@ pub struct Part {
 }
 
 /// What one look at the sound around the viewer found.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Found {
     /// Stretches with a sure timing, in order.
     pub parts: Vec<Part>,
@@ -38,6 +38,39 @@ const TRAIL: f64 = 30.0;
 const LONE: f64 = 10.0;
 /// Shortest part that may time lines away from it, in seconds.
 const STEADY: f64 = 60.0;
+/// Seconds behind and ahead of the viewer a drift is followed. It can be told from a steady timing once half of what is
+/// ahead was heard.
+pub const DRIFT_REACH: (f64, f64) = (300.0, 600.0);
+/// How far from a line its drifting shift still holds, in seconds.
+const DRIFT_HOLDS: f64 = 15.0;
+/// Share of the lines without a steady timing from which a drift is looked for.
+const UNTIMED: f64 = 0.1;
+/// Fewer lines heard than this cannot show that a timing is steady.
+const ENOUGH: usize = 10;
+/// A line this far from its steady timing does not fit it, in seconds.
+const MISFIT: f64 = 0.5;
+/// How much better a drift must explain the sound than a steady timing. 73 steady subtitles stayed below 5.
+const BETTER: f64 = 5.0;
+/// How well a drift must explain the sound to show that the subtitle belongs to the film. Subtitles of other films
+/// reached 48.7 in 419 looks.
+const BELONGS: f64 = 50.0;
+/// The same for a subtitle timed on this sound before. Steady ones seldom reach it, where little is said.
+const FITS: f64 = 25.0;
+/// Confidence needed to time a line of a drift.
+const DRIFT_SURE: f32 = 0.5;
+/// More lines than this around the viewer are no dialogue, and take too much memory to time as a drift.
+const MOST: usize = 800;
+/// How far apart the shifts of one part of a drift may be, in seconds.
+const STAIR: f64 = 0.2;
+
+/// What the sound says of a shift that may keep changing.
+#[derive(Debug)]
+pub enum Drift {
+    /// One steady timing explains the lines.
+    Steady,
+    /// It keeps changing. The parts hold only inside their own range.
+    Drifts(Vec<Part>),
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Timing {
@@ -152,6 +185,64 @@ pub fn look(scores: &[Option<u8>], first: usize, lines: &[Line], at: f64, fits: 
     Found { parts, matches: true }
 }
 
+/// Whether the shift around `at` keeps changing, which the steady timing in `found` cannot say. `None` when the sound
+/// does not tell. `fits` is as for `look`.
+pub fn drift(scores: &[Option<u8>], first: usize, lines: &[Line], at: f64, fits: bool, found: &Found) -> Option<Drift> {
+    let (heard_from, heard_to) = heard(scores, first)?;
+    let (from, to) = ((at - DRIFT_REACH.0).max(heard_from), (at + DRIFT_REACH.1).min(heard_to));
+    let used = &lines[lines.partition_point(|l| l.start < from - REACH)..];
+    let used = &used[..used.partition_point(|l| l.start < to + REACH)];
+    if found.explains(used, (from, to)) {
+        return Some(Drift::Steady);
+    }
+    if used.is_empty() || used.len() > MOST {
+        return None;
+    }
+    let (timed, fit) = time_drifting(scores, first, used, WEIGHT);
+    let better = fit - steady_fit(scores, first, used, WEIGHT);
+    if better < 0.0 && found.sure_at(at) {
+        return Some(Drift::Steady);
+    }
+    if better < BETTER || fit < if fits { FITS } else { BELONGS } {
+        return None;
+    }
+    let sure = used.iter().zip(timed).filter(|(_, t)| t.sure >= DRIFT_SURE);
+    let parts = stairs(&sure.map(|(&line, t)| (line, f64::from(t.shift))).collect::<Vec<_>>());
+    (!parts.is_empty()).then_some(Drift::Drifts(parts))
+}
+
+/// One part for each run of lines with nearly the same shift, up to the next run when it is close.
+fn stairs(sure: &[(Line, f64)]) -> Vec<Part> {
+    let mut out: Vec<Part> = Vec::new();
+    let mut low_high = (0.0, 0.0);
+    for (line, shift) in sure {
+        let (from, to) = (line.start + shift, line.end + shift);
+        if let Some(last) = out.last_mut() {
+            let close = from <= last.to + 2.0 * DRIFT_HOLDS;
+            let wider = (f64::min(low_high.0, *shift), f64::max(low_high.1, *shift));
+            if close && wider.1 - wider.0 <= STAIR {
+                low_high = wider;
+                last.shift = (wider.0 + wider.1) / 2.0;
+                last.to = last.to.max(to);
+                continue;
+            }
+            last.to = if close { from.max(last.from) } else { last.to + DRIFT_HOLDS };
+        }
+        low_high = (*shift, *shift);
+        let after = out.last().map_or(f64::MIN, |last| last.to);
+        out.push(Part {
+            from: if from <= after { from } else { (from - DRIFT_HOLDS).max(after) },
+            to,
+            shift: *shift,
+            speed: 1.0,
+        });
+    }
+    if let Some(last) = out.last_mut() {
+        last.to += DRIFT_HOLDS;
+    }
+    out
+}
+
 impl Part {
     fn near(&self, at: f64) -> bool {
         self.from <= at + REACH && self.to >= at - TRAIL
@@ -162,6 +253,23 @@ impl Found {
     /// Whether the lines at `at` are timed: by the part there, the next one, or one that just ended.
     pub fn sure_at(&self, at: f64) -> bool {
         self.parts.iter().any(|part| part.near(at))
+    }
+
+    /// Whether the parts time nearly all the lines heard between two seconds.
+    fn explains(&self, lines: &[Line], (from, to): (f64, f64)) -> bool {
+        let (mut heard, mut timed) = (0usize, 0usize);
+        for line in lines {
+            let shown = |p: &Part| line.start * p.speed + p.shift;
+            let away = |p: &Part| (p.from - shown(p)).max(shown(p) - p.to).max(0.0);
+            let Some(part) = self.parts.iter().min_by(|a, b| away(a).total_cmp(&away(b))) else {
+                return false;
+            };
+            if (from..to).contains(&shown(part)) {
+                heard += 1;
+                timed += usize::from(away(part) <= MISFIT);
+            }
+        }
+        heard >= ENOUGH && timed as f64 >= heard as f64 * (1.0 - UNTIMED)
     }
 
     /// The steady part closest to `at`, at most `within` seconds away, stretched to reach `at`.
@@ -371,5 +479,36 @@ mod tests {
         assert!(found.sure_at(40.0));
         assert!(found.sure_at(230.0));
         assert!(!found.sure_at(230.1));
+    }
+
+    #[test]
+    fn follows_a_shift_that_keeps_drifting() {
+        let lines = lines(900.0, 12);
+        // 2 s a minute, far too fast for a steady timing.
+        let shift = |l: &Line| -2.0 - l.start * 0.033;
+        let shown: Vec<_> = lines.iter().map(|l| (l.start + shift(l), l.end + shift(l))).collect();
+        let scores = paint(900.0, &shown);
+        for fits in [true, false] {
+            let found = look(&scores, 0, &lines, 300.0, fits);
+            let Some(Drift::Drifts(parts)) = drift(&scores, 0, &lines, 300.0, fits, &found) else { panic!() };
+            for (line, &(at, _)) in lines.iter().zip(&shown).filter(|(_, (at, _))| (200.0..600.0).contains(at)) {
+                let part = parts.iter().find(|p| p.from <= at && at <= p.to).unwrap();
+                assert!((line.start + part.shift - at).abs() <= 0.5, "line at {at} moved by {}", part.shift);
+            }
+        }
+    }
+
+    #[test]
+    fn a_steady_subtitle_or_another_film_has_no_drift() {
+        let own = lines(900.0, 13);
+        let shown: Vec<_> = own.iter().map(|l| (l.start - 5.0, l.end - 5.0)).collect();
+        let jumped: Vec<_> = own.iter().map(|l| if l.start < 400.0 { l.start } else { l.start + 8.0 }).collect();
+        let jumped: Vec<_> = own.iter().zip(jumped).map(|(l, at)| (at, at + l.end - l.start)).collect();
+        for (scores, sub) in
+            [(paint(900.0, &shown), &own), (paint(900.0, &jumped), &own), (paint(900.0, &shown), &lines(900.0, 14))]
+        {
+            let found = look(&scores, 0, sub, 300.0, false);
+            assert!(!matches!(drift(&scores, 0, sub, 300.0, false, &found), Some(Drift::Drifts(_))));
+        }
     }
 }

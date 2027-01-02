@@ -17,6 +17,7 @@ function json(extra: Record<string, unknown> = {}): Response {
       heard_from: 0,
       heard_to: 700,
       more: false,
+      drifts: false,
       ...extra,
     }),
   );
@@ -28,7 +29,7 @@ async function tick(ms: number): Promise<void> {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
-function make(options: { paused?: boolean; synced?: boolean } = {}) {
+function make(options: { paused?: boolean; synced?: boolean; downloaded?: number[] } = {}) {
   const element = Object.assign(new EventTarget(), {
     currentTime: 100,
     paused: options.paused ?? false,
@@ -44,7 +45,7 @@ function make(options: { paused?: boolean; synced?: boolean } = {}) {
     failed: (again) => void failures.push(again),
   };
   const subject: Subject = { id: "v", file: 0, source: { track: 1 }, audio: null };
-  const room = { downloaded: WHOLE, duration: 3600 };
+  const room = { downloaded: options.downloaded ?? WHOLE, duration: 3600 };
   const asking = new Asking(element, subject, listener, room);
   return {
     element,
@@ -209,4 +210,22 @@ test("neither unreadable nor a 404 not_found is asked about again", async () => 
   expect(urls.length).toBe(1);
   expect(second.failures).toEqual([false]);
   second.asking.stop();
+});
+
+test("once enough has downloaded to tell a drift, it asks again, once and also while paused", async () => {
+  answer = () => json({ drifts: null });
+  // The viewer is at 100 s, and each of the 64 runs is 56 s long.
+  const runs = (count: number) => WHOLE.map((_, i) => (i < count ? 1 : 0));
+  const { asking, room } = make({ paused: true, downloaded: runs(5) });
+  await tick(0);
+  for (const [count, asked] of [
+    [8, 1],
+    [9, 2],
+    [64, 2],
+  ] as const) {
+    asking.arrived({ ...room, downloaded: runs(count) });
+    await tick(0);
+    expect(urls.length).toBe(asked);
+  }
+  asking.stop();
 });
