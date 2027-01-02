@@ -2000,9 +2000,9 @@ async fn a_subtitle_that_keeps_drifting_is_followed_and_a_steady_one_is_found() 
         assert!((a + part["shift"].as_f64().unwrap() - at).abs() <= 0.5, "the line at {at}: {part}");
     }
 
-    h.subtitles.serve("fake-spa-1", None);
-    h.subtitles.serve("fake-eng-1", Some(subrip(&lines)));
-    h.subtitles.serve("fake-eng-2", Some(subrip(&spoken)));
+    h.outside.subtitles.serve("fake-spa-1", None);
+    h.outside.subtitles.serve("fake-eng-1", Some(subrip(&lines)));
+    h.outside.subtitles.serve("fake-eng-2", Some(subrip(&spoken)));
     let path = |among: &str| format!("/api/subtitles/sync/better?id={id}&file=0&at=600&among={among}");
     let (status, answer) = get(&h, &path("fake-spa-1,fake-eng-1,fake-eng-2")).await;
     assert_eq!((status, &answer["subtitle"]), (200, &json!("fake-eng-2")), "{answer}");
