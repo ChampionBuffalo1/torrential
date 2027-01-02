@@ -6,6 +6,8 @@ import { onDisk, tenths, worthAsking, type Asked, type Place } from "./syncing";
 /** Seconds behind and ahead of the viewer the engine listens to until it is sure. */
 const BEHIND = 600;
 const AHEAD = 1200;
+/** Seconds ahead of the viewer on disk from which the engine, which hears 30 s at a time, can tell a drift. */
+const TELLS = 330;
 
 /** The subtitle and the sound to ask about. */
 export interface Subject {
@@ -19,8 +21,6 @@ export interface Subject {
 export interface Listener {
   /** A timing was found for this subtitle. */
   synced(): boolean;
-  /** The subtitle is known to fit, though its timing is looked for again. */
-  fits(): boolean;
   /** The engine's answer for second `at`, with `near` seconds of sound on disk to hear. Called before `synced` is read again. */
   heard(answer: SubtitleSync, at: number, near: number): void;
   /** The engine could not answer. `again` says it is asked once more later. */
@@ -82,6 +82,7 @@ export class Asking {
       duration,
       synced: this.listener.synced(),
       paused: this.element.paused,
+      tells: onDisk(downloaded, duration, at, at + TELLS) >= Math.min(duration - at, TELLS) - 1,
     };
     if (worthAsking(this.last, place)) this.ask(place);
   }
@@ -89,9 +90,7 @@ export class Asking {
   private ask(place: Place): void {
     const request = new AbortController();
     this.request = request;
-    const { at, near, full } = place;
-    const again = !place.synced && this.listener.fits();
-    const synced = place.synced || again;
+    const { at, near, full, synced, tells } = place;
     const { downloaded, duration } = this.room;
     subtitleSync(
       this.subject.id,
@@ -109,12 +108,6 @@ export class Asking {
         if (answer.state === "unreadable") this.over = true;
         this.listener.heard(answer, at, near);
         if (this.over) return;
-        // It was not where it was before, so look as if for the first time.
-        if (again && !answer.more && !this.listener.fits() && !this.listener.synced()) {
-          this.last = null;
-          this.check();
-          return;
-        }
         // The engine looked at the disk when it was asked.
         this.last = {
           at,
@@ -122,6 +115,8 @@ export class Asking {
           full,
           synced,
           more: answer.more,
+          tells,
+          told: answer.drifts !== null,
           heardTo: answer.heard_to,
           ahead: onDisk(downloaded, duration, answer.heard_to, answer.heard_to + 600),
         };

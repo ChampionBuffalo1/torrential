@@ -29,26 +29,23 @@ async function tick(ms: number): Promise<void> {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
-function make(options: { paused?: boolean; synced?: boolean; fits?: boolean } = {}) {
+function make(options: { paused?: boolean; synced?: boolean; downloaded?: number[] } = {}) {
   const element = Object.assign(new EventTarget(), {
     currentTime: 100,
     paused: options.paused ?? false,
   }) as unknown as HTMLVideoElement;
   const synced = options.synced ?? true;
-  let fits = options.fits ?? false;
   const heard: Array<{ answer: SubtitleSync; at: number }> = [];
   const failures: boolean[] = [];
   const listener: Listener = {
     synced: () => synced,
-    fits: () => fits,
     heard: (reply, at) => {
-      fits = false;
       heard.push({ answer: reply, at });
     },
     failed: (again) => void failures.push(again),
   };
   const subject: Subject = { id: "v", file: 0, source: { track: 1 }, audio: null };
-  const room = { downloaded: WHOLE, duration: 3600 };
+  const room = { downloaded: options.downloaded ?? WHOLE, duration: 3600 };
   const asking = new Asking(element, subject, listener, room);
   return {
     element,
@@ -215,11 +212,20 @@ test("neither unreadable nor a 404 not_found is asked about again", async () => 
   second.asking.stop();
 });
 
-test("a subtitle that fitted before is asked about as such once, then as new", async () => {
-  answer = () => json({ state: "unsure" });
-  const { asking } = make({ synced: false, fits: true });
+test("once enough has downloaded to tell a drift, it asks again, once and also while paused", async () => {
+  answer = () => json({ drifts: null });
+  // The viewer is at 100 s, and each of the 64 runs is 56 s long.
+  const runs = (count: number) => WHOLE.map((_, i) => (i < count ? 1 : 0));
+  const { asking, room } = make({ paused: true, downloaded: runs(5) });
   await tick(0);
-  await tick(600_000);
-  expect(urls.map((url) => url.includes("synced=1"))).toEqual([true, false]);
+  for (const [count, asked] of [
+    [7, 1],
+    [8, 2],
+    [64, 2],
+  ] as const) {
+    asking.arrived({ ...room, downloaded: runs(count) });
+    await tick(0);
+    expect(urls.length).toBe(asked);
+  }
   asking.stop();
 });

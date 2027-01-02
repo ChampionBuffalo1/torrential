@@ -40,13 +40,13 @@ test("A first timing always says Synced, however small the move", () => {
       at: 100,
       first: true,
       jumped: false,
-      state: "synced",
+      settled: true,
     }),
   ).toEqual({ title: "Subtitles synced", detail: null });
 });
 
 test("A later timing change needs 1 s to speak, and says how the lines now stand", () => {
-  const base = { at: 100, first: false, jumped: false, state: "synced" as const };
+  const base = { at: 100, first: false, jumped: false, settled: true };
   expect(syncNote({ ...base, before: hand(0), now: hand(0.5) })).toBeNull();
   expect(syncNote({ ...base, before: hand(0), now: hand(2.1) })).toEqual({
     title: "Subtitles synced",
@@ -70,7 +70,7 @@ test("A later change on a seek says nothing", () => {
       at: 100,
       first: false,
       jumped: true,
-      state: "synced",
+      settled: true,
     }),
   ).toBeNull();
 });
@@ -445,22 +445,19 @@ test("An answer clears a failed check, and only failures in a row count as often
 
 test("A drifting subtitle is followed step by step, with one note and only where its timing is known", () => {
   const syncer = new Syncer("filmJ", 0, "en", false);
-  const steps = sliding([0, 10, -7], [10, 20, -7.3]);
-  syncer.heard(steps, 5, 5);
+  syncer.heard(sliding([0, 10, -7], [10, 20, -7.3], [60, 90, -9]), 5, 5);
   expect(syncer.snapshot().saved?.on.shift).toBe(-7);
   const note = syncer.snapshot().note;
   expect(note?.detail).toBe("May still change");
   syncer.passed(12);
   expect(syncer.snapshot().saved?.on.shift).toBe(-7.3);
-  expect(syncer.snapshot().note).toBe(note);
-  syncer.heard(sliding([60, 90, -9]), 40, 40);
+  // An answer that can't tell if it drifts, in a pause, leaves the drift found ahead in place.
+  syncer.heard({ ...answer(3, "nearby"), drifts: null }, 40, 40);
   syncer.passed(40);
   expect(syncer.snapshot().saved?.on.shift).toBe(-7.3);
-  // Too little heard to tell if it drifts says nothing against the drift found.
-  syncer.heard({ ...answer(3, "nearby"), drifts: null }, 65, 65);
-  syncer.passed(66);
+  syncer.passed(65);
   expect(syncer.snapshot().saved?.on.shift).toBe(-9);
-  expect(syncer.snapshot().sure).toBe(true);
+  expect(syncer.snapshot().note).toBe(note);
 });
 
 test("A shift by hand stays on top of a drift", () => {
@@ -476,26 +473,24 @@ test("Turned on again over a drift, the old timing goes as soon as the playhead 
   const syncer = new Syncer("filmL", 0, "en", false);
   syncer.setOn(false);
   syncer.setOn(true);
-  expect(syncer.fits()).toBe(true);
   syncer.heard({ ...sliding([110, 130, -7]), state: "unsure" }, 100, 100);
-  expect(syncer.fits()).toBe(false);
   expect(syncer.snapshot().synced).toBe(false);
   syncer.passed(111);
   expect(syncer.snapshot().saved?.on.shift).toBe(-7);
-  expect(syncer.snapshot().sure).toBe(true);
+  expect(syncer.snapshot().synced).toBe(true);
 });
 
-test("A drift is over after three steady answers a minute apart, or when Auto sync goes off", () => {
+test("It is not called synced while the engine can't tell if it drifts", () => {
   const syncer = new Syncer("filmM", 0, "en", false);
-  const drifts = () => syncer.snapshot().drifts;
+  syncer.heard({ ...answer(-8.3), drifts: null }, 100, 100);
+  expect(syncer.snapshot().note).toMatchObject({ title: "Subtitle timing adjusted", detail: "May still change" });
+});
+
+test("A subtitle seen to drift counts as drifting until Auto sync goes off", () => {
+  const syncer = new Syncer("filmN2", 0, "en", false);
   syncer.heard(sliding([0, 10, -7]), 5, 5);
-  for (const at of [100, 130, 160]) syncer.heard(answer(-7), at, at);
-  expect(drifts()).toBe(true);
-  syncer.heard({ ...answer(-7), drifts: null }, 300, 300);
-  expect(drifts()).toBe(true);
-  syncer.heard(answer(-7), 360, 360);
-  expect(drifts()).toBe(false);
-  syncer.heard(sliding([400, 410, -7]), 405, 405);
+  syncer.heard(answer(-7), 200, 200);
+  expect(syncer.snapshot().drifts).toBe(true);
   syncer.undo();
-  expect(drifts()).toBeNull();
+  expect(syncer.snapshot().drifts).toBeNull();
 });

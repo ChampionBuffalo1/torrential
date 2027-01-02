@@ -6,7 +6,7 @@ import { preferences, type SkipMode, type SubtitleBacking, type SubtitleStyle } 
 import { SPEEDS } from "./actions";
 import type { AutoSync } from "./autosync";
 import { offsetText } from "./syncing";
-import { Menu, MenuButton, MenuChoice, MenuItem, MenuLink, MenuNote, MenuRow, MenuSection, MenuToggle } from "./Menu";
+import { Menu, MenuButton, MenuChoice, MenuLink, MenuNote, MenuRow, MenuSection, MenuToggle } from "./Menu";
 import { fewText, type SubtitleOption, type Subtitles } from "./tracks";
 
 /** The pages of the settings popover. `subtitles` also opens straight from its own button. */
@@ -55,7 +55,9 @@ function autoSyncText(sync: AutoSync): string {
   if (sync.state === null) return sync.synced ? "Using the timing found earlier" : "Getting ready to listen";
   if (sync.state === "nomatch") return "This subtitle may not match. Try another";
   if (sync.synced && sync.state === "synced")
-    return sync.drifts === null ? "Synced so far. Keeps checking" : "In sync. Keeps following as you watch";
+    return sync.drifts === null
+      ? "Using the timing found so far. Still checking"
+      : "In sync. Keeps following as you watch";
   if (sync.synced && sync.state === "nearby" && Math.abs(sync.hand) > 0.2) return "Keeping your timing. Still checking";
   if (sync.synced && sync.state === "nearby") return "Using a timing from close by. Keeps checking";
   if (sync.synced) return "Using the last timing found. Keeps checking";
@@ -111,8 +113,6 @@ interface Props {
   onClose: () => void;
   subtitles: Subtitles;
   autoSync: AutoSync;
-  /** Takes the version that fits better than the one showing, null when there is none to offer. */
-  onBetter: (() => void) | null;
   style: SubtitleStyle;
   onStyle: (change: Partial<SubtitleStyle>) => void;
   audioTracks: AudioTrack[];
@@ -237,9 +237,7 @@ export function Settings(props: Props) {
                     <PlusIcon className="size-4 fill-ink" />
                   </MenuButton>
                 </MenuRow>
-                {props.onBetter && <MenuItem label="Switch to one that fits" onPress={props.onBetter} />}
                 {sync.on &&
-                  !props.onBetter &&
                   (sync.drifts || sync.state === "nomatch" || (sync.state === "unsure" && !sync.synced)) &&
                   versions.length > 1 && <MenuLink label="Try another subtitle" onOpen={() => onOpen("versions")} />}
               </>

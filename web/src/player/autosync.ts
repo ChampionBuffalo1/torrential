@@ -15,7 +15,7 @@ import {
   type HandShift,
   type Timing,
 } from "../lib/storage";
-import { follow, offsetText, partWithin, shiftedAt, tenths } from "./syncing";
+import { follow, offsetText, partAt, shiftedAt, tenths } from "./syncing";
 import { Asking } from "./asking";
 import { usePlayingJob } from "./Chrome";
 import { usePlayer } from "./context";
@@ -39,7 +39,7 @@ export interface AutoSync {
   synced: boolean;
   /** The engine was sure of the timing in use. */
   sure: boolean;
-  /** The timing keeps changing. Null when the engine could not tell yet. */
+  /** The timing keeps changing. Null while the engine can't tell. */
   drifts: boolean | null;
   /** Seconds heard around the viewer, and how many there were to hear. */
   heard: number;
@@ -75,11 +75,12 @@ export function syncNote(change: {
   at: number;
   first: boolean;
   jumped: boolean;
-  state: SubtitleSyncState;
+  /** The timing is sure and was seen not to drift. */
+  settled: boolean;
 }): SyncNote | null {
-  const { before, now, at, first, jumped, state } = change;
-  const title = state === "nearby" ? "Subtitle timing adjusted" : "Subtitles synced";
-  if (first) return { title, detail: state === "nearby" ? "May still change" : null };
+  const { before, now, at, first, jumped, settled } = change;
+  const title = settled ? "Subtitles synced" : "Subtitle timing adjusted";
+  if (first) return { title, detail: settled ? null : "May still change" };
   if (jumped) return null;
   const total = shiftedAt(now, at);
   if (Math.abs(total - shiftedAt(before, at)) < 1) return null;
@@ -93,9 +94,8 @@ interface State {
   synced: boolean;
   /** The engine was sure of the timing in use. */
   sure: boolean;
+  /** Once true it stays true: a drifting subtitle looks steady for a while now and then. */
   drifts: boolean | null;
-  /** Where the engine last said that it drifts, null when it does not. */
-  driftedAt: number | null;
   byItself: boolean;
   state: SubtitleSyncState | null;
   heard: number;
@@ -103,11 +103,6 @@ interface State {
   trouble: AutoSync["trouble"];
   note: (SyncNote & { id: number }) | null;
 }
-
-/** A subtitle that drifted is steady again after this many answers, each this many seconds of video from the last. */
-const STEADY_ANSWERS = 3;
-const STEADY_APART = 60;
-const NO_DRIFT = { drifts: null, driftedAt: null };
 
 /** Auto sync for one subtitle: its timing, whether it follows the speech, and what is remembered of both. */
 export class Syncer {
@@ -120,13 +115,10 @@ export class Syncer {
   private notes = 0;
   private counted = false;
   private failures = 0;
-  /** The parts are of a drift and hold only inside their own range. */
-  private drifting = false;
+  /** The parts are of a drift, so they hold only inside their own range. */
+  private partsDrift = false;
   /** The timing in use came from a drift. */
   private onDrift = false;
-  private steady: number[] = [];
-  /** It was in sync when Auto sync was turned on again. */
-  private fitted = false;
 
   constructor(
     private readonly id: string,
@@ -147,7 +139,7 @@ export class Syncer {
       saved,
       synced,
       sure: synced && !raw?.unsure,
-      ...NO_DRIFT,
+      drifts: null,
       byItself: false,
       state: null,
       heard: 0,
@@ -174,66 +166,38 @@ export class Syncer {
     if (value) {
       saveAutoSyncUndone(this.id, this.file, this.key, false);
       this.counted = false;
-      this.fitted = this.state.sure;
-      this.forget();
-      this.set({ on: true, synced: false, sure: false, ...NO_DRIFT, state: null, trouble: null, note: null });
+      this.startOver();
+      // `sure` stays, so the engine takes the subtitle as one that fits while it looks for the timing again.
+      this.set({ on: true, synced: false, state: null, trouble: null, note: null });
     } else {
       if (this.state.synced && !this.state.sure && this.state.saved !== null && !isIncognito())
         saveHandShift(this.id, this.file, this.key, { ...this.state.saved, unsure: true });
-      this.forget();
-      this.set({ on: false, ...NO_DRIFT, note: null });
+      this.set({ on: false, note: null });
     }
   };
 
-  /** Whether the engine may take the subtitle as one that fits, though its timing is looked for again. */
-  fits = (): boolean => this.fitted;
-
-  /** The engine is asked anew, perhaps about other sound, so whether it drifts is open again. */
-  begin = (): void => {
-    if (this.state.drifts === null) return;
-    if (this.drifting) this.parts = [];
-    this.drifting = false;
-    this.steady = [];
-    this.set(NO_DRIFT);
-  };
-
-  private forget(): void {
+  /** Forgets what was heard, as for other sound. The timing in use stays. */
+  startOver = (): void => {
     this.parts = [];
-    this.drifting = false;
+    this.partsDrift = false;
     this.onDrift = false;
-    this.steady = [];
-  }
-
-  /** What is known of the drift after an answer about second `at`. */
-  private drift(answer: SubtitleSync, at: number): Pick<State, "drifts" | "driftedAt"> {
-    const { drifts, driftedAt } = this.state;
-    if (answer.drifts) {
-      this.steady = [];
-      return { drifts: true, driftedAt: at };
-    }
-    if (!drifts) return { drifts: answer.drifts, driftedAt: null };
-    if (answer.drifts === false && this.steady.every((place) => Math.abs(place - at) >= STEADY_APART))
-      this.steady.push(at);
-    if (this.steady.length < STEADY_ANSWERS) return { drifts, driftedAt };
-    this.steady = [];
-    return { drifts: false, driftedAt: null };
-  }
+    if (this.state.drifts !== null) this.set({ drifts: null });
+  };
 
   /** Takes an answer about second `at`, with the playhead at `now`. */
   heard = (answer: SubtitleSync, at: number, now: number, near = 0): void => {
     if (!this.state.on) return;
     this.failures = 0;
-    if (answer.state !== "listening") this.fitted = false;
     const heard = { state: answer.state, heard: answer.heard_to - answer.heard_from, near, trouble: null };
-    if (this.drifting && answer.drifts === null && partWithin(this.parts, now)) {
-      // Too little was heard to tell, and the last drift found still says where the lines belong.
+    if (answer.drifts === null && this.partsDrift && this.parts[0]!.from <= now && now <= this.parts.at(-1)!.to) {
+      // It can't tell from here, and the last drift found still says where the lines belong.
       if (answer.state !== "listening") this.jumping = false;
       this.set(heard);
       return;
     }
     this.parts = answer.parts;
-    this.drifting = answer.drifts === true;
-    this.state = { ...this.state, ...this.drift(answer, at) };
+    this.partsDrift = answer.drifts === true;
+    this.state = { ...this.state, drifts: this.state.drifts || answer.drifts };
     const wasSure = this.state.sure;
     if (answer.state === "nearby") this.state = { ...this.state, sure: false };
     const before = this.state.saved;
@@ -275,9 +239,9 @@ export class Syncer {
   /** Follows the last answer as the viewer moves on. */
   passed = (at: number): void => {
     if (!this.state.on) return;
-    if (this.drifting && !this.state.sure) {
+    if (this.partsDrift && !(this.state.synced && this.state.sure)) {
       // The last answer was not sure of the place it was asked about, but it is of this one.
-      if (!partWithin(this.parts, at)) return;
+      if (partAt(this.parts, at, true) === null) return;
       this.move(at, "synced", false);
       this.set({ synced: true, sure: true });
       return;
@@ -297,20 +261,19 @@ export class Syncer {
     const saved = this.state.saved;
     const drifts = this.state.drifts === true;
     const going = drifts && this.onDrift;
-    const drift = drifts ? { within: this.drifting, going } : null;
+    const drift = drifts ? { within: this.partsDrift, going } : null;
     const next = follow(saved, this.parts, at, this.state.synced, this.builtIn, drift);
     if (next === saved || next === null) return;
     this.onDrift = drifts;
-    const first = !this.state.synced || saved === null;
     const note = syncNote({
       before: saved,
       now: next,
       at,
-      first,
+      first: !this.state.synced || saved === null,
       // A jump changes the lines without a word, but not when a fix by hand goes.
-      // Nor does every step along a drift.
+      // Nor does each step along a drift say anything.
       jumped: going || (this.jumping && !this.handMoved(saved)),
-      state: drifts ? "nearby" : state,
+      settled: state !== "nearby" && this.state.drifts === false,
     });
     const own = !this.state.synced || wasSure || this.handMoved(saved);
     const guessed = wasSure && !this.state.sure;
@@ -351,8 +314,8 @@ export class Syncer {
     if (this.key === null) return;
     saveHandShift(this.id, this.file, this.key, saved);
     saveAutoSyncUndone(this.id, this.file, this.key, true);
-    this.forget();
-    this.set({ saved, on: false, synced: false, sure: false, ...NO_DRIFT, byItself: false, note: null });
+    this.startOver();
+    this.set({ saved, on: false, synced: false, sure: false, byItself: false, note: null });
   }
 
   dismiss = (): void => {
@@ -372,7 +335,7 @@ export function useAutoSync(
   id: string,
   file: number,
   chosen: { key: string; source: SubtitleSource | null; few?: number } | null,
-): { sync: AutoSync; syncer: Syncer; note: (SyncNote & { id: number }) | null; driftedAt: number | null } {
+): { sync: AutoSync; syncer: Syncer; note: (SyncNote & { id: number }) | null } {
   const key = chosen?.key ?? null;
   const builtIn = chosen?.source?.kind === "embedded";
   const pictures = chosen !== null && chosen.source === null;
@@ -428,7 +391,7 @@ export function useAutoSync(
     [now, pictures, few, casting, timing, hand, shifted, syncer, shiftBy],
   );
 
-  return { sync, syncer, note: now.note, driftedAt: now.driftedAt };
+  return { sync, syncer, note: now.note };
 }
 
 /**
@@ -456,13 +419,12 @@ export function Listening({
 
   // Layout effect so the old answer cannot arrive between a change and the cleanup.
   useLayoutEffect(() => {
-    syncer.begin();
+    syncer.startOver();
     const engine = new Asking(
       element,
       { id: play.id, file: play.video.index, source, audio },
       {
         synced: () => syncer.snapshot().sure,
-        fits: syncer.fits,
         heard: (answer, at, near) => syncer.heard(answer, at, element.currentTime, near),
         failed: syncer.failed,
       },
