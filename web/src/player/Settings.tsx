@@ -112,12 +112,15 @@ export function Settings(props: Props) {
   const onBack = path.length > 1 ? props.onBack : undefined;
   const { chosen, online } = subtitles;
   const found = online.kind === "found" ? online.options : [];
-  /** One row per language: the track in use if it is in that language, else the language's best. */
+  /** One row per language: the track in use if it is in that language, else the language's best with enough lines. */
   const languages = [...new Set(found.map((option) => option.tag!))].sort((a, b) =>
     found.find((o) => o.tag === a)!.label.localeCompare(found.find((o) => o.tag === b)!.label),
   );
   const bestOf = (tag: string) =>
-    chosen?.tag === tag && chosen.source?.kind === "online" ? chosen : found.find((option) => option.tag === tag)!;
+    chosen?.tag === tag && chosen.source?.kind === "online"
+      ? chosen
+      : (found.find((option) => option.tag === tag && option.few === undefined) ??
+        found.find((option) => option.tag === tag)!);
   const wanted = [...preferredLanguages(preferences().subtitles), "en"];
   const near = languages.filter((tag) => wanted.includes(languageCode(tag) ?? "") || chosen?.tag === tag);
   const versions = chosen?.source?.kind === "online" ? found.filter((option) => option.tag === chosen.tag) : [];

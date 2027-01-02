@@ -123,8 +123,7 @@ pub async fn look(
                 )
                 .with_hint("picture subtitles cannot be shown in the web player yet"));
             }
-            // The player itself tells a known count that is too low.
-            Some(track) => trusted = track.forced || track.lines.is_some(),
+            Some(track) => trusted = track.forced || track.lines.is_some_and(|n| n as usize >= FEW_LINES),
         }
     }
     let track = track_for(ctx, id, index, sound.stream);

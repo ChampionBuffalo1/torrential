@@ -630,9 +630,7 @@ function Stage({
         case "subtitles":
           if (subtitles.cycle() === "none") {
             feedback.note(
-              subtitles.online.kind === "looking"
-                ? "Still looking for subtitles online"
-                : "No subtitles for this video",
+              subtitles.online.kind === "looking" ? "Still looking for subtitles online" : "No subtitles to turn on",
             );
           }
           return;

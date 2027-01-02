@@ -82,14 +82,13 @@ test("C moves on from a track that turned out to have too few lines", () => {
 });
 
 test("a subtitle has too few lines only in a long video and when it is not short on purpose", () => {
-  const few = (lines: number | null, duration: number | null, detail: string | null = null) =>
-    counted({ ...byName, detail }, lines, duration).few;
+  const few = (lines: number | null, duration: number | null, partial = false) =>
+    counted({ ...byName, partial }, lines, duration).few;
   expect(few(1, 5400)).toBe(1);
   expect(few(49, 5400)).toBe(49);
   expect(few(50, 5400)).toBeUndefined();
   expect(few(null, 5400)).toBeUndefined();
   expect(few(1, 120)).toBeUndefined();
   expect(few(1, null)).toBeUndefined();
-  expect(few(12, 5400, "In the video file · forced")).toBeUndefined();
-  expect(few(12, 5400, "Film.en.forced.srt")).toBeUndefined();
+  expect(few(12, 5400, true)).toBeUndefined();
 });

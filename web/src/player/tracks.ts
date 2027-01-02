@@ -27,13 +27,14 @@ export interface SubtitleOption {
   source: SubtitleSource | null;
   /** How many lines it has, when that is too few to be the video's dialogue, such as one advert. */
   few?: number;
+  /** It says it only translates signs or a few foreign lines. */
+  partial?: boolean;
 }
 
 /** Fewer lines than this is no dialogue, in a video of at least `LONG` seconds. */
 const ENOUGH = 50;
 const LONG = 600;
-/** Tracks that say they only translate signs or a few foreign lines. */
-const SHORT_ON_PURPOSE = /forced|signs/i;
+const SHORT_ON_PURPOSE = /(^|[^a-z])(forced|signs)([^a-z]|$)/i;
 
 /** `Only 1 line`, `Only 4 lines` or `No lines`. */
 export function fewText(lines: number): string {
@@ -47,7 +48,7 @@ export function counted(
   duration: number | null,
 ): SubtitleOption {
   if (lines == null || lines >= ENOUGH || duration === null || duration < LONG) return option;
-  if (!option.source || SHORT_ON_PURPOSE.test(option.detail ?? "")) return option;
+  if (!option.source || option.partial) return option;
   return { ...option, few: lines, detail: [fewText(lines), option.detail].filter(Boolean).join(" · ") };
 }
 
@@ -62,6 +63,7 @@ function localOptions(play: PlayInfo, media: MediaInfo): SubtitleOption[] {
       tag: language,
       exact: true,
       source: { kind: "file", index: file.index },
+      partial: SHORT_ON_PURPOSE.test(file.path),
     };
   });
   const embedded = media.subtitles.map((track): SubtitleOption => {
@@ -78,6 +80,7 @@ function localOptions(play: PlayInfo, media: MediaInfo): SubtitleOption[] {
       tag: track.language,
       exact: true,
       source: track.text ? { kind: "embedded", stream: track.stream } : null,
+      partial: track.forced || SHORT_ON_PURPOSE.test(track.title ?? ""),
     };
     return counted(option, track.lines, media.duration);
   });
@@ -93,6 +96,7 @@ function onlineOption(subtitle: OnlineSubtitle): SubtitleOption {
     tag: subtitle.language,
     exact: subtitle.exact,
     source: { kind: "online", id: subtitle.id },
+    partial: SHORT_ON_PURPOSE.test(subtitle.name ?? ""),
   };
 }
 
@@ -255,17 +259,24 @@ export function useSubtitleTracks(play: PlayInfo, media: MediaInfo, synced: RefO
   const decided = useRef(false);
   /** The track the person last picked from the menu. */
   const picked = useRef<string | null>(null);
+  /** The last exchange `upgrade` made, undone when the new track turns out to have too few lines. */
+  const upgraded = useRef<{ from: string | null; to: string } | null>(null);
 
   useEffect(() => {
     const showing = all.find((option) => option.key === key) ?? null;
     const better = upgrade(showing, [picked.current, synced.current], found ?? []);
-    if (better) setKey(better.key);
+    const before = showing?.few !== undefined && upgraded.current?.to === key ? upgraded.current.from : null;
+    if (better) {
+      upgraded.current = { from: key, to: better.key };
+      setKey(better.key);
+    } else if (all.some((option) => option.key === before && usable(option))) setKey(before);
     else if (!decided.current && wanted.current) setKey(byItself(showing, all, wanted.current)?.key ?? null);
   }, [all, found, key]);
 
   const show = useCallback(
     (next: string | null) => {
       decided.current = true;
+      upgraded.current = null;
       setKey(next);
       const language = all.find((option) => option.key === next)?.language;
       if (next === null || language) {
