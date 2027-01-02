@@ -91,8 +91,8 @@ test("A fix by hand followed by the same drift is not corrected twice", () => {
 });
 
 test("Nothing new does not ask, synced or not", () => {
-  const last: Asked = { at: 100, near: 100, ahead: 0, synced: true, more: false, heardTo: 100 };
-  const now: Place = { at: 100, near: 100, ahead: 0, duration: 400, synced: true, paused: false };
+  const last: Asked = { at: 100, near: 100, full: false, ahead: 0, synced: true, more: false, heardTo: 100 };
+  const now: Place = { at: 100, near: 100, full: false, ahead: 0, duration: 400, synced: true, paused: false };
   expect(worthAsking(last, now)).toBe(false);
   const unsynced: Asked = { ...last, synced: false };
   expect(worthAsking(unsynced, { ...now, synced: false })).toBe(false);
@@ -100,24 +100,33 @@ test("Nothing new does not ask, synced or not", () => {
 });
 
 test("Not synced, it asks again after 30 s more of video or a minute further on", () => {
-  const last: Asked = { at: 100, near: 100, ahead: 0, synced: false, more: false, heardTo: 0 };
-  const now: Place = { at: 100, near: 100, ahead: 0, duration: 400, synced: false, paused: false };
+  const last: Asked = { at: 100, near: 100, full: false, ahead: 0, synced: false, more: false, heardTo: 0 };
+  const now: Place = { at: 100, near: 100, full: false, ahead: 0, duration: 400, synced: false, paused: false };
   expect(worthAsking(last, { ...now, near: 129.9 })).toBe(false);
   expect(worthAsking(last, { ...now, near: 130 })).toBe(true);
   expect(worthAsking(last, { ...now, at: 159.9 })).toBe(false);
   expect(worthAsking(last, { ...now, at: 160 })).toBe(true);
 });
 
+test("Not synced and paused, it asks when more sound arrives, down to the last of it", () => {
+  const last: Asked = { at: 100, near: 100, full: false, ahead: 0, synced: false, more: false, heardTo: 0 };
+  const now: Place = { at: 100, near: 110, full: false, ahead: 0, duration: 400, synced: false, paused: true };
+  expect(worthAsking(last, now)).toBe(false);
+  expect(worthAsking(last, { ...now, near: 130 })).toBe(true);
+  expect(worthAsking(last, { ...now, full: true })).toBe(true);
+  expect(worthAsking({ ...last, full: true }, { ...now, full: true })).toBe(false);
+});
+
 test("Synced, it asks again 2 minutes further on", () => {
-  const last: Asked = { at: 100, near: 0, ahead: 0, synced: true, more: false, heardTo: 100 };
-  const now: Place = { at: 100, near: 0, ahead: 0, duration: 400, synced: true, paused: false };
+  const last: Asked = { at: 100, near: 0, full: false, ahead: 0, synced: true, more: false, heardTo: 100 };
+  const now: Place = { at: 100, near: 0, full: false, ahead: 0, duration: 400, synced: true, paused: false };
   expect(worthAsking(last, { ...now, at: 219.9 })).toBe(false);
   expect(worthAsking(last, { ...now, at: 220 })).toBe(true);
 });
 
 test("Synced, it asks when heard sound runs out and 30 s more arrived, unless it has heard to the end", () => {
-  const last: Asked = { at: 100, near: 0, ahead: 0, synced: true, more: false, heardTo: 150 };
-  const now: Place = { at: 100, near: 0, ahead: 29.9, duration: 1000, synced: true, paused: false };
+  const last: Asked = { at: 100, near: 0, full: false, ahead: 0, synced: true, more: false, heardTo: 150 };
+  const now: Place = { at: 100, near: 0, full: false, ahead: 29.9, duration: 1000, synced: true, paused: false };
   expect(worthAsking(last, now)).toBe(false);
   expect(worthAsking(last, { ...now, ahead: 30 })).toBe(true);
   const end: Place = { ...now, ahead: 30, duration: 175 };
@@ -127,8 +136,8 @@ test("Synced, it asks when heard sound runs out and 30 s more arrived, unless it
 });
 
 test("More asks even when paused, and otherwise paused does not ask", () => {
-  const last: Asked = { at: 100, near: 0, ahead: 0, synced: true, more: false, heardTo: 100 };
-  const now: Place = { at: 100, near: 0, ahead: 0, duration: 400, synced: true, paused: true };
+  const last: Asked = { at: 100, near: 0, full: false, ahead: 0, synced: true, more: false, heardTo: 100 };
+  const now: Place = { at: 100, near: 0, full: false, ahead: 0, duration: 400, synced: true, paused: true };
   expect(worthAsking({ ...last, more: true }, now)).toBe(true);
   expect(worthAsking(last, now)).toBe(false);
   expect(worthAsking({ ...last, synced: false }, { ...now, synced: true })).toBe(false);

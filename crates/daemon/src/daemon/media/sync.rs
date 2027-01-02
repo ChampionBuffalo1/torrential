@@ -23,6 +23,8 @@ const HEAR_FOR: Duration = Duration::from_secs(5);
 const REMEMBERED: usize = 8;
 /// Ten minutes of sound with no sure line: the subtitle may be for another video.
 const NO_MATCH_AFTER: usize = 20;
+/// A subtitle inside the video belongs to it, unless it has fewer lines than this in all that sound.
+const FEW_LINES: usize = 10;
 /// How far from the viewer a sure timing may be and still be used there, in seconds. Looked for once this much was
 /// heard.
 const CLOSE: f64 = 600.0;
@@ -103,6 +105,8 @@ pub async fn look(
         Ok(sound) => Arc::new(sound),
         Err(state) => return Ok(answer(state, Vec::new(), at, at, false)),
     };
+    // Whether few lines read so far say nothing about the subtitle.
+    let mut trusted = false;
     if let Subtitle::Embedded(stream) = subtitle {
         let media = probed(ctx, id, index).ok_or_else(|| Error::internal("the video's tracks were not read yet"))?;
         match media.subtitles.iter().find(|track| track.stream == stream) {
@@ -119,7 +123,7 @@ pub async fn look(
                 )
                 .with_hint("picture subtitles cannot be shown in the web player yet"));
             }
-            Some(_) => {}
+            Some(track) => trusted = track.forced || track.lines.is_some_and(|n| n as usize >= FEW_LINES),
         }
     }
     let track = track_for(ctx, id, index, sound.stream);
@@ -156,7 +160,7 @@ pub async fn look(
         SubtitleSyncState::Unreadable
     } else if more {
         SubtitleSyncState::Listening
-    } else if !found.matches && speech.heard(&arrived) >= NO_MATCH_AFTER && !matches!(subtitle, Subtitle::Embedded(_)) {
+    } else if !found.matches && speech.heard(&arrived) >= NO_MATCH_AFTER && !trusted && !source.belongs() {
         SubtitleSyncState::NoMatch
     } else if speech.waits(&arrived) {
         SubtitleSyncState::Waiting
@@ -177,6 +181,11 @@ enum Source {
 }
 
 impl Source {
+    /// Whether it is inside the video and has enough lines to be its dialogue.
+    fn belongs(&self) -> bool {
+        matches!(self, Source::Written(written) if written.lines().len() >= FEW_LINES)
+    }
+
     /// The lines to time against the sound heard of `arrived`, or `None` when they were not read by
     /// the deadline. Lines inside the video are only read where sound was heard, which is on disk.
     async fn near(&self, listening: &Listening<'_>, arrived: &Arrived) -> Option<Arc<Vec<Line>>> {

@@ -19,8 +19,10 @@ export interface Subject {
 export interface Listener {
   /** A timing was found for this subtitle. */
   synced(): boolean;
-  /** The engine's answer for second `at`. Called before `synced` is read again. */
-  heard(answer: SubtitleSync, at: number): void;
+  /** The engine's answer for second `at`, with `near` seconds of sound on disk to hear. Called before `synced` is read again. */
+  heard(answer: SubtitleSync, at: number, near: number): void;
+  /** The engine could not answer. `again` says it is asked once more later. */
+  failed(again: boolean): void;
 }
 
 /** Asks the engine about a subtitle whenever asking can tell something new, from when it is made until `stop`. */
@@ -69,9 +71,11 @@ export class Asking {
     if (this.over || document.hidden || this.request !== null || this.timer !== null) return;
     const { downloaded, duration } = this.room;
     const at = tenths(this.element.currentTime);
+    const near = onDisk(downloaded, duration, at - BEHIND, at + AHEAD);
     const place: Place = {
       at,
-      near: onDisk(downloaded, duration, at - BEHIND, at + AHEAD),
+      near,
+      full: near > 0 && near >= Math.min(duration, at + AHEAD) - Math.max(0, at - BEHIND) - 1,
       ahead: this.last ? onDisk(downloaded, duration, this.last.heardTo, this.last.heardTo + 600) : 0,
       duration,
       synced: this.listener.synced(),
@@ -83,7 +87,7 @@ export class Asking {
   private ask(place: Place): void {
     const request = new AbortController();
     this.request = request;
-    const { at, near, synced } = place;
+    const { at, near, full, synced } = place;
     const { downloaded, duration } = this.room;
     subtitleSync(
       this.subject.id,
@@ -99,12 +103,13 @@ export class Asking {
         this.request = null;
         this.failures = 0;
         if (answer.state === "unreadable") this.over = true;
-        this.listener.heard(answer, at);
+        this.listener.heard(answer, at, near);
         if (this.over) return;
         // The engine looked at the disk when it was asked.
         this.last = {
           at,
           near,
+          full,
           synced,
           more: answer.more,
           heardTo: answer.heard_to,
@@ -117,8 +122,10 @@ export class Asking {
         this.request = null;
         if (error instanceof EngineError && error.error.code === "not_found") {
           this.over = true;
+          this.listener.failed(false);
           return;
         }
+        this.listener.failed(true);
         this.wait(Math.min(15_000 * 2 ** this.failures, 120_000));
         this.failures += 1;
       },

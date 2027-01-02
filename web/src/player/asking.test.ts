@@ -35,11 +35,13 @@ function make(options: { paused?: boolean; synced?: boolean } = {}) {
   }) as unknown as HTMLVideoElement;
   const synced = options.synced ?? true;
   const heard: Array<{ answer: SubtitleSync; at: number }> = [];
+  const failures: boolean[] = [];
   const listener: Listener = {
     synced: () => synced,
     heard: (reply, at) => {
       heard.push({ answer: reply, at });
     },
+    failed: (again) => void failures.push(again),
   };
   const subject: Subject = { id: "v", file: 0, source: { track: 1 }, audio: null };
   const room = { downloaded: WHOLE, duration: 3600 };
@@ -47,6 +49,7 @@ function make(options: { paused?: boolean; synced?: boolean } = {}) {
   return {
     element,
     heard,
+    failures,
     asking,
     room,
   };
@@ -136,9 +139,10 @@ test("a jump waits a second after the last seeking and ignores the running reque
 
 test("errors wait 15, 30, 60, 120, 120 seconds and timeupdate does not hurry them", async () => {
   answer = () => new Response(JSON.stringify({ error: { code: "internal", message: "no" } }), { status: 500 });
-  const { element, asking } = make();
+  const { element, asking, failures } = make();
   await tick(0);
   expect(urls.length).toBe(1);
+  expect(failures).toEqual([true]);
   for (const wait of [15_000, 30_000, 60_000, 120_000, 120_000]) {
     const before = urls.length;
     await tick(wait - 1);
@@ -203,5 +207,6 @@ test("neither unreadable nor a 404 not_found is asked about again", async () => 
   second.element.dispatchEvent(new Event("seeking"));
   await tick(600_000);
   expect(urls.length).toBe(1);
+  expect(second.failures).toEqual([false]);
   second.asking.stop();
 });

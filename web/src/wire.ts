@@ -477,7 +477,11 @@ export type SubtitleTrack = { stream: number, codec: string, language: string | 
 /**
  * False for picture subtitles, which cannot become WebVTT.
  */
-text: boolean, };
+text: boolean,
+/**
+ * How many lines it has, when the file says. Matroska says at its end.
+ */
+lines: number | null, };
 
 export type Chapter = {
 /**

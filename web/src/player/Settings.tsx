@@ -7,7 +7,7 @@ import { SPEEDS } from "./actions";
 import type { AutoSync } from "./autosync";
 import { offsetText } from "./syncing";
 import { Menu, MenuButton, MenuChoice, MenuLink, MenuNote, MenuRow, MenuSection, MenuToggle } from "./Menu";
-import type { SubtitleOption, Subtitles } from "./tracks";
+import { fewText, type SubtitleOption, type Subtitles } from "./tracks";
 
 /** The pages of the settings popover. `subtitles` also opens straight from its own button. */
 export type SettingsPage = "main" | "subtitles" | "languages" | "versions" | "style" | "audio" | "speed" | "skip";
@@ -43,18 +43,29 @@ function audioDetail(track: AudioTrack): string {
 /** What Auto sync is doing, for the switch's detail. */
 function autoSyncText(sync: AutoSync): string {
   if (sync.pictures) return "Not for picture subtitles";
+  if (sync.few !== null) return `Too short to sync. ${fewText(sync.few)}`;
   if (!sync.on) return "Moves the lines to match the speech";
   if (sync.casting) return "Casting uses the subtitle's own timing";
   if (sync.state === "unreadable") return "Can't listen to this video";
+  if (sync.synced && sync.trouble === "over") return "Using the last timing found";
+  if (!sync.synced && sync.trouble === "over") return "Can't check this subtitle. Try another";
+  if (!sync.synced && sync.trouble === "often") return "The check keeps failing. Try another subtitle";
+  if (!sync.synced && sync.trouble === "again") return "The check failed. It will try again by itself";
   if (sync.state === null) return sync.synced ? "Using the timing found earlier" : "Getting ready to listen";
   if (sync.state === "nomatch") return "This subtitle may not match. Try another";
   if (sync.synced && sync.state === "synced") return "In sync. Keeps following as you watch";
   if (sync.synced && sync.state === "nearby" && Math.abs(sync.hand) > 0.2) return "Keeping your timing. Still checking";
   if (sync.synced && sync.state === "nearby") return "Using a timing from close by. Keeps checking";
   if (sync.synced) return "Using the last timing found. Keeps checking";
-  if (sync.state === "waiting") return "Waiting for more to download";
-  if (sync.state === "unsure" || sync.state === "nearby") return "Not sure yet. Keeps checking as you watch";
-  return "Listening to the speech";
+  if (sync.state === "nearby" || (sync.state === "unsure" && Math.abs(sync.hand) > 0.2))
+    return "Keeping your timing. Still checking";
+  const heard = Math.floor(sync.heard / 60);
+  if (sync.state === "waiting")
+    return heard > 0 ? `Listened to ${heard} min. Goes on as more downloads` : "Starts once more has downloaded";
+  if (sync.state === "unsure")
+    return `Can't time it from ${heard > 0 ? `the ${heard} min heard` : "the speech"} here. If it looks off, try another or adjust it below`;
+  const near = Math.floor(sync.near / 60);
+  return heard > 0 && heard < near ? `Listening to the speech: ${heard} of ${near} min` : "Listening to the speech";
 }
 
 const ResetIcon = () => (
@@ -111,12 +122,15 @@ export function Settings(props: Props) {
   const onBack = path.length > 1 ? props.onBack : undefined;
   const { chosen, online } = subtitles;
   const found = online.kind === "found" ? online.options : [];
-  /** One row per language: the track in use if it is in that language, else the language's best. */
+  /** One row per language: the track in use if it is in that language, else the language's best with enough lines. */
   const languages = [...new Set(found.map((option) => option.tag!))].sort((a, b) =>
     found.find((o) => o.tag === a)!.label.localeCompare(found.find((o) => o.tag === b)!.label),
   );
   const bestOf = (tag: string) =>
-    chosen?.tag === tag && chosen.source?.kind === "online" ? chosen : found.find((option) => option.tag === tag)!;
+    chosen?.tag === tag && chosen.source?.kind === "online"
+      ? chosen
+      : (found.find((option) => option.tag === tag && option.few === undefined) ??
+        found.find((option) => option.tag === tag)!);
   const wanted = [...preferredLanguages(preferences().subtitles), "en"];
   const near = languages.filter((tag) => wanted.includes(languageCode(tag) ?? "") || chosen?.tag === tag);
   const versions = chosen?.source?.kind === "online" ? found.filter((option) => option.tag === chosen.tag) : [];
@@ -196,7 +210,7 @@ export function Settings(props: Props) {
                 <MenuToggle
                   label="Auto sync"
                   checked={sync.on}
-                  disabled={sync.pictures}
+                  disabled={sync.pictures || sync.few !== null}
                   detail={autoSyncText(sync)}
                   onToggle={() => sync.setOn(!sync.on)}
                 />
@@ -211,9 +225,9 @@ export function Settings(props: Props) {
                     <PlusIcon className="size-4 fill-ink" />
                   </MenuButton>
                 </MenuRow>
-                {sync.on && sync.state === "nomatch" && versions.length > 1 && (
-                  <MenuLink label="Try another subtitle" onOpen={() => onOpen("versions")} />
-                )}
+                {sync.on &&
+                  (sync.state === "nomatch" || (sync.state === "unsure" && !sync.synced)) &&
+                  versions.length > 1 && <MenuLink label="Try another subtitle" onOpen={() => onOpen("versions")} />}
               </>
             ) : (
               <MenuNote>Turn a subtitle on to shift its timing.</MenuNote>

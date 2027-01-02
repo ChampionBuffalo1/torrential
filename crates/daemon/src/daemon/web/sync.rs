@@ -86,7 +86,7 @@ pub(super) enum State {
     Waiting,
     /// All it may listen to was heard, and it is not sure here.
     Unsure,
-    /// Ten minutes were heard and no line was ever sure.
+    /// Ten minutes were heard and no line was ever sure. A subtitle inside the video also has almost no lines there.
     NoMatch,
     /// The video has no sound it can hear.
     Unreadable,

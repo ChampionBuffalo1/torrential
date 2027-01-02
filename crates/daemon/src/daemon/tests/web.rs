@@ -743,6 +743,7 @@ async fn the_player_gets_a_files_tracks_once_and_a_stream_of_what_ffmpeg_writes(
         json!([5400.0, "matroska", "hvc1.2.4.L120.B0", "eac3", "ready"])
     );
     assert_eq!(get(&h, &format!("/api/media?id={id}&file=0")).await.1, media);
+    assert_eq!(get(&h, &format!("/api/media?id={id}&file=0&ends=1")).await.1, media);
     assert_eq!(
         tools.calls(),
         [format!("ffprobe -seekable 0 -v error -print_format json -show_format -show_streams -show_chapters {url}")],
@@ -1586,6 +1587,32 @@ async fn a_file_without_an_index_waits_for_its_download() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn the_end_of_a_film_is_read_once_it_is_here_and_the_rest_is_not() {
+    let h = Harness::new();
+    let tools = StandIns::install(&h, FILM, "exit 1");
+    let id = playing(&h, 89).await;
+    let media = format!("/api/media?id={id}&file=0");
+    get(&h, &media).await;
+    get(&h, &format!("{media}&ends=1")).await;
+    assert_eq!(tools.calls().len(), 1, "nothing is here yet: {:?}", tools.calls());
+
+    // All but one piece, so the end is here and the download is not done.
+    h.swarm.withhold(id.parse().unwrap(), 1);
+    h.swarm.set_rate(100 * GIB);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while tools.calls().len() < 2 {
+        assert!(Instant::now() < deadline, "the end was never read");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        get(&h, &format!("{media}&ends=1")).await;
+    }
+    assert!(!tools.calls()[1].contains("-seekable"), "{:?}", tools.calls());
+    assert_ne!(h.states().await, ["done"]);
+    get(&h, &format!("{media}&ends=1")).await;
+    assert_eq!(tools.calls().len(), 2, "it is read once");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_whose_index_is_late_is_not_encoded() {
     use torrential_core::protocol::Request;
 
@@ -2067,7 +2094,7 @@ async fn an_embedded_subtitle_is_timed_from_the_sound_on_disk() {
     let h = Harness::new();
     let film = torrent(88, "film", &[("Film (2024).mkv", 4 * super::MIB)]);
     h.swarm.publish(film.clone());
-    let length = 540.0;
+    let length = 630.0;
     let mut state = 88u64;
     let mut rand = || {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -2090,6 +2117,9 @@ async fn an_embedded_subtitle_is_timed_from_the_sound_on_disk() {
         r#"case "$*" in
   *"-f s16le"*)
     head -c 960000 /dev/zero;;
+  *"-map 0:"[56]" "*"-f webvtt"*)
+    cat > /dev/null
+    echo "WEBVTT";;
   *"-f webvtt"*)
     list=$(cat)
     echo "$list" >> "$(dirname "$0")/parts"
@@ -2117,7 +2147,10 @@ async fn an_embedded_subtitle_is_timed_from_the_sound_on_disk() {
 esac"#,
         cues.display()
     );
-    let tools = StandIns::install(&h, &FILM.replace("5400.0", &format!("{length:.1}")), &ffmpeg);
+    let empty = r#"{"index":5,"codec_name":"subrip","codec_type":"subtitle"},
+        {"index":6,"codec_name":"subrip","codec_type":"subtitle","tags":{"NUMBER_OF_FRAMES":"900"}},{"index":4,"#;
+    let probed = FILM.replace("5400.0", &format!("{length:.1}")).replace(r#"{"index":4,"#, empty);
+    let tools = StandIns::install(&h, &probed, &ffmpeg);
     let id = film.info_hash.id().to_hex();
     h.swarm.set_rate(100 * GIB);
     post(&h, "/api/play", json!({ "ref": magnet_link(&film) })).await;
@@ -2162,6 +2195,11 @@ esac"#,
     assert_eq!(status, 200, "{again}");
     assert_eq!(again["state"], "synced", "{again}");
     assert_eq!(tools.calls().len(), before, "the lines are kept, not read again");
+
+    let empty = sync_once_heard(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=300&stream=5")).await;
+    assert_eq!(empty["state"], "nomatch", "a track without lines cannot be timed: {empty}");
+    let quiet = sync_once_heard(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=300&stream=6")).await;
+    assert_eq!(quiet["state"], "unsure", "its lines come later: {quiet}");
 
     let picture = get(&h, &format!("/api/subtitles/sync?id={id}&file=0&at=300&stream=4")).await;
     assert_eq!(error(&picture), (400, "usage", "stream 4 of Film (2024).mkv holds pictures, not text"), "{picture:?}");

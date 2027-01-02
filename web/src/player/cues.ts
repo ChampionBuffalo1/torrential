@@ -37,6 +37,8 @@ export class CueTrack {
     private readonly id: string,
     private readonly file: number,
     private readonly source: SubtitleSource,
+    /** Takes the number of lines once a file or online subtitle has arrived whole. */
+    private readonly onWhole: (lines: number) => void = () => {},
   ) {
     this.load(source.kind === "embedded" ? element.currentTime : 0);
     if (source.kind === "embedded") element.addEventListener("seeked", this.follow);
@@ -58,9 +60,13 @@ export class CueTrack {
         this.cues.set(`${cue.start}:${cue.text}`, cue);
         this.reached = Math.max(this.reached, cue.start);
       }
-    }).catch(() => {
-      if (!request.signal.aborted) this.failed = this.cues.size === 0;
-    });
+    })
+      .then(() => {
+        if (!request.signal.aborted && this.source.kind !== "embedded") this.onWhole(this.cues.size);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) this.failed = this.cues.size === 0;
+      });
   }
 
   private follow = (): void => {

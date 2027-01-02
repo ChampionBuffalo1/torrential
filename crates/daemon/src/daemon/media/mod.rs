@@ -95,11 +95,14 @@ impl Drop for ConversionMetric {
     }
 }
 
+/// Bytes at the end of a Matroska file where its Tags usually are.
+const TAIL: u64 = 64 * 1024;
+
 /// What ffprobe said of a file.
 #[derive(Clone)]
 struct Probed {
     media: Arc<Media>,
-    /// It read only the front, as the file was still downloading, so chapters at the end are missing.
+    /// It read only the front, as the file was still downloading, so chapters and tags at the end are missing.
     front: bool,
 }
 
@@ -202,10 +205,20 @@ impl<K: Clone + Eq + Hash, V: Clone> Kept<K, V> {
 /// What is inside file `index` of a download. ffprobe reads the file from the engine's own HTTP
 /// server, which fetches the pieces it asks for first.
 pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, Error> {
+    probe_as_far(ctx, id, index, false).await
+}
+
+/// `probe`, and what the end of a Matroska file adds once that is on disk, which `probe` learns only
+/// when the whole file is.
+pub async fn probe_ends(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, Error> {
+    probe_as_far(ctx, id, index, true).await
+}
+
+async fn probe_as_far(ctx: &Ctx, id: TorrentId, index: u32, ends: bool) -> Result<Arc<Media>, Error> {
     let started = std::time::Instant::now();
     let cached = ctx.media.probes.lock().expect("no holder panics").get(&(id, index));
     if let Some(Probed { media, front }) = cached
-        && !(front && downloaded(ctx, id, index).await)
+        && !(front && (downloaded(ctx, id, index).await || (ends && tail_on_disk(ctx, id, index).await)))
     {
         metrics::media_probe(MediaProbeSource::Cache, MediaProbeOutcome::Ok, started.elapsed().as_secs_f64());
         return Ok(media);
@@ -237,7 +250,7 @@ pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, E
             return Err(error);
         }
     };
-    let front = match reads_from_front(&file) {
+    let front = match reads_from_front(&file) && !(ends && tail_on_disk(ctx, id, index).await) {
         true => tokio::select! {
             output = run_ffprobe(&ffprobe, ffmpeg::probe_front(&url)) => output.ok().filter(|o| o.status.success()),
             () = is_not_matroska(ctx, id, index, &file) => None,
@@ -277,6 +290,14 @@ pub async fn probe(ctx: &Ctx, id: TorrentId, index: u32) -> Result<Arc<Media>, E
 /// Whether all of file `index` of a download is here.
 async fn downloaded(ctx: &Ctx, id: TorrentId, index: u32) -> bool {
     ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await.is_ok_and(|file| file.complete)
+}
+
+async fn tail_on_disk(ctx: &Ctx, id: TorrentId, index: u32) -> bool {
+    let Ok(file) = ctx.owner.ask(|reply| Command::StreamFile { id, index, reply }).await else {
+        return false;
+    };
+    let length = file.size.min(TAIL);
+    on_disk(ctx, id, index, file.size - length, length).await
 }
 
 /// Whether `length` bytes from `from` of a file are verified and on disk. Asks peers for nothing.

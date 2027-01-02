@@ -1,5 +1,5 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type MediaInfo, type OnlineSubtitle, onlineSubtitles, type PlayInfo } from "../api";
+import { type MediaInfo, mediaWithEnds, type OnlineSubtitle, onlineSubtitles, type PlayInfo } from "../api";
 import { languageCode, languageInPath, languageLabel, languageName } from "../lib/language";
 import { fileName } from "../lib/release";
 import { preferences, savePreferences } from "../lib/storage";
@@ -25,6 +25,32 @@ export interface SubtitleOption {
   exact: boolean;
   /** Null for picture subtitles, which cannot be drawn as text. */
   source: SubtitleSource | null;
+  /** How many lines it has, when that is too few to be the video's dialogue, such as one advert. */
+  few?: number;
+  /** It says it only translates signs or a few foreign lines. */
+  partial?: boolean;
+}
+
+/** Shorter videos, in seconds, may have any number of lines. */
+const LONG = 600;
+/** Fewer lines than this is no dialogue in a video of `duration` seconds. Short videos can have little talk. */
+const enough = (duration: number) => Math.min(50, duration / 100);
+const SHORT_ON_PURPOSE = /(^|[^a-z])(forced|signs)([^a-z]|$)/i;
+
+/** `Only 1 line`, `Only 4 lines` or `No lines`. */
+export function fewText(lines: number): string {
+  return lines === 0 ? "No lines" : `Only ${lines} ${lines === 1 ? "line" : "lines"}`;
+}
+
+/** `option`, marked when its number of `lines` is known and too few for a video of `duration` seconds. */
+export function counted(
+  option: SubtitleOption,
+  lines: number | null | undefined,
+  duration: number | null,
+): SubtitleOption {
+  if (lines == null || duration === null || duration < LONG || lines >= enough(duration)) return option;
+  if (!option.source || option.partial) return option;
+  return { ...option, few: lines, detail: [fewText(lines), option.detail].filter(Boolean).join(" · ") };
 }
 
 function localOptions(play: PlayInfo, media: MediaInfo): SubtitleOption[] {
@@ -38,6 +64,7 @@ function localOptions(play: PlayInfo, media: MediaInfo): SubtitleOption[] {
       tag: language,
       exact: true,
       source: { kind: "file", index: file.index },
+      partial: SHORT_ON_PURPOSE.test(file.path),
     };
   });
   const embedded = media.subtitles.map((track): SubtitleOption => {
@@ -46,7 +73,7 @@ function localOptions(play: PlayInfo, media: MediaInfo): SubtitleOption[] {
     const notes = track.text
       ? ["In the video file", named, track.forced ? "forced" : null]
       : ["Picture subtitles, not shown here"];
-    return {
+    const option: SubtitleOption = {
       key: `embedded:${track.stream}`,
       label: language ? languageName(language) : (track.title ?? `Track ${track.stream}`),
       detail: notes.filter(Boolean).join(" · "),
@@ -54,7 +81,9 @@ function localOptions(play: PlayInfo, media: MediaInfo): SubtitleOption[] {
       tag: track.language,
       exact: true,
       source: track.text ? { kind: "embedded", stream: track.stream } : null,
+      partial: track.forced || SHORT_ON_PURPOSE.test(track.title ?? ""),
     };
+    return counted(option, track.lines, media.duration);
   });
   return [...files, ...embedded];
 }
@@ -68,6 +97,7 @@ function onlineOption(subtitle: OnlineSubtitle): SubtitleOption {
     tag: subtitle.language,
     exact: subtitle.exact,
     source: { kind: "online", id: subtitle.id },
+    partial: SHORT_ON_PURPOSE.test(subtitle.name ?? ""),
   };
 }
 
@@ -86,8 +116,9 @@ export type OnlineLookup =
  * The engine's online subtitles for a file. Until it has searched with the file's hash, which it
  * can once both ends of the file have downloaded, it is asked again now and then.
  */
-function useOnlineLookup(id: string, file: number): OnlineLookup {
+function useOnlineLookup(id: string, file: number): { lookup: OnlineLookup; ends: boolean } {
   const [lookup, setLookup] = useState<OnlineLookup>({ kind: "looking" });
+  const [ends, setEnds] = useState(false);
   useEffect(() => {
     const stop = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -98,7 +129,8 @@ function useOnlineLookup(id: string, file: number): OnlineLookup {
           // A stable sort keeps the engine's order within a language and within each kind of match.
           options.sort((a, b) => Number(b.exact) - Number(a.exact));
           setLookup(options.length ? { kind: "found", options } : { kind: "nothing" });
-          if (!found.hashed) timer = setTimeout(ask, LOOK_AGAIN_MS);
+          if (found.hashed) setEnds(true);
+          else timer = setTimeout(ask, LOOK_AGAIN_MS);
         })
         .catch(() => {
           if (!stop.signal.aborted) setLookup((before) => (before.kind === "found" ? before : { kind: "failed" }));
@@ -109,7 +141,22 @@ function useOnlineLookup(id: string, file: number): OnlineLookup {
       clearTimeout(timer);
     };
   }, [id, file]);
-  return lookup;
+  return { lookup, ends };
+}
+
+/** `media`, read again once both ends of the file are here if the number of lines of a track is not known. */
+function useWithEnds(play: PlayInfo, media: MediaInfo, ends: boolean): MediaInfo {
+  const [whole, setWhole] = useState<MediaInfo | null>(null);
+  const unknown = media.subtitles.some((track) => track.text && track.lines === null);
+  useEffect(() => {
+    if (!ends || !unknown) return;
+    const stop = new AbortController();
+    mediaWithEnds(play.id, play.video.index, stop.signal)
+      .then(setWhole)
+      .catch(() => {});
+    return () => stop.abort();
+  }, [play.id, play.video.index, ends, unknown]);
+  return whole ?? media;
 }
 
 /**
@@ -122,15 +169,36 @@ export function upgrade(
   found: SubtitleOption[],
 ): SubtitleOption | null {
   if (!showing || showing.exact || kept.includes(showing.key)) return null;
-  return found.find((option) => option.exact && option.tag === showing.tag) ?? null;
+  return found.find((option) => option.exact && usable(option) && option.tag === showing.tag) ?? null;
 }
 
-function bestIn(options: SubtitleOption[], languages: string[]): SubtitleOption | null {
-  for (const language of languages) {
-    const match = options.find((option) => option.source && option.language === language);
-    if (match) return match;
-  }
-  return null;
+/** The track to go back to when the one `upgrade` put in its place turned out to have too few lines, or null. */
+export function goBack(
+  showing: SubtitleOption | null,
+  exchange: { from: string | null; to: string } | null,
+  options: SubtitleOption[],
+): SubtitleOption | null {
+  if (showing?.few === undefined || exchange?.to !== showing.key) return null;
+  return options.find((option) => option.key === exchange.from && usable(option)) ?? null;
+}
+
+/** Whether it can show the video's dialogue. */
+const usable = (option: SubtitleOption) => option.source !== null && option.few === undefined;
+
+function bestIn(options: SubtitleOption[], language: string): SubtitleOption | null {
+  return options.find((option) => usable(option) && option.language === language) ?? null;
+}
+
+/**
+ * The track to show by itself for someone who wants `language`: `showing`, unless it has too few lines, or
+ * the best of `options`.
+ */
+export function byItself(
+  showing: SubtitleOption | null,
+  options: SubtitleOption[],
+  language: string,
+): SubtitleOption | null {
+  return showing && showing.few === undefined ? showing : bestIn(options, language);
 }
 
 /**
@@ -139,7 +207,10 @@ function bestIn(options: SubtitleOption[], languages: string[]): SubtitleOption 
  */
 export function nextTrack(current: string | null, options: SubtitleOption[]): SubtitleOption | null | "none" {
   const playable = options.filter(
-    (option) => option.source && (option.source.kind !== "online" || option.language === "en"),
+    (option) =>
+      (usable(option) && (option.source!.kind !== "online" || option.language === "en")) ||
+      // So C moves on from here and not from the start.
+      (option.few !== undefined && option.key === current),
   );
   if (!playable.length) return "none";
   const index = current === null ? -1 : playable.findIndex((option) => option.key === current);
@@ -161,40 +232,62 @@ export interface Subtitles {
    * turn on.
    */
   cycle: () => SubtitleOption | null | "none";
+  /** Takes the number of lines of a track once it has loaded whole. */
+  count: (key: string, lines: number) => void;
 }
 
 /**
  * The subtitle tracks of one video and which one shows. The online lookup runs beside playback
  * and never holds it up. When the person has subtitles on in a language the torrent lacks, the
  * best online track in that language turns on by itself once it is found, and gives way to one
- * timed for this exact file when the engine finds that later.
+ * timed for this exact file when the engine finds that later. A track with too few lines counts as
+ * lacking.
  */
 export function useSubtitleTracks(play: PlayInfo, media: MediaInfo, synced: RefObject<string | null>): Subtitles {
-  const local = useMemo(() => localOptions(play, media), [play, media]);
-  const online = useOnlineLookup(play.id, play.video.index);
-  const found = online.kind === "found" ? online.options : null;
-  const all = useMemo(() => [...local, ...(found ?? [])], [local, found]);
+  const { lookup: online, ends } = useOnlineLookup(play.id, play.video.index);
+  const whole = useWithEnds(play, media, ends);
+  const local = useMemo(() => localOptions(play, whole), [play, whole]);
+  const [counts, setCounts] = useState<ReadonlyMap<string, number>>(new Map());
+  const count = useCallback(
+    (key: string, lines: number) =>
+      setCounts((before) => (before.get(key) === lines ? before : new Map(before).set(key, lines))),
+    [],
+  );
+  const marked = useMemo(() => {
+    const mark = (option: SubtitleOption) => counted(option, counts.get(option.key), media.duration);
+    const lookup: OnlineLookup =
+      online.kind === "found" ? { kind: "found", options: online.options.map(mark) } : online;
+    return { local: local.map(mark), online: lookup };
+  }, [local, online, counts, media.duration]);
+  const found = marked.online.kind === "found" ? marked.online.options : null;
+  const all = useMemo(() => [...marked.local, ...(found ?? [])], [marked, found]);
 
   const wanted = useRef(preferences().subtitles);
   const [key, setKey] = useState<string | null>(
-    () => bestIn(local, wanted.current ? [wanted.current] : [])?.key ?? null,
+    () => (wanted.current ? bestIn(local, wanted.current) : null)?.key ?? null,
   );
   /** The person has chosen in this session, so nothing turns on by itself any more. */
   const decided = useRef(false);
   /** The track the person last picked from the menu. */
   const picked = useRef<string | null>(null);
+  /** The last exchange `upgrade` made, undone when the new track turns out to have too few lines. */
+  const upgraded = useRef<{ from: string | null; to: string } | null>(null);
 
   useEffect(() => {
-    if (!found) return;
-    const showing = found.find((option) => option.key === key) ?? null;
-    const turnOn = !decided.current && key === null && wanted.current ? bestIn(found, [wanted.current]) : null;
-    const next = upgrade(showing, [picked.current, synced.current], found) ?? turnOn;
-    if (next) setKey(next.key);
-  }, [found, key]);
+    const showing = all.find((option) => option.key === key) ?? null;
+    const better = upgrade(showing, [picked.current, synced.current], found ?? []);
+    const before = goBack(showing, upgraded.current, all);
+    if (better) {
+      upgraded.current = { from: key, to: better.key };
+      setKey(better.key);
+    } else if (before) setKey(before.key);
+    else if (!decided.current && wanted.current) setKey(byItself(showing, all, wanted.current)?.key ?? null);
+  }, [all, found, key]);
 
   const show = useCallback(
     (next: string | null) => {
       decided.current = true;
+      upgraded.current = null;
       setKey(next);
       const language = all.find((option) => option.key === next)?.language;
       if (next === null || language) {
@@ -221,5 +314,5 @@ export function useSubtitleTracks(play: PlayInfo, media: MediaInfo, synced: RefO
   }, [key, all, show]);
 
   const chosen = all.find((option) => option.key === key) ?? null;
-  return { local, online, chosen, choose, cycle };
+  return { ...marked, chosen, choose, cycle, count };
 }
